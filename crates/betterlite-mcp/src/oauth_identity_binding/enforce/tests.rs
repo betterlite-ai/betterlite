@@ -578,6 +578,22 @@ async fn the_port_enforce_maps_the_request_fields() {
         binder.enforce(&request).await.unwrap(),
         Some(PROOF_MAIN.to_owned())
     );
+    let empty_id_token = json_fields(&[("id_token", JsonValue::String(String::new()))]);
+    let missing_token_request = EnforceRequest {
+        server: &bound,
+        token_response: &empty_id_token,
+        user_id: Some("u1"),
+        grant_type: "authorization_code",
+        ownership: None,
+    };
+    assert_eq!(
+        binder
+            .enforce(&missing_token_request)
+            .await
+            .unwrap_err()
+            .description,
+        NO_ID_TOKEN
+    );
     let ownership = RefreshOwnership::Presented(SecretString::from("rt-1"));
     let empty = JsonFields::new();
     let stored_request = EnforceRequest {
