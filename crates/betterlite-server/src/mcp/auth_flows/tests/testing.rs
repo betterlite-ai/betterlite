@@ -355,20 +355,18 @@ pub(crate) struct FakeBridge {
 }
 
 impl FakeBridge {
-    fn preparation<Output, Build>(
+    fn preparation<Output>(
         &self,
         operation: &str,
         server: &MCPServer,
-        error: Option<&OauthError>,
-        build: Build,
+        result: Result<Output, OauthError>,
     ) -> impl Future<Output = Result<Output, OauthError>> + Send
     where
         Output: Send,
-        Build: FnOnce() -> Output,
     {
         self.calls
             .push(format!("{operation} {}", server.fields.server_id));
-        error.map_or_else(|| ready(Ok(build())), |failure| ready(Err(failure.clone())))
+        ready(result)
     }
 
     pub(crate) fn finish_failing(mut self, error: OauthError) -> Self {
@@ -396,39 +394,6 @@ impl FakeBridge {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    fn mint_preparation(
-        &self,
-        server: &MCPServer,
-        identity: Option<&BridgeAuthorizationCode>,
-    ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
-        let subject = identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
-        self.preparation("prepare_mint", server, self.mint_error.as_ref(), || {
-            mint_ready(server, subject)
-        })
-    }
-
-    fn refresh_preparation(
-        &self,
-        server: &MCPServer,
-    ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
-        self.preparation(
-            "prepare_refresh",
-            server,
-            self.refresh_error.as_ref(),
-            || {
-                let upstream_refresh_token = self
-                    .upstream_refresh_token
-                    .clone()
-                    .unwrap_or_else(|| "upstream-refresh".to_owned());
-                BridgeRefreshReady {
-                    ready: mint_ready(server, "sealed-user"),
-                    upstream_refresh_token: SecretString::from(upstream_refresh_token),
-                    upstream_scope: self.upstream_scope.clone(),
-                }
-            },
-        )
     }
 }
 
@@ -458,7 +423,12 @@ impl BridgeMint for FakeBridge {
         server: &MCPServer,
         identity: Option<&BridgeAuthorizationCode>,
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
-        self.mint_preparation(server, identity)
+        let subject = identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
+        let result = self
+            .mint_error
+            .clone()
+            .map_or(Ok(mint_ready(server, subject)), Err);
+        self.preparation("prepare_mint", server, result)
     }
 
     fn prepare_refresh(
@@ -466,7 +436,21 @@ impl BridgeMint for FakeBridge {
         server: &MCPServer,
         _refresh_token: Option<&str>,
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
-        self.refresh_preparation(server)
+        let result = self.refresh_error.as_ref().map_or_else(
+            || {
+                let upstream_refresh_token = self
+                    .upstream_refresh_token
+                    .clone()
+                    .unwrap_or_else(|| "upstream-refresh".to_owned());
+                Ok(BridgeRefreshReady {
+                    ready: mint_ready(server, "sealed-user"),
+                    upstream_refresh_token: SecretString::from(upstream_refresh_token),
+                    upstream_scope: self.upstream_scope.clone(),
+                })
+            },
+            |error| Err(error.clone()),
+        );
+        self.preparation("prepare_refresh", server, result)
     }
 
     fn finish_mint(
