@@ -43,7 +43,7 @@ pub(super) async fn answer(
         ResponsesResult::Live(live) => {
             return stream::answer(*live, state, request).await;
         }
-        ResponsesResult::Synthetic(value) => match stream::synthetic(*value) {
+        ResponsesResult::Synthetic(value) => match stream::synthetic(*value).await {
             Ok(live) => {
                 return stream::answer(live, state, request).await;
             }

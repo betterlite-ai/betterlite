@@ -267,6 +267,7 @@ async fn synthetic_events_preserve_output_and_usage() {
         },
         response: serde_json::from_str(RESPONSE).unwrap(),
     })
+    .await
     .unwrap();
     assert_eq!(live.setup.model, "gpt-4o");
     let events = collect_payloads(live).await;

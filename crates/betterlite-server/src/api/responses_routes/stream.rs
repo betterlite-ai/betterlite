@@ -241,8 +241,10 @@ where
     Ok(body)
 }
 
-pub(super) fn synthetic(mut value: CreateSynthetic) -> Result<CreateLive, SyntheticEventsError> {
-    let events = synthetic_events(&mut value.response, None::<&StreamCost>, 5)?;
+pub(super) async fn synthetic(
+    mut value: CreateSynthetic,
+) -> Result<CreateLive, SyntheticEventsError> {
+    let events = synthetic_events(&mut value.response, None::<&StreamCost>, 5).await?;
     let items = events
         .iter()
         .map(|event| {
