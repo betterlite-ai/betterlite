@@ -382,29 +382,29 @@ async fn stream_usage_estimate() {
             estimate_exchange(terminal, Some(TEXT_DELTA), None, BARE_RESPONSE).await;
         assert_terminal_usage(&events, 8, 1, "0.00003");
     }
-    let (events, _counter) =
+    let (args, _) =
         estimate_exchange("response.completed", Some(ARGS_DELTA), None, BARE_RESPONSE).await;
-    assert_terminal_usage(&events, 8, 1, "0.00003");
-    let (events, _counter) = estimate_exchange(
+    assert_terminal_usage(&args, 8, 1, "0.00003");
+    let (instructed, _) = estimate_exchange(
         "response.completed",
         Some(TEXT_DELTA),
         Some("hello"),
         BARE_RESPONSE,
     )
     .await;
-    assert_terminal_usage(&events, 13, 1, "0.0000425");
-    let (events, _counter) = estimate_exchange(
+    assert_terminal_usage(&instructed, 13, 1, "0.0000425");
+    let (carried, _) = estimate_exchange(
         "response.completed",
         Some(TEXT_DELTA),
         None,
         CARRIED_RESPONSE,
     )
     .await;
-    assert_carried_usage(&events);
-    let (events, _counter) =
+    assert_carried_usage(&carried);
+    let (failed, _) =
         estimate_exchange("response.failed", Some(TEXT_DELTA), None, BARE_RESPONSE).await;
-    assert_no_terminal_usage(&events);
-    let (_events, counter) =
+    assert_no_terminal_usage(&failed);
+    let (_, counter) =
         estimate_exchange("response.completed", Some(TEXT_DELTA), None, BARE_RESPONSE).await;
     let tokenizer = TokenizerCounter { counter };
     assert_eq!(
@@ -420,13 +420,7 @@ async fn estimate_exchange(
     instructions: Option<&str>,
     terminal_response: &str,
 ) -> (Vec<Json>, Arc<Counter>) {
-    let created =
-        format!(r#"{{"type":"response.created","sequence_number":0,"response":{BARE_RESPONSE}}}"#);
-    let delta = delta.map_or_else(String::new, |delta| format!("data: {delta}\n\n"));
-    let terminal = format!(
-        r#"{{"type":"{terminal_type}","sequence_number":2,"response":{terminal_response}}}"#
-    );
-    let stream = format!("data: {created}\n\n{delta}data: {terminal}\n\ndata: [DONE]\n\n");
+    let stream = estimate_stream(terminal_type, delta, terminal_response);
     let upstream = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], &stream),
         Duration::ZERO,
@@ -451,7 +445,23 @@ async fn estimate_exchange(
         Router::new(),
     )
     .layer(Extension(Arc::clone(&counter)));
-    let instructions =
+    let events = estimate_request(app, instructions).await;
+    upstream.finish().unwrap();
+    (events, counter)
+}
+
+fn estimate_stream(terminal_type: &str, delta: Option<&str>, terminal_response: &str) -> String {
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{BARE_RESPONSE}}}"#);
+    let delta_frame = delta.map_or_else(String::new, |piece| format!("data: {piece}\n\n"));
+    let terminal = format!(
+        r#"{{"type":"{terminal_type}","sequence_number":2,"response":{terminal_response}}}"#
+    );
+    format!("data: {created}\n\n{delta_frame}data: {terminal}\n\ndata: [DONE]\n\n")
+}
+
+async fn estimate_request(app: Router, instructions: Option<&str>) -> Vec<Json> {
+    let instructions_field =
         instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
     let response = app
         .oneshot(
@@ -459,7 +469,7 @@ async fn estimate_exchange(
                 .header("authorization", "Bearer sk-test-master")
                 .header("content-type", "application/json")
                 .body(Body::from(format!(
-                    r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions}}}"#
+                    r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions_field}}}"#
                 )))
                 .unwrap(),
         )
@@ -467,9 +477,7 @@ async fn estimate_exchange(
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let events = parse_events(&String::from_utf8(bytes.to_vec()).unwrap());
-    upstream.finish().unwrap();
-    (events, counter)
+    parse_events(&String::from_utf8(bytes.to_vec()).unwrap())
 }
 
 fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {

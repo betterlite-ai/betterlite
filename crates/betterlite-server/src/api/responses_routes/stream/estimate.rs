@@ -58,11 +58,11 @@ impl UsageTokenization for StreamTokenization {
             },
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
         };
-        let request = InputRequest {
+        let input_request = InputRequest {
             input,
             instructions,
         };
-        let messages = input_messages(&request, false, ApiLimits::default(), &self.cache)?;
+        let messages = input_messages(&input_request, false, ApiLimits::default(), &self.cache)?;
         messages
             .iter()
             .map(|message| transcode(message).map_err(EstimateError::from))

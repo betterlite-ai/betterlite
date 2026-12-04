@@ -379,6 +379,17 @@ fn assert_stream_events(text: &str, terminal: bool) {
         panic!("expected response")
     };
     assert_eq!(first_response.get("id"), last_response.get("id"));
+    assert_created_event(first);
+    if terminal {
+        assert_output_usage(last_response);
+    }
+    assert_eq!(
+        last_event.get("sequence_number"),
+        Some(&Json::Number(serde_json::Number::from(1_i64)))
+    );
+}
+
+fn assert_created_event(first: &IndexMap<String, Json>) {
     assert_eq!(
         first.get("type"),
         Some(&Json::Text(String::from("response.created")))
@@ -387,18 +398,14 @@ fn assert_stream_events(text: &str, terminal: bool) {
         first.get("model"),
         Some(&Json::Text(String::from("gpt-4o")))
     );
+    let Some(Json::Object(response)) = first.get("response") else {
+        panic!("expected response")
+    };
     // the created event carries no cost; only the billed terminal is stamped
-    let Some(Json::Object(first_usage)) = first_response.get("usage") else {
+    let Some(Json::Object(usage)) = response.get("usage") else {
         panic!("expected usage")
     };
-    assert_eq!(first_usage.get("cost"), None);
-    if terminal {
-        assert_output_usage(last_response);
-    }
-    assert_eq!(
-        last_event.get("sequence_number"),
-        Some(&Json::Number(serde_json::Number::from(1_i64)))
-    );
+    assert_eq!(usage.get("cost"), None);
 }
 
 pub(super) fn parse_events(text: &str) -> Vec<Json> {

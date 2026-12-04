@@ -28,7 +28,7 @@ pub(crate) async fn create(
     request: Request,
 ) -> Response {
     let context = caller.map(|Extension(value)| value);
-    let counter = counter.map(|Extension(value)| value);
+    let token_counter = counter.map(|Extension(value)| value);
     let source_key = context
         .as_ref()
         .and_then(|value| value.principal.source_key.0.as_ref());
@@ -39,7 +39,7 @@ pub(crate) async fn create(
         Ok(decoded) => decoded,
         Err(response) => return *response,
     };
-    Box::pin(admitted(state, context, auth, parts, data, counter)).await
+    Box::pin(admitted(state, context, auth, parts, data, token_counter)).await
 }
 
 async fn body(state: &CreateState, request: Request) -> Result<(Parts, Object), Box<Response>> {

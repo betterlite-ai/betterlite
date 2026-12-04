@@ -19,26 +19,20 @@ use num_traits::ToPrimitive as _;
 
 // The create stream's own accumulation state: it feeds the terminal estimate and nothing else.
 pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
-    let headers = IndexMap::new();
-    let aliases = BTreeMap::new();
-    let known_models = BTreeSet::new();
-    let custom_providers = BTreeSet::new();
-    let environment = BTreeMap::new();
-    let catalog = ModelCatalog::default();
+    let base = StreamBase::default();
     let resolution = ResolutionContext {
-        catalog: &catalog,
-        known_model_names: &known_models,
-        custom_providers: &custom_providers,
-        environment: &environment,
+        catalog: &base.catalog,
+        known_model_names: &base.known_models,
+        custom_providers: &base.custom_providers,
+        environment: &base.environment,
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
-    let hooks = NoHooks;
     let api_base = SharedResponsesApiBase {
         context: ApiBaseContext {
-            model_alias_map: &aliases,
-            hooks: &hooks,
+            model_alias_map: &base.aliases,
+            hooks: &base.hooks,
             resolution: &resolution,
         },
     };
@@ -53,7 +47,7 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
             start_time: None,
             litellm_params: IndexMap::new(),
         },
-        headers: &headers,
+        headers: &base.headers,
         api_base: &api_base,
         times: StreamTimes {
             now,
@@ -63,7 +57,20 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
     })
 }
 
+// The empty alias, provider and credential maps the create stream resolves its api base against.
+#[derive(Default)]
+struct StreamBase {
+    aliases: BTreeMap<String, String>,
+    catalog: ModelCatalog,
+    known_models: BTreeSet<String>,
+    custom_providers: BTreeSet<String>,
+    environment: BTreeMap<String, String>,
+    hooks: NoHooks,
+    headers: IndexMap<String, String>,
+}
+
 // The accumulate path reads no api base, so neither login-free provider nor vertex needs an answer.
+#[derive(Default)]
 struct NoHooks;
 
 impl ApiBaseHooks for NoHooks {
