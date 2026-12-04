@@ -165,17 +165,26 @@ fn dcr_discards_uri() {
     );
 }
 
-#[test]
-fn replays_fault_corpus() {
+fn replay_corpus() -> Vec<(UpstreamOAuthFault, UpstreamOAuthFault)> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/oauth_fault_body");
+    let mut faults = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         if let Ok(body) = std::str::from_utf8(&bytes) {
             let reply = RejectedReply { status: 401, body };
-            let _token = classify_token_rejection(reply, CredentialSource::GatewayStored, "corpus");
-            let _dcr = classify_dcr_rejection(reply, "corpus");
+            faults.push((
+                classify_token_rejection(reply, CredentialSource::GatewayStored, "corpus"),
+                classify_dcr_rejection(reply, "corpus"),
+            ));
         }
     }
+    faults
+}
+
+#[test]
+fn replays_fault_corpus() {
+    let faults = replay_corpus();
+    assert!(!faults.is_empty());
 }
 
 #[derive(Clone, Default)]

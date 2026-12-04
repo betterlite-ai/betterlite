@@ -95,15 +95,8 @@ pub fn classify_token_rejection(
     source: CredentialSource,
     log_context: &str,
 ) -> UpstreamOAuthFault {
-    let fields = read_fields(reply.body);
-    match bounded_field(fields.error) {
-        Some(code) => assign_blame(
-            code,
-            bounded_field(fields.error_description),
-            bounded_field(fields.error_uri),
-            source,
-            log_context,
-        ),
+    match contract_fault(reply.body, Endpoint::Token(source), log_context) {
+        Some(fault) => fault,
         None => {
             log_contract("token", reply, log_context);
             UpstreamOAuthFault::ProtocolFault {
@@ -115,15 +108,8 @@ pub fn classify_token_rejection(
 
 #[must_use]
 pub fn classify_dcr_rejection(reply: RejectedReply<'_>, log_context: &str) -> UpstreamOAuthFault {
-    let fields = read_fields(reply.body);
-    if let Some(code) = bounded_field(fields.error) {
-        return assign_blame(
-            code,
-            bounded_field(fields.error_description),
-            None,
-            CredentialSource::CallerSupplied,
-            log_context,
-        );
+    if let Some(fault) = contract_fault(reply.body, Endpoint::Registration, log_context) {
+        return fault;
     }
     match reply.status {
         401 => UpstreamOAuthFault::RegistrationRefused {
@@ -139,6 +125,23 @@ pub fn classify_dcr_rejection(reply: RejectedReply<'_>, log_context: &str) -> Up
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Token(CredentialSource),
+    Registration,
+}
+
+fn contract_fault(body: &str, endpoint: Endpoint, context: &str) -> Option<UpstreamOAuthFault> {
+    let fields = read_fields(body);
+    let code = bounded_field(fields.error)?;
+    let description = bounded_field(fields.error_description);
+    let (source, uri) = match endpoint {
+        Endpoint::Token(credentials) => (credentials, bounded_field(fields.error_uri)),
+        Endpoint::Registration => (CredentialSource::CallerSupplied, None),
+    };
+    Some(assign_blame(code, description, uri, source, context))
 }
 
 mod tests;

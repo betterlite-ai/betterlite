@@ -9,6 +9,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from .inputs import Input, TokenBody
 from .listing import listing, outcome
+from .outputs import OAuthOutput
 
 
 def run(input_value: Input) -> JsonValue:
@@ -22,14 +23,13 @@ def run(input_value: Input) -> JsonValue:
     else:
         fault = classify_upstream_dcr_rejection(response, "oracle")
     reply = render_token_fault(fault)
-    return TypeAdapter(JsonValue).validate_python(
-        {
-            "status": reply.status_code,
-            "body": TypeAdapter(TokenBody).validate_json(bytes(reply.body)),
-            "headers": [
-                ["Cache-Control", reply.headers["cache-control"]],
-                ["Pragma", reply.headers["pragma"]],
-            ],
-            "dcr": dcr_fault_detail(fault),
-        }
-    )
+    output: OAuthOutput = {
+        "status": reply.status_code,
+        "body": TypeAdapter(TokenBody).validate_json(bytes(reply.body)),
+        "headers": [
+            ["Cache-Control", reply.headers["cache-control"]],
+            ["Pragma", reply.headers["pragma"]],
+        ],
+        "dcr": dcr_fault_detail(fault),
+    }
+    return TypeAdapter(JsonValue).validate_python(output)

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::error_chain;
+use derive_more::Display;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -36,14 +37,9 @@ fn outermost_first() {
     assert_eq!(error_chain(&single).len(), 1);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Display)]
+#[display("cycle")]
 struct Cycle;
-
-impl std::fmt::Display for Cycle {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("cycle")
-    }
-}
 
 impl std::error::Error for Cycle {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
