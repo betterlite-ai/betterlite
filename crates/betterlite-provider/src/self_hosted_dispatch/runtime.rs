@@ -1,11 +1,17 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use betterlite_config::sections::compatible_embedding_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
 use betterlite_config::types::Config;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_tokenizer::count::Counter;
+use betterlite_tokenizer::count::error::CountError;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
@@ -14,6 +20,8 @@ pub struct SelfHostedRuntime {
     pub globals: compatible_embedding_settings::Globals,
     pub environment: BTreeMap<String, String>,
     pub redactor: Redactor,
+    // the token counter the self-hosted replies fall back to when the upstream sends no usage of its own
+    pub counter: Arc<Counter>,
     // general_settings.always_include_stream_usage, which the chat route's stream usage policy and its text cleanup read
     pub always_include_stream_usage: Option<bool>,
 }
@@ -29,6 +37,8 @@ impl SelfHostedRuntime {
     pub fn new(
         config: &Config,
         environment: BTreeMap<String, String>,
+        client: &Arc<ProxiedClient>,
+        catalog: &Arc<ModelCatalog>,
     ) -> Result<Self, SelfHostedRuntimeError> {
         let settings = config.sections.self_hosted_dispatch.clone();
         let globals = compatible_embedding_settings::Globals {
@@ -43,6 +53,7 @@ impl SelfHostedRuntime {
             globals,
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            counter: Arc::new(runtime_counter(config, client, catalog)?),
             always_include_stream_usage: config.sections.pre_call.always_include_stream_usage,
         })
     }
@@ -52,4 +63,6 @@ impl SelfHostedRuntime {
 pub enum SelfHostedRuntimeError {
     #[error(transparent)]
     Redact(#[from] RedactionError),
+    #[error("the self-hosted token counter could not be built")]
+    Counter(#[from] CountError),
 }

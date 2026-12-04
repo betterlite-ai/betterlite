@@ -8,6 +8,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingVector};
@@ -67,7 +68,9 @@ fn server_runtime(source: &str, environment: &[(&str, &str)]) -> Arc<SelfHostedR
     }
     .load(source)
     .expect("the config");
-    Arc::new(SelfHostedRuntime::new(&config, variables).expect("the runtime"))
+    let client = Arc::new(client());
+    let catalog = Arc::new(ModelCatalog::default());
+    Arc::new(SelfHostedRuntime::new(&config, variables, &client, &catalog).expect("the runtime"))
 }
 
 fn deployment(
