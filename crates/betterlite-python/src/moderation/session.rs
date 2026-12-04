@@ -164,11 +164,12 @@ impl TextSession {
         &self,
         deployment: &ChatDeployment,
     ) -> Result<ChatExecutor, CallFailure> {
+        let deployments = vec![deployment.clone()];
         Ok(ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
             vertex_chat: None,
             client: self.client.clone(),
-            deployments: vec![deployment.clone()],
+            deployments,
             catalog: self.capabilities.clone(),
             random: Mutex::new(StdRng::seed_from_u64(0_u64)),
             clock: || 0_u64,

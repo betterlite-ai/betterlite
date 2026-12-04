@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
@@ -15,6 +16,8 @@ use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatch
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -24,6 +27,7 @@ use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
 use betterlite_provider::vertex_partner_dispatch::ProductionHandlers;
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::sdk::{
@@ -32,6 +36,7 @@ use betterlite_vertex::credential_sources::sdk::{
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_refresh::CredentialRefresh;
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
@@ -76,21 +81,15 @@ pub fn vertex_embedding_calls(
     if pinned.is_empty() {
         return Ok(None);
     }
-    let catalog = Arc::clone(&chat.bundled_catalog);
-    let transport = Arc::new(chat.client.clone());
-    let (clock, executor) = credential_parts(config, chat, aws);
-    let cache = Arc::new(CredentialCache::new(clock, executor));
-    let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
-    let counter = RuntimeTextCounter {
-        counter: runtime_counter(config, &transport, &catalog)
-            .map_err(|source| VertexEmbeddingSetupError::Limits { source })?,
-    };
+    let mesh = vertex_mesh(config, chat, tasks, aws)?;
     Ok(Some(Arc::new(VertexEmbeddingCalls {
-        catalog,
-        cache,
-        refresh,
-        counter: Arc::new(counter),
-        transport,
+        catalog: mesh.catalog,
+        cache: mesh.cache,
+        refresh: mesh.refresh,
+        counter: Arc::new(RuntimeTextCounter {
+            counter: mesh.counter,
+        }),
+        transport: mesh.transport,
         vertex: config.sections.vertex_credential_sources.clone(),
         embedding: embedding.clone(),
         pinned,
@@ -104,9 +103,65 @@ pub fn vertex_chat_runtime(
     tasks: &TaskTracker,
     aws: &AwsCredentialChain,
 ) -> Result<Option<Arc<dyn VertexChatDispatch>>, VertexEmbeddingSetupError> {
-    if !chat.deployments.iter().any(is_vertex_chat) {
-        return Ok(None);
+    if chat
+        .deployments
+        .iter()
+        .any(|deployment| vertex_entry(deployment).is_some())
+    {
+        let mesh = vertex_mesh(config, chat, tasks, aws)?;
+        return chat_composition(mesh, config, chat).map(Some);
     }
+    Ok(None)
+}
+
+fn chat_composition(
+    mesh: VertexMesh,
+    config: &Config,
+    chat: &ChatExecutor,
+) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
+    let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
+    let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
+        catalog: Arc::clone(&mesh.catalog),
+        capabilities: CatalogLookup {
+            catalog: Arc::clone(&mesh.catalog),
+        },
+        llm: VertexLlm {
+            cache: mesh.cache,
+            refresh: mesh.refresh,
+        },
+        clients: Clients {
+            supplied: None,
+            pooled: mesh.transport,
+        },
+        transport: chat.client.clone(),
+        fetcher: chat_fetcher(config, &chat.client)?,
+        counter: Arc::new(mesh.counter),
+        hooks,
+        partner: ProductionHandlers {
+            client: chat.client.clone(),
+            credentials: CredentialCache::new(mesh.clock, mesh.executor),
+        },
+    });
+    Ok(runtime)
+}
+
+// The credential, cache and counter state a Vertex chat or embedding dispatch built at startup shares.
+struct VertexMesh {
+    catalog: Arc<ModelCatalog>,
+    transport: Arc<ProxiedClient>,
+    clock: Arc<dyn CredentialClock>,
+    executor: Arc<VertexCredentialExecutor>,
+    cache: Arc<CredentialCache>,
+    refresh: Arc<CredentialRefresh>,
+    counter: Counter,
+}
+
+fn vertex_mesh(
+    config: &Config,
+    chat: &ChatExecutor,
+    tasks: &TaskTracker,
+    aws: &AwsCredentialChain,
+) -> Result<VertexMesh, VertexEmbeddingSetupError> {
     let catalog = Arc::clone(&chat.bundled_catalog);
     let transport = Arc::new(chat.client.clone());
     let (clock, executor) = credential_parts(config, chat, aws);
@@ -117,29 +172,57 @@ pub fn vertex_chat_runtime(
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
     let counter = runtime_counter(config, &transport, &catalog)
         .map_err(|source| VertexEmbeddingSetupError::Limits { source })?;
-    let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
-    let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
-        catalog: Arc::clone(&catalog),
-        capabilities: CatalogLookup::new(catalog),
-        llm: VertexLlm { cache, refresh },
-        clients: Clients {
-            supplied: None,
-            pooled: transport,
-        },
-        transport: chat.client.clone(),
-        fetcher: chat_fetcher(config, &chat.client)?,
-        counter: Arc::new(counter),
-        hooks,
-        partner: ProductionHandlers {
-            client: chat.client.clone(),
-            credentials: CredentialCache::new(clock, executor),
-        },
-    });
-    Ok(Some(runtime))
+    Ok(VertexMesh {
+        catalog,
+        transport,
+        clock,
+        executor,
+        cache,
+        refresh,
+        counter,
+    })
 }
 
-fn is_vertex_chat(deployment: &ChatDeployment) -> bool {
-    vertex_entry(deployment).is_some()
+// The builder owns the only model-list zip; the pins fill the deployment seam by id.
+pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &EmbeddingSettings) {
+    let Ok(pinned) = pinned_deployments(deployments, embedding) else {
+        return;
+    };
+    for chat in deployments {
+        let Some(pins) = pinned.get(&chat.model_id) else {
+            continue;
+        };
+        chat.vertex_project = ["vertex_project", "vertex_ai_project"]
+            .into_iter()
+            .find_map(|name| pins.options.get(name).and_then(option_text));
+        chat.vertex_location = ["vertex_location", "vertex_ai_location"]
+            .into_iter()
+            .find_map(|name| pins.options.get(name).and_then(option_text));
+        chat.vertex_credentials = pins
+            .credentials
+            .iter()
+            .find(|(name, _)| *name == "vertex_credentials")
+            .or_else(|| {
+                pins.credentials
+                    .iter()
+                    .find(|(name, _)| *name == "vertex_ai_credentials")
+            })
+            .map(|(_, credentials)| SecretString::from(credential_text(credentials)));
+    }
+}
+
+fn option_text(value: &Json) -> Option<String> {
+    let Json::Text(text) = value else {
+        return None;
+    };
+    Some(text.clone())
+}
+
+fn credential_text(credentials: &ConfiguredCredentials) -> String {
+    match credentials {
+        ConfiguredCredentials::Text(text) => text.expose_secret().to_owned(),
+        ConfiguredCredentials::Source(source) => source.document(),
+    }
 }
 
 // The credential clock and executor every vertex cache in this process shares the shape of.
