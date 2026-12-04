@@ -129,7 +129,10 @@ fn mapped(
     catalog: &CatalogCapabilities,
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
     if member.is_native() {
-        return native_params(member, standard, model);
+        let requested: Object = body::convert(standard.clone())?;
+        let mut mapped = Object::new();
+        native_params(member, &requested, model, &mut mapped)?;
+        return body::convert(mapped);
     }
     let base = OpenAiConfig {
         // every self-hosted member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
@@ -147,10 +150,9 @@ fn mapped(
         .map_openai_params(model, standard, &mut optional, catalog)
         .map_err(|error| raised(None, error.to_string()))?;
     } else if matches!(member, SelfHosted::DockerModelRunner) {
-        let requested = body::convert(standard.clone())?;
         docker_model_runner::ChatConfig { base }.map_openai_params(
             model,
-            &requested,
+            &body::convert(standard.clone())?,
             &mut optional,
             catalog,
         );
@@ -171,25 +173,23 @@ fn mapped(
 
 fn native_params(
     member: SelfHosted,
-    standard: &OpenAiObject,
+    requested: &Object,
     model: &str,
-) -> Result<IndexMap<String, JsonValue>, OperationError> {
-    if member == SelfHosted::Triton {
-        let requested: IndexMap<String, Field> = body::convert(standard.clone())?;
-        let mut mapped: IndexMap<String, Field> = IndexMap::new();
-        triton_config::map_openai_params(&requested, &mut mapped);
-        return body::convert(mapped);
-    }
-    let requested: Object = body::convert(standard.clone())?;
-    let mut mapped = Object::new();
+    mapped: &mut Object,
+) -> Result<(), OperationError> {
     match member {
-        SelfHosted::Ollama => generate_config::map_openai_params(&requested, &mut mapped, model)
+        SelfHosted::Triton => {
+            let fields: IndexMap<String, Field> = body::convert(requested.clone())?;
+            let mut output: IndexMap<String, Field> = IndexMap::new();
+            triton_config::map_openai_params(&fields, &mut output);
+            *mapped = body::convert(output)?;
+        }
+        SelfHosted::Ollama => generate_config::map_openai_params(requested, mapped, model)
             .map_err(|error| raised(error.status(), error.to_string()))?,
-        SelfHosted::OllamaChat => chat_config::map_openai_params(&requested, &mut mapped, model)
+        SelfHosted::OllamaChat => chat_config::map_openai_params(requested, mapped, model)
             .map_err(|error| raised(error.status(), error.to_string()))?,
-        SelfHosted::Petals => petals_config::map_openai_params(&requested, &mut mapped),
-        SelfHosted::Triton
-        | SelfHosted::HostedVllm
+        SelfHosted::Petals => petals_config::map_openai_params(requested, mapped),
+        SelfHosted::HostedVllm
         | SelfHosted::Vllm
         | SelfHosted::Oobabooga
         | SelfHosted::Lemonade
@@ -203,5 +203,5 @@ fn native_params(
             ));
         }
     }
-    body::convert(mapped)
+    Ok(())
 }

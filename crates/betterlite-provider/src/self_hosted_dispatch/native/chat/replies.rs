@@ -26,6 +26,7 @@ const STOP_FINISH_REASON: &str = "stop";
 pub(super) enum ChatReply {
     Ollama(OllamaChatResponse),
     Petals(PetalsResponse),
+    Triton { model: String, text: Option<String> },
 }
 
 // LiteLLM's ModelResponse over the shared Ollama reply shape; the reply's reasoning_content has no field here (docs/deviations/B10234.yaml).
@@ -60,6 +61,12 @@ pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> Cha
                 .collect();
             (petals.model, petals.created, counts, choices)
         }
+        ChatReply::Triton { model, text } => (
+            model,
+            system_clock(),
+            [0; 3],
+            vec![rendered(Choice::Triton(text))],
+        ),
     };
     response(model, created, choices, counts, client_model)
 }
@@ -67,6 +74,7 @@ pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> Cha
 enum Choice {
     Ollama(OllamaChoice),
     Petals(PetalsChoice),
+    Triton(Option<String>),
 }
 
 fn rendered(choice: Choice) -> ChatChoice {
@@ -76,15 +84,16 @@ fn rendered(choice: Choice) -> ChatChoice {
             ollama.message.role,
             ollama.message.content,
             ollama.message.tool_calls.map(openai_tool_calls),
-            ollama.finish_reason,
+            Some(ollama.finish_reason),
         ),
         Choice::Petals(petals) => (
             u32::try_from(petals.index).unwrap_or(u32::MAX),
             String::from(ASSISTANT_ROLE),
             Some(petals.content),
             None,
-            petals.finish_reason,
+            Some(petals.finish_reason),
         ),
+        Choice::Triton(text) => (0, String::from(ASSISTANT_ROLE), text, None, None),
     };
     ChatChoice {
         index,
@@ -97,40 +106,10 @@ fn rendered(choice: Choice) -> ChatChoice {
             refusal: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
-        finish_reason: Some(finish_reason),
+        finish_reason,
         logprobs: None,
         provider_specific_fields: BTreeMap::new(),
     }
-}
-
-// Triton's transform_response sets only the reply text, so the id, time, model and zero usage come from the response defaults.
-pub(super) fn triton_response(
-    model: &str,
-    text: Option<String>,
-    client_model: Option<&str>,
-) -> ChatResponse {
-    let choices = vec![ChatChoice {
-        index: 0,
-        message: AssistantMessage {
-            role: String::from(ASSISTANT_ROLE),
-            content: text,
-            tool_calls: None,
-            annotations: None,
-            audio: None,
-            refusal: None,
-            provider_specific_fields: MessageProviderFields::default(),
-        },
-        finish_reason: None,
-        logprobs: None,
-        provider_specific_fields: BTreeMap::new(),
-    }];
-    response(
-        model.to_owned(),
-        system_clock(),
-        choices,
-        [0; 3],
-        client_model,
-    )
 }
 
 fn response(
