@@ -108,7 +108,7 @@ async fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
         server
             .methods()
             .iter()
-            .filter(|m| *m == "tools/list")
+            .filter(|method| *method == "tools/list")
             .count(),
         1
     );
@@ -212,7 +212,7 @@ async fn runner_stream_follow_up_is_a_chat_stream() {
         server
             .methods()
             .iter()
-            .filter(|m| *m == "tools/call")
+            .filter(|method| *method == "tools/call")
             .count(),
         1
     );
