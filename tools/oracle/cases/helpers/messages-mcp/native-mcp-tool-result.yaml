@@ -12,6 +12,10 @@ call:
         - type: mcp
           server_url: litellm_proxy/mcp/weather
           require_approval: never
+        - name: lookup
+          description: caller supplied
+          input_schema:
+            type: object
       temperature: 0.2
     servers:
       - server_id: id-weather

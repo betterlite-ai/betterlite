@@ -204,7 +204,10 @@ async fn native_mcp_tool_result() {
         vec![tool_use_reply("toolu_1"), final_reply("Sunny in Paris")],
     );
     let container = json(r#"{"id":"container_1"}"#);
-    let mut call = forward(Some(vec![gateway_tool()]), false);
+    let custom_tool = json(
+        r#"{"name":"lookup","description":"caller supplied","input_schema":{"type":"object"}}"#,
+    );
+    let mut call = forward(Some(vec![gateway_tool(), custom_tool.clone()]), false);
     call.temperature = Some(0.2);
     let input = messages_input(call, Some(container.clone()));
     let result = run(
@@ -226,7 +229,7 @@ async fn native_mcp_tool_result() {
     assert_eq!(calls[0].model, "claude-test");
     assert_eq!(calls[0].max_tokens, 256);
     assert_eq!(calls[0].messages, vec![user_message()]);
-    assert_eq!(calls[0].tools, Some(vec![anthropic_tool()]));
+    assert_eq!(calls[0].tools, Some(vec![anthropic_tool(), custom_tool]));
     assert_eq!(calls[0].temperature, Some(json("0.2")));
     assert_eq!(calls[0].skip_mcp, Some(Json::Bool(true)));
     assert_eq!(calls[0].container, Some(container));
@@ -465,12 +468,18 @@ async fn mcp_tool_requiring_approval_returns_the_response() {
     let approval_tool = json(
         r#"{"type":"mcp","server_url":"litellm_proxy/mcp/weather","require_approval":"always"}"#,
     );
+    let custom_tool = json(
+        r#"{"name":"lookup","description":"caller supplied","input_schema":{"type":"object"}}"#,
+    );
     let harness = Harness::new(
         vec![weather_server()],
         sunny_result(),
         vec![tool_use_reply("toolu_1")],
     );
-    let input = messages_input(forward(Some(vec![approval_tool]), false), None);
+    let input = messages_input(
+        forward(Some(vec![approval_tool, custom_tool.clone()]), false),
+        None,
+    );
     let result = run(
         &input,
         &harness,
@@ -486,8 +495,33 @@ async fn mcp_tool_requiring_approval_returns_the_response() {
 
     let calls = harness.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].tools, Some(vec![anthropic_tool()]));
+    assert_eq!(calls[0].tools, Some(vec![anthropic_tool(), custom_tool]));
     assert_eq!(calls[0].skip_mcp, Some(Json::Bool(true)));
+    assert!(harness.effects().is_empty());
+}
+
+#[tokio::test]
+async fn tool_call_without_a_name_returns_the_response() {
+    let reply = json(
+        r#"{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","input":{"city":"Paris"}}],"stop_reason":"tool_use"}"#,
+    );
+    let harness = Harness::new(vec![weather_server()], sunny_result(), vec![reply.clone()]);
+    let input = messages_input(forward(Some(vec![gateway_tool()]), false), None);
+    let result = run(
+        &input,
+        &harness,
+        TestListing::new(vec![weather_tool()], vec![weather_server()]),
+    )
+    .await
+    .expect("a skipped tool call returns the tool_use response");
+
+    let MessagesMcpBody::Response(response) = result.body else {
+        panic!("a non-streaming request returns the response");
+    };
+    assert_eq!(response, reply);
+
+    let calls = harness.calls();
+    assert_eq!(calls.len(), 1);
     assert!(harness.effects().is_empty());
 }
 
