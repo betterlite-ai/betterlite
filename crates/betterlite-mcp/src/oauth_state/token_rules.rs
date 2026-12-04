@@ -187,16 +187,19 @@ fn comparison_text(value: &JsonValue) -> String {
 
 // Python's str() of a JSON value: booleans and null in their Python spelling, numbers via the float repr.
 fn json_value_text(value: &JsonValue) -> String {
-    match value {
-        JsonValue::Null => "None".to_owned(),
-        JsonValue::Bool(true) => "True".to_owned(),
-        JsonValue::Bool(false) => "False".to_owned(),
-        JsonValue::Number(number) => number_text(number),
-        JsonValue::String(text) => text.clone(),
-        JsonValue::Array(_) | JsonValue::Object(_) => {
-            serde_json::to_string(value).unwrap_or_default()
-        }
+    if let JsonValue::Bool(flag) = value {
+        return if *flag { "True" } else { "False" }.to_owned();
     }
+    if let JsonValue::Number(number) = value {
+        return number_text(number);
+    }
+    if let JsonValue::String(text) = value {
+        return text.clone();
+    }
+    if value == &JsonValue::Null {
+        return "None".to_owned();
+    }
+    serde_json::to_string(value).unwrap_or_default()
 }
 
 fn number_text(number: &Number) -> String {
