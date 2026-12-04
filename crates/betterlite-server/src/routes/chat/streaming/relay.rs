@@ -74,8 +74,15 @@ impl FrameSource<io::Error> for RelaySource {
 }
 
 // The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the frame.
-const TYPED_DELTA_KEYS: &str =
-    "role content refusal tool_calls function_call reasoning_content thinking_blocks";
+const TYPED_DELTA_KEYS: [&str; 7] = [
+    "role",
+    "content",
+    "refusal",
+    "tool_calls",
+    "function_call",
+    "reasoning_content",
+    "thinking_blocks",
+];
 fn frame(event: &[u8], model: &str, include_usage: bool) -> Result<Option<Chunk>, ChunkError> {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     if let Some(Json::List(choices)) = body.get_mut("choices") {
@@ -84,9 +91,7 @@ fn frame(event: &[u8], model: &str, include_usage: bool) -> Result<Option<Chunk>
                 continue;
             };
             if let Some(Json::Object(delta)) = fields.get_mut("delta") {
-                delta.retain(|name, _value| {
-                    TYPED_DELTA_KEYS.split(' ').any(|key| key == name.as_str())
-                });
+                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
             }
         }
     }
