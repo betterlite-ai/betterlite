@@ -592,7 +592,7 @@ async fn output_index_width_sets_offset() {
         .next_step()
         .await
         .expect("the completion defers");
-    built
+    let _ = built
         .round
         .advance(SuppliedToolRound {
             results: vec![result("call_1")],
