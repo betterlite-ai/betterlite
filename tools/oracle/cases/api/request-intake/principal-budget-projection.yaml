@@ -1,0 +1,186 @@
+{
+  "kind": "helper",
+  "name": "principal-budget-projection",
+  "call": {
+    "b1137": {
+      "calls": [
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "tags": [
+              "request",
+              "same"
+            ],
+            "metadata": {
+              "tags": [
+                "request",
+                "same"
+              ],
+              "spend_logs_metadata": {
+                "request": "wins"
+              }
+            }
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 1.5,
+            "model_max_budget": {},
+            "max_budget": 10,
+            "user_spend": 3.5,
+            "user_max_budget": 30,
+            "team_spend": 2.5,
+            "team_max_budget": 20,
+            "end_user_max_budget": 40,
+            "team_id": "team-1",
+            "team_alias": "Team",
+            "user_id": "user-1",
+            "request_route": "/v1/chat/completions",
+            "metadata": {
+              "tags": [
+                "key",
+                "same"
+              ],
+              "spend_logs_metadata": {
+                "key": "adds"
+              },
+              "otel_service_name_override": "key-override",
+              "otel_service_name": "key"
+            },
+            "team_metadata": {
+              "tags": [
+                "team",
+                "same"
+              ],
+              "spend_logs_metadata": {
+                "team": "adds"
+              },
+              "otel_service_name_override": "team-override",
+              "otel_service_name": "team"
+            },
+            "project_metadata": {
+              "tags": [
+                "project"
+              ]
+            },
+            "team_model_max_budget": {
+              "g": 6
+            },
+            "user_model_max_budget": {
+              "g": 7
+            },
+            "object_permission_id": "obj-1",
+            "team_object_permission_id": "team-obj-1",
+            "allowed_model_region": "eu"
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {}
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {},
+            "user": "supplied"
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {}
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {},
+            "user": "supplied"
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {},
+            "user_id": "user-1"
+          },
+          "via_virtual_key": true,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {
+            "overwrite_user_with_key_hash": true
+          },
+          "carried_budget": {}
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/value/calls/0/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/1/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/2/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      }
+    ]
+  }
+}
