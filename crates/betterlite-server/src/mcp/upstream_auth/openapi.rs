@@ -126,6 +126,8 @@ pub fn resolve_openapi_credential(
             if authorization.is_some() {
                 result.authorization = authorization;
                 result.credential = selected.cloned();
+            } else {
+                result.credential = byok.cloned().map(AuthValue::Text);
             }
         }
         Some(AuthValue::Text(value)) if !value.expose_secret().is_empty() => {

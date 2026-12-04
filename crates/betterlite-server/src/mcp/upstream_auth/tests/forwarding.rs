@@ -141,6 +141,21 @@ fn empty_credentials() {
     );
 }
 
+#[rstest]
+#[case::empty(&[])]
+#[case::extra(&[("X-Tenant", "extra")])]
+fn empty_byok_map(#[case] entries: &[(&str, &str)]) {
+    let upstream = server(r#""auth_type":"api_key""#);
+    let empty = SecretString::from("");
+    let selected = AuthValue::Headers(headers(entries).into_iter().collect());
+    let result = resolve_openapi_credential(&upstream, Some(&empty), Some(&selected), None);
+    assert!(result.authorization.is_none());
+    assert!(
+        matches!(result.credential, Some(AuthValue::Text(value)) if value.expose_secret().is_empty())
+    );
+    assert_eq!(result.forwarded.is_some(), !entries.is_empty());
+}
+
 #[test]
 fn client_headers_and_pop() {
     let upstream = server(r#""auth_type":"oauth_delegate""#);
