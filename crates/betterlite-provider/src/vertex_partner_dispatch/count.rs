@@ -8,7 +8,7 @@ use betterlite_vertex::partner_count::response::PartnerCount;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture};
 use serde_json::Value;
-use std::future::{Future, ready};
+use std::future::ready;
 
 use super::EndpointCall;
 use super::http::internal_error;

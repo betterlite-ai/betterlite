@@ -22,7 +22,7 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -425,35 +425,33 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         .expect("bind local upstream");
     let address = listener.local_addr().expect("local upstream address");
     let endpoint = format!("http://{address}/vertex/{model}");
-    let streaming = params.contains(r#""stream":true"#) && !model.starts_with("claude-");
-    let response_body = if streaming {
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
-    } else {
-        "denied"
+    let streaming = params.contains(r#""stream":true"#);
+    let successful = model.starts_with("claude-")
+        || model.starts_with("meta/")
+        || model.starts_with("openai/gpt-oss");
+    let response_body = match (model.starts_with("claude-"), streaming, successful) {
+        (true, true, _) => {
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-6\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        }
+        (true, false, _) => {
+            r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hello"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#
+        }
+        (false, true, _) => {
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
+        }
+        (false, false, true) => {
+            r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"meta/llama-3.3-70b-instruct-maas","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#
+        }
+        (false, false, false) => "denied",
     };
-    let response_status = if streaming { 200 } else { 429 };
+    let response_status = if successful || streaming { 200 } else { 429 };
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept upstream request");
         let mut request = Vec::new();
         let mut chunk = [0_u8; 2048];
-        loop {
+        while !request_complete(&request) {
             let count = stream.read(&mut chunk).await.expect("read request");
             request.extend_from_slice(&chunk[..count]);
-            let text = String::from_utf8_lossy(&request);
-            if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                let length = head
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")?
-                            .parse::<usize>()
-                            .ok()
-                    })
-                    .expect("content length header");
-                if body.len() >= length {
-                    break;
-                }
-            }
         }
         let request = String::from_utf8(request).expect("request is UTF-8");
         assert!(request.starts_with("POST "));
@@ -468,12 +466,21 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
         } else if model.starts_with("claude-") {
             assert!(request.contains(r#""anthropic_version":"vertex-2023-10-16""#));
-            assert!(request.contains(r#""is_vertex_request":true"#));
+            assert!(!request.contains(r#""is_vertex_request""#));
         } else {
             assert!(request.contains(&format!(r#""model":"{model}""#)));
         }
-        if model.starts_with("claude-") {
-            assert!(request.contains(":streamRawPredict?alt=sse"));
+        if model.starts_with("meta/") && !request.contains(r#""stream":true""#) {
+            assert!(request.contains(r#""max_tokens":7""#));
+            assert!(!request.contains("max_completion_tokens"));
+            assert!(!request.contains("max_retries"));
+        }
+        if model.starts_with("mistral")
+            || model.starts_with("jamba")
+            || model.starts_with("codestral")
+            || model.starts_with("openai/")
+        {
+            assert!(!request.contains("x-deployment-only"));
         }
         let response = format!(
             "HTTP/1.1 {response_status} Fixture\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
@@ -488,6 +495,16 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         optional_params: object(params),
         ..routed(route, model)
     };
+    if model.starts_with("mistral")
+        || model.starts_with("jamba")
+        || model.starts_with("codestral")
+        || model.starts_with("openai/")
+    {
+        request.extra_headers.insert(
+            String::from("x-deployment-only"),
+            String::from("not-forwarded"),
+        );
+    }
     if model.contains("codestral") {
         request
             .litellm_params
@@ -512,21 +529,58 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             chunk,
             Some(betterlite_models::decisions::Json::Object(_))
         ));
+        let chunk = serde_json::to_string(&chunk).expect("the stream chunk serializes");
+        assert!(chunk.contains("hello"));
+        if model.starts_with("meta/") || model.starts_with("openai/gpt-oss") {
+            assert!(chunk.contains(r#""role":"assistant""#));
+        }
+    } else if successful {
+        assert!(matches!(
+            result.expect("the upstream reply is transformed"),
+            VertexPartnerResult::Chat(_)
+        ));
     } else {
         let error = result.expect_err("the upstream failure is returned");
-        assert_eq!(error.status_code, 429_u16);
+        assert_eq!(
+            error.status_code,
+            if route == VertexPartnerRoute::ModelGarden {
+                500_u16
+            } else {
+                429_u16
+            }
+        );
         match route {
             VertexPartnerRoute::Gemma => assert_eq!(error.message, "Request failed: denied"),
             VertexPartnerRoute::CountTokens => assert_eq!(
                 error.message,
                 "Token counting request failed with status 429: denied"
             ),
-            VertexPartnerRoute::Partner | VertexPartnerRoute::ModelGarden => {
+            VertexPartnerRoute::ModelGarden => assert!(error.message.contains("denied")),
+            VertexPartnerRoute::Partner => {
                 assert_eq!(error.message, "denied");
             }
         }
     }
     server.await.expect("upstream fixture completes");
+}
+
+fn request_complete(request: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(request);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let length = head
+        .lines()
+        .find_map(content_length)
+        .expect("content length header");
+    body.len() >= length
+}
+
+fn content_length(line: &str) -> Option<usize> {
+    line.to_ascii_lowercase()
+        .strip_prefix("content-length: ")?
+        .parse::<usize>()
+        .ok()
 }
 
 #[tokio::test]
@@ -544,7 +598,27 @@ async fn openai_like_partner_reaches_the_captured_upstream() {
     capture_endpoint(
         VertexPartnerRoute::Partner,
         "meta/llama-3.3-70b-instruct-maas",
-        "{}",
+        r#"{"max_completion_tokens":7,"max_retries":2}"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn openai_like_stream_reaches_the_captured_upstream() {
+    capture_endpoint(
+        VertexPartnerRoute::Partner,
+        "meta/llama-3.3-70b-instruct-maas",
+        r#"{"stream":true}"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn gpt_oss_partner_uses_its_openai_parameter_policy() {
+    capture_endpoint(
+        VertexPartnerRoute::Partner,
+        "openai/gpt-oss-120b-maas",
+        r#"{"max_completion_tokens":7,"max_retries":2}"#,
     )
     .await;
 }

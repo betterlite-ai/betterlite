@@ -22,6 +22,7 @@ use serde_json::Value;
 use self::selection::{bearer_headers, select, stream_flag, strip_version, vertex_url};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
+mod claude;
 mod compatible;
 mod count;
 mod entry;
@@ -31,10 +32,19 @@ mod http;
 mod logging;
 mod selection;
 mod tests;
-pub use entry::{completion, execute};
+use entry::execute;
+
+pub async fn completion(
+    input: VertexPartnerInput,
+    catalog: &ModelCatalog,
+    handlers: &ProductionHandlers,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    entry::completion(input, catalog, handlers).await
+}
 
 const PROVIDER: &str = "vertex_ai";
 const MODEL: &str = "model";
+const STREAM: &str = "stream";
 const TEXT_COMPLETION: &str = "text_completion";
 const ANTHROPIC_VERSION: &str = "anthropic_version";
 const VERTEX_REQUEST: &str = "is_vertex_request";

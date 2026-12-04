@@ -5,7 +5,6 @@ use std::time::Duration;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -13,31 +12,7 @@ use secrecy::SecretString;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{HandlerCall, VertexPartnerResult};
-
-pub(super) fn decode_reply(
-    response: betterlite_http::proxy::UpstreamResponse,
-) -> Result<VertexPartnerResult, VertexAiError> {
-    if !(200..300).contains(&response.status) {
-        let headers = response
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.to_string(), value.to_owned()))
-            })
-            .collect();
-        return Err(VertexAiError {
-            status_code: response.status,
-            message: String::from_utf8_lossy(&response.body).into_owned(),
-            headers: Some(headers),
-        });
-    }
-    let reply = serde_json::from_slice(&response.body).map_err(internal_error)?;
-    Ok(VertexPartnerResult::Chat(Box::new(reply)))
-}
+use super::HandlerCall;
 
 pub(super) async fn send_raw(
     client: &ProxiedClient,
@@ -84,6 +59,7 @@ pub(super) async fn send_raw(
 pub(super) async fn llama3_response(
     client: &ProxiedClient,
     call: &HandlerCall,
+    options: &Object,
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let messages_value = serde_json::to_value(&call.messages).map_err(internal_error)?;
     let mut body = Object::from_iter([
@@ -91,7 +67,7 @@ pub(super) async fn llama3_response(
         (String::from("messages"), messages_value.clone()),
     ]);
     body.extend(
-        call.optional_params
+        options
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
@@ -110,8 +86,7 @@ pub(super) async fn llama3_response(
     let request_data: indexmap::IndexMap<String, Json> =
         serde_json::from_value(Value::Object(body)).map_err(internal_error)?;
     let optional_params: indexmap::IndexMap<String, Json> =
-        serde_json::from_value(Value::Object(call.optional_params.clone()))
-            .map_err(internal_error)?;
+        serde_json::from_value(Value::Object(options.clone())).map_err(internal_error)?;
     let litellm_params = indexmap::IndexMap::new();
     let reply = betterlite_vertex::partner_response_config::llama::llama3_transform_response::<
         std::convert::Infallible,
