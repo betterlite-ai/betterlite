@@ -448,40 +448,44 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
     };
     let response_status = if successful || streaming { 200 } else { 429 };
     let mut tasks = tokio::task::JoinSet::new();
+    let upstream_model = model.to_owned();
     tasks.spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept upstream request");
         let mut received = Vec::new();
         let mut chunk = [0_u8; 2048];
-        while !received_complete(&received) {
+        while !request_complete(&received) {
             let count = stream.read(&mut chunk).await.expect("read received");
             received.extend_from_slice(&chunk[..count]);
         }
         let request = String::from_utf8(received).expect("request is UTF-8");
         assert!(request.starts_with("POST "));
         assert!(request.contains("HTTP/1.1"));
-        assert!(request.contains(&format!("POST /vertex/{model}")));
+        assert!(request.contains(&format!("POST /vertex/{upstream_model}")));
+        if upstream_model.starts_with("mistral") || upstream_model.starts_with("jamba") {
+            assert!(request.starts_with(&format!("POST /vertex/{upstream_model} HTTP/1.1")));
+        }
         assert!(
             request
                 .to_ascii_lowercase()
                 .contains("authorization: bearer partner-token")
         );
-        if model.starts_with("gemma/") {
+        if upstream_model.starts_with("gemma/") {
             assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
-        } else if model.starts_with("claude-") {
+        } else if upstream_model.starts_with("claude-") {
             assert!(request.contains(r#""anthropic_version":"vertex-2023-10-16""#));
             assert!(!request.contains(r#""is_vertex_request""#));
         } else {
-            assert!(request.contains(&format!(r#""model":"{model}""#)));
+            assert!(request.contains(&format!(r#""model":"{upstream_model}""#)));
         }
-        if model.starts_with("meta/") && !request.contains(r#""stream":true""#) {
+        if upstream_model.starts_with("meta/") && !request.contains(r#""stream":true""#) {
             assert!(request.contains(r#""max_tokens":7""#));
             assert!(!request.contains("max_completion_tokens"));
             assert!(!request.contains("max_retries"));
         }
-        if model.starts_with("mistral")
-            || model.starts_with("jamba")
-            || model.starts_with("codestral")
-            || model.starts_with("openai/")
+        if upstream_model.starts_with("mistral")
+            || upstream_model.starts_with("jamba")
+            || upstream_model.starts_with("codestral")
+            || upstream_model.starts_with("openai/")
         {
             assert!(!request.contains("x-deployment-only"));
         }
@@ -539,10 +543,12 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             assert!(encoded_chunk.contains(r#""role":"assistant""#));
         }
     } else if successful {
-        assert!(matches!(
-            result.expect("the upstream reply is transformed"),
-            VertexPartnerResult::Chat(_)
-        ));
+        let VertexPartnerResult::Chat(reply) = result.expect("the upstream reply is transformed")
+        else {
+            panic!("a buffered partner returns a chat reply");
+        };
+        let encoded_reply = serde_json::to_string(&reply).expect("the reply serializes");
+        assert!(encoded_reply.contains("hello"));
     } else {
         let error = result.err().expect("the upstream failure is returned");
         assert_eq!(
