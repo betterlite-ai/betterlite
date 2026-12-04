@@ -30,51 +30,54 @@ pub(super) enum ChatReply {
 
 // LiteLLM's ModelResponse over the shared Ollama reply shape; the reply's reasoning_content has no field here (docs/deviations/B10234.yaml).
 pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> ChatResponse {
-    let (model, created, usage, choices) = match reply {
-        ChatReply::Ollama(reply) => {
-            let usage = ChatUsage {
-                prompt_tokens: reply.usage.prompt_tokens,
-                completion_tokens: reply.usage.completion_tokens,
-                total_tokens: reply.usage.total_tokens,
-                prompt_tokens_details: None,
-                completion_tokens_details: None,
-                passthrough: BTreeMap::new(),
-            };
-            let mut choices = Vec::with_capacity(reply.choices.len());
-            for choice in reply.choices {
-                choices.push(rendered(
-                    choice.index,
-                    choice.message.role,
-                    choice.message.content,
-                    openai_tool_calls(choice.message.tool_calls),
-                    Some(choice.finish_reason),
-                ));
-            }
-            (reply.model, reply.created, usage, choices)
-        }
-        ChatReply::Petals(reply) => {
-            let usage = ChatUsage {
-                prompt_tokens: u64::try_from(reply.usage.prompt_tokens).unwrap_or(0),
-                completion_tokens: u64::try_from(reply.usage.completion_tokens).unwrap_or(0),
-                total_tokens: u64::try_from(reply.usage.total_tokens).unwrap_or(0),
-                prompt_tokens_details: None,
-                completion_tokens_details: None,
-                passthrough: BTreeMap::new(),
-            };
-            let mut choices = Vec::with_capacity(reply.choices.len());
-            for choice in reply.choices {
-                choices.push(rendered(
-                    u32::try_from(choice.index).unwrap_or(u32::MAX),
-                    String::from(ASSISTANT_ROLE),
-                    Some(choice.content),
-                    None,
-                    Some(choice.finish_reason),
-                ));
-            }
-            (reply.model, reply.created, usage, choices)
-        }
+    match reply {
+        ChatReply::Ollama(ollama) => ollama_response(ollama, client_model),
+        ChatReply::Petals(petals) => petals_response(petals, client_model),
+    }
+}
+
+fn ollama_response(reply: OllamaChatResponse, client_model: Option<&str>) -> ChatResponse {
+    let usage = ChatUsage {
+        prompt_tokens: reply.usage.prompt_tokens,
+        completion_tokens: reply.usage.completion_tokens,
+        total_tokens: reply.usage.total_tokens,
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+        passthrough: BTreeMap::new(),
     };
-    response(model, created, choices, usage, client_model)
+    let mut choices = Vec::with_capacity(reply.choices.len());
+    for choice in reply.choices {
+        choices.push(rendered(
+            choice.index,
+            choice.message.role,
+            choice.message.content,
+            choice.message.tool_calls.map(openai_tool_calls),
+            Some(choice.finish_reason),
+        ));
+    }
+    response(reply.model, reply.created, choices, usage, client_model)
+}
+
+fn petals_response(reply: PetalsResponse, client_model: Option<&str>) -> ChatResponse {
+    let usage = ChatUsage {
+        prompt_tokens: u64::try_from(reply.usage.prompt_tokens).unwrap_or(0),
+        completion_tokens: u64::try_from(reply.usage.completion_tokens).unwrap_or(0),
+        total_tokens: u64::try_from(reply.usage.total_tokens).unwrap_or(0),
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+        passthrough: BTreeMap::new(),
+    };
+    let mut choices = Vec::with_capacity(reply.choices.len());
+    for choice in reply.choices {
+        choices.push(rendered(
+            u32::try_from(choice.index).unwrap_or(u32::MAX),
+            String::from(ASSISTANT_ROLE),
+            Some(choice.content),
+            None,
+            Some(choice.finish_reason),
+        ));
+    }
+    response(reply.model, reply.created, choices, usage, client_model)
 }
 
 fn rendered(
@@ -152,21 +155,19 @@ fn response(
     chat.for_client(client_model)
 }
 
-fn openai_tool_calls(calls: Option<Vec<ToolCall>>) -> Option<Vec<OpenAiToolCall>> {
-    calls.map(|calls| {
-        calls
-            .into_iter()
-            .map(|call| OpenAiToolCall {
-                id: call.id,
-                kind: call.kind,
-                function: FunctionCall {
-                    name: call.function.name,
-                    arguments: call.function.arguments,
-                },
-                passthrough: IndexMap::new(),
-            })
-            .collect()
-    })
+fn openai_tool_calls(calls: Vec<ToolCall>) -> Vec<OpenAiToolCall> {
+    calls
+        .into_iter()
+        .map(|call| OpenAiToolCall {
+            id: call.id,
+            kind: call.kind,
+            function: FunctionCall {
+                name: call.function.name,
+                arguments: call.function.arguments,
+            },
+            passthrough: IndexMap::new(),
+        })
+        .collect()
 }
 
 // LiteLLM's petals branch reads the whole reply as a text and hands CustomStreamWrapper 30 characters at a time.

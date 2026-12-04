@@ -4,6 +4,7 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{Message as CountMessage, TextInput, TokenRequest};
 use tokio::runtime::Handle;
+use tokio::task::block_in_place;
 
 use crate::ollama_chat::usage::TokenCounter as ChatCounter;
 use crate::ollama_generate::embed::TokenEncoder;
@@ -97,7 +98,7 @@ impl TextTokenCounter for RuntimeCount<'_> {
             tools: None,
             tool_choice: None,
         };
-        tokio::task::block_in_place(|| {
+        block_in_place(|| {
             Handle::current()
                 .block_on(self.counter.count(&request))
                 .ok()

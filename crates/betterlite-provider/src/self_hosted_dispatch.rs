@@ -80,7 +80,7 @@ pub enum SelfHostedResult {
 // The ready values execute sends: the shared embedding's B8157 call, or one native member's request.
 #[derive(Debug, Clone)]
 pub enum SelfHostedPrepared {
-    Shared(gateway::SharedCall),
+    Shared(Box<gateway::SharedCall>),
     Native(native::NativeCall),
 }
 

@@ -102,31 +102,7 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, StreamE
 // Each member reads its own lines, and the Oobabooga lines are read as OpenAI frames where LiteLLM's wrapper reads them as generic strings.
 fn decoded(reader: &mut Reader, line: &str) -> Result<Step, StreamError> {
     match reader {
-        Reader::Ollama(iterator) => {
-            if line.trim().is_empty() {
-                return Ok(Step::Skip);
-            }
-            let ids = RandomIds;
-            match iterator.chunk_parser(line.as_bytes(), system_clock(), &ids) {
-                Ok(GenerateStreamStep::Done(done)) => Ok(Step::Chunk(ProviderChunk::Generic(
-                    Box::new(GenericChunk {
-                        text: done.text,
-                        tool_use: None,
-                        is_finished: done.is_finished,
-                        finish_reason: done.finish_reason,
-                        usage: done.usage.map(usage),
-                        index: None,
-                        provider_specific_fields: None,
-                    }),
-                ))),
-                Ok(GenerateStreamStep::Chunk(chunk)) => Ok(Step::Chunk(ProviderChunk::Json(
-                    Box::new(chunk_json(WireChunk::Generated(chunk))?),
-                ))),
-                Err(source) => Err(StreamError::Chunk {
-                    source: ChunkSource::Ollama(source),
-                }),
-            }
-        }
+        Reader::Ollama(iterator) => generate_line(iterator, line),
         Reader::OllamaChat(iterator) => {
             let ids = RandomIds;
             match iterator.next_chunk(line, system_clock(), &ids) {
@@ -136,29 +112,11 @@ fn decoded(reader: &mut Reader, line: &str) -> Result<Step, StreamError> {
                 Ok(OllamaStreamStep::Skipped) => Ok(Step::Skip),
                 Ok(OllamaStreamStep::Done) => Ok(Step::End),
                 Err(source) => Err(StreamError::Chunk {
-                    source: ChunkSource::Ollama(source),
+                    source: Box::new(ChunkSource::Ollama(source)),
                 }),
             }
         }
-        Reader::Triton => {
-            if line.trim().is_empty() {
-                return Ok(Step::Skip);
-            }
-            let chunk = decode_stream_line(line).map_err(|source| StreamError::Chunk {
-                source: ChunkSource::Triton(source),
-            })?;
-            Ok(Step::Chunk(ProviderChunk::Generic(Box::new(
-                GenericChunk {
-                    text: chunk.text,
-                    tool_use: None,
-                    is_finished: chunk.is_finished,
-                    finish_reason: chunk.finish_reason,
-                    usage: None,
-                    index: Some(chunk.index),
-                    provider_specific_fields: None,
-                },
-            ))))
-        }
+        Reader::Triton => triton_line(line),
         Reader::Oobabooga => match oobabooga_line(line)? {
             StreamLine::Chunk(value) => Ok(Step::Chunk(ProviderChunk::Json(value))),
             StreamLine::Skip => Ok(Step::Skip),
@@ -221,7 +179,7 @@ pub(super) enum StreamError {
     #[error("a stream chunk was invalid: {source}")]
     Chunk {
         #[source]
-        source: ChunkSource,
+        source: Box<ChunkSource>,
     },
     #[error("a stream chunk did not fit the frame shape: {source}")]
     Conversion {
@@ -236,4 +194,50 @@ pub(super) enum ChunkSource {
     Ollama(#[from] OllamaError),
     #[error(transparent)]
     Triton(#[from] TritonError),
+}
+
+fn generate_line(iterator: &mut OllamaGenerateIterator, line: &str) -> Result<Step, StreamError> {
+    if line.trim().is_empty() {
+        return Ok(Step::Skip);
+    }
+    let ids = RandomIds;
+    match iterator.chunk_parser(line.as_bytes(), system_clock(), &ids) {
+        Ok(GenerateStreamStep::Done(done)) => Ok(Step::Chunk(ProviderChunk::Generic(Box::new(
+            GenericChunk {
+                text: done.text,
+                tool_use: None,
+                is_finished: done.is_finished,
+                finish_reason: done.finish_reason,
+                usage: done.usage.map(usage),
+                index: None,
+                provider_specific_fields: None,
+            },
+        )))),
+        Ok(GenerateStreamStep::Chunk(chunk)) => Ok(Step::Chunk(ProviderChunk::Json(Box::new(
+            chunk_json(WireChunk::Generated(chunk))?,
+        )))),
+        Err(source) => Err(StreamError::Chunk {
+            source: Box::new(ChunkSource::Ollama(source)),
+        }),
+    }
+}
+
+fn triton_line(line: &str) -> Result<Step, StreamError> {
+    if line.trim().is_empty() {
+        return Ok(Step::Skip);
+    }
+    let chunk = decode_stream_line(line).map_err(|source| StreamError::Chunk {
+        source: Box::new(ChunkSource::Triton(source)),
+    })?;
+    Ok(Step::Chunk(ProviderChunk::Generic(Box::new(
+        GenericChunk {
+            text: chunk.text,
+            tool_use: None,
+            is_finished: chunk.is_finished,
+            finish_reason: chunk.finish_reason,
+            usage: None,
+            index: Some(chunk.index),
+            provider_specific_fields: None,
+        },
+    ))))
 }

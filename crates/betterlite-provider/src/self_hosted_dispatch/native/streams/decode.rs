@@ -4,7 +4,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use serde_json::Number;
 
 use crate::ollama_chat::stream::chunk::{
-    DeltaToolCall, OllamaStreamChunk, StreamDelta as ChatDelta,
+    DeltaToolCall, OllamaStreamChunk, StreamChoice as OllamaChoice, StreamDelta as ChatDelta,
 };
 use crate::ollama_chat::usage::Usage as ChatUsage;
 use crate::ollama_generate::stream::GenerateStreamChunk;
@@ -18,56 +18,54 @@ pub(super) enum WireChunk {
 }
 
 pub(super) fn chunk_json(chunk: WireChunk) -> Result<JsonValue, StreamError> {
-    let (id, object, created, model, choices, counts) = match chunk {
-        WireChunk::Generated(chunk) => (
-            chunk.id,
-            chunk.object,
-            chunk.created,
-            chunk.model.unwrap_or_default(),
-            chunk
-                .choices
-                .into_iter()
-                .map(|choice| (choice.index, choice.delta, choice.finish_reason))
-                .collect::<Vec<_>>(),
-            chunk.usage,
-        ),
-        WireChunk::Chat(chunk) => (
-            chunk.id,
-            chunk.object,
-            chunk.created,
-            chunk.model,
-            chunk
-                .choices
-                .into_iter()
-                .map(|choice| (choice.index, choice.delta, choice.finish_reason))
-                .collect(),
-            chunk.usage,
-        ),
-    };
-    let choices = choices
+    let converted = normalized(chunk);
+    let choices = converted
+        .choices
         .into_iter()
-        .map(|(index, value, finish_reason)| StreamChoice {
-            index: i64::from(index),
-            delta: delta(value),
-            finish_reason,
+        .map(|choice| StreamChoice {
+            index: i64::from(choice.index),
+            delta: delta(choice.delta),
+            finish_reason: choice.finish_reason,
             logprobs: None,
             extra: JsonObject::new(),
         })
         .collect();
-    let chunk = StreamChunk {
-        id,
-        object,
-        created,
-        model,
+    let response = StreamChunk {
+        id: converted.id,
+        object: converted.object,
+        created: converted.created,
+        model: converted.model,
         system_fingerprint: None,
         choices,
-        usage: counts.map(usage),
+        usage: converted.usage.map(usage),
         provider_specific_fields: None,
         hidden_params: JsonObject::new(),
         extra: JsonObject::new(),
     };
-    let wire = serde_json::to_string(&chunk)?;
+    let wire = serde_json::to_string(&response)?;
     Ok(serde_json::from_str(&wire)?)
+}
+
+fn normalized(input: WireChunk) -> OllamaStreamChunk {
+    match input {
+        WireChunk::Generated(generated) => OllamaStreamChunk {
+            id: generated.id,
+            object: generated.object,
+            created: generated.created,
+            model: generated.model.unwrap_or_default(),
+            choices: generated
+                .choices
+                .into_iter()
+                .map(|choice| OllamaChoice {
+                    index: choice.index,
+                    delta: choice.delta,
+                    finish_reason: choice.finish_reason,
+                })
+                .collect(),
+            usage: generated.usage,
+        },
+        WireChunk::Chat(chat) => chat,
+    }
 }
 
 fn delta(value: ChatDelta) -> StreamDelta {

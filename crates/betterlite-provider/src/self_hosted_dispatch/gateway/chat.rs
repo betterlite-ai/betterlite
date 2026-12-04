@@ -52,8 +52,6 @@ pub(super) struct ChatPrepare<'call> {
     pub(super) catalog: &'call CatalogCapabilities,
     pub(super) runtime: &'call SelfHostedRuntime,
     pub(super) stream: bool,
-    // the four native members keep the arm's resolved call and build their own wire at execute
-    pub(super) native: bool,
 }
 
 pub(super) fn prepare(
@@ -74,24 +72,8 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let litellm_params = Object::new();
-    let context = DispatchContext {
-        acompletion: true,
-        // the adapter reads only the Deployment's own value; an empty base is None
-        api_base: Some(prepare.deployment.api_base.as_str()).filter(|base| !base.is_empty()),
-        api_key: prepare.deployment.api_key.as_ref(),
-        custom_llm_provider: member.slug(),
-        headers: None,
-        litellm_params: &litellm_params,
-        messages: &messages,
-        model: &prepare.deployment.model,
-        optional_params: &optional,
-        stream: prepare.stream.then_some(true),
-        timeout: Some(prepare.deployment.timeout),
-        settings: DispatchSettings::from(&prepare.runtime.settings),
-    };
-    let resolved = prepare.resolve(&context)?;
-    if prepare.native {
+    let resolved = prepare.resolved(&optional, &messages)?;
+    if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
             NativeCall::Chat(Box::new(ChatCall {
                 member,
@@ -150,6 +132,30 @@ fn assemble(
 }
 
 impl ChatPrepare<'_> {
+    fn resolved(
+        &self,
+        optional: &Object,
+        messages: &[Message],
+    ) -> Result<Resolved, OperationError> {
+        let litellm_params = Object::new();
+        let context = DispatchContext {
+            acompletion: true,
+            // the adapter reads only the Deployment's own value; an empty base is None
+            api_base: Some(self.deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+            api_key: self.deployment.api_key.as_ref(),
+            custom_llm_provider: self.member.slug(),
+            headers: None,
+            litellm_params: &litellm_params,
+            messages,
+            model: &self.deployment.model,
+            optional_params: optional,
+            stream: self.stream.then_some(true),
+            timeout: Some(self.deployment.timeout),
+            settings: DispatchSettings::from(&self.runtime.settings),
+        };
+        self.resolve(&context)
+    }
+
     // The key and base chains run once, in B8157's arms; the four custom_openai members take _complete_custom_openai's chain.
     fn resolve(&self, context: &DispatchContext<'_>) -> Result<Resolved, OperationError> {
         if let Some(call) = self.arm_call(context)? {

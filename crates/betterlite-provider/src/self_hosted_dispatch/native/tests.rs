@@ -133,9 +133,9 @@ async fn exchange(
         .prepare(&operation, &built, &catalog())
         .expect("the native prepare");
     let mut server = JoinSet::new();
-    let content_type = content_type.to_owned();
-    let reply = reply.to_owned();
-    server.spawn(async move { serve_reply(listener, &content_type, &reply).await });
+    let reply_type = content_type.to_owned();
+    let reply_body = reply.to_owned();
+    server.spawn(async move { serve_reply(listener, &reply_type, &reply_body).await });
     let upstream = provider
         .execute(&client(), &prepared, &built)
         .await
@@ -185,40 +185,35 @@ async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError
     SelfHosted::Ollama,
     "",
     r#"{"response":"hi","prompt_eval_count":2,"eval_count":1}"#,
-    "POST /api/generate HTTP/1.1",
-    "\"prompt\"",
+    ("POST /api/generate HTTP/1.1", "\"prompt\""),
     Some("Bearer sk-key")
 )]
 #[case::ollama_chat(
     SelfHosted::OllamaChat,
     "",
     r#"{"message":{"role":"assistant","content":"hi"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}"#,
-    "POST /api/chat HTTP/1.1",
-    "\"messages\"",
+    ("POST /api/chat HTTP/1.1", "\"messages\""),
     Some("Bearer sk-key")
 )]
 #[case::triton_generate(
     SelfHosted::Triton,
     "/generate",
     r#"{"text_output":"hi"}"#,
-    "POST /generate HTTP/1.1",
-    "\"text_input\"",
+    ("POST /generate HTTP/1.1", "\"text_input\""),
     None
 )]
 #[case::triton_infer(
     SelfHosted::Triton,
     "/infer",
     r#"{"text_output":"hi"}"#,
-    "POST /infer HTTP/1.1",
-    "\"text_input\"",
+    ("POST /infer HTTP/1.1", "\"text_input\""),
     None
 )]
 #[case::petals(
     SelfHosted::Petals,
     "/",
     r#"{"outputs":"hi"}"#,
-    "POST / HTTP/1.1",
-    "max_new_tokens=",
+    ("POST / HTTP/1.1", "max_new_tokens="),
     None
 )]
 #[tokio::test(flavor = "multi_thread")]
@@ -226,13 +221,12 @@ async fn native_chat_requests(
     #[case] member: SelfHosted,
     #[case] path: &str,
     #[case] reply: &str,
-    #[case] expected_path: &str,
-    #[case] expected_body: &str,
+    #[case] expected: (&str, &str),
     #[case] authorization: Option<&str>,
 ) {
     let (result, wire) = exchange(member, chat(false), path, reply, "application/json").await;
-    assert!(wire.starts_with(expected_path), "{wire}");
-    assert!(body_of(&wire).contains(expected_body), "{wire}");
+    assert!(wire.starts_with(expected.0), "{wire}");
+    assert!(body_of(&wire).contains(expected.1), "{wire}");
     assert_eq!(
         header_of(&wire, "authorization").as_deref(),
         authorization,

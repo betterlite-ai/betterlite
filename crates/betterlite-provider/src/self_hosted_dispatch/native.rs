@@ -25,6 +25,9 @@ use crate::stream_frames;
 
 mod chat;
 mod counter;
+mod post;
+
+use self::post::raw_post;
 pub(crate) mod embedding;
 pub mod oobabooga;
 mod streams;
@@ -134,16 +137,11 @@ pub(crate) fn decode(
     call: &NativeCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    if let NativeCall::Relay(relay) = call {
-        return relay_decode(relay, upstream);
+    match call {
+        NativeCall::Relay(relay) => relay_decode(relay, upstream),
+        NativeCall::Embedding(embedding) => embedding::decode(embedding, upstream),
+        NativeCall::Chat(chat) => chat::decode(chat, upstream),
     }
-    if let NativeCall::Embedding(embedding) = call {
-        return embedding::decode(embedding, upstream);
-    }
-    let NativeCall::Chat(chat) = call else {
-        unreachable!("relay and embedding variants returned above");
-    };
-    chat::decode(chat, upstream)
 }
 
 // The Oobabooga lines are read as OpenAI frames, where LiteLLM's wrapper reads them as generic strings.
@@ -211,33 +209,13 @@ pub(super) async fn post(
     client: &ProxiedClient,
     url: &str,
     headers: HeaderMap,
-    body: Body,
+    payload: Body,
     deadline: Duration,
 ) -> Result<UpstreamResponse, OperationError> {
     let target =
         Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
-    match body {
-        Body::Raw(data) => {
-            let mut built = client
-                .client
-                .post(target)
-                .timeout(deadline)
-                .headers(headers)
-                .body(data)
-                .build()
-                .map_err(|source| http_failure(HttpError::Request(source)))?;
-            for (_name, value) in built
-                .headers_mut()
-                .iter_mut()
-                .filter(|(name, _value)| SECRET_HEADERS.contains(&name.as_str()))
-            {
-                value.set_sensitive(true);
-            }
-            client
-                .execute_buffered(built, client.limits.body_bytes)
-                .await
-                .map_err(http_failure)
-        }
+    match payload {
+        Body::Raw(data) => raw_post(client, target, headers, data, deadline).await,
         Body::Followed(body) => {
             let request = OutboundRequest {
                 method: Method::POST,

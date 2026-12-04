@@ -46,7 +46,6 @@ pub(super) fn prepare(
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(member, deployment)?;
-    let native = member.is_native();
     match request.kind() {
         RequestKind::Chat(operation) => chat::prepare(
             &chat::ChatPrepare {
@@ -55,7 +54,6 @@ pub(super) fn prepare(
                 catalog,
                 runtime,
                 stream: false,
-                native,
             },
             operation,
         ),
@@ -67,7 +65,6 @@ pub(super) fn prepare(
                     catalog,
                     runtime,
                     stream: true,
-                    native,
                 },
                 operation,
             )?;

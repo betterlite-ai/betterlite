@@ -109,7 +109,7 @@ fn shared_prepared(
 ) -> Result<PreparedRequest, OperationError> {
     let call = embedding_call(member, operation, deployment)?;
     Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(
-        SharedCall { member, call },
+        Box::new(SharedCall { member, call }),
     )))
 }
 

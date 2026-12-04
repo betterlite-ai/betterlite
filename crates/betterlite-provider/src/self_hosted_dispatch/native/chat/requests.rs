@@ -1,34 +1,25 @@
-use std::collections::BTreeMap;
+use std::time::Duration;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::compatible_wire::system_clock;
 use betterlite_prompts::arguments::json::Json;
 use http::HeaderMap;
 use http::HeaderValue;
 use indexmap::IndexMap;
 
-use crate::ollama_chat::ids::RandomIds;
-use crate::ollama_chat::reply::{
-    ReplyInput as OllamaChatReplyInput, transform_response as ollama_chat_reply,
-};
-use crate::ollama_generate::reply::{
-    ReplyInput as GenerateReplyInput, transform_response as ollama_generate_reply,
-};
 use crate::operation::{OperationError, success};
-use crate::petals::error::PetalsError;
-use crate::petals::reply::{ReplyInput as PetalsReplyInput, transform_response as petals_reply};
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::prepared::Upstream;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::triton::router::{TritonReply, transform_response as triton_reply};
 
 use super::super::counter::RuntimeCount;
-use super::super::{Body, ChatCall, failure, header_map, post, raised, stream_request};
+use super::super::{Body, ChatCall, failure, post, raised, stream_request};
 use super::replies;
 
+mod response;
 mod wire;
 
 // How the member's body travels: its stream, or the buffered post shape LiteLLM's httpx call gives it.
@@ -62,17 +53,17 @@ pub(in crate::self_hosted_dispatch::native) async fn execute(
     client: &ProxiedClient,
 ) -> Result<Upstream, OperationError> {
     let prepared = wire::prepare(call, runtime).await?;
-    let Prepared {
-        url,
-        headers,
-        encoded,
-        style,
-        reply: stage,
-    } = prepared;
-    if matches!(&style, Style::Stream) {
-        return stream_request(client, &url, headers, &encoded, call.timeout).await;
+    if matches!(&prepared.style, Style::Stream) {
+        return stream_request(
+            client,
+            &prepared.url,
+            prepared.headers,
+            &prepared.encoded,
+            call.timeout,
+        )
+        .await;
     }
-    let response = send(client, &url, headers, encoded, style, call.timeout).await?;
+    let (response, stage) = send(client, prepared, call.timeout).await?;
     let checked = if matches!(&stage, Reply::Petals(_)) {
         response
     } else {
@@ -83,12 +74,16 @@ pub(in crate::self_hosted_dispatch::native) async fn execute(
 
 async fn send(
     client: &ProxiedClient,
-    url: &str,
-    headers: HeaderMap,
-    encoded: Vec<u8>,
-    style: Style,
-    timeout: std::time::Duration,
-) -> Result<UpstreamResponse, OperationError> {
+    prepared: Prepared,
+    timeout: Duration,
+) -> Result<(UpstreamResponse, Reply), OperationError> {
+    let Prepared {
+        url,
+        headers,
+        encoded,
+        style,
+        reply: stage,
+    } = prepared;
     let body = match style {
         Style::Stream => {
             return Err(failure(String::from(
@@ -102,7 +97,8 @@ async fn send(
             data: encoded,
         }),
     };
-    post(client, url, headers, body, timeout).await
+    let response = post(client, &url, headers, body, timeout).await?;
+    Ok((response, stage))
 }
 
 async fn reply(
@@ -115,45 +111,19 @@ async fn reply(
         counter: runtime.counter.as_ref(),
         model: &call.model,
     };
-    let ids = RandomIds;
     let chat = match stage {
         Reply::Generate(request_data) => {
-            let reply = ollama_generate_reply(
-                &GenerateReplyInput {
-                    model: &call.model,
-                    body: &checked.body,
-                    request_data: &request_data,
-                    created: system_clock(),
-                },
-                &counter,
-                &ids,
-            )
-            .await
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-            replies::chat_response(
-                replies::ChatReply::Ollama(reply),
-                call.client_model.as_deref(),
-            )
+            response::generate_reply(call, &counter, &request_data, &checked.body).await?
         }
         Reply::Chat(request_data, litellm_params) => {
-            let reply = ollama_chat_reply(
-                &OllamaChatReplyInput {
-                    model: &call.model,
-                    body: &checked.body,
-                    request_data: &request_data,
-                    litellm_params: &litellm_params,
-                    messages: &call.messages,
-                    created: system_clock(),
-                },
+            response::chat_reply(
+                call,
                 &counter,
-                &ids,
+                &request_data,
+                &litellm_params,
+                &checked.body,
             )
-            .await
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-            replies::chat_response(
-                replies::ChatReply::Ollama(reply),
-                call.client_model.as_deref(),
-            )
+            .await?
         }
         Reply::Triton { base } => {
             let reply = triton_reply(&base, checked.status, &checked.body)
@@ -164,49 +134,9 @@ async fn reply(
             };
             replies::triton_response(&call.model, text, call.client_model.as_deref())
         }
-        Reply::Petals(request) => {
-            let headers = response_headers(&checked.headers);
-            let reply = petals_reply(
-                &PetalsReplyInput {
-                    body: &checked.body,
-                    status: checked.status,
-                    headers: &headers,
-                    prompt: request.inputs.as_deref(),
-                    model: &call.model,
-                    created: system_clock(),
-                },
-                &counter,
-            )
-            .await
-            .map_err(petals_failure)?;
-            replies::chat_response(
-                replies::ChatReply::Petals(reply),
-                call.client_model.as_deref(),
-            )
-        }
+        Reply::Petals(request) => response::petal_reply(call, &counter, &request, &checked).await?,
     };
     buffered_reply(&chat, checked)
-}
-
-fn petals_failure(error: PetalsError) -> OperationError {
-    let headers = header_map(Some(&error.headers)).unwrap_or_default();
-    OperationError::Provider {
-        response: Box::new(UpstreamResponse {
-            status: error.status_code,
-            headers,
-            body: error.message.into_bytes(),
-        }),
-    }
-}
-
-fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for (name, value) in headers {
-        if let Ok(text) = value.to_str() {
-            map.insert(name.as_str().to_owned(), text.to_owned());
-        }
-    }
-    map
 }
 
 fn buffered_reply(

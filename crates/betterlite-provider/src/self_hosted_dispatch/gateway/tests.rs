@@ -37,8 +37,6 @@ use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::vllm::completion::ENGINE_ERROR;
 
-use super::SharedCall;
-
 mod member_edges;
 mod stream_usage;
 
@@ -896,11 +894,10 @@ fn embedding_drop_controls_follow_the_request(#[case] raw: &[u8]) {
     let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
         .prepare(&operation, &built, &catalog())
         .expect("the dropped dimensions still prepare");
-    let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(SharedCall { call, .. })) =
-        &prepared
-    else {
+    let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(shared)) = &prepared else {
         panic!("lm_studio prepares the shared embedding call");
     };
+    let call = &shared.call;
     assert!(
         call.optional_params.is_empty(),
         "{:?}",
