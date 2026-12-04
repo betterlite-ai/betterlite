@@ -40,9 +40,7 @@ use crate::completion_request::call::PreparedCall;
 
 use super::convert::{McpServerSettings, plan_input, resolve_servers};
 use super::error::McpLoopSetupError;
-use super::outcome::{
-    attach_metadata, convert_outcome, execute_context, loop_error, outcome_of_loop,
-};
+use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_of_loop};
 use super::service::{McpService, McpServiceError, McpTransports};
 
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
@@ -117,27 +115,6 @@ impl ChatMcpRunner {
             .map_err(plan_error)
     }
 
-    // The auto-execute branch: run the model's tool calls, then make its follow-up model call.
-    async fn run_tools(
-        &self,
-        plan: &ChatMcpPlansResult<Json>,
-        initial: ChatMcpLoopResult<'static>,
-        target: &dyn CallTarget,
-    ) -> Result<CallOutcome, CompletionCallError> {
-        let transport = TargetTransport {
-            target,
-            failure: Mutex::new(None),
-        };
-        let result = self.run_loop(plan, initial, &transport).await;
-        // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-        let failure = transport
-            .failure
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
-        failure.map_or(result, Err)
-    }
-
     async fn run_loop(
         &self,
         plan: &ChatMcpPlansResult<Json>,
@@ -175,8 +152,22 @@ impl ChatMcpRunner {
             .await;
         match result {
             Ok(value) => outcome_of_loop(value).await,
-            Err(error) => Err(loop_error(error)),
+            Err(error) => Err(CompletionCallError::McpLoop(Box::new(error))),
         }
+    }
+}
+
+fn reply_kind(outcome: &CallOutcome) -> Result<InitialReply, CompletionCallError> {
+    match outcome {
+        CallOutcome::Response(json) => {
+            if serde_json::from_value::<Completion>(serde_json::to_value(json)?).is_ok() {
+                Ok(InitialReply::Completion)
+            } else {
+                Ok(InitialReply::Other)
+            }
+        }
+        CallOutcome::ChatStream(_) => Ok(InitialReply::Stream),
+        CallOutcome::ResponsesStream(_) => Ok(InitialReply::Other),
     }
 }
 
@@ -216,17 +207,7 @@ impl McpLoopRunner for ChatMcpRunner {
             .call(request, None)
             .await
             .map_err(CompletionCallError::Call)?;
-        let reply = match &outcome {
-            CallOutcome::Response(json) => {
-                if serde_json::from_value::<Completion>(serde_json::to_value(json)?).is_ok() {
-                    InitialReply::Completion
-                } else {
-                    InitialReply::Other
-                }
-            }
-            CallOutcome::ChatStream(_) => InitialReply::Stream,
-            CallOutcome::ResponsesStream(_) => InitialReply::Other,
-        };
+        let reply = reply_kind(&outcome)?;
         match plan.after_initial(reply) {
             InitialAction::Return => Ok(outcome),
             InitialAction::AttachMetadata => {
@@ -234,8 +215,20 @@ impl McpLoopRunner for ChatMcpRunner {
                 Ok(outcome)
             }
             InitialAction::RunTools => {
-                self.run_tools(&plan, convert_outcome(outcome)?, target)
-                    .await
+                let transport = TargetTransport {
+                    target,
+                    failure: Mutex::new(None),
+                };
+                let result = self
+                    .run_loop(&plan, convert_outcome(outcome)?, &transport)
+                    .await;
+                // A follow-up model call failed inside the loop, and the loop can only report its own error type.
+                let failure = transport
+                    .failure
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                failure.map_or(result, Err)
             }
         }
     }

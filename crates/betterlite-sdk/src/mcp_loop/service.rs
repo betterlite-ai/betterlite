@@ -97,8 +97,7 @@ impl McpService {
         auth: Option<ServerAuthHeader>,
         raw: Option<&BTreeMap<String, String>>,
     ) -> SessionClient<SdkRuntime> {
-        // _prepare_mcp_server_headers: only the names a server lists in extra_headers are forwarded,
-        // under the configured spelling, and static_headers applied afterwards win on a clash.
+        // _prepare_mcp_server_headers: forward only listed extra_headers, then apply static_headers.
         let mut headers = BTreeMap::new();
         for name in server
             .record

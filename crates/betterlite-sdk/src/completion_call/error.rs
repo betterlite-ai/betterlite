@@ -121,17 +121,6 @@ fn plan_status(error: &ChatMcpPlanError<McpServiceError>) -> Option<u16> {
         ChatMcpPlanError::Discovery(_) => None,
     }
 }
-fn loop_status(error: &ChatMcpError) -> Option<u16> {
-    match error {
-        ChatMcpError::Limit(source) => Some(source.fields().status),
-        ChatMcpError::Timeout(_) | ChatMcpError::Execute(ExecuteError::Timeout { .. }) => Some(408),
-        ChatMcpError::Completion(source) => chat_status(source),
-        ChatMcpError::Execute(_)
-        | ChatMcpError::Followup(_)
-        | ChatMcpError::Assembly(_)
-        | ChatMcpError::Record(_) => None,
-    }
-}
 fn status_of(error: &CompletionCallError) -> Option<u16> {
     match error {
         CompletionCallError::Request(CompletionRequestError::MockTimeout) => Some(408),
@@ -146,7 +135,17 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::NoModelListAnswer => Some(500),
         CompletionCallError::Mock(source) => Some(source.status().unwrap_or(500)),
         CompletionCallError::McpPlan(source) => plan_status(source),
-        CompletionCallError::McpLoop(source) => loop_status(source),
+        CompletionCallError::McpLoop(source) => match source {
+            ChatMcpError::Limit(source) => Some(source.fields().status),
+            ChatMcpError::Timeout(_) | ChatMcpError::Execute(ExecuteError::Timeout { .. }) => {
+                Some(408)
+            }
+            ChatMcpError::Completion(source) => chat_status(source),
+            ChatMcpError::Execute(_)
+            | ChatMcpError::Followup(_)
+            | ChatMcpError::Assembly(_)
+            | ChatMcpError::Record(_) => None,
+        },
         CompletionCallError::Dispatch(_)
         | CompletionCallError::Palm
         | CompletionCallError::Http(_)

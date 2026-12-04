@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::api::chat_mcp_loop::records::ChatMcpLoopResult;
 use betterlite_core::api::responses_mcp_discovery::{AllowedServersRequest, McpToolListing};
 use betterlite_core::api::responses_mcp_execute::McpToolExecution;
 use betterlite_core::api::responses_mcp_execute::logging::ExecutionLog;
@@ -16,7 +17,12 @@ use betterlite_core::api::responses_mcp_selection::ports::{
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_mcp::rest_access::headers::{ServerAuthHeader, server_auth_header};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::execution::ChatError;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use chrono::{DateTime, Utc};
+use futures_util::StreamExt as _;
+use futures_util::stream;
+use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::json;
 use uuid::Uuid;
@@ -30,6 +36,7 @@ use crate::completion_request::call::PreparedCompletion;
 use crate::mcp_loop::convert::{McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
 use crate::mcp_loop::error::McpLoopSetupError;
+use crate::mcp_loop::outcome::outcome_of_loop;
 use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpService;
 
@@ -686,13 +693,10 @@ async fn runner_loop_forwards_declared_extra_headers() {
     drop(outcome);
     let recorded = server.requests();
     assert!(!recorded.is_empty());
-    for request in &recorded {
-        assert_eq!(
-            request.headers.get("x-tenant").map(String::as_str),
-            Some("acme")
-        );
-        assert!(!request.headers.contains_key("x-other"));
-    }
+    assert!(recorded.iter().all(|request| {
+        request.headers.get("x-tenant").map(String::as_str) == Some("acme")
+            && !request.headers.contains_key("x-other")
+    }));
 }
 
 #[test]
@@ -706,8 +710,11 @@ fn runner_plain_rejects_unknown_server_settings() {
     assert!(error.to_string().contains("allowed_params"), "{error}");
 }
 
-#[test]
-fn runner_plain_redacts_credential_settings() {
+#[rstest]
+#[case::token("token-secret")]
+#[case::header("header-secret")]
+#[case::static_header("static-secret")]
+fn runner_plain_redacts_credential_settings(#[case] secret: &str) {
     let encoded = json!({
         "url": "http://127.0.0.1:1/mcp",
         "authentication_token": "token-secret",
@@ -716,19 +723,27 @@ fn runner_plain_redacts_credential_settings() {
     });
     let entry: McpServerSettings = serde_json::from_value(encoded).expect("the settings parse");
     let rendered = format!("{entry:?}");
-    for secret in ["token-secret", "header-secret", "static-secret"] {
-        assert!(
-            !rendered.contains(secret),
-            "the Debug output hides {secret}"
-        );
-    }
+    assert!(
+        !rendered.contains(secret),
+        "the Debug output hides {secret}"
+    );
 }
 
-#[test]
-fn runner_plain_keeps_the_loop_error_source() {
-    let source = serde_json::from_str::<Json>("not json").expect_err("the text is not JSON");
-    let error = super::outcome::loop_error(ChatMcpError::Record(source));
-    assert!(matches!(error, CompletionCallError::McpLoop(_)));
+#[tokio::test]
+async fn runner_plain_keeps_the_loop_error_source() {
+    let failure = ChatMcpError::Completion(ChatError::Timeout);
+    let stream = stream::iter([Err::<StreamChunk, ChatMcpError>(failure)]).boxed();
+    let error = outcome_of_loop(ChatMcpLoopResult::Stream(stream))
+        .await
+        .expect_err("the loop's failure surfaces");
+    let typed = match error {
+        CompletionCallError::McpLoop(source) => source,
+        other => panic!("the loop failure keeps its typed source: {other}"),
+    };
+    assert!(matches!(
+        *typed,
+        ChatMcpError::Completion(ChatError::Timeout)
+    ));
 }
 
 #[test]
