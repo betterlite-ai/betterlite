@@ -3,7 +3,7 @@ use betterlite_core::api::responses_stream_driver::live::{LiveStream, StreamEngi
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::synthetic::{SyntheticSetup, SyntheticStream};
 use betterlite_core::api::responses_stream_events::{
-    BaseStreamStateInput, LoggingSnapshot, StreamTimes,
+    BaseStreamStateInput, LoggingSnapshot, StreamTimes, base_stream_state,
 };
 use betterlite_core::api::responses_stream_hooks::ResponsesStreamHooks;
 use betterlite_core::api::responses_stream_hooks::ports::Dispatch;
@@ -92,7 +92,7 @@ async fn synthesize<'stream>(
     if cached {
         *model = response.model.clone().unwrap_or_default();
     }
-    let state = BaseStreamStateInput {
+    let state = base_stream_state(&BaseStreamStateInput {
         model: model.as_str(),
         custom_llm_provider: Some(if cached { "cached_response" } else { "openai" }),
         litellm_metadata: None,
@@ -103,14 +103,14 @@ async fn synthesize<'stream>(
         api_base: &NoApiBase,
         times: times(),
         max_streaming_duration_seconds: None,
-    };
+    });
     let setup = SyntheticSetup {
         state,
         hooks,
         cache_hit: cached.then_some(true),
         persist_before_logging: !cached,
     };
-    let synthesized = SyntheticStream::build(response, &setup, None::<&NoCost>)
+    let synthesized = SyntheticStream::build(response, setup, None::<&NoCost>)
         .await
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
     Ok(Stream::Synthetic(Box::new(synthesized)))

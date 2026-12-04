@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use tokio::runtime::Builder;
 use tokio::task::yield_now;
 
+use crate::api::responses_stream_events::base_stream_state;
 use crate::api::responses_stream_hooks::ports::Dispatch;
 
 use super::*;
@@ -70,6 +71,13 @@ fn assert_stamped_usage(completed: &Event) {
     assert_eq!(usage["cost"].to_string(), "0.25");
 }
 
+fn response_with_usage() -> ResponsesApiResponse {
+    serde_json::from_str(
+        r#"{"id":"resp_a","created_at":1700000000,"status":"completed","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[],"logprobs":null}]}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}"#,
+    )
+    .expect("the response fixture decodes")
+}
+
 #[test]
 fn live_stream_bills_on_a_second_thread() {
     let fixture = Fixture::new(Ports::default(), fixed_clock());
@@ -122,14 +130,10 @@ async fn synthetic_stream_stamps_with_a_pending_calculator() {
     let fixture = Fixture::new(Ports::default(), fixed_clock());
     let hooks = fixture.hooks();
     let calculator = YieldingCalculator;
-    let response: ResponsesApiResponse = serde_json::from_str(
-        r#"{"id":"resp_a","created_at":1700000000,"status":"completed","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[],"logprobs":null}]}],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}"#,
-    )
-    .expect("the response fixture decodes");
     let mut stream = SyntheticStream::build(
-        response,
-        &SyntheticSetup {
-            state: base_state(&fixture),
+        response_with_usage(),
+        SyntheticSetup {
+            state: base_stream_state(&base_state(&fixture)),
             hooks: &hooks,
             cache_hit: None,
             persist_before_logging: false,
@@ -150,4 +154,37 @@ async fn synthetic_stream_stamps_with_a_pending_calculator() {
     }
     let completed = completed_event.expect("the completed event is yielded");
     assert_stamped_usage(&completed);
+}
+
+#[test]
+fn synthetic_build_runs_on_a_second_thread() {
+    let fixture = Fixture::new(Ports::default(), fixed_clock());
+    let hooks = fixture.hooks();
+    let calculator = YieldingCalculator;
+    let build = SyntheticStream::build(
+        response_with_usage(),
+        SyntheticSetup {
+            state: base_stream_state(&base_state(&fixture)),
+            hooks: &hooks,
+            cache_hit: None,
+            persist_before_logging: false,
+        },
+        Some(&calculator),
+    );
+    let built = scope(|scope| {
+        scope
+            .spawn(move || {
+                Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the runtime builds")
+                    .block_on(build)
+            })
+            .join()
+            .expect("the build thread finishes")
+    });
+    let stream = built.expect("the synthetic events build");
+    let completed = stream.events.last().expect("the completed event is last");
+    assert_eq!(event_type(completed), "response.completed");
+    assert_stamped_usage(completed);
 }

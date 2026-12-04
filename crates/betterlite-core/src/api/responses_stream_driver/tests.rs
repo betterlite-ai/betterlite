@@ -42,6 +42,7 @@ use crate::api::response_synthetic_events::estimate::{
 use crate::api::response_synthetic_events::stamping::{CostTarget, ResponsesCostCalculator};
 use crate::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesApiBase, ResponsesEventTransform, StreamTimes,
+    base_stream_state,
 };
 use crate::api::responses_stream_hooks::ResponsesStreamHooks;
 use crate::api::responses_stream_hooks::ports::{
@@ -582,8 +583,8 @@ impl Fixture {
             serde_json::from_str(RESPONSE_FIXTURE).expect("the response fixture decodes");
         SyntheticStream::build(
             response,
-            &SyntheticSetup {
-                state: BaseStreamStateInput {
+            SyntheticSetup {
+                state: base_stream_state(&BaseStreamStateInput {
                     model: "gpt-4o",
                     custom_llm_provider: Some("openai"),
                     litellm_metadata: None,
@@ -597,7 +598,7 @@ impl Fixture {
                         created_timestamp: CREATED_AT,
                     },
                     max_streaming_duration_seconds: None,
-                },
+                }),
                 hooks,
                 cache_hit,
                 persist_before_logging,

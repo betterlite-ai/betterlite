@@ -12,9 +12,7 @@ use super::live::Event;
 use crate::api::response_synthetic_events::builder::build_synthetic_response_events as build_events;
 use crate::api::response_synthetic_events::error::SyntheticEventsError;
 use crate::api::response_synthetic_events::stamping::ResponsesCostCalculator;
-use crate::api::responses_stream_events::{
-    BaseStreamStateInput, ResponsesStreamBaseState, base_stream_state,
-};
+use crate::api::responses_stream_events::ResponsesStreamBaseState;
 use crate::api::responses_stream_hooks::ResponsesStreamHooks;
 use crate::api::responses_stream_hooks::failure::await_pending_logging;
 use crate::api::responses_stream_hooks::logging::log_completed_response;
@@ -24,7 +22,7 @@ use crate::api::responses_stream_hooks::state::ResponsesStreamHookState;
 pub const CHUNK_SIZE: i64 = 5;
 
 pub struct SyntheticSetup<'setup> {
-    pub state: BaseStreamStateInput<'setup>,
+    pub state: ResponsesStreamBaseState,
     pub hooks: &'setup ResponsesStreamHooks<'setup>,
     pub cache_hit: Option<bool>,
     pub persist_before_logging: bool,
@@ -41,17 +39,20 @@ pub struct SyntheticStream<'stream> {
 impl<'stream> SyntheticStream<'stream> {
     pub async fn build<Calculator>(
         mut transformed: ResponsesApiResponse,
-        setup: &SyntheticSetup<'stream>,
+        setup: SyntheticSetup<'stream>,
         calculator: Option<&Calculator>,
     ) -> Result<Self, SyntheticEventsError>
     where
         Calculator: ResponsesCostCalculator,
     {
-        // read the setup's borrowed fields before the await: BaseStreamStateInput holds &dyn, so it isn't Send
-        let hooks = setup.hooks;
-        let mut state = base_stream_state(&setup.state);
-        state.completed_response_cache_hit = setup.cache_hit;
-        state.persist_before_logging = setup.persist_before_logging;
+        let SyntheticSetup {
+            mut state,
+            hooks,
+            cache_hit,
+            persist_before_logging,
+        } = setup;
+        state.completed_response_cache_hit = cache_hit;
+        state.persist_before_logging = persist_before_logging;
         let events = build_events(&mut transformed, calculator, CHUNK_SIZE).await?;
         state.completed_response = events.last().cloned();
         Ok(Self {
