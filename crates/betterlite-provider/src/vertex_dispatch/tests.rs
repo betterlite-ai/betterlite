@@ -12,6 +12,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
@@ -19,8 +20,12 @@ use betterlite_openai::chat::deployment::vertex::{
     VertexChatRequest, VertexEntry, VertexFrameStream,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_vertex::cache_create::error::CacheCreateError;
+use betterlite_vertex::cache_lookup::error::CacheLookupError;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
+use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_http::call::VertexLlm;
+use betterlite_vertex::gemini_request::error::{BodyError, RequestError};
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -40,6 +45,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
+use crate::vertex_dispatch::gemini;
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 enum Reply {
@@ -448,4 +454,64 @@ fn a_vertex_stream_asks_the_provider_for_usage() {
     .expect("the denied request parses");
     let options = convert::options(&denied).expect("the denied options encode");
     assert_eq!(options.get("stream_options"), Some(&asked));
+}
+
+// LiteLLM's check_cache raises VertexAIError with the list status, and a create that fails keeps the create status
+#[test]
+fn a_cache_failure_keeps_litellms_status() {
+    let listed = gemini::failure(GeminiCallError::Request(RequestError::Cache(
+        CacheCreateError::Endpoint {
+            source: CacheLookupError::Http {
+                status: 500,
+                message: String::from("internal list failure"),
+            },
+        },
+    )));
+    let created = gemini::failure(GeminiCallError::Request(RequestError::Cache(
+        CacheCreateError::Http {
+            status: 429,
+            message: String::from("slow down"),
+        },
+    )));
+    assert_eq!(request_status(listed), 500);
+    assert_eq!(request_status(created), 429);
+}
+
+// the create timeout is LiteLLM's 408, and every other cache failure reaches the proxy as a 500
+#[test]
+fn a_cache_timeout_is_litellms_408() {
+    let timed_out = gemini::failure(GeminiCallError::Request(RequestError::Cache(
+        CacheCreateError::Timeout {
+            source: TransportError::HeadersTooLarge { limit: 1 },
+        },
+    )));
+    let other = gemini::failure(GeminiCallError::Request(RequestError::Cache(
+        CacheCreateError::Transport {
+            source: TransportError::HeadersTooLarge { limit: 1 },
+        },
+    )));
+    assert_eq!(request_status(timed_out), 408);
+    assert_eq!(request_status(other), 500);
+}
+
+// the body build fails on the caller's own terms, so its refusal is always a 400 naming the field
+#[test]
+fn a_body_failure_is_the_callers_400() {
+    let failure = gemini::failure(GeminiCallError::Request(RequestError::Body(
+        BodyError::Field("messages", "a list"),
+    )));
+    match failure {
+        VertexChatFailure::Request { status, message } => {
+            assert_eq!(status, 400);
+            assert_eq!(message, "`messages` must be a list");
+        }
+        other => panic!("the failure is a request error, not {other:?}"),
+    }
+}
+
+fn request_status(failure: VertexChatFailure) -> u16 {
+    match failure {
+        VertexChatFailure::Request { status, .. } => status,
+        other => panic!("the failure is a request error, not {other:?}"),
+    }
 }

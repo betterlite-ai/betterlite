@@ -10,6 +10,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::error::GeminiHttpError;
+use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::model_policy::error::VertexAiError;
@@ -99,13 +100,24 @@ fn call_mode(optional_params: &betterlite_prompts::arguments::json::Object) -> C
     CallMode::Tools
 }
 
-fn failure(error: GeminiCallError) -> VertexChatFailure {
+pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
     match error {
-        GeminiCallError::Request(source) => VertexChatFailure::Request {
-            status: 400,
-            message: source.to_string(),
-        },
+        GeminiCallError::Request(source) => request_failure(source),
         GeminiCallError::Http(http) => http_failure(http),
+    }
+}
+
+// a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
+fn request_failure(source: RequestError) -> VertexChatFailure {
+    match source {
+        RequestError::Cache(error) => VertexChatFailure::Request {
+            status: error.status_code(),
+            message: error.to_string(),
+        },
+        message @ (RequestError::Body(_) | RequestError::Inline(_)) => VertexChatFailure::Request {
+            status: 400,
+            message: message.to_string(),
+        },
     }
 }
 
