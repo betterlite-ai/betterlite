@@ -89,16 +89,16 @@ impl Helper for Op {
 async fn expand(input: &Input) -> Result<serde_json::Value, ExpansionError> {
     let script = Script::new(input);
     let selection = ResponsesMcpSelection {
-        registry: Registry::new(input),
+        registry: Registry { input },
         toolsets: Catalog,
         permissions: Permissions,
         settings: SelectionSettings::default(),
         limits: ApiLimits::default(),
     };
     let discovery = ResponsesMcpDiscovery::new(
-        Listing::new(input),
+        Listing { input },
         Permissions,
-        Registry::new(input),
+        Registry { input },
         DiscoverySettings {
             header_name: "x-mcp-auth".to_owned(),
             tags: SelectionSettings::default(),

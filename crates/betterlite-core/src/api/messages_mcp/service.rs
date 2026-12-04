@@ -263,11 +263,10 @@ fn response_of<Failure>(entry: MessagesEntryResult) -> Result<Json, MessagesMcpE
 where
     Failure: StdError + Send + Sync + 'static,
 {
-    match entry {
-        MessagesEntryResult::Response(response) => Ok(response),
-        MessagesEntryResult::Stream(_) => Err(MessagesMcpError::UnexpectedStream),
-        MessagesEntryResult::None => Err(MessagesMcpError::NoResult),
-    }
+    let MessagesMcpBody::Response(response) = body_of::<Failure>(entry)? else {
+        return Err(MessagesMcpError::UnexpectedStream);
+    };
+    Ok(response)
 }
 
 fn body_of<Failure>(

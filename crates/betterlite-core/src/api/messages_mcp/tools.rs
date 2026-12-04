@@ -34,10 +34,10 @@ pub(super) fn auto_executes<Failure>(
 where
     Failure: StdError + Send + Sync + 'static,
 {
-    let mut references = Vec::with_capacity(tools.len());
-    for tool in tools {
-        references.push(encoded(&tool.extra)?);
-    }
+    let references = tools
+        .iter()
+        .map(|tool| encoded(&tool.extra))
+        .collect::<Result<Vec<Json>, MessagesMcpError<Failure>>>()?;
     Ok(should_auto_execute_tools(&references))
 }
 

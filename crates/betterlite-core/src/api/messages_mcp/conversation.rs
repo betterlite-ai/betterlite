@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
@@ -16,35 +14,31 @@ const TYPE: &str = "type";
 // _get_response_content: a non-list content yields no blocks, and blocks that are not objects are dropped
 #[must_use]
 pub(super) fn response_content(response: &Json) -> Vec<Json> {
-    match response {
-        Json::Object(fields) => match fields.get(CONTENT) {
-            Some(Json::List(blocks)) => blocks
-                .iter()
-                .filter(|block| matches!(block, Json::Object(_)))
-                .cloned()
-                .collect(),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_),
-            )
-            | None => Vec::new(),
-        },
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => Vec::new(),
-    }
+    let Some(Json::List(blocks)) = response_field(response, CONTENT) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|block| matches!(block, Json::Object(_)))
+        .cloned()
+        .collect()
 }
 
 // _get_stop_reason: only a string stop_reason counts
 #[must_use]
 pub(super) fn stop_reason(response: &Json) -> Option<&str> {
-    match response {
-        Json::Object(fields) => match fields.get("stop_reason") {
-            Some(Json::Text(reason)) => Some(reason.as_str()),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => None,
-        },
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-    }
+    let Some(Json::Text(reason)) = response_field(response, "stop_reason") else {
+        return None;
+    };
+    Some(reason.as_str())
+}
+
+// both readers take one field of the response, and only an object response has fields
+fn response_field<'response>(response: &'response Json, key: &str) -> Option<&'response Json> {
+    let Json::Object(fields) = response else {
+        return None;
+    };
+    fields.get(key)
 }
 
 // _extract_tool_use_blocks, each block as the call detail extractor reads it

@@ -20,13 +20,7 @@ pub(super) struct ScriptError;
 
 // The manager's listing as the messages loop reads it: the scripted tools and the allowed servers.
 pub(super) struct Listing<'input> {
-    input: &'input Input,
-}
-
-impl<'input> Listing<'input> {
-    pub(super) fn new(input: &'input Input) -> Self {
-        Self { input }
-    }
+    pub(super) input: &'input Input,
 }
 
 #[async_trait]
@@ -79,13 +73,7 @@ impl McpToolListing for Listing<'_> {
 }
 
 pub(super) struct Registry<'input> {
-    input: &'input Input,
-}
-
-impl<'input> Registry<'input> {
-    pub(super) fn new(input: &'input Input) -> Self {
-        Self { input }
-    }
+    pub(super) input: &'input Input,
 }
 
 impl McpServerRegistry for Registry<'_> {

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator, Mapping
-from typing import Final, NotRequired, TypeVar, TypedDict, cast
+from typing import Final, NotRequired, TypedDict, TypeVar, cast
 
 import litellm
 from litellm.llms.anthropic.pass_through.messages.mcp_handler import anthropic_messages_with_mcp
@@ -129,8 +129,9 @@ class Script(MCPServerManager):
         self.effects: list[Effect] = []
         self.config_mcp_servers = {server.server_id: server for server in servers}
         self.registry = {}
+        allowed = spec.get("allowed_server_ids")
         object.__setattr__(
-            self, "get_allowed_mcp_servers", AllowedIds(list(spec.get("allowed_server_ids", [])))
+            self, "get_allowed_mcp_servers", AllowedIds([] if allowed is None else allowed)
         )
 
     @override
@@ -156,7 +157,7 @@ def call_view(kwargs: Mapping[str, object]) -> CallView:
     padded: dict[str, object] = {
         "model": kwargs.get("model"),
         "max_tokens": kwargs.get("max_tokens"),
-        "messages": kwargs.get("messages", []),
+        "messages": kwargs["messages"],
         "tools": kwargs.get("tools"),
         "stream": kwargs.get("stream"),
         "temperature": kwargs.get("temperature"),
@@ -203,12 +204,12 @@ async def compute(
     spec = input_value["call"]
     result = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/mcp_handler.py#L64-L70
         object,
-        await anthropic_messages_with_mcp(
+        await anthropic_messages_with_mcp(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/mcp_handler.py#L64-L70
             max_tokens=spec["max_tokens"],
             messages=spec["messages"],
             model=spec["model"],
             tools=spec.get("tools"),
-            stream=spec.get("stream", False),
+            stream=spec.get("stream"),
             temperature=spec.get("temperature"),
             container=input_value.get("container"),
             litellm_call_id=ORACLE_CALL_ID,
@@ -225,15 +226,18 @@ async def compute(
 
 
 def run(input_value: Input) -> Output:
-    servers = [MCPServer.model_validate(value) for value in input_value.get("servers", [])]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88
+    server_values = input_value.get("servers")
+    servers: list[MCPServer] = []
+    if server_values is not None:
+        servers = [MCPServer.model_validate(value) for value in server_values]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88
     script = Script(input_value, servers)
     call = MessagesCall(input_value["replies"])
     previous_manager = exchange_manager(script)
     previous_messages: Final = cast(object, litellm.anthropic_messages)  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L2342
     object.__setattr__(litellm, "anthropic_messages", call)
-    object.__setattr__(
-        gateway_server, "_get_tools_from_mcp_servers", Listing(tools_of(input_value.get("fetched_tools", [])))
-    )
+    fetched = input_value.get("fetched_tools")
+    tools = [] if fetched is None else tools_of(fetched)
+    object.__setattr__(gateway_server, "_get_tools_from_mcp_servers", Listing(tools))
     recorder = Recorder()
     logger = logging.getLogger(LOGGER_NAME)
     saved_handlers = logger.handlers
