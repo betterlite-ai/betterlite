@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -82,14 +81,6 @@ pub(crate) fn settings(url: &str, auth_value: Option<&str>) -> McpServerSettings
 pub(crate) struct RunnerFixture {
     pub(crate) runner: ChatMcpRunner,
     _runtime: Runtime,
-}
-
-impl Deref for RunnerFixture {
-    type Target = ChatMcpRunner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.runner
-    }
 }
 
 pub(crate) fn runner(settings: McpServerSettings) -> RunnerFixture {

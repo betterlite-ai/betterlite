@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tokio::runtime::{Handle, RuntimeFlavor};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::task::block_in_place;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -12,27 +12,22 @@ use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSetti
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::{ApiLimits, JsonBoundary};
 use betterlite_core::api::chat_mcp_loop::ChatMcpLoop;
-use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::chat_mcp_loop::records::{
-    ChatMcpLoopInput, ChatMcpLoopResult, Completion, CompletionTransport, ExecutionContext,
+    ChatMcpLoopInput, ChatMcpLoopResult, Completion, ExecutionContext,
 };
-use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
 use betterlite_core::api::chat_mcp_plans::records::{
     ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
 };
-use betterlite_core::api::responses_mcp_discovery::error::ResponsesMcpDiscoveryError;
 use betterlite_core::api::responses_mcp_discovery::records::{
     DiscoverySettings, ResponsesMcpDiscoveryResult,
 };
 use betterlite_core::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
 use betterlite_core::api::responses_mcp_execute::ResponsesMcpExecute;
 use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_mcp::request_headers::client_headers::MCP_AUTH_HEADER;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -47,14 +42,13 @@ use crate::completion_request::call::PreparedCall;
 use super::convert::{McpServerSettings, plan_input, resolve_servers};
 use super::error::McpLoopSetupError;
 use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_of_loop};
-use super::service::{McpService, McpServiceError, McpTransports};
+use super::runner_support::plan_error;
+use super::service::{McpService, McpTransports};
+use super::transport::{TargetProxy, TargetTransport, drive_target_task};
 
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
-pub(super) type TargetResponse = Result<CallOutcome, crate::call_wrapper::error::CallError>;
-pub(super) type TargetRequest = (RequestMap, oneshot::Sender<TargetResponse>);
-
 pub struct ChatMcpRunner {
     pub(crate) service: McpService,
     runtime: Handle,
@@ -242,7 +236,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let service = self.service.for_call(cancellation);
         let (sender, receiver) = mpsc::unbounded_channel();
-        let proxy = TargetProxy::new(sender);
+        let proxy = TargetProxy { requests: sender };
         let worker = Self {
             service,
             runtime: self.runtime.clone(),
@@ -298,121 +292,4 @@ impl ChatMcpRunner {
             }
         }
     }
-}
-
-pub(super) struct TargetProxy {
-    requests: mpsc::UnboundedSender<TargetRequest>,
-}
-
-impl TargetProxy {
-    pub(super) fn new(requests: mpsc::UnboundedSender<TargetRequest>) -> Self {
-        Self { requests }
-    }
-}
-
-async fn drive_target_task(
-    task: tokio::task::JoinHandle<Result<CallOutcome, CompletionCallError>>,
-    mut receiver: mpsc::UnboundedReceiver<TargetRequest>,
-    target: &dyn CallTarget,
-) -> Result<CallOutcome, CompletionCallError> {
-    tokio::pin!(task);
-    loop {
-        tokio::select! {
-            result = &mut task => {
-                return result.map_err(|error| CompletionCallError::McpTask {
-                    message: error.to_string(),
-                })?;
-            }
-            request = receiver.recv() => {
-                let Some((request, response)) = request else {
-                    return task.await.map_err(|error| CompletionCallError::McpTask {
-                        message: error.to_string(),
-                    })?;
-                };
-                let result = target.call(request, None).await;
-                let _send_error = response.send(result);
-            }
-        }
-    }
-}
-
-#[async_trait]
-impl CallTarget for TargetProxy {
-    fn name(&self) -> &'static str {
-        "mcp-loop-proxy"
-    }
-
-    async fn call(
-        &self,
-        request: RequestMap,
-        _logging: Option<&crate::call_wrapper::state::LoggingHandle>,
-    ) -> TargetResponse {
-        let (response, receive) = oneshot::channel();
-        self.requests.send((request, response)).map_err(|error| {
-            crate::call_wrapper::error::CallError::from(crate::call_wrapper::error::plain_error(
-                &error.to_string(),
-            ))
-        })?;
-        receive.await.map_err(|error| {
-            crate::call_wrapper::error::CallError::from(crate::call_wrapper::error::plain_error(
-                &error.to_string(),
-            ))
-        })?
-    }
-
-    async fn retry(
-        &self,
-        request: RequestMap,
-        logging: Option<&crate::call_wrapper::state::LoggingHandle>,
-    ) -> TargetResponse {
-        self.call(request, logging).await
-    }
-}
-
-// The loop's transport asks the same calling target for its follow-up model call.
-struct TargetTransport<'target> {
-    target: &'target dyn CallTarget,
-    failure: Mutex<Option<CompletionCallError>>,
-}
-
-#[async_trait]
-impl CompletionTransport for TargetTransport<'_> {
-    async fn complete(
-        &self,
-        call: &InitialCall,
-    ) -> Result<ChatMcpLoopResult<'static>, ChatMcpError> {
-        let encoded = serde_json::to_value(call)?;
-        let request: RequestMap = serde_json::from_value(encoded)?;
-        match self.target.call(request, None).await {
-            Ok(outcome) => convert_outcome(outcome),
-            Err(error) => {
-                if let Ok(mut slot) = self.failure.lock() {
-                    *slot = Some(CompletionCallError::Call(error));
-                }
-                // The loop only sees that the follow-up failed; the calling target's error replaces this.
-                Err(ChatMcpError::Completion(ChatError::Timeout))
-            }
-        }
-    }
-}
-
-fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {
-    if let ChatMcpPlanError::Discovery(
-        ResponsesMcpDiscoveryError::Listing(McpServiceError::Denied(names))
-        | ResponsesMcpDiscoveryError::AllowedServers(McpServiceError::Denied(names)),
-    ) = &error
-    {
-        return denied(names);
-    }
-    CompletionCallError::McpPlan(Box::new(error))
-}
-
-fn denied(names: &str) -> CompletionCallError {
-    CompletionCallError::Dispatch(DispatchError::Rejected {
-        status: 403,
-        error_type: "permission_error".to_owned(),
-        param: None,
-        code: "403".to_owned(),
-        message: format!("The key is not allowed to access the requested MCP servers: {names}"),
-    })
 }

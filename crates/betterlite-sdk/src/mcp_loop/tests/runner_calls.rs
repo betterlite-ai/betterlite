@@ -11,7 +11,7 @@ async fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
         false,
         kwargs(vec![]),
     );
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -55,10 +55,12 @@ async fn runner_loop_serves_two_calls_in_a_row() {
         false,
         kwargs(vec![]),
     );
-    let CallOutcome::Response(first_answer) = runner.run(&call, &first, true).await.unwrap() else {
+    let CallOutcome::Response(first_answer) = runner.runner.run(&call, &first, true).await.unwrap()
+    else {
         panic!("a completion arrives");
     };
-    let CallOutcome::Response(second_answer) = runner.run(&call, &second, true).await.unwrap()
+    let CallOutcome::Response(second_answer) =
+        runner.runner.run(&call, &second, true).await.unwrap()
     else {
         panic!("a completion arrives");
     };
@@ -92,8 +94,8 @@ async fn runner_loop_serves_concurrent_calls() {
         kwargs(vec![]),
     );
     let (left, right) = tokio::join!(
-        runner.run(&call, &first, true),
-        runner.run(&call, &second, true),
+        runner.runner.run(&call, &first, true),
+        runner.runner.run(&call, &second, true),
     );
     let CallOutcome::Response(left_answer) = left.unwrap() else {
         panic!("a completion arrives");
@@ -127,7 +129,7 @@ async fn runner_loop_sends_the_request_mcp_auth_header() {
         false,
         kwargs(vec![("secret_fields", secret_fields)]),
     );
-    drop(runner.run(&call, &target, true).await.unwrap());
+    drop(runner.runner.run(&call, &target, true).await.unwrap());
     let recorded = server.requests();
     assert!(!recorded.is_empty());
     assert!(
@@ -143,7 +145,7 @@ async fn runner_skip_marks_a_metadata_reply() {
     let runner = runner(settings(&server.url(), None));
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -184,7 +186,7 @@ async fn runner_stream_follow_up_is_a_chat_stream() {
         true,
         kwargs(vec![]),
     );
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("a stream arrives");
     };
@@ -218,7 +220,7 @@ async fn runner_stream_metadata_attaches_to_the_final_chunk() {
         Some("stop"),
     )]))]);
     let call = prepared(Some(vec![tool("fake", None)]), true, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("a stream arrives");
     };
@@ -243,7 +245,7 @@ async fn runner_plain_call_without_mcp_tools() {
     let runner = runner(settings(&server.url(), None));
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(None, false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -299,7 +301,7 @@ async fn runner_plain_denies_an_authenticated_unknown_server() {
         false,
         kwargs(vec![("user_api_key_auth", auth)]),
     );
-    let error = runner.run(&call, &target, true).await.unwrap_err();
+    let error = runner.runner.run(&call, &target, true).await.unwrap_err();
     let CompletionCallError::Dispatch(DispatchError::Rejected {
         status,
         error_type,
@@ -322,7 +324,7 @@ async fn runner_plain_unauthenticated_unknown_server_lists_nothing() {
     let runner = runner(settings(&server.url(), None));
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("missing", None)]), false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -339,7 +341,7 @@ async fn runner_plain_allowed_tools_keep_their_names() {
     let runner = runner(entry);
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -358,7 +360,7 @@ async fn runner_plain_disallowed_tools_are_dropped() {
     let runner = runner(entry);
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -371,7 +373,7 @@ async fn runner_plain_matches_server_names_without_case() {
     let runner = runner(settings(&server.url(), None));
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("FAKE", None)]), false, kwargs(vec![]));
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };

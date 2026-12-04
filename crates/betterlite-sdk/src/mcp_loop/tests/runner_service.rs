@@ -11,7 +11,7 @@ async fn runner_failure_tool_text_reaches_the_follow_up() {
         false,
         kwargs(vec![]),
     );
-    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let outcome = runner.runner.run(&call, &target, true).await.unwrap();
     let CallOutcome::Response(answer) = outcome else {
         panic!("a completion arrives");
     };
@@ -35,7 +35,7 @@ async fn runner_failure_model_call_is_a_litellm_error() {
         false,
         kwargs(vec![]),
     );
-    let error = runner.run(&call, &target, true).await.unwrap_err();
+    let error = runner.runner.run(&call, &target, true).await.unwrap_err();
     let CompletionCallError::Call(reported) = error else {
         panic!("the provider failure surfaces unchanged");
     };
@@ -48,7 +48,7 @@ async fn runner_plain_sends_the_server_auth_value() {
     let runner = runner(settings(&server.url(), Some("configured")));
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    drop(runner.run(&call, &target, true).await.unwrap());
+    drop(runner.runner.run(&call, &target, true).await.unwrap());
     let recorded = server.requests();
     assert!(!recorded.is_empty());
     assert!(
@@ -184,7 +184,7 @@ async fn runner_plain_prefers_the_authentication_token() {
     let runner = runner(entry);
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    drop(runner.run(&call, &target, true).await.unwrap());
+    drop(runner.runner.run(&call, &target, true).await.unwrap());
     let recorded = server.requests();
     assert!(!recorded.is_empty());
     assert!(
@@ -390,7 +390,7 @@ async fn runner_plain_keeps_the_loop_error_source() {
 #[test]
 fn runner_plain_closes_its_sessions_when_it_drops() {
     let runner = runner(settings("http://127.0.0.1:1/mcp", None));
-    let service = runner.service.clone();
+    let service = runner.runner.service.clone();
     let client = service.session(&service.servers[0], None, None);
     assert!(!client.caller_cancelled.is_cancelled());
     assert!(!service.tracker.is_closed());
@@ -501,7 +501,7 @@ async fn runner_drop_waits_for_real_cleanup_after_call_cancellation() {
         false,
         kwargs(vec![]),
     );
-    let mut operation = Box::pin(runner.run(&call, &target, true));
+    let mut operation = Box::pin(runner.runner.run(&call, &target, true));
     tokio::select! {
         () = server.tool_call_started() => {}
         result = &mut operation => panic!("the delayed MCP tool call is still pending: {result:?}"),
