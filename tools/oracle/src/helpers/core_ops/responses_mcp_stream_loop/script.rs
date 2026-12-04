@@ -33,7 +33,7 @@ pub(crate) struct Input {
 }
 
 #[derive(Clone, Deserialize)]
-pub(super) struct Failures {
+pub(crate) struct Failures {
     pub tool_failure: bool,
     pub followup_failure: bool,
 }
