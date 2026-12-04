@@ -94,8 +94,7 @@ async fn mcp_server_name_selects_the_single_server() {
 async fn allowed_but_missing_server_returns_the_200_error_dict() {
     let ports = allow(deps(), &["ghost"]);
     let mut state = state(ports, Vec::new(), ServeAll);
-    // An untrusted forwarded chain with no direct peer resolves the client IP to None, which is
-    // the state where LiteLLM's IP filter keeps an allowed id the registry no longer holds.
+    // An untrusted forwarded chain with no peer makes the client IP None, which keeps the allowed id.
     state.network.use_x_forwarded_for = true;
     state.network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
     let headers: [(&[u8], &[u8]); 1] = [(b"x-forwarded-for", b"203.0.113.7")];
