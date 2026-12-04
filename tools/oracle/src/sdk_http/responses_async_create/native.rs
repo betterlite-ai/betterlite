@@ -98,10 +98,7 @@ async fn run_once(
     deps: &CreateDeps<'_>,
 ) -> Result<RunOutcome, SdkHttpError> {
     let mut request = create_call(run, api_base)?;
-    let streaming = matches!(
-        run,
-        Json::Object(fields) if fields.get("stream_round") == Some(&Json::Bool(true))
-    );
+    let streaming = matches!(run, Json::Object(fields) if fields.get("stream_round") == Some(&Json::Bool(true)));
     if streaming {
         request.stream = Some(true);
     }
@@ -129,21 +126,23 @@ async fn run_once(
     };
     let answer = wrapped(deps, &request, enabled.then_some(&scripted), &mut log).await;
     let hooks = scripted.observation();
-    match answer {
-        Ok(created) => Ok(RunOutcome {
-            result: Some(if streaming {
-                stream_round_json(created).await?
-            } else {
-                created_json(created)?
-            }),
-            failure: None,
-            hooks,
-        }),
-        Err(error) => Ok(RunOutcome {
-            result: None,
-            failure: Some(failure_outcome(&error, &fixture.redactor)),
-            hooks,
-        }),
+    let (result, failure) = match answer {
+        Ok(created) => (Some(answered(created, streaming).await?), None),
+        Err(error) => (None, Some(failure_outcome(&error, &fixture.redactor))),
+    };
+    Ok(RunOutcome {
+        result,
+        failure,
+        hooks,
+    })
+}
+
+// The create answer as JSON: the round's event list, or the plain response body.
+async fn answered(created: Created<()>, streaming: bool) -> Result<Json, SdkHttpError> {
+    if streaming {
+        stream_round_json(created).await
+    } else {
+        created_json(created)
     }
 }
 
@@ -198,15 +197,9 @@ fn created_json(created: Created<()>) -> Result<Json, SdkHttpError> {
         }
         Created::Raw(raw) => serde_json::from_str(raw.get())
             .map_err(|error| SdkHttpError::Invalid(error.to_string())),
-        Created::Chat(_) => Err(SdkHttpError::Invalid(String::from(
-            "a chat outcome is not an async create answer",
-        ))),
-        Created::Live(_) => Err(SdkHttpError::Invalid(String::from(
-            "a live stream is not an async create answer",
-        ))),
-        Created::Synthetic(_) => Err(SdkHttpError::Invalid(String::from(
-            "a synthetic stream is not an async create answer",
-        ))),
+        Created::Chat(_) | Created::Live(_) | Created::Synthetic(_) => Err(SdkHttpError::Invalid(
+            String::from("a chat, live or synthetic answer has no responses body"),
+        )),
     }
 }
 
@@ -242,6 +235,10 @@ async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
     };
     let mut round = ResponsesMcpStreamRound::new(input, deps)
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
+    drive_round(&mut round).await
+}
+
+async fn drive_round(round: &mut ResponsesMcpStreamRound) -> Result<Json, SdkHttpError> {
     let mut events: Vec<Json> = Vec::new();
     loop {
         match round
@@ -249,11 +246,8 @@ async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
             .await
             .map_err(|error| SdkHttpError::Invalid(error.to_string()))?
         {
-            RoundStep::Emit(event) => {
-                events.push(
-                    transcode(&event).map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
-                );
-            }
+            RoundStep::Emit(event) => events
+                .push(transcode(&event).map_err(|error| SdkHttpError::Invalid(error.to_string()))?),
             RoundStep::ExecuteTools(_response) => {
                 return Err(SdkHttpError::Invalid(String::from(
                     "a stream round without tools cannot execute them",

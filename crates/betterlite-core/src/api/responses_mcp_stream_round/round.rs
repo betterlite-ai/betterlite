@@ -23,17 +23,14 @@ use crate::api::responses_parameters::mcp_headers::{McpHeaders, extract_mcp_head
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_tool_namespaces::values::Fields;
 
+use super::compose::ComposeOps as _;
 use super::error::{RoundError, StreamError};
 use super::input::{BaseIterator, RoundDeps, RoundInput};
 use super::log::RoundLog;
+use super::phase::PhaseOps as _;
 use super::provider::InitialProvider;
-use super::step::Phase;
+use super::step::{Phase, RoundEvent, RoundStep, SuppliedToolRound};
 
-// Every field the pinned constructor initializes, with the pinned defaults.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the pinned constructor keeps these flags as independent booleans"
-)]
 pub struct ResponsesMcpStreamRound {
     pub provider: Arc<dyn InitialProvider>,
     pub log: Arc<dyn RoundLog>,
@@ -137,19 +134,15 @@ impl ResponsesMcpStreamRound {
     // _make_stream_error_event: the pinned error frame and its no-exception fallbacks.
     #[must_use]
     pub fn make_stream_error_event(&self) -> ResponsesAPIStreamingResponse {
-        let (code, message) = match &self.stream_error {
-            Some(error) => (
-                match error.status_code {
-                    Some(status) => status.to_string(),
-                    None => String::from("internal_error"),
-                },
-                error.message.clone(),
-            ),
-            None => (
-                String::from("internal_error"),
-                String::from("MCP gateway stream failed"),
-            ),
-        };
+        let failure = self.stream_error.as_ref();
+        let code = failure.and_then(|error| error.status_code).map_or_else(
+            || String::from("internal_error"),
+            |status| status.to_string(),
+        );
+        let message = failure.map_or_else(
+            || String::from("MCP gateway stream failed"),
+            |error| error.message.clone(),
+        );
         ResponsesAPIStreamingResponse::Known(Box::new(KnownResponseEvent::Error(ErrorEvent {
             sequence_number: self.last_sequence_number.saturating_add(1_i64),
             error: ErrorEventError {
@@ -161,18 +154,87 @@ impl ResponsesMcpStreamRound {
             extra: Extra::new(),
         })))
     }
+
+    // The pinned phase machine: every call returns one frame or a transition, never both.
+    pub async fn next_step(&mut self) -> Result<RoundStep, RoundError> {
+        loop {
+            if let Some(step) = self.phase_step().await? {
+                return Ok(step);
+            }
+        }
+    }
+
+    // One turn of that machine; a phase change answers None and the caller turns it again.
+    async fn phase_step(&mut self) -> Result<Option<RoundStep>, RoundError> {
+        match self.phase {
+            Phase::InitialResponse => return self.handle_initial_response_phase().await,
+            Phase::McpDiscovery => {
+                if let Some(event) = self.mcp_discovery_events.pop_front() {
+                    return Ok(Some(RoundStep::Emit(RoundEvent::Discovery(event))));
+                }
+                self.phase = Phase::ContinueInitialResponse;
+            }
+            Phase::ContinueInitialResponse => return self.process_base_iterator_chunk().await,
+            Phase::ToolExecution => {
+                if let Some(event) = self.tool_execution_events.pop_front() {
+                    return Ok(Some(RoundStep::Emit(RoundEvent::Base(event))));
+                }
+                self.phase = Phase::Finished;
+                return Ok(Some(RoundStep::Finished));
+            }
+            Phase::Finished => return Ok(Some(RoundStep::Finished)),
+        }
+        Ok(None)
+    }
+
+    // _create_follow_up_iterator's continuation: bank the finished round, then resume the next one.
+    pub async fn advance(&mut self, supplied: SuppliedToolRound) -> Result<RoundStep, RoundError> {
+        let Some(response) = self.collected_response.clone() else {
+            self.phase = Phase::Finished;
+            return Ok(self.failure_step());
+        };
+        self.tool_results = supplied.results;
+        self.tool_results_for_response = true;
+        self.pending_mcp_call_items
+            .extend(supplied.pending_mcp_call_items);
+        self.absorb_round(&response);
+        if let Some(follow_up) = supplied.follow_up {
+            self.base_iterator = Some(BaseIterator::Stream(follow_up));
+            self.collected_response = None;
+            self.cached_response_id = None;
+            self.round_index = self.round_index.saturating_add(1_i64);
+            self.phase = Phase::ContinueInitialResponse;
+            return self.next_step().await;
+        }
+        self.base_iterator = None;
+        self.stream_error = supplied.failure;
+        self.phase = Phase::Finished;
+        Ok(self.failure_step())
+    }
+
+    // Phase 4's tail: a failed follow-up becomes one error frame, never two.
+    fn failure_step(&mut self) -> RoundStep {
+        if self.stream_error.is_some() && !self.error_event_emitted {
+            self.error_event_emitted = true;
+            return RoundStep::Emit(RoundEvent::Base(self.make_stream_error_event()));
+        }
+        RoundStep::Finished
+    }
 }
 
 // A constructor parameter read as its declared type; absent or null takes the default.
-fn parameter<T: DeserializeOwned>(
+fn parameter<T>(
     params: &ParameterMap,
     field: &'static str,
     expected: &'static str,
-) -> Result<Option<T>, RoundError> {
+) -> Result<Option<T>, RoundError>
+where
+    T: DeserializeOwned,
+{
     match params.get(field) {
         None | Some(JsonValue::Null) => Ok(None),
         Some(value) => transcode(value)
             .map(Some)
-            .map_err(|_| RoundError::Field { field, expected }),
+            .map_err(|_error| RoundError::Field { field, expected }),
     }
 }

@@ -5,7 +5,7 @@ use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApi
 
 use crate::api::responses_mcp_events::function_call::function_call_id;
 // ast-grep-ignore: no-long-names
-use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
+use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response as extract_calls;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
 
 use super::error::RoundError;
@@ -13,9 +13,18 @@ use super::events::{has_type, output_index, shift_output_index};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Composition, Phase};
 
-impl ResponsesMcpStreamRound {
+// The workspace denies multiple_inherent_impl, so round composition lives on this trait.
+pub(crate) trait ComposeOps {
+    fn compose_round_chunk(
+        &mut self,
+        event: ResponsesAPIStreamingResponse,
+    ) -> Result<Composition, RoundError>;
+    fn absorb_round(&mut self, response: &ResponsesApiResponse);
+}
+
+impl ComposeOps for ResponsesMcpStreamRound {
     // _compose_round_chunk: fold one event into the single public lifecycle.
-    pub(crate) fn compose_round_chunk(
+    fn compose_round_chunk(
         &mut self,
         mut event: ResponsesAPIStreamingResponse,
     ) -> Result<Composition, RoundError> {
@@ -33,22 +42,21 @@ impl ResponsesMcpStreamRound {
         if !(self.should_auto_execute && has_type(&event, "response.completed")?) {
             return Ok(Composition::Emit(Box::new(event)));
         }
-        let Some(response) = nested_response(&event).cloned() else {
+        let Some(collected) = nested_response(&event).cloned() else {
             self.phase = Phase::ToolExecution;
             return Ok(Composition::Emit(Box::new(event)));
         };
         self.phase = Phase::ToolExecution;
-        let response = Box::new(response);
+        let response = Box::new(collected);
         self.collected_response = Some(response.clone());
-        // ast-grep-ignore: no-long-names
-        if extract_tool_calls_from_response(&response).is_empty() {
+        if extract_calls(&response).is_empty() {
             self.tool_results_for_response = false;
-            if !self.composed_output.is_empty() {
-                if let Some(nested) = nested_response_mut(&mut event) {
-                    let mut output = self.composed_output.clone();
-                    output.extend(response.output.iter().cloned());
-                    nested.output = output;
-                }
+            if !self.composed_output.is_empty()
+                && let Some(nested) = nested_response_mut(&mut event)
+            {
+                let mut output = self.composed_output.clone();
+                output.extend(response.output.iter().cloned());
+                nested.output = output;
             }
             return Ok(Composition::Emit(Box::new(event)));
         }
@@ -56,7 +64,7 @@ impl ResponsesMcpStreamRound {
     }
 
     // _absorb_round: bank a finished round, each answered function_call replaced by its mcp_call.
-    pub(crate) fn absorb_round(&mut self, response: &ResponsesApiResponse) {
+    fn absorb_round(&mut self, response: &ResponsesApiResponse) {
         let width = i64::try_from(response.output.len())
             .unwrap_or(i64::MAX)
             .max(self.round_max_output_index.saturating_add(1_i64));

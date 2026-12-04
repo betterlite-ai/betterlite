@@ -87,17 +87,20 @@ fn record(
     event: &RoundEvent,
 ) -> Result<Value, Box<HelperError>> {
     let mut value = serde_json::to_value(event).or_value_error()?;
-    if let Some(sequence) = value.get("sequence_number").and_then(Value::as_i64) {
-        if sequence <= round.last_sequence_number && round.last_sequence_number > 0_i64 {
-            round.last_sequence_number = round.last_sequence_number.saturating_add(1_i64);
-            if let Some(object) = value.as_object_mut() {
-                object.insert(
-                    String::from("sequence_number"),
-                    Value::from(round.last_sequence_number),
-                );
-            }
-        } else if sequence > round.last_sequence_number {
-            round.last_sequence_number = sequence;
+    let Some(sequence) = value.get("sequence_number").and_then(Value::as_i64) else {
+        return Ok(value);
+    };
+    if sequence > round.last_sequence_number {
+        round.last_sequence_number = sequence;
+        return Ok(value);
+    }
+    if round.last_sequence_number > 0_i64 {
+        round.last_sequence_number = round.last_sequence_number.saturating_add(1_i64);
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                String::from("sequence_number"),
+                Value::from(round.last_sequence_number),
+            );
         }
     }
     Ok(value)

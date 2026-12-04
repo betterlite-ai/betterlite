@@ -4,10 +4,11 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 
 use crate::api::responses_handler::streams::AsyncResponsesEventStream;
 // ast-grep-ignore: no-long-names
-use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
+use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response as extract_calls;
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
 
+use super::compose::ComposeOps as _;
 use super::error::{RoundError, StreamError};
 use super::events::has_type;
 use super::input::BaseIterator;
@@ -16,37 +17,29 @@ use super::provider::{InitialAnswer, ProviderStream};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Composition, Phase, RoundEvent, RoundStep};
 
-impl ResponsesMcpStreamRound {
-    // The pinned phase machine: every call returns one frame or a transition, never both.
-    pub async fn next_step(&mut self) -> Result<RoundStep, RoundError> {
-        loop {
-            match self.phase {
-                Phase::InitialResponse => {
-                    if let Some(step) = self.handle_initial_response_phase().await? {
-                        return Ok(step);
-                    }
-                }
-                Phase::McpDiscovery => match self.mcp_discovery_events.pop_front() {
-                    Some(event) => return Ok(RoundStep::Emit(RoundEvent::Discovery(event))),
-                    None => self.phase = Phase::ContinueInitialResponse,
-                },
-                Phase::ContinueInitialResponse => {
-                    if let Some(step) = self.process_base_iterator_chunk().await? {
-                        return Ok(step);
-                    }
-                }
-                Phase::ToolExecution => match self.tool_execution_events.pop_front() {
-                    Some(event) => return Ok(RoundStep::Emit(RoundEvent::Base(event))),
-                    None => {
-                        self.phase = Phase::Finished;
-                        return Ok(RoundStep::Finished);
-                    }
-                },
-                Phase::Finished => return Ok(RoundStep::Finished),
-            }
-        }
-    }
+// The workspace denies multiple_inherent_impl, so the phase helpers live on this trait.
+pub(crate) trait PhaseOps {
+    async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError>;
+    async fn pull_initial_event(
+        &mut self,
+        stream: &mut dyn AsyncResponsesEventStream<Error = StreamError>,
+    ) -> Result<Option<RoundStep>, RoundError>;
+    fn cache_initial_response_id(&mut self, event: &ResponsesAPIStreamingResponse);
+    async fn process_base_iterator_chunk(&mut self) -> Result<Option<RoundStep>, RoundError>;
+    fn finish_stream_round(&mut self) -> RoundStep;
+    fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep;
+    fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse);
+    fn compose_step(
+        &mut self,
+        event: ResponsesAPIStreamingResponse,
+    ) -> Result<Option<RoundStep>, RoundError>;
+    async fn create_initial_stream(&mut self);
+    fn install_initial_stream(&mut self, stream: ProviderStream);
+    fn record_non_streaming(&mut self);
+    fn record_initial_error(&mut self, error: &StreamError);
+}
 
+impl PhaseOps for ResponsesMcpStreamRound {
     // _handle_initial_response_phase (L517-L577).
     async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError> {
         if self.base_iterator.is_none() {
@@ -63,9 +56,9 @@ impl ResponsesMcpStreamRound {
         let mut keep_base = true;
         let outcome = match &mut base {
             BaseIterator::Stream(stream) => self.pull_initial_event(stream.as_mut()).await,
-            BaseIterator::Complete(response) => {
-                let response = Box::new(response.as_ref().clone());
-                let step = self.start_tool_round(response);
+            BaseIterator::Complete(complete) => {
+                let whole = Box::new(complete.as_ref().clone());
+                let step = self.start_tool_round(whole);
                 keep_base = match &step {
                     RoundStep::Emit(_) | RoundStep::ExecuteTools(_) => true,
                     RoundStep::Finished => !self.should_auto_execute,
@@ -83,10 +76,10 @@ impl ResponsesMcpStreamRound {
         &mut self,
         stream: &mut dyn AsyncResponsesEventStream<Error = StreamError>,
     ) -> Result<Option<RoundStep>, RoundError> {
-        let Some(event) = stream.next_event().await else {
+        let Some(pending) = stream.next_event().await else {
             return Ok(Some(self.finish_stream_round()));
         };
-        let mut event = event?;
+        let mut event = pending?;
         self.cache_initial_response_id(&event);
         if !self.initial_events_emitted && has_type(&event, "response.output_item.added")? {
             self.initial_events_emitted = true;
@@ -118,10 +111,10 @@ impl ResponsesMcpStreamRound {
             BaseIterator::Complete(_) => None,
         };
         self.base_iterator = Some(base);
-        let Some(event) = next else {
+        let Some(pending) = next else {
             return Ok(Some(self.finish_stream_round()));
         };
-        let mut event = event?;
+        let mut event = pending?;
         self.repair_response_id(&mut event);
         self.compose_step(event)
     }
@@ -139,8 +132,7 @@ impl ResponsesMcpStreamRound {
             return RoundStep::Finished;
         }
         self.collected_response = Some(response.clone());
-        // ast-grep-ignore: no-long-names
-        if extract_tool_calls_from_response(&response).is_empty() {
+        if extract_calls(&response).is_empty() {
             self.tool_results_for_response = false;
             self.phase = Phase::Finished;
             return RoundStep::Finished;
@@ -153,8 +145,8 @@ impl ResponsesMcpStreamRound {
     fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse) {
         let Some(cached) = self.cached_response_id.clone() else {
             let current = nested_response(event).map(|response| response.id.clone());
-            if let Some(current) = current.filter(|id| !id.is_empty()) {
-                self.cached_response_id = Some(current);
+            if let Some(found) = current.filter(|id| !id.is_empty()) {
+                self.cached_response_id = Some(found);
             }
             return;
         };

@@ -1,4 +1,6 @@
 #![cfg(test)]
+mod edge_cases;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 

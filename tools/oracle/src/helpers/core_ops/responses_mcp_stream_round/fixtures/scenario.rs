@@ -68,11 +68,11 @@ impl Advance {
     pub(super) fn supplied(&self) -> Result<SuppliedToolRound, Box<HelperError>> {
         let results = parse_all::<McpToolResult>(&self.results)?;
         let pending = parse_all::<ResponseOutputItem>(&self.pending)?;
-        let follow_up = match &self.follow_up_events {
-            Some(values) => Some(Box::new(ScriptedStream::new(parse_all(values)?))
-                as Box<dyn AsyncResponsesEventStream<Error = StreamError>>),
-            None => None,
-        };
+        let follow_up: Option<Box<dyn AsyncResponsesEventStream<Error = StreamError>>> =
+            match &self.follow_up_events {
+                Some(values) => Some(Box::new(ScriptedStream::new(parse_all(values)?))),
+                None => None,
+            };
         let failure = self.failure.as_ref().map(|failure| StreamError {
             status_code: failure.status_code,
             message: failure.message.clone(),
