@@ -192,6 +192,30 @@ fn config_section_recognizes_polling_settings() {
     );
 }
 
+#[rstest]
+#[case::responses_null("litellm_settings:\n  responses: null\n")]
+#[case::background_mode_null("litellm_settings:\n  responses:\n    background_mode: null\n")]
+fn null_sections_take_the_polling_defaults(#[case] section: &str) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!("model_list: []\n{section}"))
+    .expect("a null section takes its defaults");
+
+    assert_eq!(
+        config.sections.responses_poll_state,
+        PollingSettings::default()
+    );
+}
+
+#[test]
+fn a_scalar_section_is_rejected_as_a_mapping() {
+    let result = super::loads_polling_settings("litellm_settings:\n  responses: 7\n", &lookup(&[]));
+
+    let error = result.expect_err("a scalar responses section is not a mapping");
+    assert!(error.to_string().contains("a mapping or null"), "{error}");
+}
+
 #[test]
 fn config_section_keeps_rejecting_unknown_polling_siblings() {
     let result = ConfigLoader {
