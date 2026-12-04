@@ -53,7 +53,7 @@ pub(crate) struct McpService {
     policy: PrefixPolicy,
     pub(crate) clock: fn() -> i64,
     pub(crate) tracker: TaskTracker,
-    cancelled: CancellationToken,
+    pub(crate) cancelled: CancellationToken,
 }
 
 impl McpService {
@@ -82,11 +82,6 @@ impl McpService {
             tracker,
             cancelled: CancellationToken::default(),
         }
-    }
-
-    pub(crate) fn close(&self) {
-        self.cancelled.cancel();
-        self.tracker.close();
     }
 
     pub(crate) fn session(

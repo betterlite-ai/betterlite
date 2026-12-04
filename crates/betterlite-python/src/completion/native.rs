@@ -70,8 +70,8 @@ impl NativeSession {
 // The session owns its MCP traffic: dropping it cancels that traffic and waits for the tracked cleanup.
 impl Drop for NativeSession {
     fn drop(&mut self) {
-        self.core.close();
-        wait_blocking(self.core.tracker(), get_runtime());
+        self.core.mcp.close();
+        wait_blocking(self.core.mcp.tracker(), get_runtime());
     }
 }
 fn wait_blocking(tracker: &TaskTracker, fallback: &Runtime) {

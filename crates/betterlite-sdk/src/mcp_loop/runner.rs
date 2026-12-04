@@ -79,12 +79,14 @@ impl ChatMcpRunner {
 
     // Cancels every session's MCP traffic; the tracked cleanup keeps running until its owner drains it.
     pub fn close(&self) {
-        self.service.close();
+        self.service.cancelled.cancel();
+        self.service.tracker.close();
     }
 
     // The session owner drains the tracker when it drops, on whatever thread Python calls from.
     pub const fn tracker(&self) -> &TaskTracker {
-        &self.service.tracker
+        let Self { service, .. } = self;
+        &service.tracker
     }
 
     async fn plan(
@@ -201,7 +203,7 @@ fn plan_calls(
 // The runner's owner drains the tracker before dropping it; closing here only stops new MCP traffic.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
-        self.service.close();
+        self.close();
     }
 }
 
