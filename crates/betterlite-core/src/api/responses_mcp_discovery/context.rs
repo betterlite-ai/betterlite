@@ -8,7 +8,7 @@ use crate::api::responses_mcp_selection::tags::parent_request_tags;
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
 use crate::api::responses_parameters::mcp_headers::extract_mcp_headers;
 
-use super::error::DiscoveryPreparationError;
+use super::error::DiscoveryPrepError;
 use super::records::{
     DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext, SecretFields,
 };
@@ -33,7 +33,7 @@ where
         request: &DiscoveryRequest<Auth>,
         tools: &[McpToolConfig],
         settings: &DiscoverySettings,
-    ) -> Result<Self, DiscoveryPreparationError> {
+    ) -> Result<Self, DiscoveryPrepError> {
         let user_api_key_auth = request
             .user_api_key_auth
             .as_ref()
@@ -106,7 +106,7 @@ fn tool_header_view(tool: &McpToolConfig) -> JsonValue {
 
 pub(super) fn resolve_guardrail_context<Auth>(
     request: &DiscoveryRequest<Auth>,
-) -> Result<GuardrailContext, DiscoveryPreparationError> {
+) -> Result<GuardrailContext, DiscoveryPrepError> {
     let litellm_metadata = request
         .litellm_metadata
         .as_ref()
@@ -121,7 +121,7 @@ pub(super) fn resolve_guardrail_context<Auth>(
             None | Some(Json::Null) => {}
             Some(Json::List(items)) => guardrails.extend(items.iter().cloned()),
             Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-                return Err(DiscoveryPreparationError::GuardrailsNotList { field });
+                return Err(DiscoveryPrepError::GuardrailsNotList { field });
             }
         }
     }
@@ -137,7 +137,7 @@ pub(super) fn resolve_guardrail_context<Auth>(
             None | Some(Json::Null) => {}
             Some(Json::Object(entries)) => config.extend(entries.clone()),
             Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-                return Err(DiscoveryPreparationError::GuardrailConfigNotObject { field });
+                return Err(DiscoveryPrepError::GuardrailConfigNotObject { field });
             }
         }
     }

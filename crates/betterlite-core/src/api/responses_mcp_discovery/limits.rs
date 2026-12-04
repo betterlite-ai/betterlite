@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::api::api_boundaries::{ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary};
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
 
-use super::error::DiscoveryPreparationError;
+use super::error::DiscoveryPrepError;
 use super::records::{DiscoveryRequest, ResponsesMcpDiscoveryInput};
 
 mod tests;
@@ -15,7 +15,7 @@ mod tests;
 pub(super) fn check_input<Auth>(
     limits: &ApiLimits,
     input: &ResponsesMcpDiscoveryInput<Auth>,
-) -> Result<(), DiscoveryPreparationError> {
+) -> Result<(), DiscoveryPrepError> {
     check_counts(limits, input)?;
     let mut cap = PayloadCap {
         seen: 0,
@@ -33,7 +33,7 @@ pub(super) fn check_input<Auth>(
 fn check_counts<Auth>(
     limits: &ApiLimits,
     input: &ResponsesMcpDiscoveryInput<Auth>,
-) -> Result<(), DiscoveryPreparationError> {
+) -> Result<(), DiscoveryPrepError> {
     check_items(limits, input.tools.len())?;
     check_items(limits, input.gateway_tools.len())?;
     if let Some(guardrails) = &input.request.guardrails {
@@ -45,7 +45,7 @@ fn check_counts<Auth>(
     Ok(())
 }
 
-fn check_items(limits: &ApiLimits, count: usize) -> Result<(), DiscoveryPreparationError> {
+fn check_items(limits: &ApiLimits, count: usize) -> Result<(), DiscoveryPrepError> {
     limits.check(ApiBoundariesInput::Items(ItemsBoundary {
         known_count: count,
     }))?;
@@ -66,7 +66,7 @@ fn allowed_name_count(tool: &McpToolConfig) -> usize {
 fn check_request<Auth>(
     request: &DiscoveryRequest<Auth>,
     cap: &mut PayloadCap,
-) -> Result<(), DiscoveryPreparationError> {
+) -> Result<(), DiscoveryPrepError> {
     if let Some(secret_fields) = &request.secret_fields {
         cap.encode(secret_fields)?;
     }
@@ -108,20 +108,18 @@ struct PayloadCap {
 }
 
 impl PayloadCap {
-    fn encode<T>(&mut self, value: &T) -> Result<(), DiscoveryPreparationError>
+    fn encode<T>(&mut self, value: &T) -> Result<(), DiscoveryPrepError>
     where
         T: Serialize + ?Sized,
     {
         if let Err(source) = serde_json::to_writer(&mut *self, value) {
             if self.seen > self.cap {
-                return Err(DiscoveryPreparationError::Limit(
-                    ApiLimitError::JsonTooLarge {
-                        observed: self.seen,
-                        limit: self.cap,
-                    },
-                ));
+                return Err(DiscoveryPrepError::Limit(ApiLimitError::JsonTooLarge {
+                    observed: self.seen,
+                    limit: self.cap,
+                }));
             }
-            return Err(DiscoveryPreparationError::Payload(source));
+            return Err(DiscoveryPrepError::Payload(source));
         }
         Ok(())
     }

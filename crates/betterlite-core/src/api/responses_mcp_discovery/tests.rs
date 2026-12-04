@@ -1,5 +1,8 @@
 #![cfg(test)]
-#![allow(clippy::too_many_lines)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "these behavior tests exercise the production discovery service"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -30,7 +33,6 @@ use crate::api::responses_mcp_selection::records::{
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
 
 mod guardrails;
-mod limits;
 mod shapes;
 
 type Discovery = ResponsesMcpDiscovery<FakeListing, FakePermissions, FakeRegistry>;
@@ -328,7 +330,10 @@ fn push_call<T>(calls: &Mutex<Vec<T>>, call: T) {
         .push(call);
 }
 
-fn scripted_result<T: Clone>(error: &Option<String>, values: &[T]) -> Result<Vec<T>, ScriptError> {
+fn scripted_result<T>(error: &Option<String>, values: &[T]) -> Result<Vec<T>, ScriptError>
+where
+    T: Clone,
+{
     match error {
         Some(message) => Err(ScriptError {
             message: message.clone(),
@@ -705,14 +710,14 @@ async fn forwarded_mcp_headers() {
             .headers
             .auth_header
             .as_ref()
-            .map(|secret| secret.expose_secret().as_str()),
+            .map(|secret| secret.expose_secret()),
         Some("auth-secret")
     );
     let oauth2 = context.headers.oauth2_headers.as_ref().unwrap();
     assert_eq!(
         oauth2
             .get("Authorization")
-            .map(|secret| secret.expose_secret().as_str()),
+            .map(|secret| secret.expose_secret()),
         Some("Bearer oauth")
     );
     assert_eq!(context.litellm_call_id, Some("call-9".to_owned()));
@@ -866,7 +871,7 @@ async fn empty_gateway_tools_skip_the_manager() {
             .as_ref()
             .and_then(|servers| servers.get("weather"))
             .and_then(|entries| entries.get("Authorization"))
-            .map(|secret| secret.expose_secret().as_str()),
+            .map(|secret| secret.expose_secret()),
         Some("Bearer x")
     );
     assert!(listing_calls(&service.listing).is_empty());

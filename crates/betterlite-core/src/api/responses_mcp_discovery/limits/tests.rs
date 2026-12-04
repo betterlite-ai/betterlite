@@ -12,7 +12,7 @@ use betterlite_openai::api::responses_objects::sdk::tools::McpToolFilter;
 use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
 use rstest::rstest;
 
-use super::super::error::DiscoveryPreparationError;
+use super::super::error::DiscoveryPrepError;
 use super::super::records::{DiscoveryRequest, ResponsesMcpDiscoveryInput};
 use super::{PayloadCap, check_input};
 
@@ -191,7 +191,7 @@ fn payload_caps_reject_one_byte_over(#[case] field: PayloadField) {
     let error = check_input(&limits(cap, 1024), &input).unwrap_err();
     assert!(matches!(
         error,
-        DiscoveryPreparationError::Limit(ApiLimitError::JsonTooLarge {
+        DiscoveryPrepError::Limit(ApiLimitError::JsonTooLarge {
             observed,
             limit,
         }) if observed == size && limit == cap
@@ -210,7 +210,7 @@ fn a_cumulative_payload_over_the_cap_is_rejected() {
     let error = check_input(&limits(cap, 1024), &input).unwrap_err();
     assert!(matches!(
         error,
-        DiscoveryPreparationError::Limit(ApiLimitError::JsonTooLarge {
+        DiscoveryPrepError::Limit(ApiLimitError::JsonTooLarge {
             observed,
             limit,
         }) if observed == total && limit == cap
@@ -277,7 +277,7 @@ fn count_caps_reject_more_items(#[case] field: CountField) {
     let error = check_input(&limits(1024 * 1024, 1), &input).unwrap_err();
     assert!(matches!(
         error,
-        DiscoveryPreparationError::Limit(ApiLimitError::TooManyItems {
+        DiscoveryPrepError::Limit(ApiLimitError::TooManyItems {
             observed: 2,
             limit: 1,
         })
@@ -313,7 +313,7 @@ fn a_serializer_failure_is_a_payload_error() {
     let payload = PathBuf::from(OsString::from_vec(vec![0xFF_u8]));
     let mut cap = PayloadCap { seen: 16, cap: 16 };
     let error = cap.encode(&payload).unwrap_err();
-    assert!(matches!(error, DiscoveryPreparationError::Payload(_)));
+    assert!(matches!(error, DiscoveryPrepError::Payload(_)));
 }
 
 #[cfg(unix)]
@@ -324,7 +324,7 @@ fn an_over_cap_serializer_failure_is_a_limit_error() {
     let error = cap.encode(&payload).unwrap_err();
     assert!(matches!(
         error,
-        DiscoveryPreparationError::Limit(ApiLimitError::JsonTooLarge {
+        DiscoveryPrepError::Limit(ApiLimitError::JsonTooLarge {
             observed: 17,
             limit: 16,
         })
