@@ -180,11 +180,11 @@ async fn runner_stream_follow_up_is_a_chat_stream() {
     let runner = runner(settings(&server.url(), Some("configured")));
     let target = ScriptedTarget::new(vec![
         Ok(stream_reply(vec![
-            stream_chunk(stream_tool_calls("fake-search"), None),
-            stream_chunk(empty_delta(), Some("tool_calls")),
+            stream_chunk(&stream_tool_calls("fake-search"), None),
+            stream_chunk(&empty_delta(), Some("tool_calls")),
         ])),
         Ok(stream_reply(vec![stream_chunk(
-            stream_content("done"),
+            &stream_content("done"),
             Some("stop"),
         )])),
     ]);
@@ -223,7 +223,7 @@ async fn runner_stream_metadata_attaches_to_the_final_chunk() {
     let server = RawMcpServer::start().await;
     let runner = runner(settings(&server.url(), None));
     let target = ScriptedTarget::new(vec![Ok(stream_reply(vec![stream_chunk(
-        stream_content("hi"),
+        &stream_content("hi"),
         Some("stop"),
     )]))]);
     let call = prepared(Some(vec![tool("fake", None)]), true, kwargs(vec![]));

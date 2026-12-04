@@ -115,7 +115,7 @@ impl ChatMcpRunner {
     // The auto-execute branch: run the model's tool calls, then make its follow-up model call.
     async fn run_tools(
         &self,
-        plan: ChatMcpPlansResult<Json>,
+        plan: &ChatMcpPlansResult<Json>,
         initial: ChatMcpLoopResult<'static>,
         target: &dyn CallTarget,
     ) -> Result<CallOutcome, CompletionCallError> {
@@ -123,17 +123,14 @@ impl ChatMcpRunner {
             target,
             failure: Mutex::new(None),
         };
-        let converted = self.run_loop(&plan, initial, &transport).await;
+        let result = self.run_loop(plan, initial, &transport).await;
         // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-        if let Some(failure) = transport
+        let failure = transport
             .failure
             .lock()
             .ok()
-            .and_then(|mut slot| slot.take())
-        {
-            return Err(failure);
-        }
-        converted
+            .and_then(|mut slot| slot.take());
+        failure.map_or(result, Err)
     }
 
     async fn run_loop(
@@ -226,7 +223,7 @@ impl McpLoopRunner for ChatMcpRunner {
                 Ok(outcome)
             }
             InitialAction::RunTools => {
-                self.run_tools(plan, convert_outcome(outcome)?, target)
+                self.run_tools(&plan, convert_outcome(outcome)?, target)
                     .await
             }
         }
@@ -267,14 +264,14 @@ fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {
         ))
         | ChatMcpPlanError::Discovery(ResponsesMcpDiscoveryError::AllowedServers(
             McpServiceError::Denied(names),
-        )) => denied(names),
+        )) => denied(&names),
         other => CompletionCallError::Conversion {
             message: other.to_string(),
         },
     }
 }
 
-fn denied(names: String) -> CompletionCallError {
+fn denied(names: &str) -> CompletionCallError {
     CompletionCallError::Dispatch(DispatchError::Rejected {
         status: 403,
         error_type: "permission_error".to_owned(),

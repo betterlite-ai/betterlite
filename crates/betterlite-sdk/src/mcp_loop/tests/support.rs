@@ -74,7 +74,7 @@ pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
 
 pub(crate) fn completion(content: &str) -> Json {
     let message = json!({"role": "assistant", "content": content});
-    reply(message, "stop")
+    reply(&message, "stop")
 }
 
 pub(crate) fn tool_call(name: &str) -> Json {
@@ -88,10 +88,10 @@ pub(crate) fn tool_call(name: &str) -> Json {
             "function": {"name": name, "arguments": arguments},
         }],
     });
-    reply(message, "tool_calls")
+    reply(&message, "tool_calls")
 }
 
-fn reply(message: Json, finish_reason: &str) -> Json {
+fn reply(message: &Json, finish_reason: &str) -> Json {
     let encoded = json!({
         "id": "chatcmpl-1",
         "object": "chat.completion",
@@ -147,7 +147,7 @@ pub(crate) fn stream_reply(chunks: Vec<Json>) -> CallOutcome {
     })
 }
 
-pub(crate) fn stream_chunk(delta: Json, finish: Option<&str>) -> Json {
+pub(crate) fn stream_chunk(delta: &Json, finish: Option<&str>) -> Json {
     let encoded = json!({
         "id": "stream",
         "created": 1,
