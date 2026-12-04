@@ -172,7 +172,7 @@ where
     ) -> Result<FlowReply, FlowError> {
         let rules = context.server.fields.token_validation.as_ref();
         if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
-            let validation = body.validation_input();
+            let validation = body.parsed.validation_input();
             validate_token_response(&validation, rules, &context.server.fields.server_id)
                 .map_err(validation_rejection)?;
         }

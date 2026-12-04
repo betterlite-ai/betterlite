@@ -32,7 +32,7 @@ fn a_non_object_body_has_no_token_fields() {
     let response = body("[1,2]");
     assert!(response.parsed.fields.is_none());
     assert!(response.parsed.extensions.is_empty());
-    let input = response.validation_input();
+    let input = response.parsed.validation_input();
     assert!(input.access_token.is_none());
     assert!(input.refresh_token.is_none());
     assert!(input.id_token.is_none());
@@ -77,7 +77,11 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
         Some("jwt")
     );
     assert_eq!(
-        response.validation_input().extensions.get("audience"),
+        response
+            .parsed
+            .validation_input()
+            .extensions
+            .get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
     assert!(
@@ -92,7 +96,7 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
 #[test]
 fn the_validation_input_carries_the_modeled_non_secret_fields() {
     let response = body(r#"{"access_token":"a","token_type":"Bearer","scope":"read"}"#);
-    let input = response.validation_input();
+    let input = response.parsed.validation_input();
     assert_eq!(input.token_type, Some("Bearer"));
     assert_eq!(input.scope, Some("read"));
     assert!(input.access_token.is_some());
@@ -103,7 +107,7 @@ fn the_validation_input_carries_the_modeled_non_secret_fields() {
 fn the_validation_input_carries_expires_in() {
     let response = body(r#"{"access_token":"a","expires_in":300}"#);
     assert!(matches!(
-        response.validation_input().expires_in,
+        response.parsed.validation_input().expires_in,
         Some(TokenValidationValue::Number(number)) if number.as_i64() == Some(300)
     ));
 }
@@ -113,7 +117,7 @@ fn a_provider_number_stays_a_json_number_in_extensions() {
     let response = body(r#"{"access_token":"a","ratio":0.5}"#);
     let ratio = Number::from_f64(0.5).expect("0.5 is a JSON number");
     assert_eq!(
-        response.validation_input().extensions.get("ratio"),
+        response.parsed.validation_input().extensions.get("ratio"),
         Some(&JsonValue::Number(ratio))
     );
 }
@@ -122,11 +126,15 @@ fn a_provider_number_stays_a_json_number_in_extensions() {
 fn a_modeled_key_never_reaches_the_provider_fields() {
     let response = body(r#"{"access_token":{"token":"secret"},"audience":"api"}"#);
     assert_eq!(
-        response.validation_input().extensions.get("audience"),
+        response
+            .parsed
+            .validation_input()
+            .extensions
+            .get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
-    assert!(response.validation_input().access_token.is_none());
-    assert_eq!(response.validation_input().extensions.len(), 1);
+    assert!(response.parsed.validation_input().access_token.is_none());
+    assert_eq!(response.parsed.validation_input().extensions.len(), 1);
 }
 
 #[test]

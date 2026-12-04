@@ -92,14 +92,14 @@ fn validate_rule(
             })
         }
         RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_)
-            if actual.comparison_text() == comparison_text(expected) =>
+            if actual.text(TextMode::Comparison) == comparison_text(expected) =>
         {
             Ok(())
         }
         RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => {
             let message = format!(
                 "OAuth token rejected: '{key}' = '{}', expected '{}'",
-                actual.value_text(),
+                actual.text(TextMode::Diagnostic),
                 json_value_text(expected)
             );
             Err(TokenValidationFailure {
@@ -170,33 +170,28 @@ enum RuleValue<'value> {
     Json(&'value JsonValue),
 }
 
+enum TextMode {
+    Diagnostic,
+    Comparison,
+}
+
 impl RuleValue<'_> {
-    fn value_text(&self) -> String {
+    fn text(&self, mode: TextMode) -> String {
         match self {
-            Self::Secret(_) => "[REDACTED]".to_owned(),
+            Self::Secret(secret) => match mode {
+                TextMode::Diagnostic => "[REDACTED]".to_owned(),
+                TextMode::Comparison => secret.expose_secret().to_owned(),
+            },
             Self::Text(text) | Self::Typed(TokenValidationValue::Text(text)) => (*text).to_owned(),
             Self::Typed(TokenValidationValue::Number(number)) => number_text(number),
-            Self::Typed(TokenValidationValue::Bool(flag)) => {
-                if *flag { "True" } else { "False" }.to_owned()
-            }
-            Self::Json(value) => json_value_text(value),
-        }
-    }
-
-    fn comparison_text(&self) -> String {
-        match self {
-            Self::Json(JsonValue::Bool(flag)) => flag.to_string(),
-            Self::Typed(TokenValidationValue::Bool(flag)) => flag.to_string(),
-            Self::Secret(_)
-            | Self::Text(_)
-            | Self::Typed(TokenValidationValue::Text(_) | TokenValidationValue::Number(_))
-            | Self::Json(
-                JsonValue::Null
-                | JsonValue::Number(_)
-                | JsonValue::String(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_),
-            ) => self.value_text(),
+            Self::Typed(TokenValidationValue::Bool(flag)) => match mode {
+                TextMode::Diagnostic => if *flag { "True" } else { "False" }.to_owned(),
+                TextMode::Comparison => flag.to_string(),
+            },
+            Self::Json(value) => match mode {
+                TextMode::Diagnostic => json_value_text(value),
+                TextMode::Comparison => comparison_text(value),
+            },
         }
     }
 }

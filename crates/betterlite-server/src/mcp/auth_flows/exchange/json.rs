@@ -1,10 +1,10 @@
 use axum::http::StatusCode;
 use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
 use betterlite_mcp::oauth_identity_binding::BindingDenied;
+use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 pub(crate) use betterlite_mcp::oauth_state::token_rules::response::{
     ExpiresIn, ParsedTokenResponse, TextValue, TokenFields, TokenText, parse_token_response,
 };
-use betterlite_mcp::oauth_state::token_rules::{TokenValidationFailure, TokenValidationInput};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::de::IgnoredAny;
@@ -26,10 +26,6 @@ impl UpstreamToken {
             MintTokenResponse::Other(IgnoredAny)
         };
         Ok(Self { parsed, mint })
-    }
-
-    pub(crate) fn validation_input(&self) -> TokenValidationInput<'_> {
-        self.parsed.validation_input()
     }
 }
 

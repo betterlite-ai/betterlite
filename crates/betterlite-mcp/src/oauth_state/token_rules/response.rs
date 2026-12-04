@@ -38,14 +38,12 @@ pub struct TokenFields {
     pub scope: Option<TextValue>,
 }
 
-/// A bounded typed token response and its provider-specific extension fields.
 pub struct ParsedTokenResponse {
     pub fields: Option<TokenFields>,
     #[expect(clippy::disallowed_types, reason = "MCP JSON passthrough")]
     pub extensions: BTreeMap<String, JsonValue>,
 }
 
-/// Parses the response body once into modeled token fields and provider extensions.
 pub fn parse_token_response(body: &str) -> Result<ParsedTokenResponse, serde_json::Error> {
     if body.len() > MAX_STORED_BYTES {
         return Err(serde_json::Error::io(IoError::other(
@@ -215,5 +213,4 @@ impl ExpiresIn {
     }
 }
 
-#[cfg(test)]
 mod tests;
