@@ -5,6 +5,7 @@ use super::scripted::{HookScript, ScriptedPort};
 use super::{Call, Outcome, RunOutcome};
 use crate::sdk_http::error::SdkHttpError;
 use crate::sdk_http::result::Failure;
+use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
@@ -15,15 +16,29 @@ use betterlite_core::api::responses_create_call::deps::{
 };
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_core::api::responses_create_http::service::CreateHooks;
+use betterlite_core::api::responses_handler::streams::AsyncResponsesEventStream;
 use betterlite_core::api::responses_hook_policy::callbacks::CallbackLists;
+use betterlite_core::api::responses_mcp_stream_round::{
+    error::StreamError,
+    input::{RoundDeps, RoundInput},
+    log::{RoundDiagnostic, RoundLog},
+    provider::{InitialAnswer, InitialProvider, ProviderStream},
+    round::ResponsesMcpStreamRound,
+    step::RoundStep,
+};
+use betterlite_core::api::responses_provider_selection::ParameterMap;
+use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_redact::secret::Redactor;
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 type CreateDeps<'deps> = ResponsesCreateDeps<'deps, Outbound, Configs, Nothing, Nothing, ()>;
 
@@ -85,7 +100,14 @@ async fn run_once(
     api_base: &str,
     deps: &CreateDeps<'_>,
 ) -> Result<RunOutcome, SdkHttpError> {
-    let request = create_call(run, api_base)?;
+    let mut request = create_call(run, api_base)?;
+    let streaming = matches!(
+        run,
+        Json::Object(fields) if fields.get("stream_round") == Some(&Json::Bool(true))
+    );
+    if streaming {
+        request.stream = Some(true);
+    }
     let hook = hook_script(run)?;
     let enabled = hook.is_some();
     let scripted = ScriptedPort::new(hook);
@@ -112,7 +134,11 @@ async fn run_once(
     let hooks = scripted.observation();
     match answer {
         Ok(created) => Ok(RunOutcome {
-            result: Some(created_json(created)?),
+            result: Some(if streaming {
+                stream_round_json(created).await?
+            } else {
+                created_json(created)?
+            }),
             failure: None,
             hooks,
         }),
@@ -185,6 +211,111 @@ fn created_json(created: Created<()>) -> Result<Json, SdkHttpError> {
             "a synthetic stream is not an async create answer",
         ))),
     }
+}
+
+// The MCP stream round's initial provider call: the eager send's live source, handed over on the first pull.
+async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
+    let Created::Live(live) = created else {
+        return Err(invalid("the stream round needs a live provider stream"));
+    };
+    let ready = Arc::new(Ready(Mutex::new(Some(ProviderStream {
+        stream: Box::new(Payloads(live.source)),
+        model: Some(live.setup.model),
+        litellm_metadata: live.setup.litellm_metadata,
+        custom_llm_provider: Some(live.setup.custom_llm_provider),
+        label: String::from("ResponsesAPIStreamingIterator"),
+    }))));
+    let input = RoundInput {
+        base_iterator: None,
+        mcp_events: Vec::new(),
+        tool_server_map: BTreeMap::new(),
+        mcp_tools_with_litellm_proxy: Vec::new(),
+        user_api_key_auth: None,
+        original_request_params: ParameterMap::new(),
+        client_side_auth_header_name: String::from("x-mcp-auth"),
+    };
+    let deps = RoundDeps {
+        provider: ready,
+        log: Arc::new(Silent),
+        ids: Arc::new(|| String::from("mcp-call")),
+    };
+    let mut round =
+        ResponsesMcpStreamRound::new(input, deps).map_err(|error| invalid(&error.to_string()))?;
+    let mut events: Vec<Json> = Vec::new();
+    loop {
+        match round
+            .next_step()
+            .await
+            .map_err(|error| invalid(&error.to_string()))?
+        {
+            RoundStep::Emit(event) => {
+                events.push(transcode(&event).map_err(|error| invalid(&error.to_string()))?);
+            }
+            RoundStep::ExecuteTools(_response) => {
+                return Err(invalid("a stream round without tools cannot execute them"));
+            }
+            RoundStep::Finished => break,
+        }
+    }
+    Ok(Json::Object(IndexMap::from([(
+        String::from("events"),
+        Json::List(events),
+    )])))
+}
+
+// The initial provider call already happened; the round's first pull gets its live source.
+struct Ready(Mutex<Option<ProviderStream>>);
+
+#[async_trait]
+impl InitialProvider for Ready {
+    async fn create_initial(&self, _params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(InitialAnswer::Stream)
+            .ok_or_else(|| failure(String::from("the provider stream was already taken")))
+    }
+}
+
+// The send's SSE payloads as the typed events the round reads, [DONE] ending the stream.
+struct Payloads(Box<dyn PayloadSource>);
+
+#[async_trait]
+impl AsyncResponsesEventStream for Payloads {
+    type Error = StreamError;
+
+    async fn next_event(&mut self) -> Option<Result<ResponsesAPIStreamingResponse, StreamError>> {
+        let payload = match self.0.next_payload().await? {
+            Ok(payload) => payload,
+            Err(SourceFailure::Transport(error)) => return Some(Err(failure(error.message))),
+            Err(SourceFailure::Decode(text)) => return Some(Err(failure(text))),
+        };
+        if payload.as_slice() == DONE {
+            return None;
+        }
+        Some(serde_json::from_slice(&payload).map_err(|error| failure(error.to_string())))
+    }
+}
+
+// The oracle compares the round's frames, not its debug log.
+struct Silent;
+
+impl RoundLog for Silent {
+    fn record(&self, _diagnostic: RoundDiagnostic) {}
+}
+
+const DONE: &[u8] = b"[DONE]";
+
+fn failure(message: String) -> StreamError {
+    StreamError {
+        status_code: None,
+        message,
+    }
+}
+
+fn invalid(message: &str) -> SdkHttpError {
+    SdkHttpError::Invalid(message.to_owned())
 }
 
 fn hook_script(run: &Json) -> Result<Option<HookScript>, SdkHttpError> {

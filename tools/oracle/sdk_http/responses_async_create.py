@@ -9,6 +9,7 @@ import openai
 from litellm.integrations.anthropic_cache_control_hook import CARRY_UNMATCHED_MESSAGE_POINTS
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.litellm_logging import Logging
+from litellm.responses.mcp.mcp_streaming_iterator import MCPEnhancedStreamingIterator
 from litellm.types.llms.openai import AllMessageValues, ResponsesAPIResponse
 from litellm.types.prompts.init_prompts import PromptSpec
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -74,6 +75,7 @@ class AsyncRun(BaseModel):
     store: bool | None = None
     background: bool | None = None
     stream: bool | None = None
+    stream_round: bool = False
     temperature: float | None = None
     text: JsonValue = None
     text_format: JsonValue = None
@@ -253,7 +255,33 @@ def failure(error: Exception) -> dict[str, JsonValue]:
     }
 
 
+async def stream_round_events(run: AsyncRun, api_base: str) -> list[JsonValue]:
+    iterator = MCPEnhancedStreamingIterator(
+        base_iterator=None,
+        mcp_events=[],
+        tool_server_map={},
+        mcp_tools_with_litellm_proxy=None,
+        user_api_key_auth=None,
+        original_request_params=call_kwargs(run, api_base),
+    )
+    return [JSON.validate_json(event.model_dump_json()) async for event in iterator]
+
+
+def stream_round_outcome(run: AsyncRun, api_base: str) -> JsonValue:
+    try:
+        with asyncio.Runner() as runner:
+            events = runner.run(stream_round_events(run, api_base))
+        result: JsonValue = JSON.validate_python({"events": events})
+        outcome: dict[str, JsonValue] = {"result": result, "failure": None}
+    except (ValueError, openai.OpenAIError) as error:
+        outcome = {"result": None, "failure": failure(error)}
+    outcome["hooks"] = observation(None)
+    return JSON.validate_python(outcome)
+
+
 def run_outcome(run: AsyncRun, api_base: str) -> JsonValue:
+    if run.stream_round:
+        return stream_round_outcome(run, api_base)
     scripted = None if run.hook is None else ScriptedLogging(run.hook["answer"])
     try:
         with asyncio.Runner() as runner:
