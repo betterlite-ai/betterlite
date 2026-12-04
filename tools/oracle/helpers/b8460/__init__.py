@@ -1,3 +1,4 @@
+import json
 from typing import Final
 
 from fastapi import HTTPException
@@ -98,4 +99,4 @@ def run(value: Input) -> JsonValue:
         "fanout": fanout(server, scope),
         "spec": specification,
     }
-    return JSON.validate_python(output)
+    return JSON.validate_json(json.dumps(output))
