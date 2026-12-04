@@ -2,23 +2,23 @@
 async fn whole_response_base() {
     let mut plain = build("{}", None, Vec::new(), "[]");
     plain.round.base_iterator = Some(BaseIterator::Complete(response("resp_plain", Vec::new())));
-    let ended = plain
+    let plain_end = plain
         .round
         .next_step()
         .await
         .expect("a plain whole response ends");
-    assert!(matches!(ended, RoundStep::Finished));
+    assert!(matches!(plain_end, RoundStep::Finished));
     assert_eq!(plain.round.phase, Phase::Finished);
     assert!(plain.round.collected_response.is_none());
 
     let mut quiet = build("{}", None, Vec::new(), AUTO);
     quiet.round.base_iterator = Some(BaseIterator::Complete(response("resp_quiet", Vec::new())));
-    let ended = quiet
+    let quiet_end = quiet
         .round
         .next_step()
         .await
         .expect("a quiet whole response ends");
-    assert!(matches!(ended, RoundStep::Finished));
+    assert!(matches!(quiet_end, RoundStep::Finished));
     assert_eq!(quiet.round.phase, Phase::Finished);
     assert!(quiet.round.base_iterator.is_none());
     assert_eq!(collected_id(&quiet.round), Some("resp_quiet"));
@@ -45,12 +45,12 @@ async fn whole_response_base() {
         follow_up: None,
         failure: None,
     };
-    let ended = working
+    let tool_end = working
         .round
         .advance(supplied)
         .await
         .expect("the whole response round ends");
-    assert!(matches!(ended, RoundStep::Finished));
+    assert!(matches!(tool_end, RoundStep::Finished));
     assert!(working.round.collected_response.is_some() && working.round.tool_results_for_response);
     assert_eq!(working.round.output_index_offset, 2_i64);
     assert_eq!(working.round.composed_output.len(), 1);
@@ -78,7 +78,7 @@ fn assert_headers(round: &ResponsesMcpStreamRound) {
     let auth = headers
         .auth_header
         .as_ref()
-        .map(|value| value.expose_secret());
+        .map(secrecy::ExposeSecret::expose_secret);
     assert_eq!(auth, Some("Bearer old"));
     let raw = headers.raw_headers.as_ref().expect("the raw headers");
     assert_eq!(
@@ -97,15 +97,17 @@ fn assert_headers(round: &ResponsesMcpStreamRound) {
     let alpha = servers.get("alpha").expect("the alpha server");
     let authorization = alpha
         .get("Authorization")
-        .map(|value| value.expose_secret());
+        .map(secrecy::ExposeSecret::expose_secret);
     assert_eq!(authorization, Some("Bearer scoped"));
-    let api_key = alpha.get("x-api-key").map(|value| value.expose_secret());
+    let api_key = alpha
+        .get("x-api-key")
+        .map(secrecy::ExposeSecret::expose_secret);
     assert_eq!(api_key, Some("tool-key"));
     let oauth = headers.oauth2_headers.as_ref().expect("the oauth headers");
     assert_eq!(
         oauth
             .get("Authorization")
-            .map(|value| value.expose_secret()),
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("Bearer oauth")
     );
 }
@@ -120,8 +122,21 @@ fn constructor_defaults_and_headers() {
 }
 
 fn assert_defaults(round: &ResponsesMcpStreamRound) {
+    assert_metadata_defaults(round);
+    assert_counter_defaults(round);
+    assert_queue_defaults(round);
+    assert_error_defaults(round);
+    assert_flag_defaults(round);
+}
+
+fn assert_metadata_defaults(round: &ResponsesMcpStreamRound) {
     assert_eq!(round.model, "unknown");
     assert_eq!(round.phase, Phase::InitialResponse);
+    assert!(round.litellm_metadata.is_empty());
+    assert!(round.custom_llm_provider.is_none());
+}
+
+fn assert_counter_defaults(round: &ResponsesMcpStreamRound) {
     assert!(!round.finished);
     assert!(round.is_async);
     assert!(round.mcp_discovery_generated);
@@ -129,19 +144,26 @@ fn assert_defaults(round: &ResponsesMcpStreamRound) {
     assert_eq!(round.round_index, 0_i64);
     assert_eq!(round.output_index_offset, 0_i64);
     assert_eq!(round.round_max_output_index, -1_i64);
+}
+
+fn assert_queue_defaults(round: &ResponsesMcpStreamRound) {
     assert!(round.headers.raw_headers.is_none());
     assert!(round.mcp_discovery_events.is_empty());
     assert!(round.tool_execution_events.is_empty());
     assert!(round.composed_output.is_empty());
     assert!(round.pending_mcp_call_items.is_empty());
     assert!(round.tool_results.is_empty());
+    assert!(round.base_iterator.is_none());
+    assert!(round.collected_response.is_none());
+}
+
+fn assert_error_defaults(round: &ResponsesMcpStreamRound) {
     assert!(round.initial_creation_error.is_none());
     assert!(round.stream_error.is_none());
     assert!(round.cached_response_id.is_none());
-    assert!(round.collected_response.is_none());
-    assert!(round.base_iterator.is_none());
-    assert!(round.litellm_metadata.is_empty());
-    assert!(round.custom_llm_provider.is_none());
+}
+
+fn assert_flag_defaults(round: &ResponsesMcpStreamRound) {
     assert!(!round.should_auto_execute);
     assert!(!round.initial_events_emitted);
     assert!(!round.error_event_emitted);
@@ -158,21 +180,21 @@ fn stream_error_frame() {
     let frame = built.round.make_stream_error_event();
     assert_eq!(field(&frame, "type"), Some(text("error")));
     assert_eq!(field(&frame, "sequence_number"), Some(number(9)));
-    let Some(Json::Object(error)) = field(&frame, "error") else {
+    let Some(Json::Object(frame_error)) = field(&frame, "error") else {
         panic!("the frame carries an error");
     };
-    assert_eq!(error.get("type"), Some(&text("mcp_gateway_error")));
-    assert_eq!(error.get("code"), Some(&text("502")));
-    assert_eq!(error.get("message"), Some(&text("upstream failed")));
-    assert_eq!(error.get("param"), Some(&Json::Null));
+    assert_eq!(frame_error.get("type"), Some(&text("mcp_gateway_error")));
+    assert_eq!(frame_error.get("code"), Some(&text("502")));
+    assert_eq!(frame_error.get("message"), Some(&text("upstream failed")));
+    assert_eq!(frame_error.get("param"), Some(&Json::Null));
     built.round.stream_error = None;
     let fallback = built.round.make_stream_error_event();
-    let Some(Json::Object(error)) = field(&fallback, "error") else {
+    let Some(Json::Object(fallback_error)) = field(&fallback, "error") else {
         panic!("the fallback carries an error");
     };
-    assert_eq!(error.get("code"), Some(&text("internal_error")));
+    assert_eq!(fallback_error.get("code"), Some(&text("internal_error")));
     assert_eq!(
-        error.get("message"),
+        fallback_error.get("message"),
         Some(&text("MCP gateway stream failed"))
     );
     assert_eq!(field(&fallback, "type"), Some(text("error")));

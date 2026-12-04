@@ -52,7 +52,7 @@ impl AsyncResponsesEventStream for PayloadEvents {
 
 const DONE: &[u8] = b"[DONE]";
 
-fn stream_failure(message: String) -> StreamError {
+const fn stream_failure(message: String) -> StreamError {
     StreamError {
         status_code: None,
         message,

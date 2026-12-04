@@ -5,15 +5,15 @@ async fn assert_repaired_first_round(built: &mut Built) {
         .next_step()
         .await
         .expect("the function call frame");
-    let repaired = built
+    let repaired_step = built
         .round
         .next_step()
         .await
         .expect("the wrong id is repaired");
-    let RoundStep::Emit(RoundEvent::Base(repaired)) = repaired else {
+    let RoundStep::Emit(RoundEvent::Base(repaired_event)) = repaired_step else {
         panic!("a repaired base event");
     };
-    let Some(Json::Object(inner)) = field(&repaired, "response") else {
+    let Some(Json::Object(inner)) = field(&repaired_event, "response") else {
         panic!("a response event");
     };
     assert_eq!(inner.get("id"), Some(&text("resp_initial")));
@@ -67,14 +67,14 @@ async fn output_index_width_sets_offset() {
         ),
     ]);
     let mut built = build("{}", Some(base), Vec::new(), AUTO);
-    let _ = built.round.next_step().await.expect("the call item");
-    let _ = built.round.next_step().await.expect("the wide item");
-    let _ = built
+    let _call_item = built.round.next_step().await.expect("the call item");
+    let _wide_item = built.round.next_step().await.expect("the wide item");
+    let _completion = built
         .round
         .next_step()
         .await
         .expect("the completion defers");
-    let _ = built
+    let _round_end = built
         .round
         .advance(SuppliedToolRound {
             results: vec![result("call_1")],
@@ -110,17 +110,17 @@ async fn assert_follow_up_frames(built: &mut Built, resumed: RoundStep) {
         panic!("the follow-up added event");
     };
     assert_eq!(field(&shifted, "output_index"), Some(number(3)));
-    let custom = built.round.next_step().await.expect("the custom event");
-    let RoundStep::Emit(RoundEvent::Base(custom)) = custom else {
+    let custom_step = built.round.next_step().await.expect("the custom event");
+    let RoundStep::Emit(RoundEvent::Base(custom_event)) = custom_step else {
         panic!("the custom event");
     };
-    assert_eq!(field(&custom, "output_index"), Some(text("4")));
-    let final_chunk = built.round.next_step().await.expect("the final completion");
-    let RoundStep::Emit(RoundEvent::Base(final_chunk)) = final_chunk else {
+    assert_eq!(field(&custom_event, "output_index"), Some(text("4")));
+    let final_step = built.round.next_step().await.expect("the final completion");
+    let RoundStep::Emit(RoundEvent::Base(final_event)) = final_step else {
         panic!("the merged completion");
     };
     assert_eq!(
-        output_types(&final_chunk),
+        output_types(&final_event),
         vec![
             String::from("message"),
             String::from("mcp_call"),

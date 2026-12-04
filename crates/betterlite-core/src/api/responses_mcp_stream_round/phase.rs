@@ -167,7 +167,7 @@ impl PhaseOps for ResponsesMcpStreamRound {
         event: ResponsesAPIStreamingResponse,
     ) -> Result<Option<RoundStep>, RoundError> {
         match self.compose_round_chunk(event)? {
-            Composition::Emit(event) => Ok(Some(RoundStep::Emit(RoundEvent::Base(*event)))),
+            Composition::Emit(composed) => Ok(Some(RoundStep::Emit(RoundEvent::Base(*composed)))),
             Composition::ExecuteTools(response) => Ok(Some(RoundStep::ExecuteTools(response))),
             Composition::Suppressed => Ok(None),
         }

@@ -63,12 +63,12 @@ async fn terminal_deferred() {
         Some("response.output_item.added")
     );
     assert_eq!(built.round.round_index, 1_i64);
-    let final_chunk = built.round.next_step().await.expect("the final completion");
-    let RoundStep::Emit(RoundEvent::Base(final_chunk)) = final_chunk else {
+    let final_step = built.round.next_step().await.expect("the final completion");
+    let RoundStep::Emit(RoundEvent::Base(final_event)) = final_step else {
         panic!("the merged completion");
     };
     assert_eq!(
-        output_types(&final_chunk),
+        output_types(&final_event),
         vec![String::from("mcp_call"), String::from("message")]
     );
     let end = built.round.next_step().await.expect("the round ends");
@@ -101,7 +101,7 @@ async fn initial_response_tool_call() {
     assert_eq!(auto.round.phase, Phase::ToolExecution);
     assert_eq!(collected_id(&auto.round), Some("resp_initial"));
     let mut plain = build("{}", Some(stream(events())), Vec::new(), "[]");
-    let _ = plain
+    let _plain_item = plain
         .round
         .next_step()
         .await
@@ -177,12 +177,12 @@ async fn list_tools_before_model() {
         wire(&last).as_deref(),
         Some("response.mcp_list_tools.completed")
     );
-    let end = missing
+    let missing_end = missing
         .round
         .next_step()
         .await
         .expect("the failed round ends");
-    assert!(matches!(end, RoundStep::Finished));
+    assert!(matches!(missing_end, RoundStep::Finished));
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn repair_keeps_the_first_response_id() {
         lifecycle("response.created", "resp_a", Vec::new()),
     ]);
     let mut built = build("{}", Some(base), Vec::new(), "[]");
-    let _ = built.round.next_step().await.expect("the item");
+    let _item = built.round.next_step().await.expect("the item");
     assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
     assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
     assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
@@ -216,7 +216,7 @@ async fn the_initial_phase_caches_the_first_response_id() {
     ]);
     let mut built = build("{}", Some(base), Vec::new(), "[]");
     assert_eq!(created_frame(&mut built).await, Some(text("resp_early")));
-    let _ = built
+    let _item = built
         .round
         .next_step()
         .await

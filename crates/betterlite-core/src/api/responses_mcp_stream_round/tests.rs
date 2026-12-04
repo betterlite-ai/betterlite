@@ -159,9 +159,14 @@ fn output_types(event: &ResponsesAPIStreamingResponse) -> Vec<String> {
         .map(|item| match item {
             Json::Object(fields) => match fields.get("type") {
                 Some(Json::Text(kind)) => kind.clone(),
-                _ => panic!("every output item names its type"),
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+                ) => panic!("every output item names its type"),
             },
-            _ => panic!("every output item is an object"),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+                panic!("every output item is an object")
+            }
         })
         .collect()
 }
