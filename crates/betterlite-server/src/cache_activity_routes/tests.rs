@@ -876,12 +876,18 @@ fn application_for(config: &Config) -> Router {
 #[tokio::test]
 async fn the_cache_activity_route_is_mounted_before_authentication() {
     let application = application_for(&empty_config());
-    let response = application
-        .oneshot(Request::get(REPORT_URI).body(Body::empty()).unwrap())
-        .await
+    let request = Request::get("/global/activity/cache_hits")
+        .body(Body::empty())
         .unwrap();
+    let response = application.oneshot(request).await.unwrap();
     // without a master key the pipeline authenticates an anonymous caller, so the mounted route answers its own missing-dates 422 where an unmounted path would answer 404
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    // the handler's own body proves the query check ran, not just some middleware answer
+    assert_eq!(
+        &*body,
+        br#"{"detail":[{"type":"missing","loc":["query","start_date"],"msg":"Field required"},{"type":"missing","loc":["query","end_date"],"msg":"Field required"}]}"#
+    );
 }
 
 #[tokio::test]
