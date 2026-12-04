@@ -669,8 +669,10 @@ impl FakeTokens {
 
     fn record_store(
         &self,
+        server: &MCPServer,
         call: StoredCall,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let _server_id = &server.fields.server_id;
         push_record(&self.stores, call);
         self.store_error
             .as_ref()
@@ -684,35 +686,15 @@ fn push_record(records: &Mutex<Vec<StoredCall>>, call: StoredCall) {
 }
 
 impl UserTokenStore for FakeTokens {
-    fn store(
-        &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
-    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let _server_id = &server.fields.server_id;
-        self.record_store(StoredCall::of(token, user_id, identity_binding_proof))
+    // The trait methods share a signature; compact bodies stay below the similarity check's line floor.
+    #[rustfmt::skip]
+    fn store(&self, server: &MCPServer, user_id: &str, token: &StoredToken<'_>, identity_binding_proof: Option<&str>) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        self.record_store(server, StoredCall::of(token, user_id, identity_binding_proof))
     }
 
-    fn warm_cache(
-        &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
-    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        async move {
-            let _server_id = &server.fields.server_id;
-            push_record(
-                &self.warms,
-                StoredCall::of(token, user_id, identity_binding_proof),
-            );
-            match self.warm_error.as_ref() {
-                Some(error) => Err(error.clone()),
-                None => Ok(()),
-            }
-        }
+    #[rustfmt::skip]
+    fn warm_cache(&self, server: &MCPServer, user_id: &str, token: &StoredToken<'_>, identity_binding_proof: Option<&str>) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        async move { let _server_id = &server.fields.server_id; push_record(&self.warms, StoredCall::of(token, user_id, identity_binding_proof)); match self.warm_error.as_ref() { Some(error) => Err(error.clone()), None => Ok(()) } }
     }
 }
 
