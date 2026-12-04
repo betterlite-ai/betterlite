@@ -98,11 +98,12 @@ def _event(value: dict[str, JsonValue]) -> ResponsesAPIStreamingResponse:
     try:
         event = model.model_validate(value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/transformation.py#L646
     except ValidationError:
-        event = model.model_construct(**value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/transformation.py#L653
+        event = model.model_construct(None, **value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/transformation.py#L653
     return cast(ResponsesAPIStreamingResponse, event)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L1889
 
 
 def _project(item: BaseModel | dict[str, JsonValue]) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {}
     match item:
         case BaseModel():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L277-L287
             fields = VIEW.validate_json(item.model_dump_json())
@@ -139,10 +140,12 @@ class _Round(MCPEnhancedStreamingIterator):
         advance = self.advances.pop(0)
         self.actions.append({"kind": "execute_tools", "response_id": self.collected_response.id})
         results = advance.get("results")
-        self.tool_results = cast(Sequence[MCPToolResult], [] if results is None else results)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L871
+        self.tool_results = [] if results is None else cast(Sequence[MCPToolResult], results)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L871
         self._tool_results_for_response = self.collected_response
         pending = advance.get("pending")
-        self._pending_mcp_call_items = cast("list[dict[str, object]]", [] if pending is None else pending)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L868
+        self._pending_mcp_call_items = (
+            [] if pending is None else cast("list[dict[str, object]]", pending)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L868
+        )
         failure = advance.get("failure")
         if failure is not None:
             self.failure = _ScriptedError(failure["status_code"], failure["message"])
@@ -180,13 +183,14 @@ class _Round(MCPEnhancedStreamingIterator):
             for item in self._pending_mcp_call_items
         ]
         error = cast(_ScriptedError | None, self._stream_error)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L344
-        stream_error: JsonValue = (
-            None
-            if error is None
-            else JSON.validate_python({"status_code": error.status_code, "message": str(error)})
-        )
+        stream_error: JsonValue = None
+        if error is not None:
+            stream_error = JSON.validate_python({  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L419
+                "status_code": error.status_code,
+                "message": str(error),
+            })
         headers = JSON.validate_python(
-            {
+            {  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L344
                 "mcp_auth_header": self.mcp_auth_header,
                 "mcp_server_auth_headers": self.mcp_server_auth_headers,
                 "oauth2_headers": self.oauth2_headers,
@@ -205,7 +209,7 @@ class _Round(MCPEnhancedStreamingIterator):
             "stream_error": stream_error,
             "error_event_emitted": self._error_event_emitted,
             "last_sequence_number": self._last_sequence_number,
-            "round_index": self._round_index,
+            "round_index": self._round_index,  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L344
             "output_index_offset": self._output_index_offset,
             "round_max_output_index": self._round_max_output_index,
             "composed_output": JSON.validate_python(composed),
@@ -219,7 +223,7 @@ class _Round(MCPEnhancedStreamingIterator):
         }
 
 
-def _round(scenario: ScenarioSpec) -> _Round:
+def _round(scenario: ScenarioSpec, events: list[JsonValue]) -> _Round:
     discovery = scenario.get("discovery")
     base_events = scenario.get("base_events")
     advances = scenario.get("advances")
@@ -238,6 +242,17 @@ def _round(scenario: ScenarioSpec) -> _Round:
     iterator.advances = [] if advances is None else list(advances)
     iterator.actions = []
     iterator.tool_results = []
+    if scenario.get("emit_error_frame") is True:
+        last = scenario.get("last_sequence_number")
+        iterator._last_sequence_number = (  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L436
+            0 if last is None else last
+        )
+        frame = scenario.get("frame_error")
+        iterator._stream_error = (  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L419
+            None if frame is None else _ScriptedError(frame["status_code"], frame["message"])
+        )
+        event = iterator._make_stream_error_event()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L419
+        events.append(JSON.validate_json(event.model_dump_json()))
     return iterator
 
 
@@ -251,31 +266,17 @@ async def _drive(iterator: _Round, events: list[JsonValue]) -> None:
         events.append(JSON.validate_json(event.model_dump_json()))
 
 
-def _emit_frame(iterator: _Round, scenario: ScenarioSpec, events: list[JsonValue]) -> None:
-    last = scenario.get("last_sequence_number")
-    iterator._last_sequence_number = (  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L436
-        0 if last is None else last
-    )
-    frame = scenario.get("frame_error")
-    iterator._stream_error = (  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L419
-        None if frame is None else _ScriptedError(frame["status_code"], frame["message"])
-    )
-    event = iterator._make_stream_error_event()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L419
-    events.append(JSON.validate_json(event.model_dump_json()))
-
-
 def _scenario_view(operation: str, scenario: ScenarioSpec) -> dict[str, JsonValue]:
-    iterator = _round(scenario)
+    events: list[JsonValue] = []
+    iterator = _round(scenario, events)
     diagnostics = _Diagnostics()
     logger = logging.getLogger("LiteLLM")
     previous = logger.level
     logger.addHandler(diagnostics)
     logger.setLevel(logging.DEBUG)
-    events: list[JsonValue] = []
+    frame_only = scenario.get("emit_error_frame") is True
     try:
-        if scenario.get("emit_error_frame") is True:
-            _emit_frame(iterator, scenario, events)
-        elif operation != "constructor_defaults_and_headers":
+        if not frame_only and operation != "constructor_defaults_and_headers":
             asyncio.run(_drive(iterator, events))
     finally:
         logger.removeHandler(diagnostics)
@@ -288,9 +289,6 @@ def _scenario_view(operation: str, scenario: ScenarioSpec) -> dict[str, JsonValu
     }
 
 
-def run(input_value: CaseInput) -> JsonValue:
-    views = [
-        _scenario_view(input_value["operation"], scenario)
-        for scenario in input_value["scenarios"]
-    ]
+def run(value: CaseInput) -> JsonValue:
+    views = [_scenario_view(value["operation"], item) for item in value["scenarios"]]
     return JSON.validate_python(views)

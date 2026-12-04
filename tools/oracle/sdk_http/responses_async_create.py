@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
 from datetime import UTC, datetime
 from typing import Final, Protocol, TypeAlias, TypedDict, cast
 
@@ -10,7 +10,11 @@ from litellm.integrations.anthropic_cache_control_hook import CARRY_UNMATCHED_ME
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.responses.mcp.mcp_streaming_iterator import MCPEnhancedStreamingIterator
-from litellm.types.llms.openai import AllMessageValues, ResponsesAPIResponse
+from litellm.types.llms.openai import (
+    AllMessageValues,
+    ResponsesAPIResponse,
+    ResponsesAPIStreamingResponse,
+)
 from litellm.types.prompts.init_prompts import PromptSpec
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from typing_extensions import override
@@ -260,7 +264,8 @@ async def stream_round_events(run: AsyncRun, api_base: str) -> list[JsonValue]:
         base_iterator=None, mcp_events=[], tool_server_map={},
         original_request_params=call_kwargs(run, api_base),
     )
-    return [JSON.validate_json(event.model_dump_json()) async for event in iterator]
+    stream = cast(AsyncIterator[ResponsesAPIStreamingResponse], iterator)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L436
+    return [JSON.validate_json(event.model_dump_json()) async for event in stream]
 
 
 def run_outcome(run: AsyncRun, api_base: str) -> JsonValue:
@@ -269,7 +274,8 @@ def run_outcome(run: AsyncRun, api_base: str) -> JsonValue:
         with asyncio.Runner() as runner:
             if run.stream_round:
                 events = runner.run(stream_round_events(run, api_base))
-                result: JsonValue = JSON.validate_python({"events": events})
+                payload: dict[str, JsonValue] = {"events": events}
+                result: JsonValue = JSON.validate_python(payload)
             else:
                 response = runner.run(called(run, api_base, scripted))
                 result = JSON.validate_json(response.model_dump_json())
