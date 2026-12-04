@@ -436,20 +436,19 @@ impl BridgeMint for FakeBridge {
         server: &MCPServer,
         _refresh_token: Option<&str>,
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
-        let result = self.refresh_error.as_ref().map_or_else(
-            || {
-                let upstream_refresh_token = self
-                    .upstream_refresh_token
-                    .clone()
-                    .unwrap_or_else(|| "upstream-refresh".to_owned());
-                Ok(BridgeRefreshReady {
-                    ready: mint_ready(server, "sealed-user"),
-                    upstream_refresh_token: SecretString::from(upstream_refresh_token),
-                    upstream_scope: self.upstream_scope.clone(),
-                })
-            },
-            |error| Err(error.clone()),
-        );
+        let upstream_refresh_token = self
+            .upstream_refresh_token
+            .clone()
+            .unwrap_or_else(|| "upstream-refresh".to_owned());
+        let prepared = BridgeRefreshReady {
+            ready: mint_ready(server, "sealed-user"),
+            upstream_refresh_token: SecretString::from(upstream_refresh_token),
+            upstream_scope: self.upstream_scope.clone(),
+        };
+        let result = match self.refresh_error.clone() {
+            Some(error) => Err(error),
+            None => Ok(prepared),
+        };
         self.preparation("prepare_refresh", server, result)
     }
 
