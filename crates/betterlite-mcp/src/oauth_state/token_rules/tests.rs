@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 
-use super::response::parse_token_response;
+use super::response::{ParsedTokenResponse, parse_token_response};
 use super::{TokenValidationFailure, validate_token_response as validate_typed_token_response};
 
 fn json(text: &str) -> JsonValue {
@@ -15,13 +15,17 @@ fn rules(text: &str) -> BTreeMap<String, JsonValue> {
     serde_json::from_str(text).unwrap()
 }
 
+fn parsed_token_response(token_json: &JsonValue) -> ParsedTokenResponse {
+    let serialized = serde_json::to_string(token_json).unwrap();
+    parse_token_response(&serialized).unwrap()
+}
+
 fn validate_token_response(
-    response: &JsonValue,
+    token_json: &JsonValue,
     token_rules: &BTreeMap<String, JsonValue>,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
-    let response = serde_json::to_string(response).unwrap();
-    let parsed = parse_token_response(&response).unwrap();
+    let parsed = parsed_token_response(token_json);
     validate_typed_token_response(&parsed.validation_input(), token_rules, server_id)
 }
 

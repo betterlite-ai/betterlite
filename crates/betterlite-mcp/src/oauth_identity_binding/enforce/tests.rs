@@ -578,6 +578,25 @@ async fn the_port_enforce_maps_the_request_fields() {
         binder.enforce(&request).await.unwrap(),
         Some(PROOF_MAIN.to_owned())
     );
+    let ownership = RefreshOwnership::Presented(SecretString::from("rt-1"));
+    let empty = JsonFields::new();
+    let stored_request = EnforceRequest {
+        server: &bound,
+        token_response: &empty,
+        user_id: Some("u1"),
+        grant_type: "refresh_token",
+        ownership: Some(&ownership),
+    };
+    assert_eq!(
+        stored_binder().enforce(&stored_request).await.unwrap(),
+        Some(PROOF_MAIN.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_port_enforce_rejects_an_empty_id_token() {
+    let bound = bound_server();
+    let binder = matching_binder();
     let empty_id_token = json_fields(&[("id_token", JsonValue::String(String::new()))]);
     let missing_token_request = EnforceRequest {
         server: &bound,
@@ -593,19 +612,6 @@ async fn the_port_enforce_maps_the_request_fields() {
             .unwrap_err()
             .description,
         NO_ID_TOKEN
-    );
-    let ownership = RefreshOwnership::Presented(SecretString::from("rt-1"));
-    let empty = JsonFields::new();
-    let stored_request = EnforceRequest {
-        server: &bound,
-        token_response: &empty,
-        user_id: Some("u1"),
-        grant_type: "refresh_token",
-        ownership: Some(&ownership),
-    };
-    assert_eq!(
-        stored_binder().enforce(&stored_request).await.unwrap(),
-        Some(PROOF_MAIN.to_owned())
     );
 }
 

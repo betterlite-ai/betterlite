@@ -55,18 +55,17 @@ fn compare_rule(
     expected: &JsonValue,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
-    let message = match actual {
-        Some(actual) => mismatch_message(key, &actual, expected),
-        None => Some(missing_field_message(key)),
-    };
-    match message {
-        Some(message) => Err(TokenValidationFailure {
+    let message = actual.map_or_else(
+        || Some(missing_field_message(key)),
+        |rule_value| mismatch_message(key, &rule_value, expected),
+    );
+    message.map_or(Ok(()), |detail| {
+        Err(TokenValidationFailure {
             server_id: server_id.to_owned(),
             field: key.to_owned(),
-            message,
-        }),
-        None => Ok(()),
-    }
+            message: detail,
+        })
+    })
 }
 
 fn missing_field_message(key: &str) -> String {
