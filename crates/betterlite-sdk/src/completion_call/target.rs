@@ -47,13 +47,14 @@ impl CompletionTarget<'_> {
     pub(crate) async fn run(
         &self,
         prepared: PreparedCompletion,
+        target: &dyn CallTarget,
         acompletion: bool,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CompletionCallError> {
         match prepared {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
             PreparedCompletion::ResponsesBridge(call) => self.bridge_call(&call).await,
-            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, acompletion).await,
+            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) => self.mock_call(&call),
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
@@ -195,9 +196,13 @@ impl CallTarget for CompletionTarget<'_> {
                     &self.redactor,
                 )
             })?;
-        Box::pin(self.run(prepared, false, logging))
+        let prepared = crate::mcp_loop::enrich_prepared(prepared, &request);
+        Box::pin(self.run(prepared, self, false, logging))
             .await
-            .map_err(|error| into_call_error(&error, &model, "", &self.redactor))
+            .map_err(|error| match error {
+                CompletionCallError::Call(inner) => inner,
+                other => into_call_error(&other, &model, "", &self.redactor),
+            })
     }
     async fn retry(
         &self,

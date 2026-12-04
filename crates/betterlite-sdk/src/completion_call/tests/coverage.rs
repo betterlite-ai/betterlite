@@ -99,7 +99,7 @@ async fn target_model_list_tries_the_next_deployment_after_an_empty_answer() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap();
     let CallOutcome::Response(answer) = outcome else {
@@ -130,7 +130,7 @@ async fn target_model_list_keeps_litellms_deployment_parameter_leak() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap();
     let seen = harness.chat.seen();

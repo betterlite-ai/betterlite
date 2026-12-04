@@ -1,0 +1,480 @@
+mod support;
+
+use std::collections::BTreeMap;
+
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_mcp_discovery::McpToolListing;
+use betterlite_core::api::responses_mcp_selection::ports::ToolsetCatalog;
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_models::decisions::Json;
+use serde_json::json;
+
+use crate::call_setup::RequestMap;
+use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::error::{CallError, plain_error};
+use crate::completion_call::error::CompletionCallError;
+use crate::completion_call::ports::McpLoopRunner;
+use crate::completion_request::call::PreparedCompletion;
+use crate::mcp_loop::convert::{McpServerSettings, resolve_servers};
+use crate::mcp_loop::enrich_prepared;
+use crate::mcp_loop::error::McpLoopSetupError;
+use crate::mcp_loop::runner::ChatMcpRunner;
+use crate::mcp_loop::service::McpService;
+
+use support::{
+    RawMcpServer, ScriptedTarget, completion, empty_delta, fixed_clock, kwargs, prepared, runner,
+    settings, stream_chunk, stream_content, stream_reply, stream_tool_calls, tool, tool_call,
+    transports,
+};
+
+fn content_of(answer: &Json) -> String {
+    let Some(Json::List(choices)) = support::field(answer, "choices") else {
+        panic!("the answer carries choices");
+    };
+    let message = support::field(&choices[0], "message").expect("the choice carries a message");
+    match support::field(message, "content").expect("the message carries content") {
+        Json::Text(text) => text.clone(),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+            panic!("the content is text")
+        }
+    }
+}
+
+fn provider_fields(answer: &Json) -> Option<&Json> {
+    let Some(Json::List(choices)) = support::field(answer, "choices") else {
+        return None;
+    };
+    let message = support::field(choices.first()?, "message")?;
+    support::field(message, "provider_specific_fields")
+}
+
+fn request_has_text(request: &RequestMap, needle: &str) -> bool {
+    serde_json::to_string(request)
+        .expect("the request serializes")
+        .contains(needle)
+}
+
+fn assert_skipped(request: &RequestMap, stream: bool) {
+    assert_eq!(request.get("_skip_mcp_handler"), Some(&Json::Bool(true)));
+    assert_eq!(request.get("stream"), Some(&Json::Bool(stream)));
+}
+
+fn number(value: f64) -> Json {
+    serde_json::from_value(json!(value)).expect("the number parses")
+}
+
+fn object(text: &str) -> Json {
+    serde_json::from_str(text).expect("the object parses")
+}
+
+fn attempt(text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
+    let entry: McpServerSettings = serde_json::from_str(text).expect("the server settings parse");
+    let servers = BTreeMap::from([("fake".to_owned(), entry)]);
+    ChatMcpRunner::new(servers, &transports(), fixed_clock, ApiLimits::default())
+}
+
+#[tokio::test]
+async fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&answer), "done");
+    let calls = target.calls();
+    assert_eq!(calls.len(), 2);
+    for request in &calls {
+        assert_skipped(request, false);
+    }
+    assert!(request_has_text(&calls[1], "called search"));
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|m| *m == "tools/list")
+            .count(),
+        1
+    );
+    let calls_made: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|recorded| recorded.method.as_deref() == Some("tools/call"))
+        .collect();
+    assert_eq!(calls_made.len(), 1);
+    assert_eq!(calls_made[0].tool.as_deref(), Some("search"));
+    assert_eq!(calls_made[0].arguments, object(r#"{"q": "x"}"#));
+}
+
+#[tokio::test]
+async fn runner_loop_sends_the_request_mcp_auth_header() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let secret_fields = object(r#"{"raw_headers": {"x-mcp-auth": "req-token"}}"#);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![("secret_fields", secret_fields)]),
+    );
+    drop(runner.run(&call, &target, true).await.unwrap());
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    for request in recorded {
+        assert_eq!(request.authorization.as_deref(), Some("Bearer req-token"));
+    }
+}
+
+#[tokio::test]
+async fn runner_skip_marks_a_metadata_reply() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&answer), "hi");
+    let fields = provider_fields(&answer).expect("the metadata is attached");
+    let Some(Json::List(listed)) = support::field(fields, "mcp_list_tools") else {
+        panic!("the offered tools are recorded");
+    };
+    assert_eq!(listed.len(), 1);
+    let function = support::field(&listed[0], "function").expect("the tool is an OpenAI function");
+    assert_eq!(
+        support::field(function, "name"),
+        Some(&Json::Text("fake-search".to_owned()))
+    );
+    let calls = target.calls();
+    assert_eq!(calls.len(), 1);
+    assert_skipped(&calls[0], false);
+    assert!(server.methods().iter().any(|method| method == "tools/list"));
+    assert!(!server.methods().iter().any(|method| method == "tools/call"));
+}
+
+#[tokio::test]
+async fn runner_stream_follow_up_is_a_chat_stream() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let target = ScriptedTarget::new(vec![
+        Ok(stream_reply(vec![
+            stream_chunk(stream_tool_calls("fake-search"), None),
+            stream_chunk(empty_delta(), Some("tool_calls")),
+        ])),
+        Ok(stream_reply(vec![stream_chunk(
+            stream_content("done"),
+            Some("stop"),
+        )])),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        true,
+        kwargs(vec![]),
+    );
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::ChatStream(stream) = outcome else {
+        panic!("a stream arrives");
+    };
+    let Json::List(chunks) = stream.model_response else {
+        panic!("the stream carries chunks");
+    };
+    let encoded = serde_json::to_string(&chunks).expect("the chunks serialize");
+    assert!(encoded.contains("mcp_list_tools"));
+    assert!(encoded.contains("mcp_call_results"));
+    assert!(encoded.contains("done"));
+    let calls = target.calls();
+    assert_eq!(calls.len(), 2);
+    for request in &calls {
+        assert_skipped(request, true);
+    }
+    assert!(request_has_text(&calls[1], "called search"));
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|m| *m == "tools/call")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn runner_stream_metadata_attaches_to_the_final_chunk() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(stream_reply(vec![stream_chunk(
+        stream_content("hi"),
+        Some("stop"),
+    )]))]);
+    let call = prepared(Some(vec![tool("fake", None)]), true, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::ChatStream(stream) = outcome else {
+        panic!("a stream arrives");
+    };
+    let Json::List(chunks) = stream.model_response else {
+        panic!("the stream carries chunks");
+    };
+    let encoded = serde_json::to_string(&chunks).expect("the chunks serialize");
+    assert!(encoded.contains("mcp_list_tools"));
+    let final_chunk = chunks.last().expect("the stream has chunks");
+    let Some(Json::List(choices)) = support::field(final_chunk, "choices") else {
+        panic!("the final chunk carries choices");
+    };
+    let delta = support::field(&choices[0], "delta").expect("the choice carries a delta");
+    let fields =
+        support::field(delta, "provider_specific_fields").expect("the metadata is attached");
+    assert!(support::field(fields, "mcp_list_tools").is_some());
+}
+
+#[tokio::test]
+async fn runner_plain_call_without_mcp_tools() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(None, false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&answer), "hi");
+    let calls = target.calls();
+    assert_eq!(calls.len(), 1);
+    assert_skipped(&calls[0], false);
+    assert!(provider_fields(&answer).is_none());
+    assert!(server.methods().is_empty());
+}
+
+#[tokio::test]
+async fn runner_plain_keeps_request_parameters_and_prepared_kwargs() {
+    let temperature = number(0.3);
+    let prepared_top_p = number(0.9);
+    let request_top_p = number(0.1);
+    let request = kwargs(vec![
+        ("model", Json::Text("other".to_owned())),
+        ("messages", Json::List(Vec::new())),
+        ("stream", Json::Bool(true)),
+        ("temperature", temperature.clone()),
+        ("top_p", request_top_p),
+    ]);
+    let call = prepared(None, false, kwargs(vec![("top_p", prepared_top_p.clone())]));
+    let enriched = enrich_prepared(PreparedCompletion::McpLoop(call), &request);
+    let PreparedCompletion::McpLoop(call) = enriched else {
+        panic!("the MCP loop call survives");
+    };
+    assert!(call.stream);
+    assert_eq!(call.kwargs.get("temperature"), Some(&temperature));
+    assert_eq!(call.kwargs.get("top_p"), Some(&prepared_top_p));
+    assert!(!call.kwargs.contains_key("model"));
+    assert!(!call.kwargs.contains_key("messages"));
+    assert!(!call.kwargs.contains_key("stream"));
+}
+
+#[tokio::test]
+async fn runner_plain_leaves_other_calls_alone() {
+    let request = kwargs(vec![("stream", Json::Bool(true))]);
+    let call = prepared(None, false, kwargs(vec![]));
+    let enriched = enrich_prepared(PreparedCompletion::Dispatch(call), &request);
+    assert!(matches!(enriched, PreparedCompletion::Dispatch(_)));
+}
+
+#[tokio::test]
+async fn runner_plain_denies_an_authenticated_unknown_server() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![]);
+    let auth = object(r#"{"api_key": "k"}"#);
+    let call = prepared(
+        Some(vec![tool("missing", None)]),
+        false,
+        kwargs(vec![("user_api_key_auth", auth)]),
+    );
+    let error = runner.run(&call, &target, true).await.unwrap_err();
+    let CompletionCallError::Dispatch(DispatchError::Rejected {
+        status,
+        error_type,
+        code,
+        message,
+        ..
+    }) = error
+    else {
+        panic!("the denial is a rejected dispatch");
+    };
+    assert_eq!(status, 403);
+    assert_eq!(error_type, "permission_error");
+    assert_eq!(code, "403");
+    assert!(message.contains("missing"));
+}
+
+#[tokio::test]
+async fn runner_plain_unauthenticated_unknown_server_lists_nothing() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("missing", None)]), false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&answer), "hi");
+    assert!(provider_fields(&answer).is_none());
+    assert!(server.methods().is_empty());
+}
+
+#[tokio::test]
+async fn runner_plain_allowed_tools_keep_their_names() {
+    let server = RawMcpServer::start().await;
+    let entry: McpServerSettings =
+        serde_json::from_value(json!({"url": server.url(), "allowed_tools": ["search"]}))
+            .expect("the server settings parse");
+    let runner = runner(entry);
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    let fields = provider_fields(&answer).expect("the metadata is attached");
+    let Some(Json::List(listed)) = support::field(fields, "mcp_list_tools") else {
+        panic!("the allowed tool is offered");
+    };
+    assert_eq!(listed.len(), 1);
+}
+
+#[tokio::test]
+async fn runner_plain_disallowed_tools_are_dropped() {
+    let server = RawMcpServer::start().await;
+    let entry: McpServerSettings =
+        serde_json::from_value(json!({"url": server.url(), "disallowed_tools": ["search"]}))
+            .expect("the server settings parse");
+    let runner = runner(entry);
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert!(provider_fields(&answer).is_none());
+}
+
+#[tokio::test]
+async fn runner_plain_matches_server_names_without_case() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("FAKE", None)]), false, kwargs(vec![]));
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert!(provider_fields(&answer).is_some());
+}
+
+#[tokio::test]
+async fn runner_plain_reports_no_database() {
+    let servers = resolve_servers(BTreeMap::from([(
+        "fake".to_owned(),
+        settings("http://127.0.0.1:1/mcp", None),
+    )]))
+    .expect("the server resolves");
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    assert!(!McpToolListing::has_database(&service));
+    assert!(!ToolsetCatalog::has_database(&service));
+}
+
+#[tokio::test]
+async fn runner_plain_rejects_bad_server_settings() {
+    assert!(matches!(
+        attempt(r#"{"url": ""}"#).unwrap_err(),
+        McpLoopSetupError::MissingUrl { .. }
+    ));
+    assert!(matches!(
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "transport": "stdio"}"#).unwrap_err(),
+        McpLoopSetupError::Unsupported {
+            feature: "transport",
+            ..
+        }
+    ));
+    assert!(matches!(
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "auth_type": "aws_sigv4"}"#).unwrap_err(),
+        McpLoopSetupError::Unsupported {
+            feature: "auth_type",
+            ..
+        }
+    ));
+    assert!(matches!(
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "protocol_version": "1999-01-01"}"#)
+            .unwrap_err(),
+        McpLoopSetupError::Invalid {
+            feature: "protocol_version",
+            ..
+        }
+    ));
+    assert!(matches!(
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "timeout": -1}"#).unwrap_err(),
+        McpLoopSetupError::Invalid {
+            feature: "timeout",
+            ..
+        }
+    ));
+    drop(attempt(
+        r#"{"url": "http://127.0.0.1:1/mcp", "transport": "sse", "timeout": 2.5, "protocol_version": "2025-06-18"}"#,
+    )
+    .expect("a reachable set of settings builds"));
+}
+
+#[tokio::test]
+async fn runner_failure_tool_text_reaches_the_follow_up() {
+    let server = RawMcpServer::refusing().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let outcome = runner.run(&call, &target, true).await.unwrap();
+    let CallOutcome::Response(answer) = outcome else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&answer), "done");
+    let calls = target.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(request_has_text(&calls[1], "the tool refused"));
+}
+
+#[tokio::test]
+async fn runner_failure_model_call_is_a_litellm_error() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), None));
+    let failure = CallError::from(plain_error("provider down"));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Err(failure.clone()),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let error = runner.run(&call, &target, true).await.unwrap_err();
+    let CompletionCallError::Call(reported) = error else {
+        panic!("the provider failure surfaces unchanged");
+    };
+    assert_eq!(reported, failure);
+}

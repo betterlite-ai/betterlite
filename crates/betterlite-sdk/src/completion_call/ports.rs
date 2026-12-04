@@ -1,6 +1,7 @@
 use super::error::CompletionCallError;
 use super::tokens::TokenCountResponse;
 use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::call::PreparedCall;
 use async_trait::async_trait;
 use betterlite_core::responses_bridge::ReasoningEffort;
@@ -17,6 +18,7 @@ pub trait McpLoopRunner: Sync {
     async fn run(
         &self,
         call: &PreparedCall,
+        target: &dyn CallTarget,
         acompletion: bool,
     ) -> Result<CallOutcome, CompletionCallError>;
 }
@@ -26,6 +28,7 @@ impl McpLoopRunner for NoMcpLoop {
     async fn run(
         &self,
         _call: &PreparedCall,
+        _target: &dyn CallTarget,
         _acompletion: bool,
     ) -> Result<CallOutcome, CompletionCallError> {
         Err(CompletionCallError::NoMcpLoop)

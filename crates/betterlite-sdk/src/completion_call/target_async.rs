@@ -34,6 +34,10 @@ impl AsyncCompletionTarget<'_> {
         model: &str,
         provider: Option<&str>,
     ) -> CallError {
+        // The target that failed already shaped this error; reclassifying it would lose its exception type.
+        if let CompletionCallError::Call(inner) = error {
+            return inner.clone();
+        }
         into_call_error(
             error,
             model,
@@ -131,6 +135,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         let prepared = Box::pin(preparing)
             .await
             .map_err(|error| self.async_error(&CompletionCallError::from(error), &model, None))?;
+        let prepared = crate::mcp_loop::enrich_prepared(prepared, &request);
         let provider = provider_of(&prepared).map(str::to_owned);
         let hooked = match prepared {
             PreparedCompletion::Fallbacks(call) => {
@@ -149,7 +154,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
             | PreparedCompletion::ResponsesBridge(_)
             | PreparedCompletion::McpLoop(_)) => other,
         };
-        let outcome = Box::pin(self.inner.run(hooked, true, logging))
+        let outcome = Box::pin(self.inner.run(hooked, self, true, logging))
             .await
             .map_err(|error| self.async_error(&error, &model, provider.as_deref()))?;
         let converted = self
