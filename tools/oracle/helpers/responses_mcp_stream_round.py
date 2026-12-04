@@ -20,7 +20,6 @@ from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from typing_extensions import override
 
 litellm.suppress_debug_info = True
-
 JSON: Final = TypeAdapter(JsonValue)
 VIEW: Final = TypeAdapter(dict[str, JsonValue])
 

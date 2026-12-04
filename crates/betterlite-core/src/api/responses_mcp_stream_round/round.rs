@@ -149,6 +149,7 @@ impl ResponsesMcpStreamRound {
                 code,
                 message,
                 param: None,
+                extra: Extra::new(),
             },
             extra: Extra::new(),
         })))

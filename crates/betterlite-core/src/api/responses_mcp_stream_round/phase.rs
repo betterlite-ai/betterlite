@@ -77,7 +77,7 @@ impl PhaseOps for ResponsesMcpStreamRound {
         let Some(pending) = stream.next_event().await else {
             return Ok(Some(self.finish_stream_round()));
         };
-        let mut event = pending?;
+        let event = pending?;
         self.cache_initial_response_id(&event);
         if !self.initial_events_emitted && has_type(&event, "response.output_item.added")? {
             self.initial_events_emitted = true;
