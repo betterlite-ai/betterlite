@@ -420,7 +420,8 @@ fn runner_drop_waits_for_delayed_cleanup() {
             cleanup_finished.store(true, Ordering::SeqCst);
         })
     };
-    drop(runner);
+    let caller_runtime = Builder::new_multi_thread().enable_all().build().unwrap();
+    caller_runtime.block_on(async move { drop(runner) });
     assert!(cleanup.is_finished());
     assert!(finished.load(Ordering::SeqCst));
 }

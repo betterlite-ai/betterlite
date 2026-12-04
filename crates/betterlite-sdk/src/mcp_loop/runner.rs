@@ -5,6 +5,7 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::block_in_place;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSettings;
@@ -210,14 +211,23 @@ impl Drop for ChatMcpRunner {
         self.service.cancelled.cancel();
         self.service.tracker.close();
         match Handle::try_current() {
-            Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
-                block_in_place(|| self.runtime.block_on(self.service.tracker.wait()));
-            }
-            Ok(_) | Err(_) => std::thread::scope(|scope| {
-                scope.spawn(|| self.runtime.block_on(self.service.tracker.wait()));
-            }),
+            Ok(handle) => match handle.runtime_flavor() {
+                RuntimeFlavor::MultiThread => {
+                    block_in_place(|| self.runtime.block_on(self.service.tracker.wait()));
+                }
+                RuntimeFlavor::CurrentThread => {
+                    wait_for_cleanup_on_thread(&self.runtime, &self.service.tracker);
+                }
+            },
+            Err(_) => wait_for_cleanup_on_thread(&self.runtime, &self.service.tracker),
         }
     }
+}
+
+fn wait_for_cleanup_on_thread(runtime: &Handle, tracker: &TaskTracker) {
+    std::thread::scope(|scope| {
+        scope.spawn(|| runtime.block_on(tracker.wait()));
+    });
 }
 
 #[async_trait]
