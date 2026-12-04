@@ -74,6 +74,12 @@ fn drive(
                 );
             }
             RoundStep::Finished => {
+                // __anext__'s finished tail: a pending stream error still yields one error frame.
+                if round.stream_error.is_some() && !round.error_event_emitted {
+                    round.error_event_emitted = true;
+                    let frame = RoundEvent::Base(round.make_stream_error_event());
+                    events.push(record(round, &frame)?);
+                }
                 actions.push(json!({"kind": "finished"}));
                 return Ok(());
             }
