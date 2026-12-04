@@ -345,21 +345,8 @@ fn respond(message: &Json, refusing: bool) -> (u16, String) {
                 "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
             }],
         }),
-        "tools/call" => {
-            let called = field(message, "params")
-                .and_then(|params| field(params, "name"))
-                .and_then(as_text)
-                .unwrap_or("");
-            let text = if refusing {
-                String::from("the tool refused")
-            } else {
-                format!("called {called}")
-            };
-            json!({
-                "content": [{"type": "text", "text": text}],
-                "isError": refusing,
-            })
-        }
+        "tools/call" => serde_json::to_value(call_result(message, refusing))
+            .expect("the tool result serializes"),
         _ => {
             let encoded = json!({
                 "jsonrpc": "2.0",
@@ -379,6 +366,23 @@ fn version_of(message: &Json) -> String {
         .and_then(as_text)
         .unwrap_or("2025-06-18")
         .to_owned()
+}
+
+fn call_result(message: &Json, refusing: bool) -> Json {
+    let called = field(message, "params")
+        .and_then(|params| field(params, "name"))
+        .and_then(as_text)
+        .unwrap_or("");
+    let text = if refusing {
+        String::from("the tool refused")
+    } else {
+        format!("called {called}")
+    };
+    let encoded = json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": refusing,
+    });
+    serde_json::from_value(encoded).expect("the tool result parses")
 }
 
 fn text_field<'json>(json: &'json Json, name: &str) -> Option<&'json str> {

@@ -404,37 +404,36 @@ async fn runner_plain_reports_no_database() {
 #[tokio::test]
 async fn runner_plain_rejects_bad_server_settings() {
     assert!(matches!(
-        attempt(r#"{"url": ""}"#).unwrap_err(),
-        McpLoopSetupError::MissingUrl { .. }
+        attempt(r#"{"url": ""}"#),
+        Err(McpLoopSetupError::MissingUrl { .. })
     ));
     assert!(matches!(
-        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "transport": "stdio"}"#).unwrap_err(),
-        McpLoopSetupError::Unsupported {
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "transport": "stdio"}"#),
+        Err(McpLoopSetupError::Unsupported {
             feature: "transport",
             ..
-        }
+        })
     ));
     assert!(matches!(
-        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "auth_type": "aws_sigv4"}"#).unwrap_err(),
-        McpLoopSetupError::Unsupported {
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "auth_type": "aws_sigv4"}"#),
+        Err(McpLoopSetupError::Unsupported {
             feature: "auth_type",
             ..
-        }
+        })
     ));
     assert!(matches!(
-        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "protocol_version": "1999-01-01"}"#)
-            .unwrap_err(),
-        McpLoopSetupError::Invalid {
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "protocol_version": "1999-01-01"}"#),
+        Err(McpLoopSetupError::Invalid {
             feature: "protocol_version",
             ..
-        }
+        })
     ));
     assert!(matches!(
-        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "timeout": -1}"#).unwrap_err(),
-        McpLoopSetupError::Invalid {
+        attempt(r#"{"url": "http://127.0.0.1:1/mcp", "timeout": -1}"#),
+        Err(McpLoopSetupError::Invalid {
             feature: "timeout",
             ..
-        }
+        })
     ));
     drop(attempt(
         r#"{"url": "http://127.0.0.1:1/mcp", "transport": "sse", "timeout": 2.5, "protocol_version": "2025-06-18"}"#,

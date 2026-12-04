@@ -14,22 +14,20 @@ use betterlite_core::api::chat_mcp_loop::records::{
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
 use betterlite_core::api::chat_mcp_plans::records::{
-    ChatMcpPlansInput, ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
+    ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
 };
 use betterlite_core::api::responses_mcp_discovery::error::ResponsesMcpDiscoveryError;
-use betterlite_core::api::responses_mcp_discovery::records::{DiscoveryRequest, DiscoverySettings};
+use betterlite_core::api::responses_mcp_discovery::records::{
+    DiscoverySettings, ResponsesMcpDiscoveryResult,
+};
 use betterlite_core::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
 use betterlite_core::api::responses_mcp_execute::ResponsesMcpExecute;
 use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
-use betterlite_core::api::responses_mcp_selection::tools::McpToolConfig;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_mcp::request_headers::client_headers::MCP_AUTH_HEADER;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatMessage;
-use betterlite_openai::chat::ToolCall;
 use betterlite_openai::chat::execution::ChatError;
-use betterlite_prompts::arguments::json::Object as ParameterObject;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use uuid::Uuid;
 
@@ -40,7 +38,7 @@ use crate::completion_call::error::CompletionCallError;
 use crate::completion_call::ports::McpLoopRunner;
 use crate::completion_request::call::PreparedCall;
 
-use super::convert::{McpServerSettings, resolve_servers};
+use super::convert::{McpServerSettings, plan_input, resolve_servers};
 use super::error::McpLoopSetupError;
 use super::outcome::{
     attach_metadata, convert_outcome, execute_context, loop_error, outcome_of_loop,
@@ -121,21 +119,31 @@ impl ChatMcpRunner {
         initial: ChatMcpLoopResult<'static>,
         target: &dyn CallTarget,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let Some(follow_up) = plan.follow_up.as_ref() else {
-            return Err(CompletionCallError::Conversion {
-                message: "the MCP plan carries no follow-up call".to_owned(),
-            });
-        };
-        let Some(discovery) = plan.discovery.as_ref() else {
-            return Err(CompletionCallError::Conversion {
-                message: "the MCP plan discovered no servers".to_owned(),
-            });
-        };
         let transport = TargetTransport {
             target,
             failure: Mutex::new(None),
         };
-        let context = execute_context(&plan);
+        let converted = self.run_loop(&plan, initial, &transport).await;
+        // A follow-up model call failed inside the loop, and the loop can only report its own error type.
+        if let Some(failure) = transport
+            .failure
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            return Err(failure);
+        }
+        converted
+    }
+
+    async fn run_loop(
+        &self,
+        plan: &ChatMcpPlansResult<Json>,
+        initial: ChatMcpLoopResult<'static>,
+        transport: &TargetTransport<'_>,
+    ) -> Result<CallOutcome, CompletionCallError> {
+        let (follow_up, discovery) = plan_calls(plan)?;
+        let context = execute_context(plan);
         let executor = ResponsesMcpExecute {
             port: &self.service,
             logging: &self.service,
@@ -145,7 +153,7 @@ impl ChatMcpRunner {
             timeout: self.loop_timeout,
         };
         let gateway = ChatMcpLoop {
-            transport: &transport,
+            transport,
             executor,
             counter: &self.counter,
             clock: self.clock,
@@ -163,21 +171,27 @@ impl ChatMcpRunner {
                 },
             })
             .await;
-        let converted = match result {
+        match result {
             Ok(value) => outcome_of_loop(value).await,
             Err(error) => Err(loop_error(&error)),
-        };
-        // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-        if let Some(failure) = transport
-            .failure
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-        {
-            return Err(failure);
         }
-        converted
     }
+}
+
+fn plan_calls(
+    plan: &ChatMcpPlansResult<Json>,
+) -> Result<(&InitialCall, &ResponsesMcpDiscoveryResult<Json>), CompletionCallError> {
+    let Some(follow_up) = plan.follow_up.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan carries no follow-up call".to_owned(),
+        });
+    };
+    let Some(discovery) = plan.discovery.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan discovered no servers".to_owned(),
+        });
+    };
+    Ok((follow_up, discovery))
 }
 
 #[async_trait]
@@ -244,33 +258,6 @@ impl CompletionTransport for TargetTransport<'_> {
             }
         }
     }
-}
-
-fn plan_input(call: &PreparedCall) -> Result<ChatMcpPlansInput<Json>, CompletionCallError> {
-    let messages: Vec<ChatMessage> = serde_json::from_value(serde_json::to_value(&call.messages)?)?;
-    let tools: Option<Vec<McpToolConfig>> = match call.tools.as_ref() {
-        None => None,
-        Some(tools) => Some(serde_json::from_value(serde_json::to_value(tools)?)?),
-    };
-    let request: DiscoveryRequest<Json> =
-        serde_json::from_value(serde_json::to_value(&call.kwargs)?)?;
-    let mock_tool_calls: Option<Vec<ToolCall>> = match call.kwargs.get("mock_tool_calls") {
-        None | Some(Json::Null) => None,
-        Some(value) => Some(serde_json::from_value(serde_json::to_value(value)?)?),
-    };
-    let mut parameters: ParameterObject =
-        serde_json::from_value(serde_json::to_value(&call.kwargs)?)?;
-    parameters.shift_remove("mock_tool_calls");
-    Ok(ChatMcpPlansInput {
-        model: call.model.clone(),
-        messages,
-        tools,
-        request,
-        permission_context: None,
-        stream: call.stream,
-        mock_tool_calls,
-        parameters,
-    })
 }
 
 fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {

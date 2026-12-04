@@ -75,14 +75,7 @@ impl McpToolExecution for McpService {
             shared,
         );
         let mut client = self.session(server, auth);
-        let arguments =
-            serde_json::to_value(call.arguments).map_err(|_error| ExecuteError::ArgumentType)?;
-        let arguments: Object =
-            serde_json::from_value(arguments).map_err(|_error| ExecuteError::ArgumentType)?;
-        let request = CallRequest {
-            name: call.name.to_owned(),
-            arguments: Some(arguments),
-        };
+        let request = call_request(call)?;
         let result = call_tool(
             &mut client,
             &request,
@@ -144,4 +137,15 @@ impl ExecutionLog for McpService {
     ) -> Result<Option<Box<dyn ToolLog>>, ExecuteError> {
         Ok(None)
     }
+}
+
+fn call_request(call: &ToolRequest<'_>) -> Result<CallRequest, ExecuteError> {
+    let encoded =
+        serde_json::to_value(call.arguments).map_err(|_error| ExecuteError::ArgumentType)?;
+    let arguments: Object =
+        serde_json::from_value(encoded).map_err(|_error| ExecuteError::ArgumentType)?;
+    Ok(CallRequest {
+        name: call.name.to_owned(),
+        arguments: Some(arguments),
+    })
 }

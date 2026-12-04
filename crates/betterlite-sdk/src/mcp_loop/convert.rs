@@ -1,14 +1,23 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_core::api::chat_mcp_plans::records::ChatMcpPlansInput;
+use betterlite_core::api::responses_mcp_discovery::records::DiscoveryRequest;
+use betterlite_core::api::responses_mcp_selection::tools::McpToolConfig;
 use betterlite_mcp::client::sessions::negotiate::ProtocolVersion;
 use betterlite_mcp::client::sessions::transport::TransportType;
 use betterlite_mcp::credentials::{AuthValue, McpAuthType};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatMessage;
+use betterlite_openai::chat::ToolCall;
+use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
+
+use crate::completion_call::error::CompletionCallError;
+use crate::completion_request::call::PreparedCall;
 
 use super::error::McpLoopSetupError;
 
@@ -64,6 +73,7 @@ pub enum AuthValueSetting {
 }
 
 // One MCP server this session can reach, with everything the native client needs to open a session.
+#[derive(Clone)]
 pub(crate) struct ConfiguredServer {
     pub(crate) record: MCPServer,
     pub(crate) url: String,
@@ -185,7 +195,7 @@ fn insert_list(fields: &mut IndexMap<String, Json>, key: &str, value: Option<&[S
     }
 }
 
-fn transport_name(transport: TransportType) -> &'static str {
+const fn transport_name(transport: TransportType) -> &'static str {
     match transport {
         TransportType::Sse => "sse",
         TransportType::Http => "http",
@@ -241,4 +251,32 @@ fn resolve_auth_value(setting: Option<AuthValueSetting>) -> Option<AuthValue> {
         }
         None => None,
     }
+}
+
+pub(crate) fn plan_input(
+    call: &PreparedCall,
+) -> Result<ChatMcpPlansInput<Json>, CompletionCallError> {
+    let messages: Vec<ChatMessage> = serde_json::from_value(serde_json::to_value(&call.messages)?)?;
+    let tools: Option<Vec<McpToolConfig>> = match call.tools.as_ref() {
+        None => None,
+        Some(tools) => Some(serde_json::from_value(serde_json::to_value(tools)?)?),
+    };
+    let request: DiscoveryRequest<Json> =
+        serde_json::from_value(serde_json::to_value(&call.kwargs)?)?;
+    let mock_tool_calls: Option<Vec<ToolCall>> = match call.kwargs.get("mock_tool_calls") {
+        None | Some(Json::Null) => None,
+        Some(value) => Some(serde_json::from_value(serde_json::to_value(value)?)?),
+    };
+    let mut parameters: Object = serde_json::from_value(serde_json::to_value(&call.kwargs)?)?;
+    parameters.shift_remove("mock_tool_calls");
+    Ok(ChatMcpPlansInput {
+        model: call.model.clone(),
+        messages,
+        tools,
+        request,
+        permission_context: None,
+        stream: call.stream,
+        mock_tool_calls,
+        parameters,
+    })
 }
