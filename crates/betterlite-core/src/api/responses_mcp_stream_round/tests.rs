@@ -172,6 +172,13 @@ fn output_types(event: &ResponsesAPIStreamingResponse) -> Vec<String> {
         .collect()
 }
 
+fn event_response_id(event: &ResponsesAPIStreamingResponse) -> Option<Json> {
+    let Some(Json::Object(response)) = field(event, "response") else {
+        return None;
+    };
+    response.get("id").cloned()
+}
+
 fn wire(step: &RoundStep) -> Option<String> {
     match step {
         RoundStep::Emit(RoundEvent::Base(event)) => match field(event, "type") {
@@ -463,6 +470,28 @@ async fn list_tools_before_model() {
 }
 
 #[tokio::test]
+async fn discovery_follows_first_item() {
+    let base = stream(vec![
+        lifecycle("response.created", "resp_1", Vec::new()),
+        added(0, message("msg_1")),
+    ]);
+    let mut built = build("{}", Some(base), discovery(&[IN_PROGRESS, COMPLETED]), "[]");
+    let mut kinds = Vec::new();
+    loop {
+        match built.round.next_step().await.expect("a step") {
+            RoundStep::Emit(event) => kinds.push(wire(&RoundStep::Emit(event))),
+            RoundStep::ExecuteTools(_) => panic!("a plain round executes no tools"),
+            RoundStep::Finished => break,
+        }
+    }
+    let wired: Vec<String> = kinds.into_iter().flatten().collect();
+    assert_eq!(
+        wired.join(","),
+        "response.created,response.output_item.added,response.mcp_list_tools.in_progress,response.mcp_list_tools.completed"
+    );
+}
+
+#[tokio::test]
 async fn initial_response_tool_call() {
     let events = || {
         vec![
@@ -530,6 +559,7 @@ async fn round_output_offset() {
         .expect("the follow-up resumes");
     assert_follow_up_frames(&mut built, resumed).await;
     assert_eq!(built.round.output_index_offset, 3_i64);
+    assert_eq!(built.round.round_max_output_index, 0_i64);
     assert!(built.round.pending_mcp_call_items.is_empty());
     assert_eq!(
         built
@@ -541,6 +571,65 @@ async fn round_output_offset() {
     );
     assert!(!built.round.tool_results_for_response);
     assert!(!built.round.follow_up_pending());
+}
+
+#[tokio::test]
+async fn output_index_width_sets_offset() {
+    let base = stream(vec![
+        added(0, function_call("call_1")),
+        added(3, message("msg_1")),
+        lifecycle(
+            "response.completed",
+            "resp_initial",
+            vec![function_call("call_1"), message("msg_1")],
+        ),
+    ]);
+    let mut built = build("{}", Some(base), Vec::new(), AUTO);
+    let _ = built.round.next_step().await.expect("the call item");
+    let _ = built.round.next_step().await.expect("the wide item");
+    let _ = built
+        .round
+        .next_step()
+        .await
+        .expect("the completion defers");
+    built
+        .round
+        .advance(SuppliedToolRound {
+            results: vec![result("call_1")],
+            pending_mcp_call_items: vec![pending()],
+            follow_up: None,
+            failure: None,
+        })
+        .await
+        .expect("the round ends");
+    assert_eq!(built.round.output_index_offset, 5_i64);
+}
+
+#[tokio::test]
+async fn repair_keeps_the_first_response_id() {
+    let base = stream(vec![
+        added(0, message("msg_1")),
+        lifecycle("response.created", "resp_a", Vec::new()),
+        lifecycle("response.created", "resp_b", Vec::new()),
+        lifecycle("response.created", "resp_a", Vec::new()),
+    ]);
+    let mut built = build("{}", Some(base), Vec::new(), "[]");
+    let _ = built.round.next_step().await.expect("the item");
+    for expected in ["resp_a", "resp_a", "resp_a"] {
+        let RoundStep::Emit(RoundEvent::Base(event)) =
+            built.round.next_step().await.expect("a created frame")
+        else {
+            panic!("a created frame");
+        };
+        assert_eq!(event_response_id(&event), Some(text(expected)));
+    }
+    let updates = built
+        .log
+        .messages()
+        .iter()
+        .filter(|message| message.starts_with("Updating response ID from "))
+        .count();
+    assert_eq!(updates, 1_usize);
 }
 
 #[tokio::test]
@@ -603,8 +692,26 @@ async fn whole_response_base() {
         .await
         .expect("the whole response round ends");
     assert!(matches!(ended, RoundStep::Finished));
+    assert!(working.round.follow_up_pending());
     assert_eq!(working.round.output_index_offset, 2_i64);
     assert_eq!(working.round.composed_output.len(), 1);
+
+    let mut orphan = build("{}", None, Vec::new(), "[]");
+    orphan.round.stream_error = Some(StreamError {
+        status_code: None,
+        message: String::from("boom"),
+    });
+    let frame = orphan
+        .round
+        .advance(SuppliedToolRound {
+            results: Vec::new(),
+            pending_mcp_call_items: Vec::new(),
+            follow_up: None,
+            failure: None,
+        })
+        .await
+        .expect("the orphan advance reports");
+    assert_eq!(wire(&frame).as_deref(), Some("error"));
 }
 
 async fn assert_repaired_first_round(built: &mut Built) {
@@ -822,6 +929,12 @@ async fn assert_non_streaming_initial() {
     assert!(complete.log.messages().contains(&String::from(
         "Got non-streaming response: ResponsesAPIResponse"
     )));
+    assert!(
+        complete
+            .log
+            .messages()
+            .contains(&String::from("Making LLM call with 0 tools"))
+    );
 }
 
 async fn assert_failing_initial() {
