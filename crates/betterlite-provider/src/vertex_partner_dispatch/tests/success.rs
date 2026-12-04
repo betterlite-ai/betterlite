@@ -96,6 +96,13 @@ pub(super) async fn invoke(
     (result, tasks.join_next().await.unwrap().unwrap())
 }
 
+#[test]
+fn captured_call_future_stays_small() {
+    let future = invoke(input("mistral-large", "{}"), CHAT.to_owned(), 200);
+    let size = size_of_val(&future);
+    assert!(size < 8192_usize, "captured call future uses {size} bytes");
+}
+
 pub(super) async fn encode_reply(reply: VertexPartnerResult) -> (&'static str, String) {
     match reply {
         VertexPartnerResult::Chat(value) => ("chat", serde_json::to_string(&value).unwrap()),
