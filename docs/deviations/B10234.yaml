@@ -38,6 +38,6 @@ deviations:
   - what: >-
       Buffered Ollama and Ollama chat requests omit Content-Type, matching LiteLLM's HTTPX transport. LiteLLM's default aiohttp transport instead adds application/octet-stream when it receives the serialized JSON bytes.
     why: >-
-      The native raw client keeps the HTTPX wire behavior. Both owned HTTP oracle cases select DISABLE_AIOHTTP_TRANSPORT=True; this also lets the oracle compare the chat request as JSON rather than byte-for-byte Python serialization. native_chat_content_types covers the missing header independently.
+      The native raw client keeps the HTTPX wire behavior. The chat HTTP oracle case selects DISABLE_AIOHTTP_TRANSPORT=True so it compares the request as JSON rather than byte-for-byte Python serialization. native_chat_content_types covers the missing header independently.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_transport.py#L367-L386
 kept_bugs: []
