@@ -67,10 +67,10 @@ where
 {
     let grant_type = last_value(form, "grant_type").unwrap_or_default();
     let client_id = last_value(form, "client_id").unwrap_or_default();
-    let client_ip = snapshot.client_ip.as_deref();
-    let mut server = server_by_name_or_id(&root.registry, server_name.unwrap_or(client_id), client_ip).await;
+    let caller_ip = snapshot.client_ip.as_deref();
+    let mut server = server_by_name_or_id(&root.registry, server_name.unwrap_or(client_id), caller_ip).await;
     if server.is_none() && server_name.is_none() {
-        server = single_oauth2_server(&root.registry, client_ip).await;
+        server = single_oauth2_server(&root.registry, caller_ip).await;
     }
     let Some(found) = server else {
         return server_not_found();

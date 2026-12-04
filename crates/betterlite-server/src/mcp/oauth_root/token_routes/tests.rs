@@ -282,7 +282,7 @@ async fn a_token_form_over_the_body_cap_is_refused() {
     let app = fixture(vec![], no_signer());
     let body = format!(
         "grant_type=authorization_code&client_id={}",
-        "a".repeat(1_048_576)
+        "a".repeat(0x0010_0000)
     );
     let reply = call(&app.router, form_post(TOKEN_PATH, &body)).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
@@ -391,5 +391,47 @@ async fn introspect_passes_the_raw_bearer_header_to_route_auth() {
     );
     let reply = call(&app, request).await;
     assert_eq!(seen.entries(), vec!["Bearer sk-valid".to_owned()]);
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn introspect_accepts_an_api_key_header() {
+    let seen = Calls::default();
+    let app = root(
+        FakeFlows::new(),
+        no_signer(),
+        FakeAuth::recording(seen.clone()),
+        vec![],
+    )
+    .router();
+    let mut request = form_post(INTROSPECT_PATH, "token=abc");
+    request
+        .headers_mut()
+        .insert("api-key", HeaderValue::from_static("sk-valid"));
+    let reply = call(&app, request).await;
+    assert_eq!(seen.entries(), vec!["sk-valid".to_owned()]);
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn x_litellm_api_key_wins_over_authorization_on_introspect() {
+    let seen = Calls::default();
+    let app = root(
+        FakeFlows::new(),
+        no_signer(),
+        FakeAuth::recording(seen.clone()),
+        vec![],
+    )
+    .router();
+    let mut request = form_post(INTROSPECT_PATH, "token=abc");
+    request
+        .headers_mut()
+        .insert("x-litellm-api-key", HeaderValue::from_static("sk-litellm"));
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk-auth"),
+    );
+    let reply = call(&app, request).await;
+    assert_eq!(seen.entries(), vec!["sk-litellm".to_owned()]);
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
