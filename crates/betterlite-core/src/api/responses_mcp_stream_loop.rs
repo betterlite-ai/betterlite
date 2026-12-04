@@ -66,7 +66,7 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
             .await
             .map_or_else(
                 || Err(LoopError::Cancelled),
-                |outcome| outcome.map_err(LoopError::from).and_then(|value| value),
+                |outcome| outcome.map_err(LoopError::from)?,
             );
         let output = match result {
             Ok(Some(event)) => self.emit(&event).map(Some),
