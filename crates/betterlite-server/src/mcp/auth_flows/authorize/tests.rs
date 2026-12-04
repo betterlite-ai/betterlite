@@ -292,7 +292,13 @@ async fn enforce_binding_without_a_credential_grant_is_access_denied() {
         "{CLIENT_REDIRECT}?error=access_denied&error_description=the+signed-in+user+has+no+access+to+MCP+server+%27{SERVER}%27"
     )));
     assert!(denied_location.contains("state=client-state"));
-    assert_eq!(world.users.calls.entries(), vec!["uses_gateway".to_owned()]);
+    assert_eq!(
+        world.users.calls.entries(),
+        vec![
+            "uses_gateway".to_owned(),
+            "credential_user test-oauth-1".to_owned()
+        ]
+    );
 }
 
 #[tokio::test]

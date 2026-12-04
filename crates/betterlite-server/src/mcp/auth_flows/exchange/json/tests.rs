@@ -214,7 +214,7 @@ fn an_empty_text_is_not_a_usable_token_or_scope() {
         token
             .token_type
             .as_ref()
-            .and_then(TextValue::text_non_empty),
+            .and_then(TextValue::validation_text),
         Some("")
     );
 }
