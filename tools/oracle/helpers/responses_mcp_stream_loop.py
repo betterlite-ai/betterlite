@@ -190,7 +190,8 @@ def run(spec: Input) -> JsonValue:
         events = asyncio.run(compute(spec, script))
     finally:
         sys.modules[MAIN], sys.modules[HANDLER] = old_main, old_handler
-        logger.handlers, logger.level = saved_handlers, saved_level
+        logger.handlers = saved_handlers
+        logger.setLevel(saved_level)
     diagnostics = [
         {"level": entry["level"], "message": entry["message"].split(":", 1)[0]}
         for entry in recorder.messages
