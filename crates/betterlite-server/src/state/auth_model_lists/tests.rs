@@ -39,9 +39,9 @@ struct Reply {
 }
 
 // The listing call a scenario runs once its mock server is listening.
-enum Call<'a> {
-    Authorized(&'a IndexMap<String, Vec<String>>),
-    Valid(Option<&'a str>, &'a ModelParameters),
+enum Call<'listing> {
+    Authorized(&'listing IndexMap<String, Vec<String>>),
+    Valid(Option<&'listing str>, &'listing ModelParameters),
 }
 
 // The config the wildcard cases boot: one proxy model whose provider segment the listing expands.

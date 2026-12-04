@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::str::FromStr as _;
 use std::time::Duration;
 
 use betterlite_config::types::Config;
@@ -20,7 +19,7 @@ use betterlite_provider::self_hosted_dispatch::lemonade;
 use betterlite_provider::self_hosted_dispatch::ollama_models::{
     OllamaModels, TagsRequest, TagsResponse, TagsTransport,
 };
-use http::header::{HeaderName, HeaderValue};
+use http::header::{HeaderName, HeaderValue, InvalidHeaderValue};
 use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
@@ -31,7 +30,7 @@ use crate::state::shared::Shared;
 
 const LEMONADE_API_BASE: &str = "LEMONADE_API_BASE";
 // litellm.request_timeout's default, the deadline the module-level client's GET runs under
-const LEMONADE_TIMEOUT: Duration = Duration::from_secs(6000);
+const LEMONADE_TIMEOUT: Duration = Duration::from_mins(100);
 const OLLAMA_PROVIDER: &str = "ollama";
 const OLLAMA_PREFIX: &str = "ollama/";
 
@@ -210,14 +209,10 @@ impl ModelInfoClient for ServerHttp<'_> {
 fn header_map(entries: &[(&'static str, SecretString)]) -> Result<HeaderMap, TransportFailure> {
     let mut headers = HeaderMap::new();
     for (name, value) in entries {
-        let mut encoded = HeaderValue::from_str(value.expose_secret()).map_err(|source| {
-            TransportFailure::Header {
-                name: *name,
-                source,
-            }
-        })?;
+        let mut encoded = HeaderValue::from_str(value.expose_secret())
+            .map_err(|source| TransportFailure::Header { name, source })?;
         encoded.set_sensitive(true);
-        headers.insert(HeaderName::from_static(*name), encoded);
+        headers.insert(HeaderName::from_static(name), encoded);
     }
     Ok(headers)
 }
@@ -249,7 +244,7 @@ pub(super) enum TransportFailure {
     Header {
         name: &'static str,
         #[source]
-        source: http::header::InvalidHeaderValue,
+        source: InvalidHeaderValue,
     },
     #[error("the listing request failed: {0}")]
     Transport(#[from] TransportError),
