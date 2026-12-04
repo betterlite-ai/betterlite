@@ -28,12 +28,14 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 use tokio::runtime::Builder;
+use tokio::sync::mpsc;
 use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, plain_error};
+use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::CompletionCallError;
 use crate::completion_call::ports::McpLoopRunner as _;
 use crate::completion_request::call::PreparedCompletion;
@@ -41,6 +43,7 @@ use crate::mcp_loop::convert::{AuthType, McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
 use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::outcome::outcome_of_loop;
+use crate::mcp_loop::runner::TargetProxy;
 use crate::mcp_loop::service::McpService;
 
 use support::{
@@ -102,3 +105,24 @@ fn attempt(text: &str) -> Result<support::RunnerFixture, McpLoopSetupError> {
 
 include!("tests/runner_calls.rs");
 include!("tests/runner_service.rs");
+
+#[tokio::test]
+async fn runner_loop_proxy_routes_retry_to_target() {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let proxy = TargetProxy::new(sender);
+    assert_eq!(proxy.name(), "mcp-loop-proxy");
+    let request = kwargs(vec![("marker", Json::Bool(true))]);
+    let (outcome, ()) = tokio::join!(proxy.retry(request.clone(), None), async {
+        let (forwarded, response) = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .expect("the proxy forwards its request")
+            .expect("the request sender remains alive");
+        assert_eq!(forwarded, request);
+        let _send_error = response.send(Ok(CallOutcome::Response(completion("proxied"))));
+    },);
+    let CallOutcome::Response(answer) = outcome.expect("the target reply returns through retry")
+    else {
+        panic!("the proxy returns the target completion");
+    };
+    assert_eq!(content_of(&answer), "proxied");
+}

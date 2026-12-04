@@ -51,8 +51,8 @@ use super::service::{McpService, McpServiceError, McpTransports};
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
-type TargetResponse = Result<CallOutcome, crate::call_wrapper::error::CallError>;
-type TargetRequest = (RequestMap, oneshot::Sender<TargetResponse>);
+pub(super) type TargetResponse = Result<CallOutcome, crate::call_wrapper::error::CallError>;
+pub(super) type TargetRequest = (RequestMap, oneshot::Sender<TargetResponse>);
 
 pub struct ChatMcpRunner {
     pub(crate) service: McpService,
@@ -290,12 +290,12 @@ impl ChatMcpRunner {
     }
 }
 
-struct TargetProxy {
+pub(super) struct TargetProxy {
     requests: mpsc::UnboundedSender<TargetRequest>,
 }
 
 impl TargetProxy {
-    fn new(requests: mpsc::UnboundedSender<TargetRequest>) -> Self {
+    pub(super) fn new(requests: mpsc::UnboundedSender<TargetRequest>) -> Self {
         Self { requests }
     }
 }
