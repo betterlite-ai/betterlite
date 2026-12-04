@@ -1,0 +1,87 @@
+use std::collections::BTreeSet;
+
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
+use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
+
+use crate::api::responses_mcp_events::function_call::function_call_id;
+use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
+use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
+
+use super::error::RoundError;
+use super::events::{is_completed, is_follow_up_opener, output_index, shift_output_index};
+use super::round::ResponsesMcpStreamRound;
+use super::step::{Composition, Phase};
+
+impl ResponsesMcpStreamRound {
+    // _compose_round_chunk: fold one event into the single public lifecycle.
+    pub(crate) fn compose_round_chunk(
+        &mut self,
+        mut event: ResponsesAPIStreamingResponse,
+    ) -> Result<Composition, RoundError> {
+        if self.round_index > 0_i64 && is_follow_up_opener(&event) {
+            return Ok(Composition::Suppressed);
+        }
+        if let Some(index) = output_index(&event)? {
+            self.round_max_output_index = self.round_max_output_index.max(index);
+            if self.output_index_offset != 0_i64 {
+                shift_output_index(&mut event, self.output_index_offset)?;
+            }
+        }
+        if !(self.should_auto_execute && is_completed(&event)) {
+            return Ok(Composition::Emit(Box::new(event)));
+        }
+        let Some(response) = nested_response(&event).cloned() else {
+            self.phase = Phase::ToolExecution;
+            return Ok(Composition::Emit(Box::new(event)));
+        };
+        self.phase = Phase::ToolExecution;
+        let response = Box::new(response);
+        if extract_tool_calls_from_response(&response).is_empty() {
+            if !self.composed_output.is_empty() {
+                self.merge_composed_output(&mut event, &response);
+            }
+            return Ok(Composition::Emit(Box::new(event)));
+        }
+        self.collected_response = Some(response.clone());
+        Ok(Composition::ExecuteTools(response))
+    }
+
+    // The final completion lists every banked item, then the last round's own output.
+    fn merge_composed_output(
+        &self,
+        event: &mut ResponsesAPIStreamingResponse,
+        response: &ResponsesApiResponse,
+    ) {
+        let Some(nested) = nested_response_mut(event) else {
+            return;
+        };
+        let mut output = self.composed_output.clone();
+        output.extend(response.output.iter().cloned());
+        nested.output = output;
+    }
+
+    // _absorb_round: bank a finished round, each answered function_call replaced by its mcp_call.
+    pub(crate) fn absorb_round(&mut self, response: &ResponsesApiResponse) {
+        let width = self.round_output_width(response);
+        let answered: BTreeSet<String> = self
+            .tool_results
+            .iter()
+            .filter_map(|result| result.tool_call_id.clone())
+            .collect();
+        let kept: Vec<ResponseOutputItem> = response
+            .output
+            .iter()
+            .filter(|item| function_call_id(item).is_none_or(|id| !answered.contains(id)))
+            .cloned()
+            .collect();
+        self.composed_output.extend(kept);
+        let pending = i64::try_from(self.pending_mcp_call_items.len()).unwrap_or(i64::MAX);
+        self.composed_output
+            .append(&mut self.pending_mcp_call_items);
+        self.output_index_offset = self
+            .output_index_offset
+            .saturating_add(width)
+            .saturating_add(pending);
+        self.round_max_output_index = -1_i64;
+    }
+}
