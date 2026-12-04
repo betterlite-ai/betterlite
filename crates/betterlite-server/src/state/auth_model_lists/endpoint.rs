@@ -19,7 +19,7 @@ use betterlite_provider::self_hosted_dispatch::lemonade;
 use betterlite_provider::self_hosted_dispatch::ollama_models::{
     OllamaModels, TagsRequest, TagsResponse, TagsTransport,
 };
-use http::header::{HeaderName, HeaderValue, InvalidHeaderValue};
+use http::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
@@ -212,7 +212,9 @@ fn header_map(entries: &[(&'static str, SecretString)]) -> Result<HeaderMap, Tra
         let mut encoded = HeaderValue::from_str(value.expose_secret())
             .map_err(|source| TransportFailure::Header { name, source })?;
         encoded.set_sensitive(true);
-        headers.insert(HeaderName::from_static(name), encoded);
+        let parsed_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|source| TransportFailure::HeaderName { name, source })?;
+        headers.insert(parsed_name, encoded);
     }
     Ok(headers)
 }
@@ -245,6 +247,12 @@ pub(super) enum TransportFailure {
         name: &'static str,
         #[source]
         source: InvalidHeaderValue,
+    },
+    #[error("the {name} request header name is invalid")]
+    HeaderName {
+        name: &'static str,
+        #[source]
+        source: InvalidHeaderName,
     },
     #[error("the listing request failed: {0}")]
     Transport(#[from] TransportError),

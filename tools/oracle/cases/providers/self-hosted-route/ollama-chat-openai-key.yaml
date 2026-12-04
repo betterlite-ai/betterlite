@@ -6,7 +6,10 @@ config: |
         model: ollama_chat/llama3.1
         api_base: "{{upstream}}"
   router_settings: {num_retries: 0}
+# Use the HTTPX transport: aiohttp adds application/octet-stream to raw JSON,
+# which the oracle intentionally captures as bytes rather than a JSON value.
 env:
+  DISABLE_AIOHTTP_TRANSPORT: "True"
   OPENAI_API_KEY: oracle-openai-key
 request:
   method: POST

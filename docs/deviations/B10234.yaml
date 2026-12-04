@@ -16,7 +16,7 @@ deviations:
       A string is not a chunk object, so no working setup relies on that failure; text-generation-webui streams OpenAI-style events, and decoding them hands the client the chunks the server sent.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/oobabooga.py#L75-L76
   - what: >-
-      Streaming Ollama, Ollama chat and Triton requests carry Content-Type application/json. LiteLLM posts these bodies through httpx as data=json.dumps(...), which sends no Content-Type for the buffered and the streaming call alike.
+      Streaming Ollama, Ollama chat and Triton requests carry Content-Type application/json. LiteLLM posts these bodies through httpx as data=json.dumps(...), which sends no Content-Type with its HTTPX transport, or application/octet-stream with its default aiohttp transport.
     why: >-
       betterlite's shared outbound request names a content type for a byte body; sending bytes without one means the raw client path the buffered posts use, which cannot follow redirects. Ollama and Triton parse the JSON body either way, so a working server sees the same request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L511-L518
@@ -31,8 +31,13 @@ deviations:
       The infer body is the KServe v2 infer request, whose keys are id, inputs, outputs and parameters; only the generate extension defines stream. Triton answers the infer call with one whole reply either way, so nothing a working setup observes depends on the key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1099-L1106
   - what: >-
-      Triton embedding requests carry Content-Type application/json. LiteLLM's TritonEmbeddingConfig.validate_environment returns no headers, so its embedding POST sends the serialized JSON without a Content-Type.
+      Triton embedding requests carry Content-Type application/json. LiteLLM's TritonEmbeddingConfig.validate_environment returns no headers, so its embedding POST sends the serialized JSON without a Content-Type with its HTTPX transport, or application/octet-stream with its default aiohttp transport.
     why: >-
       The shared redirect-following transport uses RequestBody::Json for the Triton embedding body. This keeps the configured outbound policy and redirects while naming the JSON format Triton already parses. LiteLLM's embedding POST uses data=json.dumps(data): https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1212-L1217
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/triton/embedding/transformation.py#L40-L50
+  - what: >-
+      Buffered Ollama and Ollama chat requests omit Content-Type, matching LiteLLM's HTTPX transport. LiteLLM's default aiohttp transport instead adds application/octet-stream when it receives the serialized JSON bytes.
+    why: >-
+      The native raw client keeps the HTTPX wire behavior. Both owned HTTP oracle cases select DISABLE_AIOHTTP_TRANSPORT=True; this also lets the oracle compare the chat request as JSON rather than byte-for-byte Python serialization. native_chat_content_types covers the missing header independently.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_transport.py#L367-L386
 kept_bugs: []

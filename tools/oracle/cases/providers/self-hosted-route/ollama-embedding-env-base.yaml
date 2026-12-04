@@ -5,7 +5,9 @@ config: |
       litellm_params:
         model: ollama/nomic-embed-text
   router_settings: {num_retries: 0}
+# Keep the reference on the same supported HTTPX transport as the chat case.
 env:
+  DISABLE_AIOHTTP_TRANSPORT: "True"
   OLLAMA_API_BASE: "{{upstream}}"
 request:
   method: POST

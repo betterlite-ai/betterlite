@@ -88,11 +88,13 @@ fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("the client")
 }
 
-fn chat(streamed: bool) -> OperationRequest {
-    let request = ChatRequest::parse(
-        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.25}"#,
-    )
-    .expect("the chat request");
+fn chat(streamed: bool, member: SelfHosted) -> OperationRequest {
+    let body: &[u8] = if member == SelfHosted::Triton {
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_tokens":17}"#
+    } else {
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.25}"#
+    };
+    let request = ChatRequest::parse(body).expect("the chat request");
     let operation = ChatOperation {
         model: String::from("up-model"),
         request,
@@ -199,14 +201,14 @@ async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError
     SelfHosted::Triton,
     "/generate",
     r#"{"text_output":"hi"}"#,
-    ("POST /generate HTTP/1.1", "\"text_input\""),
+    ("POST /generate HTTP/1.1", "\"max_tokens\":17"),
     None
 )]
 #[case::triton_infer(
     SelfHosted::Triton,
     "/infer",
-    r#"{"text_output":"hi"}"#,
-    ("POST /infer HTTP/1.1", "\"text_input\""),
+    r#"{"outputs":[{"data":["hi"]}]}"#,
+    ("POST /infer HTTP/1.1", "\"data\":[17]"),
     None
 )]
 #[case::petals(
@@ -224,7 +226,8 @@ async fn native_chat_requests(
     #[case] expected: (&str, &str),
     #[case] authorization: Option<&str>,
 ) {
-    let (result, wire) = exchange(member, chat(false), path, reply, "application/json").await;
+    let (result, wire) =
+        exchange(member, chat(false, member), path, reply, "application/json").await;
     assert!(wire.starts_with(expected.0), "{wire}");
     assert!(body_of(&wire).contains(expected.1), "{wire}");
     assert!(body_of(&wire).contains("hi"), "{wire}");
@@ -262,7 +265,8 @@ async fn native_chat_content_types(
     #[case] reply: &str,
     #[case] typed: bool,
 ) {
-    let (_result, wire) = exchange(member, chat(false), path, reply, "application/json").await;
+    let (_result, wire) =
+        exchange(member, chat(false, member), path, reply, "application/json").await;
     assert_eq!(header_of(&wire, "content-type").is_some(), typed, "{wire}");
 }
 
@@ -317,7 +321,8 @@ async fn native_replies(
     #[case] finish_reason: Option<&str>,
     #[case] usage: UsageCheck,
 ) {
-    let (result, _wire) = exchange(member, chat(false), path, reply, "application/json").await;
+    let (result, _wire) =
+        exchange(member, chat(false, member), path, reply, "application/json").await;
     let chat = chat_of(&result);
     assert_eq!(chat.choices[0].message.content.as_deref(), Some("hi"));
     assert_eq!(chat.choices[0].finish_reason.as_deref(), finish_reason);
@@ -373,7 +378,14 @@ async fn native_streams(
     #[case] reply: &str,
     #[case] expected_content: &str,
 ) {
-    let (result, wire) = exchange(member, chat(true), path, reply, "application/x-ndjson").await;
+    let (result, wire) = exchange(
+        member,
+        chat(true, member),
+        path,
+        reply,
+        "application/x-ndjson",
+    )
+    .await;
     assert!(wire.starts_with("POST "), "{wire}");
     let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
         panic!("the native stream answers frames");
@@ -432,7 +444,7 @@ async fn no_runtime(#[case] member: SelfHosted) {
     let built = deployment("http://host:8000", Some("sk-key"), None);
     let provider = Provider::SelfHosted(member);
     let error = provider
-        .prepare(&chat(false), &built, &catalog())
+        .prepare(&chat(false, member), &built, &catalog())
         .expect_err("the member needs the runtime");
     let OperationError::UnavailableAdapter { provider: slug } = error else {
         panic!("the member answers UnavailableAdapter");

@@ -50,7 +50,7 @@ pub(crate) fn embedding_options(
     let (provider_config, mapper): (
         Option<&dyn OptionalParamsMapper>,
         Option<&dyn OptionalParamsMapper>,
-    ) = if matches!(member, SelfHosted::HostedVllm) {
+    ) = if matches!(member, SelfHosted::HostedVllm | SelfHosted::Triton) {
         (Some(&config), None)
     } else if matches!(member, SelfHosted::LmStudio) {
         (None, Some(&config))
