@@ -284,12 +284,13 @@ async fn answers_the_validation_issues_at_the_route() {
 }
 
 #[tokio::test]
-async fn answers_invalid_json_at_the_route() {
+async fn answers_invalid_json_before_the_route() {
+    // the auth pipeline parses the body before dispatch, so its 400 answers and the handler never decodes
     let (status, body) = post(application(&config(AUTH)), "{", Some("oracle-master")).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body,
-        r#"{"detail":[{"type":"json_invalid","loc":["body"],"msg":"JSON decode error"}]}"#
+        r#"{"error":{"message":"the request body is not valid JSON","type":"invalid_request_error","param":"request_body","code":"400"}}"#
     );
 }
 
