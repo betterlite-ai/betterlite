@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 
 use std::collections::BTreeMap;
@@ -61,9 +63,9 @@ fn request_has_text(request: &RequestMap, needle: &str) -> bool {
         .contains(needle)
 }
 
-fn assert_skipped(request: &RequestMap, stream: bool) {
-    assert_eq!(request.get("_skip_mcp_handler"), Some(&Json::Bool(true)));
-    assert_eq!(request.get("stream"), Some(&Json::Bool(stream)));
+fn skipped(request: &RequestMap, stream: bool) -> bool {
+    request.get("_skip_mcp_handler") == Some(&Json::Bool(true))
+        && request.get("stream") == Some(&Json::Bool(stream))
 }
 
 fn number(value: f64) -> Json {
@@ -100,9 +102,7 @@ async fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
     assert_eq!(content_of(&answer), "done");
     let calls = target.calls();
     assert_eq!(calls.len(), 2);
-    for request in &calls {
-        assert_skipped(request, false);
-    }
+    assert!(calls.iter().all(|request| skipped(request, false)));
     assert!(request_has_text(&calls[1], "called search"));
     assert_eq!(
         server
@@ -139,9 +139,11 @@ async fn runner_loop_sends_the_request_mcp_auth_header() {
     drop(runner.run(&call, &target, true).await.unwrap());
     let recorded = server.requests();
     assert!(!recorded.is_empty());
-    for request in recorded {
-        assert_eq!(request.authorization.as_deref(), Some("Bearer req-token"));
-    }
+    assert!(
+        recorded
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer req-token"))
+    );
 }
 
 #[tokio::test]
@@ -167,7 +169,7 @@ async fn runner_skip_marks_a_metadata_reply() {
     );
     let calls = target.calls();
     assert_eq!(calls.len(), 1);
-    assert_skipped(&calls[0], false);
+    assert!(skipped(&calls[0], false));
     assert!(server.methods().iter().any(|method| method == "tools/list"));
     assert!(!server.methods().iter().any(|method| method == "tools/call"));
 }
@@ -204,9 +206,7 @@ async fn runner_stream_follow_up_is_a_chat_stream() {
     assert!(encoded.contains("done"));
     let calls = target.calls();
     assert_eq!(calls.len(), 2);
-    for request in &calls {
-        assert_skipped(request, true);
-    }
+    assert!(calls.iter().all(|request| skipped(request, true)));
     assert!(request_has_text(&calls[1], "called search"));
     assert_eq!(
         server
@@ -259,7 +259,7 @@ async fn runner_plain_call_without_mcp_tools() {
     assert_eq!(content_of(&answer), "hi");
     let calls = target.calls();
     assert_eq!(calls.len(), 1);
-    assert_skipped(&calls[0], false);
+    assert!(skipped(&calls[0], false));
     assert!(provider_fields(&answer).is_none());
     assert!(server.methods().is_empty());
 }
@@ -495,9 +495,11 @@ async fn runner_plain_sends_the_server_auth_value() {
     drop(runner.run(&call, &target, true).await.unwrap());
     let recorded = server.requests();
     assert!(!recorded.is_empty());
-    for request in recorded {
-        assert_eq!(request.authorization.as_deref(), Some("Bearer configured"));
-    }
+    assert!(
+        recorded
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer configured"))
+    );
 }
 
 #[test]

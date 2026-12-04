@@ -11,7 +11,6 @@ pub mod runner;
 pub mod service;
 mod service_ports;
 
-#[cfg(test)]
 mod tests;
 
 // The keys the plan reads as its own fields; everything else travels as provider parameters.

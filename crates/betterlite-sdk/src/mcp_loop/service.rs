@@ -28,6 +28,8 @@ use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::convert::{ConfiguredServer, LISTING_TIMEOUT};
 
@@ -66,7 +68,7 @@ impl McpService {
                 tls: transports.tls.clone(),
             },
             Arc::new(McpBodyCapture),
-            Default::default(),
+            TaskTracker::default(),
             SDK_SHUTDOWN,
         );
         Self {
@@ -115,8 +117,8 @@ impl McpService {
                 callbacks: Callbacks::default(),
                 handlers: ServerRequestHandlers::default(),
             },
-            tracker: Default::default(),
-            caller_cancelled: Default::default(),
+            tracker: TaskTracker::default(),
+            caller_cancelled: CancellationToken::default(),
             last_initialize_instructions: None,
         }
     }
@@ -163,18 +165,16 @@ impl McpService {
         server: &ConfiguredServer,
         auth: Option<ServerAuthHeader>,
     ) -> Vec<McpTool> {
+        let prefix = get_server_prefix(&server.record, &self.policy);
         let mut client = self.session(server, auth);
         let Ok(tools) = listing::list_tools(&mut client, LISTING_TIMEOUT, true).await else {
             return Vec::new();
         };
-        let prefix = get_server_prefix(&server.record, &self.policy);
-        filter_tools(tools, &server.record)
-            .into_iter()
-            .map(|mut tool| {
-                tool.name = add_server_prefix_to_name(&tool.name, &prefix, &self.policy.separator);
-                tool
-            })
-            .collect()
+        let mut offered = filter_tools(tools, &server.record);
+        for tool in &mut offered {
+            tool.name = add_server_prefix_to_name(&tool.name, &prefix, &self.policy.separator);
+        }
+        offered
     }
 }
 

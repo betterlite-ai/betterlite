@@ -9,7 +9,7 @@ use betterlite_core::api::api_boundaries::{ApiLimits, JsonBoundary};
 use betterlite_core::api::chat_mcp_loop::ChatMcpLoop;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::chat_mcp_loop::records::{
-    ChatMcpLoopInput, ChatMcpLoopResult, CompletionTransport, ExecutionContext,
+    ChatMcpLoopInput, ChatMcpLoopResult, Completion, CompletionTransport, ExecutionContext,
 };
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
@@ -43,8 +43,7 @@ use crate::completion_request::call::PreparedCall;
 use super::convert::{McpServerSettings, resolve_servers};
 use super::error::McpLoopSetupError;
 use super::outcome::{
-    attach_metadata, completion_of, execute_context, follow_up_result, loop_error, loop_result_of,
-    outcome_of_loop,
+    attach_metadata, convert_outcome, execute_context, loop_error, outcome_of_loop,
 };
 use super::service::{McpService, McpServiceError, McpTransports};
 
@@ -169,7 +168,12 @@ impl ChatMcpRunner {
             Err(error) => Err(loop_error(&error)),
         };
         // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-        if let Some(failure) = transport.take_failure() {
+        if let Some(failure) = transport
+            .failure
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
             return Err(failure);
         }
         converted
@@ -191,10 +195,13 @@ impl McpLoopRunner for ChatMcpRunner {
             .await
             .map_err(CompletionCallError::Call)?;
         let reply = match &outcome {
-            CallOutcome::Response(json) => match completion_of(json) {
-                Some(_) => InitialReply::Completion,
-                None => InitialReply::Other,
-            },
+            CallOutcome::Response(json) => {
+                if serde_json::from_value::<Completion>(serde_json::to_value(json)?).is_ok() {
+                    InitialReply::Completion
+                } else {
+                    InitialReply::Other
+                }
+            }
             CallOutcome::ChatStream(_) => InitialReply::Stream,
             CallOutcome::ResponsesStream(_) => InitialReply::Other,
         };
@@ -204,7 +211,10 @@ impl McpLoopRunner for ChatMcpRunner {
                 attach_metadata(&mut outcome, &plan.openai_tools)?;
                 Ok(outcome)
             }
-            InitialAction::RunTools => self.run_tools(plan, loop_result_of(outcome)?, target).await,
+            InitialAction::RunTools => {
+                self.run_tools(plan, convert_outcome(outcome)?, target)
+                    .await
+            }
         }
     }
 }
@@ -213,12 +223,6 @@ impl McpLoopRunner for ChatMcpRunner {
 struct TargetTransport<'target> {
     target: &'target dyn CallTarget,
     failure: Mutex<Option<CompletionCallError>>,
-}
-
-impl TargetTransport<'_> {
-    fn take_failure(&self) -> Option<CompletionCallError> {
-        self.failure.lock().ok().and_then(|mut slot| slot.take())
-    }
 }
 
 #[async_trait]
@@ -230,7 +234,7 @@ impl CompletionTransport for TargetTransport<'_> {
         let encoded = serde_json::to_value(call)?;
         let request: RequestMap = serde_json::from_value(encoded)?;
         match self.target.call(request, None).await {
-            Ok(outcome) => follow_up_result(outcome),
+            Ok(outcome) => convert_outcome(outcome),
             Err(error) => {
                 if let Ok(mut slot) = self.failure.lock() {
                     *slot = Some(CompletionCallError::Call(error));

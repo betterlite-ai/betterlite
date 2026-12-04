@@ -7,6 +7,8 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -19,7 +21,7 @@ use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::JsonObject;
-use crate::completion_request::call::PreparedCall;
+use crate::completion_request::call::{PreparedCall, PreparedOptionalParams};
 use crate::mcp_loop::convert::McpServerSettings;
 use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpTransports;
@@ -71,22 +73,25 @@ pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
 }
 
 pub(crate) fn completion(content: &str) -> Json {
-    let encoded = json!({
-        "id": "chatcmpl-1",
-        "object": "chat.completion",
-        "created": 1_700_000_000,
-        "model": "gpt-4o",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": content},
-            "finish_reason": "stop",
-        }],
-    });
-    serde_json::from_value(encoded).expect("the completion parses")
+    let message = json!({"role": "assistant", "content": content});
+    reply(message, "stop")
 }
 
 pub(crate) fn tool_call(name: &str) -> Json {
     let arguments = json!({"q": "x"}).to_string();
+    let message = json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }],
+    });
+    reply(message, "tool_calls")
+}
+
+fn reply(message: Json, finish_reason: &str) -> Json {
     let encoded = json!({
         "id": "chatcmpl-1",
         "object": "chat.completion",
@@ -94,19 +99,11 @@ pub(crate) fn tool_call(name: &str) -> Json {
         "model": "gpt-4o",
         "choices": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": name, "arguments": arguments},
-                }],
-            },
-            "finish_reason": "tool_calls",
+            "message": message,
+            "finish_reason": finish_reason,
         }],
     });
-    serde_json::from_value(encoded).expect("the tool-call completion parses")
+    serde_json::from_value(encoded).expect("the completion parses")
 }
 
 pub(crate) fn prepared(tools: Option<Vec<Json>>, stream: bool, kwargs: JsonObject) -> PreparedCall {
@@ -114,11 +111,24 @@ pub(crate) fn prepared(tools: Option<Vec<Json>>, stream: bool, kwargs: JsonObjec
         .expect("the message parses");
     PreparedCall {
         model: "gpt-4o".to_owned(),
+        custom_llm_provider: None,
         messages,
         tools,
         kwargs,
+        options: PreparedOptionalParams::default(),
+        non_default_params: JsonObject::default(),
+        litellm_params: CallParams::default(),
+        headers: AdditionalHeaders::default(),
+        api_key: None,
+        api_base: None,
+        timeout: None,
+        max_retries: None,
         stream,
-        ..PreparedCall::default()
+        choice_count: None,
+        model_info: JsonObject::default(),
+        hidden_params: JsonObject::default(),
+        custom_prompt_dict: JsonObject::default(),
+        base_model: None,
     }
 }
 
@@ -148,16 +158,10 @@ pub(crate) fn stream_chunk(delta: Json, finish: Option<&str>) -> Json {
 }
 
 pub(crate) fn stream_tool_calls(name: &str) -> Json {
-    let arguments = json!({"q": "x"}).to_string();
-    let encoded = json!({
-        "role": "assistant",
-        "tool_calls": [{
-            "index": 0,
-            "id": "call-1",
-            "type": "function",
-            "function": {"name": name, "arguments": arguments},
-        }],
-    });
+    let arguments = json!({"q": "s"}).to_string();
+    let function = json!({"name": name, "arguments": arguments});
+    let call = json!({"index": 0, "id": "call-stream", "type": "function", "function": function});
+    let encoded = json!({"role": "assistant", "tool_calls": [call]});
     serde_json::from_value(encoded).expect("the tool-call delta parses")
 }
 

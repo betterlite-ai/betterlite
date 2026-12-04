@@ -3,7 +3,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Self, TypedDict
+from typing import ClassVar, NotRequired, Self, TypedDict
 
 import pytest
 from mcp_server import INSTRUCTIONS, NORMAL, REFUSE, SLOW, UNAUTHORIZED_MODE, Server
@@ -14,60 +14,43 @@ from betterlite import _native
 
 HOST = "127.0.0.1"
 OK = 200
-TOOL_CALL_COMPLETION = json.dumps(
-    {
-        "id": "chatcmpl-1",
-        "object": "chat.completion",
-        "created": 1700000000,
-        "model": "gpt-4o",
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": "call-1",
-                            "type": "function",
-                            "function": {
-                                "name": "fake-search",
-                                "arguments": json.dumps({"q": "x"}),
-                            },
-                        }
-                    ],
-                },
-                "finish_reason": "tool_calls",
-            }
-        ],
-    }
-)
-FINAL_COMPLETION = json.dumps(
-    {
-        "id": "chatcmpl-2",
-        "object": "chat.completion",
-        "created": 1700000001,
-        "model": "gpt-4o",
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": "done"},
-                "finish_reason": "stop",
-            }
-        ],
-    }
-)
+
+
+class ToolFunction(TypedDict):
+    name: str
+    arguments: str
+
+
+class ToolCall(TypedDict):
+    id: str
+    type: str
+    function: ToolFunction
 
 
 class ChatMessage(TypedDict, total=False):
     role: str
     content: str | None
+    tool_calls: list[ToolCall]
 
 
-class ChatBody(TypedDict, total=False):
+class Choice(TypedDict):
+    index: int
+    message: ChatMessage
+    finish_reason: str | None
+
+
+class CompletionPayload(TypedDict):
+    id: str
+    object: str
+    created: int
+    model: str
+    choices: list[Choice]
+
+
+class ChatBody(TypedDict):
     messages: list[ChatMessage]
-    stream: bool
-    _skip_mcp_handler: bool
+    stream: NotRequired[bool]
+    _skip_mcp_handler: NotRequired[bool]
 
 
 class Chapter(TypedDict):
@@ -76,6 +59,50 @@ class Chapter(TypedDict):
 
 class Answer(TypedDict):
     choices: list[Chapter]
+
+
+SEARCH_ARGUMENTS: dict[str, str] = {"q": "x"}
+TOOL_CALL_ANSWER: CompletionPayload = {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "gpt-4o",
+    "choices": [
+        {
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "fake-search",
+                            "arguments": json.dumps(SEARCH_ARGUMENTS),
+                        },
+                    }
+                ],
+            },
+            "finish_reason": "tool_calls",
+        }
+    ],
+}
+TOOL_CALL_COMPLETION = json.dumps(TOOL_CALL_ANSWER)
+FINAL_ANSWER: CompletionPayload = {
+    "id": "chatcmpl-2",
+    "object": "chat.completion",
+    "created": 1700000001,
+    "model": "gpt-4o",
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "done"},
+            "finish_reason": "stop",
+        }
+    ],
+}
+FINAL_COMPLETION = json.dumps(FINAL_ANSWER)
 
 
 class FakeOpenAi(ThreadingHTTPServer):
@@ -119,7 +146,7 @@ class _OpenAiHandler(BaseHTTPRequestHandler):
         body = TypeAdapter(ChatBody).validate_json(self.rfile.read(length))
         with server.lock:
             server.bodies.append(body)
-        called = any(message.get("role") == "tool" for message in body.get("messages", []))
+        called = any(message.get("role") == "tool" for message in body["messages"])
         payload = FINAL_COMPLETION if called else TOOL_CALL_COMPLETION
         raw = payload.encode()
         self.send_response(OK)
@@ -199,6 +226,7 @@ def tool_loop(server: Server, openai: FakeOpenAi) -> tuple[str, list[ChatBody], 
     return answer_text(text), openai.bodies, server.record.methods
 
 BEARER = "tok-1"
+MODEL_CALLS = 2
 DEFAULT_TIMEOUT = 5.0
 SHORT_TIMEOUT = 0.2
 PAGES = 2
@@ -574,23 +602,23 @@ def test_errors_bad_request() -> None:
     assert error_of(text)["type"] == "ValueError"
 
 
-def test_completion_runs_the_mcp_loop() -> None:
+def test_completion_runs_mcp_loop() -> None:
     with Server() as server, FakeOpenAi() as openai:
         content, bodies, methods = tool_loop(server, openai)
     assert content == "done"
-    assert len(bodies) == 2
-    follow_up = bodies[1].get("messages", [])
+    assert len(bodies) == MODEL_CALLS
+    follow_up = bodies[1]["messages"]
     assert any(message.get("role") == "tool" for message in follow_up)
     assert methods.count("tools/list") >= 1
     assert methods.count("tools/call") == 1
 
 
-def test_acompletion_runs_the_mcp_loop() -> None:
+def test_async_runs_mcp_loop() -> None:
     with Server() as server, FakeOpenAi() as openai:
         session = mcp_session(server, openai)
         text = asyncio.run(async_mcp_call(session, mcp_request()))
         bodies = openai.bodies
         methods = server.record.methods
     assert response_text(text) == "done"
-    assert len(bodies) == 2
+    assert len(bodies) == MODEL_CALLS
     assert methods.count("tools/call") == 1

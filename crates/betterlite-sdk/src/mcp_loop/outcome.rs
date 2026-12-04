@@ -16,48 +16,31 @@ use indexmap::IndexMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::completion_call::error::CompletionCallError;
 
-pub(crate) fn loop_result_of(
-    outcome: CallOutcome,
-) -> Result<ChatMcpLoopResult<'static>, CompletionCallError> {
+// The follow-up transport and the outer runner both read a target reply back into the loop's records.
+pub(crate) fn convert_outcome<E>(outcome: CallOutcome) -> Result<ChatMcpLoopResult<'static>, E>
+where
+    E: From<serde_json::Error>,
+{
     match outcome {
-        CallOutcome::Response(json) => match completion_of(&json) {
-            Some(response) => Ok(ChatMcpLoopResult::Completion(Box::new(response))),
-            None => other_result(json).map_err(CompletionCallError::from),
-        },
-        CallOutcome::ChatStream(stream) => match stream.model_response {
-            Json::List(chunks) => chunks_stream(chunks)
-                .map(ChatMcpLoopResult::Stream)
-                .map_err(CompletionCallError::from),
-            value => other_result(value).map_err(CompletionCallError::from),
-        },
-        CallOutcome::ResponsesStream(json) => other_result(json).map_err(CompletionCallError::from),
-    }
-}
-
-pub(crate) fn follow_up_result(
-    outcome: CallOutcome,
-) -> Result<ChatMcpLoopResult<'static>, ChatMcpError> {
-    match outcome {
-        CallOutcome::Response(json) => match completion_of(&json) {
-            Some(response) => Ok(ChatMcpLoopResult::Completion(Box::new(response))),
-            None => other_result(json).map_err(ChatMcpError::from),
-        },
+        CallOutcome::Response(json) => {
+            let encoded = serde_json::to_value(&json)?;
+            match serde_json::from_value::<Completion>(encoded).ok() {
+                Some(response) => Ok(ChatMcpLoopResult::Completion(Box::new(response))),
+                None => Ok(ChatMcpLoopResult::Other(serde_json::from_value(
+                    serde_json::to_value(&json)?,
+                )?)),
+            }
+        }
         CallOutcome::ChatStream(stream) => match stream.model_response {
             Json::List(chunks) => Ok(ChatMcpLoopResult::Stream(chunks_stream(chunks)?)),
-            value => other_result(value).map_err(ChatMcpError::from),
+            value => Ok(ChatMcpLoopResult::Other(serde_json::from_value(
+                serde_json::to_value(&value)?,
+            )?)),
         },
-        CallOutcome::ResponsesStream(json) => other_result(json).map_err(ChatMcpError::from),
+        CallOutcome::ResponsesStream(json) => Ok(ChatMcpLoopResult::Other(serde_json::from_value(
+            serde_json::to_value(&json)?,
+        )?)),
     }
-}
-
-pub(crate) fn completion_of(json: &Json) -> Option<Completion> {
-    let encoded = serde_json::to_value(json).ok()?;
-    serde_json::from_value(encoded).ok()
-}
-
-fn other_result(json: Json) -> Result<ChatMcpLoopResult<'static>, serde_json::Error> {
-    let encoded = serde_json::to_value(json)?;
-    Ok(ChatMcpLoopResult::Other(serde_json::from_value(encoded)?))
 }
 
 fn chunks_stream(
@@ -85,22 +68,26 @@ pub(crate) async fn outcome_of_loop(
         ChatMcpLoopResult::Completion(response) => Ok(CallOutcome::Response(
             serde_json::from_value(serde_json::to_value(&response)?)?,
         )),
-        ChatMcpLoopResult::Stream(mut stream) => {
-            let mut chunks = Vec::new();
-            while let Some(item) = stream.next().await {
-                let chunk = item.map_err(|error| loop_error(&error))?;
-                chunks.push(serde_json::from_value(serde_json::to_value(chunk)?)?);
-            }
-            Ok(CallOutcome::ChatStream(ChatStream {
-                model_response: Json::List(chunks),
-                json_mode: false,
-                converted_from_mock: false,
-            }))
-        }
         ChatMcpLoopResult::Other(value) => Ok(CallOutcome::Response(serde_json::from_value(
-            serde_json::to_value(value)?,
+            serde_json::to_value(&value)?,
         )?)),
+        ChatMcpLoopResult::Stream(stream) => collect_chunks(stream).await,
     }
+}
+
+async fn collect_chunks(
+    mut stream: BoxStream<'_, Result<StreamChunk, ChatMcpError>>,
+) -> Result<CallOutcome, CompletionCallError> {
+    let mut chunks = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk = item.map_err(|error| loop_error(&error))?;
+        chunks.push(serde_json::from_value(serde_json::to_value(chunk)?)?);
+    }
+    Ok(CallOutcome::ChatStream(ChatStream {
+        model_response: Json::List(chunks),
+        json_mode: false,
+        converted_from_mock: false,
+    }))
 }
 
 pub(crate) fn execute_context(plan: &ChatMcpPlansResult<Json>) -> ExecuteCallContext {
