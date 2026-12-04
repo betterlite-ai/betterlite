@@ -15,7 +15,9 @@ use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat_choices::stream::CHUNK_OBJECT;
-use betterlite_openai::chat_choices::wire::{StreamChoice, StreamDelta, StreamReply};
+use betterlite_openai::chat_choices::wire::{
+    ProviderField, StreamChoice, StreamDelta, StreamReply,
+};
 use betterlite_openai::compatible_line_stream::Mode;
 use betterlite_openai::openai_base_config::Object;
 use uuid::Uuid;
@@ -166,19 +168,7 @@ pub(super) fn llama_reply(
     chunk: GenericChunk,
     model: Option<String>,
 ) -> Result<StreamReply, StreamFailure> {
-    let mut delta = StreamDelta {
-        passthrough: convert(&chunk.provider_specific_fields.unwrap_or_default())
-            .map_err(stream_failure)?,
-        ..StreamDelta::default()
-    };
-    delta.content = (!chunk.text.is_empty()).then_some(chunk.text);
-    delta.tool_calls = chunk
-        .tool_use
-        .as_ref()
-        .map(convert)
-        .transpose()
-        .map_err(stream_failure)?
-        .map(|tool| vec![tool]);
+    let delta = stream_delta(&chunk)?;
     Ok(StreamReply {
         id: String::from("vertex-partner"),
         object: CHUNK_OBJECT,
@@ -196,5 +186,32 @@ pub(super) fn llama_reply(
             .transpose()
             .map_err(stream_failure)?,
         service_tier: None,
+    })
+}
+
+fn stream_delta(chunk: &GenericChunk) -> Result<StreamDelta, StreamFailure> {
+    let passthrough = chunk
+        .provider_specific_fields
+        .as_ref()
+        .map(convert)
+        .transpose()
+        .map_err(stream_failure)?
+        .unwrap_or_default();
+    let tool_calls = chunk
+        .tool_use
+        .as_ref()
+        .map(convert)
+        .transpose()
+        .map_err(stream_failure)?
+        .map(|tool| vec![tool]);
+    Ok(StreamDelta {
+        role: None,
+        content: (!chunk.text.is_empty()).then(|| chunk.text.clone()),
+        function_call: None,
+        tool_calls,
+        audio: None,
+        reasoning_content: None,
+        reasoning: ProviderField::Absent,
+        passthrough,
     })
 }
