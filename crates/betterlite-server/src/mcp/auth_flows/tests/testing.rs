@@ -410,20 +410,17 @@ impl FakeBridge {
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_refresh {}", server.fields.server_id));
-        self.refresh_error.as_ref().map_or_else(
-            || {
-                let upstream_refresh_token = self
-                    .upstream_refresh_token
-                    .clone()
-                    .unwrap_or_else(|| "upstream-refresh".to_owned());
-                ready(Ok(BridgeRefreshReady {
-                    ready: mint_ready(server, "sealed-user"),
-                    upstream_refresh_token: SecretString::from(upstream_refresh_token),
-                    upstream_scope: self.upstream_scope.clone(),
-                }))
-            },
-            |failure| ready(Err(failure.clone())),
-        )
+        Self::prepare_result(self.refresh_error.as_ref(), || {
+            let upstream_refresh_token = self
+                .upstream_refresh_token
+                .clone()
+                .unwrap_or_else(|| "upstream-refresh".to_owned());
+            BridgeRefreshReady {
+                ready: mint_ready(server, "sealed-user"),
+                upstream_refresh_token: SecretString::from(upstream_refresh_token),
+                upstream_scope: self.upstream_scope.clone(),
+            }
+        })
     }
 }
 

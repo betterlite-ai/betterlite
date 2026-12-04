@@ -63,15 +63,15 @@ fn client_secret(
     args: &TokenArgs<'_>,
     has_stored_client: bool,
 ) -> Option<secrecy::SecretString> {
-    if has_stored_client {
-        server
-            .fields
-            .client_secret
-            .as_ref()
-            .map(|credential| credential.0.0.clone())
-    } else {
-        args.client_secret.cloned()
-    }
+    has_stored_client
+        .then(|| {
+            server
+                .fields
+                .client_secret
+                .as_ref()
+                .map(|credential| credential.0.0.clone())
+        })
+        .unwrap_or_else(|| args.client_secret.cloned())
 }
 
 fn client_auth_method(

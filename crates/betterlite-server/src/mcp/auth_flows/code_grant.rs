@@ -112,63 +112,38 @@ fn verify_binding_request(
     context: &GrantContext<'_>,
     identity: Option<&BridgeAuthorizationCode>,
 ) -> Result<(), FlowError> {
-    let Some(sealed_identity) = identity else {
+    if let Some(error_code) = binding_failure_code(context, identity) {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
             detail: Json::Object(IndexMap::from([(
                 "error".to_owned(),
-                Json::Text("oauth_identity_binding_failed".to_owned()),
-            )])),
-        });
-    };
-    verify_nonce(sealed_identity)?;
-    verify_principal(context, sealed_identity)?;
-    verify_verifier(context)
-}
-
-fn verify_nonce(identity: &BridgeAuthorizationCode) -> Result<(), FlowError> {
-    if identity.oauth_nonce.as_deref().is_none_or(str::is_empty) {
-        return Err(FlowError {
-            status: StatusCode::FORBIDDEN,
-            detail: Json::Object(IndexMap::from([(
-                "error".to_owned(),
-                Json::Text("oauth_identity_binding_failed".to_owned()),
+                Json::Text(error_code.to_owned()),
             )])),
         });
     }
     Ok(())
 }
 
-fn verify_principal(
+fn binding_failure_code(
     context: &GrantContext<'_>,
-    identity: &BridgeAuthorizationCode,
-) -> Result<(), FlowError> {
+    identity: Option<&BridgeAuthorizationCode>,
+) -> Option<&'static str> {
+    let Some(identity) = identity else {
+        return Some("oauth_identity_binding_failed");
+    };
+    if identity.oauth_nonce.as_deref().is_none_or(str::is_empty) {
+        return Some("oauth_identity_binding_failed");
+    }
     if context
         .request_user_id
         .is_some_and(|user_id| user_id != identity.litellm_user_id.as_str())
     {
-        return Err(FlowError {
-            status: StatusCode::FORBIDDEN,
-            detail: Json::Object(IndexMap::from([(
-                "error".to_owned(),
-                Json::Text("oauth_principal_mismatch".to_owned()),
-            )])),
-        });
+        return Some("oauth_principal_mismatch");
     }
-    Ok(())
-}
-
-fn verify_verifier(context: &GrantContext<'_>) -> Result<(), FlowError> {
     if context.args.code_verifier.is_none_or(str::is_empty) {
-        return Err(FlowError {
-            status: StatusCode::FORBIDDEN,
-            detail: Json::Object(IndexMap::from([(
-                "error".to_owned(),
-                Json::Text("oauth_identity_binding_failed".to_owned()),
-            )])),
-        });
+        return Some("oauth_identity_binding_failed");
     }
-    Ok(())
+    None
 }
 
 // A relay keeps the client's own redirect_uri; every other server sends the gateway callback.
