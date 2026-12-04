@@ -1,31 +1,8 @@
-use super::*;
+use betterlite_vertex::model_policy::error::VertexAiError;
 
-pub async fn prepare(
-    input: VertexPartnerInput,
-    catalog: &ModelCatalog,
-    handlers: &ProductionHandlers,
-) -> Result<VertexPartnerPrepared, VertexAiError> {
-    let configured = betterlite_vertex::token_cache::access_token_source::configured_credentials(
-        input.vertex_credentials.as_ref(),
-    )
-    .map_err(|error| VertexAiError {
-        status_code: 500,
-        message: error.to_string(),
-        headers: None,
-    })?;
-    let access_token = handlers
-        .credentials
-        .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
-        .await
-        .map_err(|error| VertexAiError {
-            status_code: 500,
-            message: error.to_string(),
-            headers: None,
-        })?;
-    prepare_with_token(input, access_token, catalog)
-}
+use super::{VertexPartnerHandlers, VertexPartnerPrepared, VertexPartnerResult};
 
-pub async fn execute<Handlers>(
+pub(super) async fn execute<Handlers>(
     prepared: &VertexPartnerPrepared,
     handlers: &Handlers,
 ) -> Result<VertexPartnerResult, VertexAiError>

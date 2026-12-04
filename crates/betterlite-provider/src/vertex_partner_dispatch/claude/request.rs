@@ -1,6 +1,18 @@
+use super::super::http::{convert, internal_error};
+use crate::anthropic_dispatch::gateway::files::{Files, prefetch};
+use betterlite_anthropic::request::PreparedRequest;
+use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
+use betterlite_config::sections::image_url_download::Settings as ImageSettings;
+use betterlite_config::tls::Verification;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::fetch::UserUrlFetcher;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
+use betterlite_prompts::media_fetch::fetcher::Fetcher;
+use betterlite_vertex::vertex_claude_chat::request::prepare as vertex_prepare;
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
-use std::future::{Future, ready};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
@@ -12,6 +24,7 @@ use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
@@ -24,95 +37,48 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
-use betterlite_prompts::anthropic_results::tool_result::FileBlocks;
-use betterlite_prompts::arguments::json::Object as PromptObject;
-use betterlite_prompts::media::inline::RemoteMediaFetcher;
-use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use indexmap::IndexMap;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::super::HandlerCall;
 
 pub(super) async fn prepare(
+    client: &ProxiedClient,
     call: &HandlerCall,
-) -> Result<betterlite_anthropic::request::PreparedRequest, VertexAiError> {
+) -> Result<PreparedRequest, VertexAiError> {
     let runtime = Runtime::new()?;
     let mut keys = ModelCostKeys::default();
-    let resolution = ResolutionContext {
-        catalog: &runtime.catalog,
-        known_model_names: &runtime.empty_names,
-        custom_providers: &runtime.empty_names,
-        environment: &runtime.empty_environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::default(),
-    };
-    let mut capabilities = CapabilityEnvironment {
-        metadata: MetadataEnvironment {
-            model_cost: &runtime.model_cost.entries,
-            vertex: &runtime.model_cost.vertex,
-            generalizations: &runtime.catalog.generalizations,
-            resolution: &resolution,
-            normalizers: NameNormalizers {
-                bedrock_base_model: get_bedrock_base_model,
-                bedrock_routing_prefix: strip_bedrock_routing_prefix,
-                mantle_region_split: betterlite_bedrock::mantle_inputs::region::split_region_prefix,
-            },
-        },
-        keys: &mut keys,
-        dynamic: &NoDynamicMetadata,
-        hf: &runtime.hf,
-        provider_catalog: &runtime.provider_catalog,
-        provider_generation: 0,
-    };
+    let resolution = runtime.resolution();
+    let mut capabilities = runtime.capabilities(&mut keys, &resolution);
     let catalogs = CatalogSources {
         patterns: &runtime.patterns,
         runtime: &runtime.source,
         packaged: &runtime.source,
     };
-    let fetcher = NoRemoteMedia;
-    let blocks = NoFileBlocks;
+    let fetcher = fetcher(client)?;
+    let messages: Vec<Json> = convert(&call.messages)?;
+    let fetched = prefetch(&fetcher, &messages).await;
+    let media = Files {
+        fetcher: &fetcher,
+        fetched: &fetched,
+    };
+    let blocks = RemoteFileBlocks { fetcher: &media };
     let new_id = || Uuid::new_v4().to_string();
     let prompts = PromptDeps {
-        fetcher: &fetcher,
+        fetcher: &media,
         blocks: &blocks,
         new_id: &new_id,
     };
-    let messages = serde_json::to_value(&call.messages)
-        .and_then(serde_json::from_value)
-        .map_err(super::super::http::internal_error)?;
-    let optional_params = index_options(&call.optional_params)?;
     let defaults = OptionDefaults::default();
-    let request = AnthropicRequest {
-        model: &call.model,
-        custom_llm_provider: Some("vertex_ai"),
-        messages,
-        optional_params,
-        litellm_params: IndexMap::new(),
-        headers: AnthropicHeaders {
-            values: call.headers.clone().into_iter().collect(),
-        },
-        defaults: &defaults,
-        catalog: &runtime.catalog,
-        default_chat_max_tokens: DEFAULT_MAX_TOKENS,
-        billing_header: BillingHeader::Strip,
-        modify_params: false,
-        global_drop_params: false,
-    };
-    betterlite_vertex::vertex_claude_chat::request::prepare(
-        request,
-        &mut capabilities,
-        &catalogs,
-        &prompts,
-    )
-    .await
-    .map_err(|error| VertexAiError {
-        status_code: error.status_code().unwrap_or(500),
-        message: error.to_string(),
-        headers: None,
-    })
+    let request = request(call, &runtime.catalog, &defaults)?;
+    vertex_prepare(request, &mut capabilities, &catalogs, &prompts)
+        .await
+        .map_err(|error| VertexAiError {
+            status_code: error.status_code().unwrap_or(500),
+            message: error.to_string(),
+            headers: None,
+        })
 }
 
 struct Runtime {
@@ -127,15 +93,50 @@ struct Runtime {
 }
 
 impl Runtime {
+    fn resolution(&self) -> ResolutionContext<'_> {
+        ResolutionContext {
+            catalog: &self.catalog,
+            known_model_names: &self.empty_names,
+            custom_providers: &self.empty_names,
+            environment: &self.empty_environment,
+            registry: JSONProviderRegistry::load(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        }
+    }
+
+    fn capabilities<'stack>(
+        &'stack self,
+        keys: &'stack mut ModelCostKeys,
+        resolution: &'stack ResolutionContext<'stack>,
+    ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
+        CapabilityEnvironment {
+            metadata: MetadataEnvironment {
+                model_cost: &self.model_cost.entries,
+                vertex: &self.model_cost.vertex,
+                generalizations: &self.catalog.generalizations,
+                resolution,
+                normalizers: NameNormalizers {
+                    bedrock_base_model: get_bedrock_base_model,
+                    bedrock_routing_prefix: strip_bedrock_routing_prefix,
+                    mantle_region_split: split_region_prefix,
+                },
+            },
+            keys,
+            dynamic: &NoDynamicMetadata,
+            hf: &self.hf,
+            provider_catalog: &self.provider_catalog,
+            provider_generation: 0,
+        }
+    }
+
     fn new() -> Result<Self, VertexAiError> {
-        let bytes =
-            (BundledCatalog::default().asset)().map_err(super::super::http::internal_error)?;
+        let bytes = (BundledCatalog::default().asset)().map_err(internal_error)?;
         Ok(Self {
-            catalog: ModelCatalog::parse(&bytes, UnknownFields::Warn)
-                .map_err(super::super::http::internal_error)?,
-            model_cost: ModelCostMap::parse(&bytes).map_err(super::super::http::internal_error)?,
-            patterns: CandidatePatterns::new().map_err(super::super::http::internal_error)?,
-            source: serde_json::from_slice(&bytes).map_err(super::super::http::internal_error)?,
+            catalog: ModelCatalog::parse(&bytes, UnknownFields::Warn).map_err(internal_error)?,
+            model_cost: ModelCostMap::parse(&bytes).map_err(internal_error)?,
+            patterns: CandidatePatterns::new().map_err(internal_error)?,
+            source: serde_json::from_slice(&bytes).map_err(internal_error)?,
             provider_catalog: Catalog::new(),
             empty_names: BTreeSet::new(),
             empty_environment: BTreeMap::new(),
@@ -147,39 +148,47 @@ impl Runtime {
     }
 }
 
-struct NoRemoteMedia;
-
-impl RemoteMediaFetcher for NoRemoteMedia {
-    fn convert_url(
-        &self,
-        url: &str,
-    ) -> impl Future<Output = Result<String, ImageFetchError>> + Send {
-        ready(Err(ImageFetchError::Disabled {
-            url: url.to_owned(),
-        }))
-    }
-
-    async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
-        match urls.first() {
-            Some(url) => self.convert_url(url).await.map(|url| vec![url]),
-            None => Ok(Vec::new()),
-        }
-    }
+fn request<'call>(
+    call: &'call HandlerCall,
+    catalog: &'call ModelCatalog,
+    defaults: &'call OptionDefaults,
+) -> Result<AnthropicRequest<'call>, VertexAiError> {
+    let messages = serde_json::to_value(&call.messages)
+        .and_then(serde_json::from_value)
+        .map_err(internal_error)?;
+    let optional_params = convert(&call.optional_params)?;
+    Ok(AnthropicRequest {
+        model: &call.model,
+        custom_llm_provider: Some("vertex_ai"),
+        messages,
+        optional_params,
+        litellm_params: IndexMap::new(),
+        headers: AnthropicHeaders {
+            values: call.headers.clone().into_iter().collect(),
+        },
+        defaults,
+        catalog,
+        default_chat_max_tokens: DEFAULT_MAX_TOKENS,
+        billing_header: BillingHeader::Strip,
+        modify_params: false,
+        global_drop_params: false,
+    })
 }
 
-struct NoFileBlocks;
-
-impl FileBlocks for NoFileBlocks {
-    type Failure = Infallible;
-
-    fn file_block(&self, _element: &PromptObject) -> Result<PromptObject, Self::Failure> {
-        Ok(PromptObject::new())
-    }
-}
-
-fn index_options(
-    options: &betterlite_openai::openai_base_config::Object,
-) -> Result<IndexMap<String, betterlite_models::decisions::Json>, VertexAiError> {
-    serde_json::from_value(Value::Object(options.clone()))
-        .map_err(super::super::http::internal_error)
+fn fetcher(client: &ProxiedClient) -> Result<Fetcher<SystemResolver>, VertexAiError> {
+    let urls = UserUrlFetcher {
+        validator: UrlValidator::new(SystemResolver, &[], &Verification::Enabled),
+        validation: true,
+    };
+    Fetcher::new(
+        client.clone(),
+        urls,
+        ImageSettings::default().max_download_size_mb,
+        Arc::new(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
+        }),
+    )
+    .map_err(internal_error)
 }

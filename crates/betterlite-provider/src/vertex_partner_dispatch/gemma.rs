@@ -1,8 +1,11 @@
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
+use betterlite_core::api::vertex_partner_bindings::GemmaStreamError;
+use betterlite_core::api::vertex_partner_bindings::gemma_stream_factory;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::compatible_wire::system_clock;
 use betterlite_vertex::gemma_call::error::FailureStatus;
 use betterlite_vertex::gemma_call::execute as gemma_execute;
 use betterlite_vertex::gemma_call::plan::{GemmaCall, Invocation};
@@ -11,11 +14,14 @@ use betterlite_vertex::gemma_envelope::post::{
 };
 use betterlite_vertex::gemma_envelope::response::{GemmaReply, SingleResponseStreamFactory};
 use betterlite_vertex::model_policy::error::VertexAiError;
+use http::header::InvalidHeaderName;
+use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use serde_json::Value;
+use url::ParseError;
+use url::Url;
 use uuid::Uuid;
 
-use super::http::internal_error;
+use super::http::{convert, internal_error};
 use super::selection::stream_flag;
 use super::{EndpointCall, PROVIDER, VertexPartnerResult};
 
@@ -26,11 +32,11 @@ pub(super) enum GemmaPostFailure {
     #[error(transparent)]
     Transport(#[from] TransportError),
     #[error(transparent)]
-    Url(#[from] url::ParseError),
+    Url(#[from] ParseError),
     #[error(transparent)]
-    HeaderName(#[from] http::header::InvalidHeaderName),
+    HeaderName(#[from] InvalidHeaderName),
     #[error(transparent)]
-    HeaderValue(#[from] http::header::InvalidHeaderValue),
+    HeaderValue(#[from] InvalidHeaderValue),
 }
 
 impl FailureStatus for GemmaPostFailure {
@@ -53,7 +59,7 @@ impl GemmaPost for GemmaProxy<'_> {
         timeout: Timeout,
     ) -> PostFuture<'request, Self::Failure> {
         Box::pin(async move {
-            let url = url::Url::parse(request.url)?;
+            let url = Url::parse(request.url)?;
             let mut headers = HeaderMap::new();
             for (name, value) in request.headers {
                 headers.insert(
@@ -89,16 +95,10 @@ impl GemmaPost for GemmaProxy<'_> {
 pub(super) struct GemmaFactory;
 
 impl SingleResponseStreamFactory for GemmaFactory {
-    type Stream =
-        Result<BridgeStream, betterlite_core::api::vertex_partner_bindings::GemmaStreamError>;
+    type Stream = Result<BridgeStream, GemmaStreamError>;
 
     fn wrap_single_response(&self, response: &ChatResponse) -> Self::Stream {
-        betterlite_core::api::vertex_partner_bindings::gemma_stream_factory(
-            response,
-            PROVIDER,
-            &response.model,
-            Default::default(),
-        )
+        gemma_stream_factory(response, PROVIDER, &response.model, Default::default())
     }
 }
 
@@ -108,27 +108,32 @@ pub(super) async fn execute(
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let mut params = call.optional_params.clone();
     let stream = stream_flag(&mut params)?;
-    let params = serde_json::from_value(Value::Object(params)).map_err(internal_error)?;
+    let converted = convert(&params)?;
     let invocation = GemmaCall {
         model: &call.model,
         messages: &call.messages,
-        optional_params: &params,
+        optional_params: &converted,
         api_base: call.api_base.as_deref(),
         credentials: &call.access_token,
         stream,
         invocation: Invocation::Async,
         timeout: call.timeout,
         identifier: Uuid::new_v4,
-        clock: betterlite_openai::compatible_wire::system_clock,
+        clock: system_clock,
     };
     let transport = GemmaProxy(client);
-    match gemma_execute::completion(&invocation, None, &transport, &GemmaFactory)
-        .await
-        .map_err(|error| VertexAiError {
-            status_code: error.status_code(),
-            message: error.to_string(),
-            headers: None,
-        })? {
+    match gemma_execute::completion::<GemmaProxy<'_>, _, _>(
+        &invocation,
+        None,
+        &transport,
+        &GemmaFactory,
+    )
+    .await
+    .map_err(|error| VertexAiError {
+        status_code: error.status_code(),
+        message: error.to_string(),
+        headers: None,
+    })? {
         GemmaReply::Response(response) => Ok(VertexPartnerResult::Chat(response)),
         GemmaReply::Stream(Ok(stream)) => Ok(VertexPartnerResult::Stream(stream)),
         GemmaReply::Stream(Err(error)) => Err(internal_error(error)),

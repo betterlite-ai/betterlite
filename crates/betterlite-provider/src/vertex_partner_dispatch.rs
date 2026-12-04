@@ -1,3 +1,4 @@
+use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
@@ -17,15 +18,17 @@ use betterlite_vertex::partner_count::response::PartnerCount;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::SecretString;
-use serde_json::Value;
 
-use self::selection::{bearer_headers, select, stream_flag, strip_version, vertex_url};
+use self::selection::{
+    bearer_headers, select, stream_flag, strip_version, vertex_url, write_flags,
+};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
 mod claude;
 mod compatible;
 mod count;
 mod entry;
+mod fim;
 mod gemma;
 mod handlers;
 mod http;
@@ -39,7 +42,24 @@ pub async fn completion(
     catalog: &ModelCatalog,
     handlers: &ProductionHandlers,
 ) -> Result<VertexPartnerResult, VertexAiError> {
-    let prepared = entry::prepare(input, catalog, handlers).await?;
+    let configured =
+        configured_credentials(input.vertex_credentials.as_ref()).map_err(|error| {
+            VertexAiError {
+                status_code: 500,
+                message: error.to_string(),
+                headers: None,
+            }
+        })?;
+    let access_token = handlers
+        .credentials
+        .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
+        .await
+        .map_err(|error| VertexAiError {
+            status_code: 500,
+            message: error.to_string(),
+            headers: None,
+        })?;
+    let prepared = prepare_with_token(input, access_token, catalog)?;
     execute(&prepared, handlers).await
 }
 
@@ -64,7 +84,7 @@ pub enum VertexPartnerRoute {
     CountTokens,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VertexPartnerInput {
     pub route: VertexPartnerRoute,
     pub model: String,
@@ -192,26 +212,14 @@ fn partner(
     let model = strip_version(input.model.as_str()).to_owned();
     // litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
     let fim = model.contains("codestral")
-        && matches!(
-            input.litellm_params.get(TEXT_COMPLETION),
-            Some(Value::Bool(true))
-        );
+        && input
+            .litellm_params
+            .get(TEXT_COMPLETION)
+            .and_then(|value| value.as_bool())
+            == Some(true);
     let claude = partner == Partner::Claude;
     let openai_like = partner == Partner::Llama;
-    if fim {
-        input
-            .optional_params
-            .insert(MODEL.to_owned(), Value::String(model.clone()));
-    }
-    if claude {
-        input.optional_params.insert(
-            ANTHROPIC_VERSION.to_owned(),
-            Value::String(VERTEX_VERSION.to_owned()),
-        );
-        input
-            .optional_params
-            .insert(VERTEX_REQUEST.to_owned(), Value::Bool(true));
-    }
+    write_flags(&mut input.optional_params, &model, partner, fim);
     let headers = if claude {
         bearer_headers(&input.extra_headers, &access_token.token)
     } else {

@@ -1,6 +1,14 @@
-use std::collections::BTreeMap;
+use super::logging::PartnerLogging;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_openai::compatible_wire::system_clock;
+use betterlite_vertex::partner_response_config::PartnerResponseInput;
+use betterlite_vertex::partner_response_config::error::PartnerResponseError;
+use betterlite_vertex::partner_response_config::llama::llama3_transform_response;
+use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
+use std::convert::Infallible;
 use std::fmt;
-use std::time::Duration;
+use url::Url;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -8,32 +16,25 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use secrecy::SecretString;
-use serde_json::Value;
+use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use super::HandlerCall;
+use super::{HandlerCall, VertexPartnerResult};
 
 pub(super) async fn send_raw(
     client: &ProxiedClient,
-    url: &str,
-    body: Value,
-    token: &SecretString,
-    headers: &BTreeMap<String, String>,
-    timeout: Option<Duration>,
-) -> Result<betterlite_http::proxy::UpstreamResponse, VertexAiError> {
-    let url = url::Url::parse(url).map_err(internal_error)?;
-    let body = serde_json::to_vec(&body).map_err(internal_error)?;
+    call: &HandlerCall,
+    body: &Object,
+) -> Result<UpstreamResponse, VertexAiError> {
+    let url = Url::parse(&call.url).map_err(internal_error)?;
+    let encoded = serde_json::to_vec(body).map_err(internal_error)?;
     let mut header_map = HeaderMap::new();
     header_map.insert(
         HeaderName::from_static("authorization"),
-        HeaderValue::try_from(format!(
-            "Bearer {}",
-            secrecy::ExposeSecret::expose_secret(token)
-        ))
-        .map_err(internal_error)?,
+        HeaderValue::try_from(format!("Bearer {}", call.access_token.expose_secret()))
+            .map_err(internal_error)?,
     );
-    for (name, value) in headers {
+    for (name, value) in &call.headers {
         header_map.insert(
             HeaderName::try_from(name.as_str()).map_err(internal_error)?,
             HeaderValue::try_from(value.as_str()).map_err(internal_error)?,
@@ -45,8 +46,8 @@ pub(super) async fn send_raw(
             url,
             query: Vec::new(),
             headers: header_map,
-            body: RequestBody::Json(body),
-            deadline: timeout.unwrap_or(client.limits.read_timeout),
+            body: RequestBody::Json(encoded),
+            deadline: call.timeout.unwrap_or(client.limits.read_timeout),
         })
         .await
         .map_err(internal_error)?
@@ -63,60 +64,46 @@ pub(super) async fn llama3_response(
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let messages_value = serde_json::to_value(&call.messages).map_err(internal_error)?;
     let mut body = Object::from_iter([
-        (String::from("model"), Value::String(call.model.clone())),
-        (String::from("messages"), messages_value.clone()),
+        (String::from("model"), serde_json::json!(call.model)),
+        (String::from("messages"), messages_value),
     ]);
     body.extend(
         options
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
-    let response = send_raw(
-        client,
-        &call.url,
-        Value::Object(body.clone()),
-        &call.access_token,
-        &call.headers,
-        call.timeout,
-    )
-    .await?;
-    let mut logging = super::logging::PartnerLogging::new(&call.model)?;
-    let env = logging.environment()?;
-    let messages: Vec<Json> = serde_json::from_value(messages_value).map_err(internal_error)?;
-    let request_data: indexmap::IndexMap<String, Json> =
-        serde_json::from_value(Value::Object(body)).map_err(internal_error)?;
-    let optional_params: indexmap::IndexMap<String, Json> =
-        serde_json::from_value(Value::Object(options.clone())).map_err(internal_error)?;
-    let litellm_params = indexmap::IndexMap::new();
-    let reply = betterlite_vertex::partner_response_config::llama::llama3_transform_response::<
-        std::convert::Infallible,
-    >(
-        betterlite_vertex::partner_response_config::PartnerResponseInput {
-            model: &call.model,
-            starting_id: "vertex-partner",
-            status: response.status,
-            headers: &response.headers,
-            body: &response.body,
-            messages: &messages,
-            request_data: &request_data,
-            optional_params: &optional_params,
-            litellm_params: &litellm_params,
-            json_mode: None,
-            now: betterlite_openai::compatible_wire::system_clock(),
-            identifier: Uuid::new_v4,
-            disable_add_prefix_to_prompt: false,
-            state: &mut logging.state,
-            env: &env,
-        },
-    )
-    .map_err(|error| VertexAiError {
-        status_code: error.status_code().unwrap_or(500),
-        message: error.to_string(),
-        headers: None,
+    let response = send_raw(client, call, &body).await?;
+    let mut logging = PartnerLogging::new(&call.model)?;
+    let env = logging.resources.environment()?;
+    let messages: Vec<Json> = convert(&call.messages)?;
+    let request_data: IndexMap<String, Json> = convert(&body)?;
+    let optional_params: IndexMap<String, Json> = convert(options)?;
+    let litellm_params = IndexMap::new();
+    let reply = llama3_transform_response::<Infallible>(PartnerResponseInput {
+        model: &call.model,
+        starting_id: "vertex-partner",
+        status: response.status,
+        headers: &response.headers,
+        body: &response.body,
+        messages: &messages,
+        request_data: &request_data,
+        optional_params: &optional_params,
+        litellm_params: &litellm_params,
+        json_mode: None,
+        now: system_clock(),
+        identifier: Uuid::new_v4,
+        disable_add_prefix_to_prompt: false,
+        state: &mut logging.state,
+        env: &env,
+    })
+    .map_err(|error| match error {
+        PartnerResponseError::Llama(vertex) => vertex,
+        other @ (PartnerResponseError::Claude(_)
+        | PartnerResponseError::Ai21(_)
+        | PartnerResponseError::Json(_)) => internal_error(other),
     })?;
-    let reply = serde_json::from_value(serde_json::to_value(reply).map_err(internal_error)?)
-        .map_err(internal_error)?;
-    Ok(VertexPartnerResult::Chat(Box::new(reply)))
+    let converted = convert(&reply)?;
+    Ok(VertexPartnerResult::Chat(Box::new(converted)))
 }
 
 pub(super) fn internal_error<Failure>(error: Failure) -> VertexAiError
@@ -128,4 +115,14 @@ where
         message: error.to_string(),
         headers: None,
     }
+}
+
+pub(super) fn convert<Source, Target>(source: &Source) -> Result<Target, VertexAiError>
+where
+    Source: Serialize + ?Sized,
+    Target: DeserializeOwned,
+{
+    serde_json::to_string(source)
+        .and_then(|encoded| serde_json::from_str(&encoded))
+        .map_err(internal_error)
 }

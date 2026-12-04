@@ -9,24 +9,21 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::model_policy::partners::should_use_openai_handler;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Value;
 
-use super::{STREAM, VertexPartnerInput};
+use super::{ANTHROPIC_VERSION, MODEL, STREAM, VERTEX_REQUEST, VERTEX_VERSION, VertexPartnerInput};
 
 // optional_params.get("stream", False) or False, written back; docs/compatibility.md makes a wrong type a named error
 pub(super) fn stream_flag(optional_params: &mut Object) -> Result<bool, VertexAiError> {
     let stream = match optional_params.get(STREAM) {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(value)) => *value,
-        Some(_) => {
-            return Err(VertexAiError {
-                status_code: 400,
-                message: String::from("optional_params.stream must be a boolean"),
-                headers: None,
-            });
-        }
+        None => false,
+        Some(value) if value.is_null() => false,
+        Some(value) => value.as_bool().ok_or_else(|| VertexAiError {
+            status_code: 400,
+            message: String::from("optional_params.stream must be a boolean"),
+            headers: None,
+        })?,
     };
-    optional_params.insert(STREAM.to_owned(), Value::Bool(stream));
+    optional_params.insert(STREAM.to_owned(), serde_json::json!(stream));
     Ok(stream)
 }
 
@@ -101,5 +98,18 @@ fn url_failure(source: EndpointTargetError) -> VertexAiError {
         status_code: 500,
         message: source.to_string(),
         headers: None,
+    }
+}
+
+pub(super) fn write_flags(options: &mut Object, model: &str, partner: Partner, fim: bool) {
+    if fim {
+        options.insert(MODEL.to_owned(), serde_json::json!(model));
+    }
+    if partner == Partner::Claude {
+        options.insert(
+            ANTHROPIC_VERSION.to_owned(),
+            serde_json::json!(VERTEX_VERSION),
+        );
+        options.insert(VERTEX_REQUEST.to_owned(), serde_json::json!(true));
     }
 }

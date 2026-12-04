@@ -241,7 +241,7 @@ fn a_reply_the_port_shape_cannot_read_is_named() {
         panic!("the fixture carries one choice");
     };
     // the port's logprobs are typed, so a provider payload of another shape cannot replay
-    choice.logprobs = Some(serde_json::Value::String("not logprobs".to_owned()));
+    choice.logprobs = Some(serde_json::json!("not logprobs"));
     let error = build_gemma_stream(
         &response,
         PROVIDER,

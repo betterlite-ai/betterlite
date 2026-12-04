@@ -12,8 +12,12 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use super::http::internal_error;
 
 pub(super) struct PartnerLogging {
-    redactor: Redactor,
     pub(super) state: LoggingState,
+    pub(super) resources: LogResources,
+}
+
+pub(super) struct LogResources {
+    redactor: Redactor,
     sink: DiscardLog,
 }
 
@@ -42,12 +46,16 @@ impl PartnerLogging {
         )
         .map_err(internal_error)?;
         Ok(Self {
-            redactor,
             state,
-            sink: DiscardLog,
+            resources: LogResources {
+                redactor,
+                sink: DiscardLog,
+            },
         })
     }
+}
 
+impl LogResources {
     pub(super) fn environment(&self) -> Result<PrePostEnv<'_>, VertexAiError> {
         Ok(PrePostEnv {
             debug: DebugSettings::default(),

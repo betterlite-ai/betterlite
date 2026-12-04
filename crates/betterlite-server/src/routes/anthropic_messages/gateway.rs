@@ -103,18 +103,9 @@ impl GatewayMessagesDispatch {
     ) -> Self {
         let config = &state.config;
         let executor = Arc::clone(&state.executor);
-        let host = host::build(
-            config,
-            executor.client.clone(),
-            Arc::clone(&state.shared.bundled_catalog),
-            &state.shared.environment,
-            state.shared.aws_credentials.clone(),
-            clock,
-            vertex_google,
-            vertex_credential_clock,
-        )
-        .map(Arc::new)
-        .map_err(Arc::new);
+        let host = host::build(state, clock, vertex_google, vertex_credential_clock)
+            .map(Arc::new)
+            .map_err(Arc::new);
         Self {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),

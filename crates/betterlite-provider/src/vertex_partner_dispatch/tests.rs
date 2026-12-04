@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod success;
+
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::pin::Pin;
@@ -23,7 +25,6 @@ use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::SecretString;
-use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -312,7 +313,7 @@ fn stream_is_normalized_and_written_back(#[case] params: &str, #[case] expected:
     let call = handler_call(&prepared).expect("a partner call");
     assert_eq!(
         call.optional_params.get("stream"),
-        Some(&Value::Bool(expected))
+        Some(&serde_json::json!(expected))
     );
 }
 
@@ -333,8 +334,9 @@ fn stream_of_a_wrong_type_names_the_field() {
 #[case::codestral_absent("codestral@2405", "{}", false)]
 #[case::mistral_fim_flag("mistral-large@2407", r#"{"text_completion": true}"#, false)]
 fn codestral_fim_selection(#[case] model: &str, #[case] params: &str, #[case] fim: bool) {
-    let prepared = prepare(input(model, params), &ModelCatalog::default())
-        .expect("the partner model prepares");
+    let mut request = input(model, "{}");
+    request.litellm_params = object(params);
+    let prepared = prepare(request, &ModelCatalog::default()).expect("the partner model prepares");
     let call = handler_call(&prepared).expect("a partner call");
     let stripped = model.split('@').next().expect("a version suffix");
     assert_eq!(call.model, stripped);
@@ -342,7 +344,7 @@ fn codestral_fim_selection(#[case] model: &str, #[case] params: &str, #[case] fi
         assert_eq!(arm_name(&prepared), "codestral_fim");
         assert_eq!(
             call.optional_params.get("model"),
-            Some(&Value::String(stripped.to_owned()))
+            Some(&serde_json::json!(stripped))
         );
     } else {
         assert_eq!(arm_name(&prepared), "compatible");
@@ -375,11 +377,11 @@ fn claude_request_carries_vertex_body_flags() {
     let call = handler_call(&prepared).expect("a partner call");
     assert_eq!(
         call.optional_params.get("anthropic_version"),
-        Some(&Value::String("vertex-2023-10-16".to_owned()))
+        Some(&serde_json::json!("vertex-2023-10-16"))
     );
     assert_eq!(
         call.optional_params.get("is_vertex_request"),
-        Some(&Value::Bool(true))
+        Some(&serde_json::json!(true))
     );
 }
 
@@ -445,7 +447,8 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         (false, false, false) => "denied",
     };
     let response_status = if successful || streaming { 200 } else { 429 };
-    let server = tokio::spawn(async move {
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept upstream request");
         let mut request = Vec::new();
         let mut chunk = [0_u8; 2048];
@@ -508,12 +511,13 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
     if model.contains("codestral") {
         request
             .litellm_params
-            .insert(String::from("text_completion"), Value::Bool(true));
+            .insert(String::from("text_completion"), serde_json::json!(true));
     }
     request.api_base = Some(endpoint);
-    let prepared = prepare(request, &ModelCatalog::default()).expect("the endpoint prepares");
     let handlers = production_handlers();
-    let result = timeout(EXCHANGE_TIMEOUT, execute(&prepared, &handlers))
+    seed_credentials(&handlers);
+    let catalog = ModelCatalog::default();
+    let result = timeout(EXCHANGE_TIMEOUT, completion(request, &catalog, &handlers))
         .await
         .expect("upstream request completes");
     if streaming {
@@ -540,7 +544,7 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             VertexPartnerResult::Chat(_)
         ));
     } else {
-        let error = result.expect_err("the upstream failure is returned");
+        let error = result.err().expect("the upstream failure is returned");
         assert_eq!(
             error.status_code,
             if route == VertexPartnerRoute::ModelGarden {
@@ -561,11 +565,15 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             }
         }
     }
-    server.await.expect("upstream fixture completes");
+    tasks
+        .join_next()
+        .await
+        .expect("upstream task exists")
+        .expect("upstream fixture completes");
 }
 
 fn request_complete(request: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(request);
+    let text = std::str::from_utf8(request).expect("the fixture request is UTF-8");
     let Some((head, body)) = text.split_once("\r\n\r\n") else {
         return false;
     };
@@ -703,7 +711,8 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
         &handlers,
     )
     .await
-    .expect_err("the credential executor rejects missing credentials");
+    .err()
+    .expect("the credential executor rejects missing credentials");
     assert_eq!(error.status_code, 500_u16);
     assert_eq!(error.message, "Could not resolve credentials");
 }
@@ -720,6 +729,7 @@ fn environment_uses_the_partner_clock() {
     let logging =
         super::logging::PartnerLogging::new("partner-model").expect("logging state is built");
     let environment = logging
+        .resources
         .environment()
         .expect("the call environment is built");
     assert_eq!(environment.now.to_rfc3339(), "2026-01-01T00:00:05+00:00");
@@ -767,4 +777,34 @@ fn timeout_status_is_408_and_local_failures_are_unclassified() {
     let invalid_url =
         super::gemma::GemmaPostFailure::Url(Url::parse("::").expect_err("an invalid URL"));
     assert_eq!(invalid_url.status_code(), None);
+}
+
+fn seed_credentials(handlers: &ProductionHandlers) {
+    use betterlite_vertex::token_cache::key::CredentialKey;
+    use betterlite_vertex::token_cache::record::CacheRecord;
+    use betterlite_vertex::token_cache::state::TokenState;
+
+    handlers.credentials.store_record(
+        CredentialKey::new(None, Some(PROJECT)),
+        CacheRecord::Paired {
+            credential: Arc::new(CredentialSnapshot {
+                token: Some(SecretString::from(TOKEN)),
+                state: Some(TokenState::Fresh),
+                expires_at: None,
+                expired: Some(false),
+                valid: Some(true),
+                quota_project_id: None,
+                project_id: Some(PROJECT.to_owned()),
+            }),
+            project: Some(PROJECT.to_owned()),
+        },
+    );
+}
+
+#[test]
+fn claude_reasoning_uses_the_bundled_tokenizer() {
+    use betterlite_anthropic::usage::ReasoningTokenCounter as _;
+    let counter = super::claude::reasoning_counter().unwrap();
+    assert_eq!(counter.count_reasoning_tokens("hello world").unwrap(), 2);
+    assert_eq!(counter.count_reasoning_tokens("").unwrap(), 0);
 }

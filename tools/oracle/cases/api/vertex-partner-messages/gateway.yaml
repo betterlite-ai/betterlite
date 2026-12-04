@@ -29,17 +29,13 @@ upstream:
   - status: 200
     headers: {content-type: application/json}
     body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
-  - status: 200
-    headers: {content-type: application/json}
+  - status: 429
+    headers: {content-type: application/json, retry-after: "3"}
     body:
-      id: msg_partner_messages
-      type: message
-      role: assistant
-      model: claude-sonnet-4-6
-      content: [{type: text, text: hello}]
-      stop_reason: end_turn
-      stop_sequence: null
-      usage: {input_tokens: 2, output_tokens: 1}
+      type: error
+      error:
+        type: rate_limit_error
+        message: partner quota exhausted
 compare:
   headers: [content-type]
   headers_present: [x-litellm-call-id]
