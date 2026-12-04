@@ -1,5 +1,5 @@
-use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_core::api::response_synthetic_events::billing::{
     BilledTerminal, billed_terminal_object, billed_terminal_response,
@@ -55,18 +55,37 @@ pub(super) enum EstimateSpec {
     Empty,
 }
 
-pub(super) fn rows_answer(rows: &[Row], answer: fn(&Row) -> HelperResult) -> HelperResult {
+#[derive(Clone, Copy)]
+pub(super) enum RowAnswer {
+    Build,
+    Terminal,
+    Stamp,
+}
+
+pub(super) async fn rows_answer(rows: &[Row], answer: RowAnswer) -> HelperResult {
+    let mut answers = Vec::with_capacity(rows.len());
+    for row in rows {
+        answers.push(match answer {
+            RowAnswer::Build => build_answer(row).await?,
+            RowAnswer::Terminal => terminal_answer(row).await?,
+            RowAnswer::Stamp => stamp_answer(row).await?,
+        });
+    }
+    Ok(json!({"rows": answers}))
+}
+
+pub(super) fn rows_answer_sync(rows: &[Row], answer: fn(&Row) -> HelperResult) -> HelperResult {
     rows.iter()
         .map(answer)
         .collect::<Result<Vec<Value>, _>>()
         .map(|answers| json!({"rows": answers}))
 }
 
-pub(super) fn build_answer(row: &Row) -> HelperResult {
+pub(super) async fn build_answer(row: &Row) -> HelperResult {
     let mut response: ResponsesApiResponse = serde_json::from_value(row.response.clone())
         .map_err(|error| value_error(error.to_string()))?;
     let probe = CostProbe::new(row.cost.as_ref())?;
-    let outcome = build_events(&mut response, probe.as_ref(), row.chunk_size);
+    let outcome = build_events(&mut response, probe.as_ref(), row.chunk_size).await;
     Ok(build_report(outcome, probe.as_ref()))
 }
 
@@ -74,7 +93,7 @@ fn build_report(
     outcome: Result<Vec<ResponsesAPIStreamingResponse>, SyntheticEventsError>,
     probe: Option<&CostProbe>,
 ) -> Value {
-    let calls = probe.map_or(0, |held| held.calls.get());
+    let calls = probe.map_or(0, |held| held.calls.load(Ordering::Relaxed));
     let (raised, message, events) = match outcome {
         Ok(events) => (false, Value::Null, json!(events)),
         Err(error) => (true, json!(error.to_string()), Value::Null),
@@ -82,41 +101,44 @@ fn build_report(
     json!({"raised": raised, "message": message, "events": events, "cost_calls": calls})
 }
 
-pub(super) fn terminal_answer(row: &Row) -> HelperResult {
+pub(super) async fn terminal_answer(row: &Row) -> HelperResult {
     let estimate = estimate_probe(row.estimate.as_ref());
     if row.kind == "dict" || row.kind == "other" {
-        return Ok(terminal_object_answer(row, estimate.as_ref()));
+        return Ok(terminal_object_answer(row, estimate.as_ref()).await);
     }
-    terminal_model_answer(row, estimate.as_ref())
+    terminal_model_answer(row, estimate.as_ref()).await
 }
 
-fn terminal_object_answer(row: &Row, estimate: Option<&FixedEstimate>) -> Value {
+async fn terminal_object_answer(row: &Row, estimate: Option<&FixedEstimate>) -> Value {
     let object = serde_json::from_value(row.response.clone()).unwrap_or(Json::Null);
-    let constructed = billed_terminal_object(&object, estimate);
-    let calls = estimate.map_or(0, |held| held.calls.get());
+    let constructed = billed_terminal_object(&object, estimate).await;
+    let calls = estimate.map_or(0, |held| held.calls.load(Ordering::Relaxed));
     json!({"same": false, "response": constructed, "estimate_calls": calls})
 }
 
-fn terminal_model_answer(row: &Row, estimate: Option<&FixedEstimate>) -> HelperResult {
+async fn terminal_model_answer(row: &Row, estimate: Option<&FixedEstimate>) -> HelperResult {
     let response: ResponsesApiResponse = serde_json::from_value(row.response.clone())
         .map_err(|error| value_error(error.to_string()))?;
-    let billed = billed_terminal_response(&response, estimate);
+    let billed = billed_terminal_response(&response, estimate).await;
     let (same, terminal) = match &billed {
         BilledTerminal::Same(terminal) => (true, *terminal),
         BilledTerminal::Estimated(terminal) => (false, terminal.as_ref()),
     };
-    let calls = estimate.map_or(0, |held| held.calls.get());
+    let calls = estimate.map_or(0, |held| held.calls.load(Ordering::Relaxed));
     Ok(json!({"same": same, "response": terminal, "estimate_calls": calls}))
 }
 
-pub(super) fn stamp_answer(row: &Row) -> HelperResult {
+pub(super) async fn stamp_answer(row: &Row) -> HelperResult {
     let probe = CostProbe::new(row.cost.as_ref())?;
     let response = serde_json::from_value(row.response.clone()).unwrap_or(Json::Null);
-    let Some(mut constructed) = billed_terminal_object(&response, None::<&FixedEstimate>) else {
+    let Some(mut constructed) = billed_terminal_object(&response, None::<&FixedEstimate>).await
+    else {
         return Ok(json!({"response": null, "cost_calls": 0}));
     };
-    stamp_object_usage_cost(&mut constructed, probe.as_ref());
-    let calls = probe.as_ref().map_or(0, |held| held.calls.get());
+    stamp_object_usage_cost(&mut constructed, probe.as_ref()).await;
+    let calls = probe
+        .as_ref()
+        .map_or(0, |held| held.calls.load(Ordering::Relaxed));
     Ok(json!({"response": constructed, "cost_calls": calls}))
 }
 
@@ -192,7 +214,7 @@ fn estimate_probe(spec: Option<&EstimateSpec>) -> Option<FixedEstimate> {
     };
     Some(FixedEstimate {
         answer,
-        calls: Cell::new(0),
+        calls: AtomicUsize::new(0),
     })
 }
 

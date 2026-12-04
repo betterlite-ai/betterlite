@@ -74,7 +74,7 @@ fn live_stream<'stream>(
         Box::new(PrefetchedSource::new(items)),
     )))
 }
-fn synthesize<'stream>(
+async fn synthesize<'stream>(
     hooks: &'stream ResponsesStreamHooks<'stream>,
     environment: &'stream Environment,
     headers: &'stream IndexMap<String, String>,
@@ -111,6 +111,7 @@ fn synthesize<'stream>(
         persist_before_logging: !cached,
     };
     let synthesized = SyntheticStream::build(response, &setup, None::<&NoCost>)
+        .await
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
     Ok(Stream::Synthetic(Box::new(synthesized)))
 }
@@ -131,7 +132,7 @@ pub(super) async fn run(
     let mut model = call.model.clone();
     let mut stream = match opened {
         Some(items) => live_stream(&hooks, &environment, &headers, call, items),
-        None => synthesize(&hooks, &environment, &headers, spec, &mut model)?,
+        None => synthesize(&hooks, &environment, &headers, spec, &mut model).await?,
     };
     let (steps, failure) = drive_stream(&mut stream, spec).await?;
     match &mut stream {
