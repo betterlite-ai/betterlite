@@ -214,6 +214,6 @@ impl QueryParams {
     fn merged(&self) -> Option<&str> {
         self.server_id
             .as_deref()
-            .or_else(|| self.mcp_server_name.as_deref())
+            .or(self.mcp_server_name.as_deref())
     }
 }
