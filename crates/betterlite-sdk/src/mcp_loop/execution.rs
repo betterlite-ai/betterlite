@@ -121,6 +121,7 @@ impl McpToolExecution for McpService {
     }
 }
 
+#[async_trait]
 impl ExecutionLog for McpService {
     fn now(&self) -> DateTime<Utc> {
         DateTime::from_timestamp((self.clock)(), 0).unwrap_or_default()

@@ -22,7 +22,7 @@ use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, plain_error};
 use crate::completion_call::error::CompletionCallError;
-use crate::completion_call::ports::McpLoopRunner;
+use crate::completion_call::ports::McpLoopRunner as _;
 use crate::completion_request::call::PreparedCompletion;
 use crate::mcp_loop::convert::{McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
