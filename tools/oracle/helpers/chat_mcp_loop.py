@@ -69,6 +69,10 @@ JSON: Final = TypeAdapter(JsonValue)
 Argument = TypeVar("Argument")
 
 
+class ExecutionProxy(ProxyModule):
+    proxy_logging_obj: None = None
+
+
 class Execution(Script):
     def __init__(self, spec: Input, effects: list[str]) -> None:
         super().__init__({
@@ -174,7 +178,7 @@ def run(input_value: Input) -> JsonValue:
     effects: list[str] = []
     execution = Execution(input_value, effects)
     previous = exchange_manager(execution)
-    sys.modules[PROXY_MODULE] = ProxyModule(ScriptedCache({}), database=False)
+    sys.modules[PROXY_MODULE] = ExecutionProxy(ScriptedCache({}), database=False)
     listing = Listing(tools_of([{"name": "lookup", "inputSchema": {}}]))
     patch_gateway(listing, AllowedIds([]))
     recorder = Recorder()
