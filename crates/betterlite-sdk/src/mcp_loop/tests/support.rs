@@ -310,6 +310,7 @@ struct ServerState {
     requests: Arc<Mutex<Vec<Recorded>>>,
     refusing: bool,
     delayed_cleanup: bool,
+    cleanup_release: Option<Arc<Notify>>,
     tool_call_started: Arc<Notify>,
     completed_deletes: Arc<AtomicUsize>,
 }
@@ -331,8 +332,8 @@ impl RawMcpServer {
         Self::start_with(true).await
     }
 
-    pub(crate) async fn delayed_cleanup() -> Self {
-        Self::start_with_options(false, true).await
+    pub(crate) async fn delayed_cleanup(cleanup_release: Option<Arc<Notify>>) -> Self {
+        Self::start_with_options(false, true, cleanup_release).await
     }
 
     pub(crate) async fn tool_call_started(&self) {
@@ -340,10 +341,14 @@ impl RawMcpServer {
     }
 
     async fn start_with(refusing: bool) -> Self {
-        Self::start_with_options(refusing, false).await
+        Self::start_with_options(refusing, false, None).await
     }
 
-    async fn start_with_options(refusing: bool, delayed_cleanup: bool) -> Self {
+    async fn start_with_options(
+        refusing: bool,
+        delayed_cleanup: bool,
+        cleanup_release: Option<Arc<Notify>>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the test server binds");
@@ -357,6 +362,7 @@ impl RawMcpServer {
             requests: Arc::clone(&requests),
             refusing,
             delayed_cleanup,
+            cleanup_release,
             tool_call_started: Arc::clone(&tool_call_started),
             completed_deletes: Arc::clone(&completed_deletes),
         };
@@ -458,6 +464,9 @@ fn remember_request(
 }
 
 async fn delete_response(state: &ServerState) -> Response {
+    if let Some(release) = &state.cleanup_release {
+        release.notified().await;
+    }
     if state.delayed_cleanup {
         sleep(Duration::from_millis(100)).await;
     }

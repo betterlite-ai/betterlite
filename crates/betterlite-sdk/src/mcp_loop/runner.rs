@@ -52,7 +52,7 @@ pub struct ChatMcpRunner {
     counter: CollectedCounter,
     limits: ApiLimits,
     clock: fn() -> i64,
-    plan_timeout: Duration,
+    pub(super) plan_timeout: Duration,
     loop_timeout: Duration,
     owns_shutdown: bool,
 }
@@ -230,13 +230,16 @@ impl McpLoopRunner for ChatMcpRunner {
         };
         let call = call.clone();
         let task = self.service.tracker.spawn_on(
-            async move { worker.execute(&call, &proxy).await },
+            async move {
+                let result = worker.execute(&call, &proxy).await;
+                drop(proxy);
+                cleanup.close();
+                cleanup.wait().await;
+                result
+            },
             &self.runtime,
         );
-        let result = drive_target_task(task, receiver, target).await;
-        cleanup.close();
-        cleanup.wait().await;
-        result
+        drive_target_task(task, receiver, target).await
     }
 }
 

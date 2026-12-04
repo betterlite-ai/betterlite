@@ -545,7 +545,7 @@ fn runner_rejects_current_thread_runtime() {
 #[test]
 fn runner_plain_cancelled_call_finishes_real_cleanup() {
     let runtime = support::test_runtime();
-    let server = runtime.block_on(RawMcpServer::delayed_cleanup());
+    let server = runtime.block_on(RawMcpServer::delayed_cleanup(None));
     let runner = runner(settings(&server.url(), None), runtime.handle());
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(tool_call("fake-search")))]);
     let call = prepared(
@@ -603,4 +603,39 @@ fn runner_plain_drop_does_not_wait() {
         tracker.wait().await;
     });
     assert!(tracker.is_closed());
+}
+
+#[test]
+fn runner_failure_cancelled_wait_keeps_cleanup_tracked() {
+    let runtime = support::test_runtime();
+    runtime.block_on(async {
+        let release = Arc::new(Notify::new());
+        let server = RawMcpServer::delayed_cleanup(Some(Arc::clone(&release))).await;
+        let mut runner = runner(settings(&server.url(), None), runtime.handle());
+        runner.plan_timeout = Duration::from_millis(500);
+        let target = ScriptedTarget::new(vec![]);
+        let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+        let _elapsed =
+            tokio::time::timeout(Duration::from_millis(750), runner.run(&call, &target, true))
+                .await
+                .expect_err("the caller times out while the planner's DELETE remains pending");
+        assert_eq!(server.completed_deletes.load(Ordering::SeqCst), 0);
+        assert!(
+            server
+                .requests()
+                .iter()
+                .any(|request| request.http_method == "DELETE")
+        );
+        runner.service.tracker.close();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), runner.service.tracker.wait())
+                .await
+                .is_err()
+        );
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), runner.service.tracker.wait())
+            .await
+            .expect("the session tracker drains the cancelled caller's cleanup");
+        assert_eq!(server.completed_deletes.load(Ordering::SeqCst), 1);
+    });
 }
