@@ -2,9 +2,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_prompts::arguments::json::Json;
 use http::HeaderMap;
-use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::ollama_generate::embed::{
@@ -64,18 +62,8 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     let runtime = gateway::runtime_for(call.member, deployment)?;
-    let encoded = match &call.request {
-        WireRequest::Ollama(request) => serde_json::to_vec(&OllamaWire {
-            model: &request.model,
-            input: &request.input,
-            truncate: request.truncate.as_ref(),
-            options: request.options.as_ref(),
-            keep_alive: request.keep_alive.as_ref(),
-            dimensions: request.dimensions.as_ref(),
-        }),
-        WireRequest::Triton(request) => serde_json::to_vec(request),
-    }
-    .map_err(|source| OperationError::Encode { source })?;
+    let encoded =
+        serde_json::to_vec(&call.request).map_err(|source| OperationError::Encode { source })?;
     let response = post(
         client,
         &call.url,
@@ -119,22 +107,8 @@ fn embedding_body(decoded: &EmbeddingResponse) -> Result<Upstream, OperationErro
     }))
 }
 
-// The transform's optional fields stay absent on the wire, including options.
-#[derive(Serialize)]
-struct OllamaWire<'request> {
-    model: &'request str,
-    input: &'request [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    truncate: Option<&'request Json>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    options: Option<&'request IndexMap<String, Json>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    keep_alive: Option<&'request Json>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dimensions: Option<&'request Json>,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
 pub(in crate::self_hosted_dispatch) enum WireRequest {
     Ollama(Box<OllamaEmbeddingRequest>),
     Triton(TritonEmbeddingRequest),
