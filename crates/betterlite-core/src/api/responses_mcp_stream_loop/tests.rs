@@ -325,7 +325,7 @@ async fn tool_event_shapes() {
     let identities = service
         .events
         .iter()
-        .map(|event| transcode::<_, CallIdentity>(event).unwrap())
+        .map(|queued| transcode::<_, CallIdentity>(queued).unwrap())
         .map(|wire| {
             wire.item_id
                 .or_else(|| wire.item.map(|item| item.id))

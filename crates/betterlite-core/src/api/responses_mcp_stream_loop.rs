@@ -61,13 +61,13 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
         }
         let cancellation = self.input.cancellation.clone();
         let duration = self.input.timeout;
-        let result = match cancellation
+        let result = cancellation
             .run_until_cancelled(timeout(duration, self.next_inner()))
             .await
-        {
-            None => Err(LoopError::Cancelled),
-            Some(outcome) => outcome.map_err(LoopError::from).and_then(|value| value),
-        };
+            .map_or_else(
+                || Err(LoopError::Cancelled),
+                |outcome| outcome.map_err(LoopError::from).and_then(|value| value),
+            );
         let output = match result {
             Ok(Some(event)) => self.emit(&event).map(Some),
             Ok(None) => Ok(None),
