@@ -166,7 +166,7 @@ fn synthetic_build_runs_on_a_second_thread() {
         },
         Some(&calculator),
     );
-    let built = scope(|scope| {
+    let joined = scope(|scope| {
         scope
             .spawn(move || {
                 Builder::new_current_thread()
@@ -178,7 +178,7 @@ fn synthetic_build_runs_on_a_second_thread() {
             .join()
             .expect("the build thread finishes")
     });
-    let stream = built.expect("the synthetic events build");
+    let stream = joined.expect("the synthetic events build");
     let completed = stream.events.last().expect("the completed event is last");
     assert_eq!(event_type(completed), "response.completed");
     assert_stamped_usage(completed);
