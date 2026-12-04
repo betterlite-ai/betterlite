@@ -1,12 +1,16 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderValue, Request, StatusCode, header};
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::dcr_flows::tests::testing::{SERVER, oauth_server, server_named};
 use crate::mcp::oauth_root::tests::support::{
-    FakeFlows, call, denying, empty_post, fixture, form_post, no_signer, signed, with_flows,
+    Calls, FakeAuth, FakeFlows, call, denying, empty_post, fixture, form_post, no_signer, proxied,
+    root, signed, trusted_proxy_settings, with_flows,
 };
 use crate::mcp::oauth_root::token_routes::{INTROSPECT_PATH, REVOKE_PATH, TOKEN_PATH};
 use crate::mcp::oauth_routes::ports::FlowError;
@@ -34,6 +38,19 @@ const REFRESH_EXCHANGE: &str = "exchange server=test-oauth-1 grant=refresh_token
 const ID_EXCHANGE: &str = "exchange server=server-id-2 grant=authorization_code code=None redirect=None client=server-id-2 secret=None verifier=None refresh=None scope=None auth_method=None";
 
 const GATEWAY_CLIENT_EXCHANGE: &str = "exchange server=test-oauth-1 grant=authorization_code code=None redirect=None client=llm_dcrc_abc secret=None verifier=None refresh=None scope=None auth_method=None";
+
+const QUERY_SELECTED_EXCHANGE: &str = "exchange server=server-id-1 grant=authorization_code code=None redirect=None client=client-1 secret=None verifier=None refresh=None scope=None auth_method=None";
+
+const QUERY_GATEWAY_EXCHANGE: &str = "exchange server=server-id-1 grant=authorization_code code=None redirect=None client=llm_dcrc_abc secret=None verifier=None refresh=None scope=None auth_method=None";
+
+const PATH_WINS_EXCHANGE: &str = "exchange server=server-id-2 grant=authorization_code code=None redirect=None client=client-1 secret=None verifier=None refresh=None scope=None auth_method=None";
+
+fn two_oauth_servers() -> Vec<MCPServer> {
+    vec![
+        server_named("server-id-1", "named-1", r#","auth_type":"oauth2""#),
+        server_named("server-id-2", "named-2", r#","auth_type":"oauth2""#),
+    ]
+}
 
 fn named_token_uri() -> String {
     format!("/{SERVER}/token")
@@ -289,4 +306,90 @@ async fn a_multipart_body_is_not_read_as_the_token_form() {
     let reply = call(&app.router, request).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.body, MISSING_BOTH_TOKEN);
+}
+
+#[tokio::test]
+async fn the_root_token_route_reads_mcp_server_name_from_the_query() {
+    let app = fixture(two_oauth_servers(), no_signer());
+    let reply = call(
+        &app.router,
+        form_post(
+            "/token?mcp_server_name=named-1",
+            "grant_type=authorization_code&client_id=client-1",
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        app.calls.entries(),
+        vec![QUERY_SELECTED_EXCHANGE.to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_query_server_name_keeps_the_root_token_route_out_of_the_gateway_branch() {
+    let app = fixture(two_oauth_servers(), no_signer());
+    let reply = call(
+        &app.router,
+        form_post(
+            "/token?mcp_server_name=named-1",
+            "grant_type=authorization_code&client_id=llm_dcrc_abc",
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(app.calls.entries(), vec![QUERY_GATEWAY_EXCHANGE.to_owned()]);
+}
+
+#[tokio::test]
+async fn the_path_server_name_wins_over_the_query() {
+    let app = fixture(two_oauth_servers(), no_signer());
+    let reply = call(
+        &app.router,
+        form_post(
+            "/named-2/token?mcp_server_name=named-1",
+            "grant_type=authorization_code&client_id=client-1",
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(app.calls.entries(), vec![PATH_WINS_EXCHANGE.to_owned()]);
+}
+
+#[tokio::test]
+async fn an_external_caller_behind_a_trusted_proxy_cannot_use_a_private_servers_token_route() {
+    let servers = vec![server_named(
+        SERVER,
+        SERVER,
+        r#","auth_type":"oauth2","available_on_public_internet":false"#,
+    )];
+    let mut oauth_root = root(FakeFlows::new(), no_signer(), FakeAuth::allowing(), servers);
+    oauth_root.trusted_network = Arc::new(trusted_proxy_settings());
+    let app = oauth_root.router();
+    let body = "grant_type=authorization_code&client_id=test-oauth-1";
+    let outside = call(&app, proxied(form_post(TOKEN_PATH, body), "203.0.113.9")).await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+    assert_eq!(outside.body, SERVER_NOT_FOUND);
+    let inside = call(&app, proxied(form_post(TOKEN_PATH, body), "10.9.8.7")).await;
+    assert_eq!(inside.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn introspect_passes_the_raw_bearer_header_to_route_auth() {
+    let seen = Calls::default();
+    let app = root(
+        FakeFlows::new(),
+        no_signer(),
+        FakeAuth::recording(seen.clone()),
+        vec![],
+    )
+    .router();
+    let mut request = form_post(INTROSPECT_PATH, "token=abc");
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk-valid"),
+    );
+    let reply = call(&app, request).await;
+    assert_eq!(seen.entries(), vec!["Bearer sk-valid".to_owned()]);
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
 }

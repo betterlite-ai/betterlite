@@ -16,10 +16,10 @@ use super::reply::{flow_error_response, server_not_found, token_reply_response};
 use super::{required_form, signing_setup};
 use crate::api::request_form::last_value;
 use crate::mcp::oauth_root::{
-    JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server,
+    JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
 };
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth, TokenArgs};
-use crate::mcp::oauth_routes::wire::{flow_reply_response, request_snapshot};
+use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
 
 // The form parse and FastAPI's required fields, then the gateway client branch or a server exchange.
 #[rustfmt::skip]
@@ -39,12 +39,15 @@ where
     Auth: RouteAuth + 'static,
 {
     let (parts, body) = request.into_parts();
-    let snapshot = request_snapshot(&parts);
+    let snapshot = trusted_snapshot(&root.trusted_network, &parts);
+    let query_name = query_parameters(parts.uri.query())
+        .get("mcp_server_name")
+        .cloned();
     let form = match required_form(Request::from_parts(parts, body), &["grant_type", "client_id"]).await {
         Ok(form) => form,
         Err(response) => return response,
     };
-    let server_name = path.map(|Path(name)| name);
+    let server_name = path.map(|Path(name)| name).or(query_name);
     if server_name.is_none() && is_gateway_dcr_client_id(last_value(&form, "client_id")) {
         let grant_type = last_value(&form, "grant_type").unwrap_or_default();
         return token_reply_response(aggregate_reply(&root, &snapshot, &form, grant_type).await);
