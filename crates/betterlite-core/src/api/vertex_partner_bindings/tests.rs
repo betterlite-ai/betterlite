@@ -225,12 +225,20 @@ async fn gemma_stream_factory() {
         .next()
         .await
         .expect("the chunk is readable")
-        .expect("the single-response iterator yields one chunk");
+        .expect("the replay yields its content chunk");
     let text = serde_json::to_string(&chunk).expect("the chunk serializes");
     assert!(text.contains("chat.completion.chunk"));
     assert!(text.contains("\"delta\""));
     assert!(text.contains("hello"));
-    assert!(text.contains("\"finish_reason\":\"stop\""));
+    assert!(text.contains("\"finish_reason\":null"));
+    let closing = stream
+        .next()
+        .await
+        .expect("the closing chunk is readable")
+        .expect("the wrapper yields the finish reason after the content");
+    let terminal = serde_json::to_string(&closing).expect("the closing chunk serializes");
+    assert!(terminal.contains("chat.completion.chunk"));
+    assert!(terminal.contains("\"finish_reason\":\"stop\""));
     assert!(stream.next().await.expect("the end is readable").is_none());
 }
 
