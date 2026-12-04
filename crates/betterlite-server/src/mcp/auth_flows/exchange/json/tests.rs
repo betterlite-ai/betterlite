@@ -57,6 +57,7 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
         body(r#"{"access_token":"secret","refresh_token":"r","id_token":"jwt","audience":"api"}"#);
     assert_eq!(
         response
+            .parsed
             .validation_input()
             .access_token
             .map(|text| text.expose_secret()),
@@ -64,6 +65,7 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
     );
     assert_eq!(
         response
+            .parsed
             .validation_input()
             .refresh_token
             .map(|text| text.expose_secret()),
@@ -71,6 +73,7 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
     );
     assert_eq!(
         response
+            .parsed
             .validation_input()
             .id_token
             .map(|text| text.expose_secret()),
@@ -86,6 +89,7 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
     );
     assert!(
         response
+            .parsed
             .validation_input()
             .extensions
             .get("access_token")

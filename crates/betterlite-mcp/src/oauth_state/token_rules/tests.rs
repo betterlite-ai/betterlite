@@ -67,10 +67,10 @@ fn matches_a_string_field() {
 
 #[test]
 fn matches_an_access_token_rule() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-1"}"#));
+    let response = parse_token_response(r#"{"access_token":"up-1"}"#).unwrap();
     assert_eq!(
         validate_typed_token_response(
-            &response.view(),
+            &response.validation_input(),
             &rules(r#"{"access_token":"up-1"}"#),
             "srv"
         ),
@@ -80,10 +80,10 @@ fn matches_an_access_token_rule() {
 
 #[test]
 fn matches_a_refresh_token_rule() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"refresh_token":"refresh-1"}"#));
+    let response = parse_token_response(r#"{"refresh_token":"refresh-1"}"#).unwrap();
     assert_eq!(
         validate_typed_token_response(
-            &response.view(),
+            &response.validation_input(),
             &rules(r#"{"refresh_token":"refresh-1"}"#),
             "srv"
         ),
@@ -93,21 +93,24 @@ fn matches_a_refresh_token_rule() {
 
 #[test]
 fn matches_an_id_token_rule() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"id_token":"id-1"}"#));
+    let response = parse_token_response(r#"{"id_token":"id-1"}"#).unwrap();
     assert_eq!(
-        validate_typed_token_response(&response.view(), &rules(r#"{"id_token":"id-1"}"#), "srv"),
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"id_token":"id-1"}"#),
+            "srv"
+        ),
         Ok(())
     );
 }
 
 #[test]
 fn matches_typed_non_secret_modeled_fields() {
-    let response = TokenResponseFixture::from_json(&json(
-        r#"{"token_type":"Bearer","scope":"read","expires_in":60}"#,
-    ));
+    let response =
+        parse_token_response(r#"{"token_type":"Bearer","scope":"read","expires_in":60}"#).unwrap();
     assert_eq!(
         validate_typed_token_response(
-            &response.view(),
+            &response.validation_input(),
             &rules(r#"{"token_type":"Bearer","scope":"read","expires_in":"60"}"#),
             "srv"
         ),
@@ -117,18 +120,22 @@ fn matches_typed_non_secret_modeled_fields() {
 
 #[test]
 fn matches_boolean_expires_in() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"expires_in":true}"#));
+    let response = parse_token_response(r#"{"expires_in":true}"#).unwrap();
     assert_eq!(
-        validate_typed_token_response(&response.view(), &rules(r#"{"expires_in":"true"}"#), "srv"),
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"expires_in":"true"}"#),
+            "srv"
+        ),
         Ok(())
     );
 }
 
 #[test]
 fn redacts_an_access_token_mismatch() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-secret"}"#));
+    let response = parse_token_response(r#"{"access_token":"up-secret"}"#).unwrap();
     let failure = validate_typed_token_response(
-        &response.view(),
+        &response.validation_input(),
         &rules(r#"{"access_token":"expected-secret"}"#),
         "srv",
     )
@@ -143,9 +150,9 @@ fn redacts_an_access_token_mismatch() {
 
 #[test]
 fn redacts_an_absent_refresh_token_rule() {
-    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-1"}"#));
+    let response = parse_token_response(r#"{"access_token":"up-1"}"#).unwrap();
     let failure = validate_typed_token_response(
-        &response.view(),
+        &response.validation_input(),
         &rules(r#"{"refresh_token":"expected-secret"}"#),
         "srv",
     )
@@ -159,12 +166,11 @@ fn redacts_an_absent_refresh_token_rule() {
 
 #[test]
 fn matches_a_dot_path_in_provider_extensions() {
-    let response = TokenResponseFixture::from_json(&json(
-        r#"{"access_token":"up-1","team":{"enterprise_id":"e1"}}"#,
-    ));
+    let response =
+        parse_token_response(r#"{"access_token":"up-1","team":{"enterprise_id":"e1"}}"#).unwrap();
     assert_eq!(
         validate_typed_token_response(
-            &response.view(),
+            &response.validation_input(),
             &rules(r#"{"team.enterprise_id":"e1"}"#),
             "srv"
         ),
