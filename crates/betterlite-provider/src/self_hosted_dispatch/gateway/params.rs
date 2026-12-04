@@ -20,6 +20,7 @@ use betterlite_openai::openai_base_config::{
     OpenAiConfig, OpenAiSettings,
 };
 use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::builtin::Field;
 use indexmap::IndexMap;
 use serde_json::Number;
 
@@ -184,6 +185,19 @@ fn supported_names(
     if matches!(member, SelfHosted::HostedVllm) {
         return hosted_vllm::chat::supported_params(model, catalog);
     }
+    // the native members each declare their own list, as their provider configs do
+    if matches!(member, SelfHosted::Ollama) {
+        return crate::ollama_generate::config::SUPPORTED_OPENAI_PARAMS.to_vec();
+    }
+    if matches!(member, SelfHosted::OllamaChat) {
+        return crate::ollama_chat::config::SUPPORTED_OPENAI_PARAMS.to_vec();
+    }
+    if matches!(member, SelfHosted::Triton) {
+        return crate::triton::config::SUPPORTED_OPENAI_PARAMS.to_vec();
+    }
+    if matches!(member, SelfHosted::Petals) {
+        return crate::petals::config::SUPPORTED_OPENAI_PARAMS.to_vec();
+    }
     let base = OpenAiConfig {
         // every other member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
         family: ConfigFamily::Other,
@@ -231,6 +245,28 @@ fn mapped(
             replace_max_completion_tokens: true,
         }
         .map(model, standard, &mut optional);
+    } else if matches!(member, SelfHosted::Ollama) {
+        let requested: Object = body::convert(standard.clone())?;
+        let mut mapped = Object::new();
+        crate::ollama_generate::config::map_openai_params(&requested, &mut mapped, model)
+            .map_err(|error| raised(error.status(), error.to_string()))?;
+        return body::convert(mapped);
+    } else if matches!(member, SelfHosted::OllamaChat) {
+        let requested: Object = body::convert(standard.clone())?;
+        let mut mapped = Object::new();
+        crate::ollama_chat::config::map_openai_params(&requested, &mut mapped, model)
+            .map_err(|error| raised(error.status(), error.to_string()))?;
+        return body::convert(mapped);
+    } else if matches!(member, SelfHosted::Triton) {
+        let requested: IndexMap<String, Field> = body::convert(standard.clone())?;
+        let mut mapped: IndexMap<String, Field> = IndexMap::new();
+        crate::triton::config::map_openai_params(&requested, &mut mapped);
+        return body::convert(mapped);
+    } else if matches!(member, SelfHosted::Petals) {
+        let requested: Object = body::convert(standard.clone())?;
+        let mut mapped = Object::new();
+        crate::petals::config::map_openai_params(&requested, &mut mapped);
+        return body::convert(mapped);
     } else if matches!(member, SelfHosted::LmStudio) {
         lm_studio::ChatConfig { base }.map_openai_params(model, standard, &mut optional, catalog);
     } else {

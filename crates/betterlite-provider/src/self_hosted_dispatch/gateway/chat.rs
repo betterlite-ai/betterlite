@@ -57,10 +57,6 @@ pub(super) fn prepare(
     operation: &ChatOperation,
 ) -> Result<PreparedRequest, OperationError> {
     let member = prepare.member;
-    if member == SelfHosted::Oobabooga && prepare.stream {
-        // LiteLLM wraps oobabooga's raw stream lines in CustomStreamWrapper, which B10234 builds
-        return Err(unavailable(member));
-    }
     let usage = params::StreamUsage {
         stream: prepare.stream,
         always_include: prepare.runtime.always_include_stream_usage,
@@ -93,6 +89,49 @@ pub(super) fn prepare(
     let resolved = prepare.resolve(&context)?;
     let (url, headers) = prepare.wire(&resolved)?;
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
+}
+
+// The four native members' resolved call, with the base, key and headers B8157's arms settle, for B10234's own transforms.
+pub(crate) fn native_call(
+    member: SelfHosted,
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    runtime: &SelfHostedRuntime,
+    stream: bool,
+) -> Result<CompletionCall, OperationError> {
+    let usage = params::StreamUsage {
+        stream,
+        always_include: runtime.always_include_stream_usage,
+    };
+    let optional = params::chat_options(member, operation, deployment, catalog, usage)?;
+    let messages: Vec<Message> =
+        logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    let litellm_params = Object::new();
+    let context = DispatchContext {
+        acompletion: true,
+        api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+        api_key: deployment.api_key.as_ref(),
+        custom_llm_provider: member.slug(),
+        headers: None,
+        litellm_params: &litellm_params,
+        messages: &messages,
+        model: &deployment.model,
+        optional_params: &optional,
+        stream: stream.then_some(true),
+        timeout: Some(deployment.timeout),
+        settings: DispatchSettings::from(&runtime.settings),
+    };
+    let prepare = ChatPrepare {
+        member,
+        deployment,
+        catalog,
+        runtime,
+        stream,
+    };
+    prepare
+        .arm_call(&context)?
+        .ok_or_else(|| unavailable(member))
 }
 
 // The call's body, URL and headers assembled into the request the executor sends or streams.
@@ -160,6 +199,14 @@ impl ChatPrepare<'_> {
             dispatch_arm(ChatConfigTag::Vllm, context, &capture, &mut log)
         } else if self.member == SelfHosted::Lemonade {
             Some(complete_lemonade(context, &capture))
+        } else if self.member == SelfHosted::Ollama {
+            dispatch_arm(ChatConfigTag::Ollama, context, &capture, &mut log)
+        } else if self.member == SelfHosted::OllamaChat {
+            dispatch_arm(ChatConfigTag::OllamaChat, context, &capture, &mut log)
+        } else if self.member == SelfHosted::Triton {
+            dispatch_arm(ChatConfigTag::Triton, context, &capture, &mut log)
+        } else if self.member == SelfHosted::Petals {
+            dispatch_arm(ChatConfigTag::Petals, context, &capture, &mut log)
         } else {
             return Ok(None);
         };

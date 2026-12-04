@@ -16,14 +16,16 @@ use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
 use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedKind, PreparedRequest, Upstream};
+use crate::self_hosted_dispatch::native;
 use crate::self_hosted_dispatch::SelfHosted;
+use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::self_hosted_dispatch::call::EmbeddingCall;
 use crate::self_hosted_dispatch::error::DispatchError;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
-mod chat;
-mod embedding;
-mod params;
+pub(super) mod chat;
+pub(super) mod embedding;
+pub(super) mod params;
 mod reply;
 mod tests;
 
@@ -45,28 +47,50 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(member, deployment)?;
     match request.kind() {
-        RequestKind::Chat(operation) => chat::prepare(
-            &chat::ChatPrepare {
-                member,
-                deployment,
-                catalog,
-                runtime,
-                stream: false,
-            },
-            operation,
-        ),
-        RequestKind::Stream(operation) => chat::prepare(
-            &chat::ChatPrepare {
-                member,
-                deployment,
-                catalog,
-                runtime,
-                stream: true,
-            },
-            operation,
-        ),
+        RequestKind::Chat(operation) => {
+            if member.is_native() {
+                native::prepare_chat(member, operation, deployment, catalog, runtime, false)
+            } else {
+                chat::prepare(
+                    &chat::ChatPrepare {
+                        member,
+                        deployment,
+                        catalog,
+                        runtime,
+                        stream: false,
+                    },
+                    operation,
+                )
+            }
+        }
+        RequestKind::Stream(operation) => {
+            if member.is_native() {
+                native::prepare_chat(member, operation, deployment, catalog, runtime, true)
+            } else {
+                let prepared = chat::prepare(
+                    &chat::ChatPrepare {
+                        member,
+                        deployment,
+                        catalog,
+                        runtime,
+                        stream: true,
+                    },
+                    operation,
+                )?;
+                // the Oobabooga stream keeps B10233's request and has its raw lines read as native frames
+                if member == SelfHosted::Oobabooga {
+                    native::oobabooga_stream(prepared, operation, deployment)
+                } else {
+                    Ok(prepared)
+                }
+            }
+        }
         RequestKind::Embedding(operation) => {
-            embedding::prepare(member, operation, deployment, runtime)
+            if matches!(member, SelfHosted::Ollama | SelfHosted::Triton) {
+                native::prepare_embedding(member, operation, deployment, runtime)
+            } else {
+                embedding::prepare(member, operation, deployment, runtime)
+            }
         }
         RequestKind::Other => Err(unavailable(member)),
     }
@@ -93,7 +117,12 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     if let PreparedRequest::SelfHosted(inner) = prepared {
-        return embedding::execute(inner, client, deployment).await;
+        return match inner {
+            SelfHostedPrepared::Shared(call) => {
+                embedding::execute(call, client, deployment).await
+            }
+            SelfHostedPrepared::Native(call) => native::execute(call, client, deployment).await,
+        };
     }
     prepared.send(client).await
 }
@@ -104,7 +133,10 @@ pub(super) fn decode(
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
     if let PreparedRequest::SelfHosted(inner) = prepared {
-        return embedding::decode_shared(inner, upstream);
+        return match inner {
+            SelfHostedPrepared::Shared(call) => embedding::decode_shared(call, upstream),
+            SelfHostedPrepared::Native(call) => native::decode(call, upstream),
+        };
     }
     match prepared.kind() {
         PreparedKind::Embedding(_) => embedding::decode(member, prepared, upstream),
@@ -117,17 +149,11 @@ pub(super) fn decode(
     }
 }
 
-// The runtime the built arms read; the four native members wait for B10234 and every member needs the server's slot.
+// The runtime every member reads; the native members need the counter and the fetch policy it carries.
 pub(super) fn runtime_for(
     member: SelfHosted,
     deployment: &Deployment,
 ) -> Result<&SelfHostedRuntime, OperationError> {
-    if matches!(
-        member,
-        SelfHosted::Ollama | SelfHosted::OllamaChat | SelfHosted::Triton | SelfHosted::Petals
-    ) {
-        return Err(unavailable(member));
-    }
     deployment
         .self_hosted
         .as_deref()

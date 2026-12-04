@@ -90,6 +90,26 @@ fn compatible_request(
     }
 }
 
+// The Ollama and Triton arms' own resolved values, which B10234's native module sends and transforms.
+pub(crate) fn native_values(
+    member: SelfHosted,
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+    runtime: &SelfHostedRuntime,
+) -> Result<(EmbeddingCall, EmbeddingRequest), OperationError> {
+    let call = embedding_call(member, operation, deployment)?;
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
+    let request = dispatch_arm(provider_id(member), &call, &context)
+        .ok_or_else(|| unsupported(member))?
+        .map_err(dispatch_error)?;
+    Ok((call, request))
+}
+
 // The ready openai_like call that execute re-dispatches and sends over the shared embedding path.
 fn shared_prepared(
     member: SelfHosted,
@@ -97,17 +117,17 @@ fn shared_prepared(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let call = embedding_call(member, operation, deployment)?;
-    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared(
+    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(
         SharedCall { member, call },
     )))
 }
 
 pub(super) async fn execute(
-    inner: &SelfHostedPrepared,
+    inner: &SharedCall,
     client: &ProxiedClient,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let SharedCall { member, call } = &inner.0;
+    let SharedCall { member, call } = inner;
     let runtime = runtime_for(*member, deployment)?;
     let context = EmbeddingContext {
         settings: DispatchSettings::from(&runtime.settings),
@@ -136,7 +156,7 @@ pub(super) async fn execute(
 }
 
 pub(super) fn decode_shared(
-    _inner: &SelfHostedPrepared,
+    _inner: &SharedCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
     let Upstream::Buffered(response) = upstream else {
