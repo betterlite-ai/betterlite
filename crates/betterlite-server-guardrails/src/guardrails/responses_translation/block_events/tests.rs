@@ -1,12 +1,10 @@
 #![cfg(test)]
-use betterlite_models::decisions::Json;
 use serde_json::{Value, json};
 use std::str;
 
 use super::{
-    BlockStamp, CostTarget, NoCost, ResponsesCostCalculator as _, build_block_sse_chunks,
-    build_blocked_response, build_stream_error_items, continuation_identity,
-    next_stream_sequence_number,
+    BlockStamp, build_block_sse_chunks, build_blocked_response, build_stream_error_items,
+    continuation_identity, next_stream_sequence_number,
 };
 
 fn stamp() -> BlockStamp {
@@ -294,13 +292,6 @@ fn continuation_identity_clamps_an_index_above_the_signed_range() {
         continuation_identity("m", Some(&events), &stamp()),
         ("resp_fixed".to_owned(), "m".to_owned(), i64::MAX)
     );
-}
-
-#[test]
-fn standalone_cost_calculator_reports_no_cost() {
-    let object: indexmap::IndexMap<String, Json> = indexmap::IndexMap::new();
-    let cost = NoCost.response_cost(&CostTarget::Object(&object)).unwrap();
-    assert!(cost.is_none());
 }
 
 #[test]

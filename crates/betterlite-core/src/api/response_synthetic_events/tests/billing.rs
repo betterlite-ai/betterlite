@@ -5,26 +5,26 @@ use std::ptr;
 
 use super::*;
 
-#[test]
-fn billed_typed_response_with_usage_is_returned_by_identity() {
+#[tokio::test]
+async fn billed_typed_response_with_usage_is_returned_by_identity() {
     let output = format!("[{}]", message_with_text("msg_a", "hi"));
     let transformed = response_with(
         &output,
         r#","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#,
     );
     let estimate = FixedEstimate::returning(9, 9);
-    match billed_terminal_response(&transformed, Some(&estimate)) {
+    match billed_terminal_response(&transformed, Some(&estimate)).await {
         BilledTerminal::Same(response) => assert!(ptr::eq(response, &raw const transformed)),
         BilledTerminal::Estimated(_) => panic!("usage present, so the response is returned as is"),
     }
     assert_eq!(estimate.calls(), 0);
 }
 
-#[test]
-fn billed_typed_response_without_usage_copies_and_estimates() {
+#[tokio::test]
+async fn billed_typed_response_without_usage_copies_and_estimates() {
     let transformed = response("[]");
     let estimate = FixedEstimate::returning(3, 4);
-    match billed_terminal_response(&transformed, Some(&estimate)) {
+    match billed_terminal_response(&transformed, Some(&estimate)).await {
         BilledTerminal::Same(_) => panic!("absent usage with an estimator makes a copy"),
         BilledTerminal::Estimated(copied) => {
             let copied_usage = copied.usage.as_ref().unwrap();
@@ -39,10 +39,10 @@ fn billed_typed_response_without_usage_copies_and_estimates() {
     assert_eq!(estimate.calls(), 1);
     let empty_estimate = FixedEstimate::empty();
     assert!(matches!(
-        billed_terminal_response(&transformed, Some(&empty_estimate)),
+        billed_terminal_response(&transformed, Some(&empty_estimate)).await,
         BilledTerminal::Estimated(_)
     ));
-    let copied = match billed_terminal_response(&transformed, Some(&empty_estimate)) {
+    let copied = match billed_terminal_response(&transformed, Some(&empty_estimate)).await {
         BilledTerminal::Estimated(copied) => copied,
         BilledTerminal::Same(_) => panic!("estimator returns None, so usage stays null"),
     };
@@ -50,22 +50,24 @@ fn billed_typed_response_without_usage_copies_and_estimates() {
     assert_eq!(empty_estimate.calls(), 2);
 }
 
-#[test]
-fn billed_typed_response_without_estimator_is_unchanged() {
+#[tokio::test]
+async fn billed_typed_response_without_estimator_is_unchanged() {
     let transformed = response("[]");
-    match billed_terminal_response(&transformed, None::<&FixedEstimate>) {
+    match billed_terminal_response(&transformed, None::<&FixedEstimate>).await {
         BilledTerminal::Same(response) => assert!(ptr::eq(response, &raw const transformed)),
         BilledTerminal::Estimated(_) => panic!("no estimator means no copy"),
     }
 }
 
-#[test]
-fn billed_dict_response_preserves_existing_usage() {
+#[tokio::test]
+async fn billed_dict_response_preserves_existing_usage() {
     let object = json(
         r#"{"id":"r3","created_at":2,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost":0.5}}"#,
     );
     let estimate = FixedEstimate::returning(3, 4);
-    let built = billed_terminal_object(&object, Some(&estimate)).unwrap();
+    let built = billed_terminal_object(&object, Some(&estimate))
+        .await
+        .unwrap();
     assert_eq!(
         built.get("usage"),
         Some(&json(
@@ -74,21 +76,27 @@ fn billed_dict_response_preserves_existing_usage() {
     );
     assert_eq!(estimate.calls(), 0);
     let empty_usage = json(r#"{"id":"r3","created_at":2,"output":[],"usage":{}}"#);
-    let empty_built = billed_terminal_object(&empty_usage, Some(&estimate)).unwrap();
+    let empty_built = billed_terminal_object(&empty_usage, Some(&estimate))
+        .await
+        .unwrap();
     assert_eq!(empty_built.get("usage"), Some(&json("{}")));
     assert_eq!(estimate.calls(), 0);
     let null_usage = json(r#"{"id":"r3","created_at":2,"output":[],"usage":null}"#);
-    let null_built = billed_terminal_object(&null_usage, Some(&estimate)).unwrap();
+    let null_built = billed_terminal_object(&null_usage, Some(&estimate))
+        .await
+        .unwrap();
     let inserted_usage = null_built.get("usage").expect("usage inserted");
     assert_eq!(integer(at(inserted_usage, &["total_tokens"])), 7);
     assert_eq!(estimate.calls(), 1);
 }
 
-#[test]
-fn billed_dict_response_fills_defaulted_fields() {
+#[tokio::test]
+async fn billed_dict_response_fills_defaulted_fields() {
     let object = json(r#"{"id":"r4","created_at":3,"output":[],"unknown_key":"kept"}"#);
     let estimate = FixedEstimate::returning(3, 4);
-    let built = billed_terminal_object(&object, Some(&estimate)).unwrap();
+    let built = billed_terminal_object(&object, Some(&estimate))
+        .await
+        .unwrap();
     assert_eq!(estimate.calls(), 1);
     assert_eq!(built.get("id"), Some(&Json::Text("r4".to_owned())));
     assert_eq!(
@@ -102,7 +110,9 @@ fn billed_dict_response_fills_defaulted_fields() {
         ))
     );
     assert_eq!(built.len(), 24);
-    let without_estimator = billed_terminal_object(&object, None::<&FixedEstimate>).unwrap();
+    let without_estimator = billed_terminal_object(&object, None::<&FixedEstimate>)
+        .await
+        .unwrap();
     assert_eq!(without_estimator.get("usage"), Some(&Json::Null));
     assert_eq!(estimate.calls(), 1);
 }
@@ -127,19 +137,24 @@ fn billed_dict_response_fills_defaulted_fields() {
 #[case::truncation("truncation")]
 #[case::user("user")]
 #[case::store("store")]
-fn billed_dict_response_fills_defaulted_field(#[case] name: &str) {
+#[tokio::test]
+async fn billed_dict_response_fills_defaulted_field(#[case] name: &str) {
     let object = json(r#"{"id":"r4","created_at":3,"output":[],"unknown_key":"kept"}"#);
     let estimate = FixedEstimate::returning(3, 4);
-    let built = billed_terminal_object(&object, Some(&estimate)).unwrap();
+    let built = billed_terminal_object(&object, Some(&estimate))
+        .await
+        .unwrap();
     assert_eq!(built.get(name), Some(&Json::Null));
 }
 
-#[test]
-fn billed_dict_response_filters_null_reasoning_fields() {
+#[tokio::test]
+async fn billed_dict_response_filters_null_reasoning_fields() {
     let object = json(
         r#"{"id":"r7","created_at":5,"output":[{"type":"reasoning","id":"rs_1","summary":[],"status":null,"content":null,"encrypted_content":null,"namespace":null}],"usage":null}"#,
     );
-    let built = billed_terminal_object(&object, None::<&FixedEstimate>).unwrap();
+    let built = billed_terminal_object(&object, None::<&FixedEstimate>)
+        .await
+        .unwrap();
     assert_eq!(
         built.get("output"),
         Some(&json(
@@ -149,7 +164,9 @@ fn billed_dict_response_filters_null_reasoning_fields() {
     let second_object = json(
         r#"{"id":"r8","created_at":6,"output":[{"type":"message","id":"m1","status":null,"content":null},{"type":"reasoning","id":"rs_2","summary":[],"status":"completed","content":[]}]}"#,
     );
-    let second_built = billed_terminal_object(&second_object, None::<&FixedEstimate>).unwrap();
+    let second_built = billed_terminal_object(&second_object, None::<&FixedEstimate>)
+        .await
+        .unwrap();
     assert_eq!(
         second_built.get("output"),
         Some(&json(
@@ -164,6 +181,11 @@ fn billed_dict_response_filters_null_reasoning_fields() {
 #[case::number("7")]
 #[case::text(r#""text""#)]
 #[case::list("[1,2]")]
-fn billed_nonresponse_values_yield_none(#[case] raw: &str) {
-    assert!(billed_terminal_object(&json(raw), None::<&FixedEstimate>).is_none());
+#[tokio::test]
+async fn billed_nonresponse_values_yield_none(#[case] raw: &str) {
+    assert!(
+        billed_terminal_object(&json(raw), None::<&FixedEstimate>)
+            .await
+            .is_none()
+    );
 }

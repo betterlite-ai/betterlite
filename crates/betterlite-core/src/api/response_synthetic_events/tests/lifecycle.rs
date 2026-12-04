@@ -82,8 +82,8 @@ fn assert_completed_event(items: &[Json]) {
     assert_eq!(text(field(completed_part, "text")), "abcdef");
 }
 
-#[test]
-fn synthetic_text_sequence_matches_litellm() {
+#[tokio::test]
+async fn synthetic_text_sequence_matches_litellm() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
         r#"{"type":"output_text","text":"abcdef","annotations":["#,
@@ -93,7 +93,7 @@ fn synthetic_text_sequence_matches_litellm() {
     let usage_json = r#","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5,"cost":0.5}"#;
     let mut transformed = response_with(output, usage_json);
     let original = transformed.clone();
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_sequence_kinds(&items);
     assert_created_and_part_added(&items);
     assert_done_events(&items);
@@ -101,8 +101,8 @@ fn synthetic_text_sequence_matches_litellm() {
     assert_eq!(transformed, original);
 }
 
-#[test]
-fn status_events_are_deep_copies_with_in_progress_status() {
+#[tokio::test]
+async fn status_events_are_deep_copies_with_in_progress_status() {
     let output = format!("[{}]", message_with_text("msg_a", "ok"));
     let extra = concat!(
         r#","error":{"code":"previous"},"instructions":"be nice","model":"gpt-4o","#,
@@ -110,7 +110,7 @@ fn status_events_are_deep_copies_with_in_progress_status() {
     );
     let mut transformed = response_with(&output, extra);
     let original = transformed.clone();
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_in_progress_event(event_of(&items, "response.created"));
     assert_in_progress_event(event_of(&items, "response.in_progress"));
     let completed = items.last().unwrap();
@@ -121,15 +121,15 @@ fn status_events_are_deep_copies_with_in_progress_status() {
     assert_eq!(transformed, original);
 }
 
-#[test]
-fn added_payloads_keep_complete_content() {
+#[tokio::test]
+async fn added_payloads_keep_complete_content() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
         r#"{"type":"output_text","text":"abcdef","annotations":[],"logprobs":null},"#,
         r#"{"type":"refusal","refusal":"not today"}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let item_added = event_of(&items, "response.output_item.added");
     let item = field(item_added, "item");
     assert_eq!(text(field(item, "type")), "message");
@@ -148,8 +148,8 @@ fn added_payloads_keep_complete_content() {
     assert_eq!(field(item_done, "item"), item);
 }
 
-#[test]
-fn annotations_come_after_all_deltas_and_before_text_done() {
+#[tokio::test]
+async fn annotations_come_after_all_deltas_and_before_text_done() {
     let output = concat!(
         r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":["#,
         r#"{"type":"output_text","text":"abcd","annotations":["#,
@@ -158,7 +158,7 @@ fn annotations_come_after_all_deltas_and_before_text_done() {
         r#"],"logprobs":null}]}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 2);
+    let items = build(&mut transformed, None, 2).await;
     assert_eq!(
         kinds(&items),
         [
@@ -197,11 +197,11 @@ fn annotations_come_after_all_deltas_and_before_text_done() {
     );
 }
 
-#[test]
-fn part_done_defaults_annotations_and_logprobs() {
+#[tokio::test]
+async fn part_done_defaults_annotations_and_logprobs() {
     let output = r#"[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]"#;
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let part_done = event_of(&items, "response.content_part.done");
     assert_eq!(
         field(part_done, "part"),
@@ -218,7 +218,7 @@ fn part_done_defaults_annotations_and_logprobs() {
         r#""logprobs":[{"token":"hi","logprob":-0.5,"bytes":[104,105],"top_logprobs":[]}]}]}]"#
     );
     let mut logprobs_transformed = response(logprobs_output);
-    let logprobs_items = build(&mut logprobs_transformed, None, 5);
+    let logprobs_items = build(&mut logprobs_transformed, None, 5).await;
     let logprobs_part_done = event_of(&logprobs_items, "response.content_part.done");
     assert_eq!(
         at(logprobs_part_done, &["part", "logprobs"]),
@@ -226,11 +226,11 @@ fn part_done_defaults_annotations_and_logprobs() {
     );
 }
 
-#[test]
-fn empty_text_emits_done_without_deltas() {
+#[tokio::test]
+async fn empty_text_emits_done_without_deltas() {
     let output = format!("[{}]", message_with_text("msg_a", ""));
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, 3);
+    let items = build(&mut transformed, None, 3).await;
     assert!(events_of(&items, "response.output_text.delta").is_empty());
     let text_done = event_of(&items, "response.output_text.done");
     assert_eq!(text(field(text_done, "text")), "");
@@ -243,43 +243,45 @@ fn empty_text_emits_done_without_deltas() {
     );
 }
 
-#[test]
-fn chunks_split_by_unicode_characters() {
+#[tokio::test]
+async fn chunks_split_by_unicode_characters() {
     let output = format!("[{}]", message_with_text("msg_a", "a\u{e9}\u{1f600}b"));
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, 1);
+    let items = build(&mut transformed, None, 1).await;
     assert_eq!(
         deltas(&items, "response.output_text.delta"),
         ["a", "\u{e9}", "\u{1f600}", "b"]
     );
     let mut twice_transformed = response(&output);
-    let twice_items = build(&mut twice_transformed, None, 2);
+    let twice_items = build(&mut twice_transformed, None, 2).await;
     assert_eq!(
         deltas(&twice_items, "response.output_text.delta"),
         ["a\u{e9}", "\u{1f600}b"]
     );
 }
 
-#[test]
-fn zero_chunk_size_raises_range_error() {
+#[tokio::test]
+async fn zero_chunk_size_raises_range_error() {
     let output = format!("[{}]", message_with_text("msg_a", "abc"));
     let mut transformed = response(&output);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 0).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 0)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::ZeroChunkSize));
     assert_eq!(error.to_string(), "range() arg 3 must not be zero");
     let call_output = r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"","status":"completed"}]"#;
     let mut call_transformed = response(call_output);
-    let call_error =
-        build_synthetic_response_events(&mut call_transformed, None::<&FixedCost>, 0).unwrap_err();
+    let call_error = build_synthetic_response_events(&mut call_transformed, None::<&FixedCost>, 0)
+        .await
+        .unwrap_err();
     assert!(matches!(call_error, SyntheticEventsError::ZeroChunkSize));
 }
 
-#[test]
-fn negative_chunk_size_emits_no_deltas() {
+#[tokio::test]
+async fn negative_chunk_size_emits_no_deltas() {
     let output = format!("[{}]", message_with_text("msg_a", "abc"));
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, -2);
+    let items = build(&mut transformed, None, -2).await;
     assert!(events_of(&items, "response.output_text.delta").is_empty());
     assert_eq!(
         text(field(event_of(&items, "response.output_text.done"), "text")),
@@ -294,7 +296,7 @@ fn negative_chunk_size_emits_no_deltas() {
     );
     let call_output = r#"[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{}","status":"completed"}]"#;
     let mut call_transformed = response(call_output);
-    let call_items = build(&mut call_transformed, None, -1);
+    let call_items = build(&mut call_transformed, None, -1).await;
     assert!(events_of(&call_items, "response.function_call_arguments.delta").is_empty());
     assert_eq!(
         text(field(
@@ -331,14 +333,15 @@ fn event_budget_allows_exactly_the_documented_byte_limit() {
     ));
 }
 
-#[test]
-fn oversized_item_id_with_tiny_chunks_raises_the_event_budget() {
+#[tokio::test]
+async fn oversized_item_id_with_tiny_chunks_raises_the_event_budget() {
     let item_id = "i".repeat(64 * 1024);
     let text = "t".repeat(64 * 1024);
     let output = format!("[{}]", message_with_text(&item_id, &text));
     let mut transformed = response(&output);
-    let error =
-        build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1).unwrap_err();
+    let error = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 1)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SyntheticEventsError::EventBudgetExceeded));
     assert_eq!(
         error.to_string(),
@@ -346,12 +349,12 @@ fn oversized_item_id_with_tiny_chunks_raises_the_event_budget() {
     );
 }
 
-#[test]
-fn long_text_with_small_chunks_stays_within_the_event_budget() {
+#[tokio::test]
+async fn long_text_with_small_chunks_stays_within_the_event_budget() {
     let text = "t".repeat(64 * 1024);
     let output = format!("[{}]", message_with_text("msg_a", &text));
     let mut transformed = response(&output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     assert_eq!(
         events_of(&items, "response.output_text.delta").len(),
         13_108
@@ -364,10 +367,10 @@ fn long_text_with_small_chunks_stays_within_the_event_budget() {
     );
 }
 
-#[test]
-fn zero_chunk_size_without_text_events_succeeds() {
+#[tokio::test]
+async fn zero_chunk_size_without_text_events_succeeds() {
     let mut transformed = response("[]");
-    let items = build(&mut transformed, None, 0);
+    let items = build(&mut transformed, None, 0).await;
     assert_eq!(
         kinds(&items),
         [

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::oauth_state::query::append_query_params;
 use betterlite_mcp::oauth_state::redirect_uris::client_supplied_redirect_uris;
+use betterlite_mcp::oauth_state::token_rules::response::parse_token_response;
 use betterlite_mcp::oauth_state::token_rules::validate_token_response;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -64,11 +65,14 @@ fn token_rules(
     rules: &Value,
     server_id: &str,
 ) -> Result<Value, Box<HelperError>> {
-    let token = json_value(token_response)?;
+    let response_text = serde_json::to_string(token_response)
+        .map_err(|source| helper_error("SerializationError", &source.to_string()))?;
+    let token = parse_token_response(&response_text)
+        .map_err(|source| helper_error("InvalidInput", &source.to_string()))?;
     let JsonValue::Object(rule_map) = json_value(rules)? else {
         return Err(helper_error("InvalidInput", "rules must be an object"));
     };
-    match validate_token_response(&token, &rule_map, server_id) {
+    match validate_token_response(&token.validation_input(), &rule_map, server_id) {
         Ok(()) => Ok(Value::Null),
         Err(failure) => Ok(json!({
             "status": 403_u16,

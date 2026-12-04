@@ -80,10 +80,11 @@ fn generic_event(mut fields: IndexMap<String, Json>) -> GenericEvent {
     }
 }
 
+#[async_trait]
 impl UsageTokenization for Probe {
     type Error = Infallible;
 
-    fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Infallible> {
+    async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Infallible> {
         self.record(json!([
             "estimate",
             request.model,
@@ -94,7 +95,7 @@ impl UsageTokenization for Probe {
         Ok(vec![request.request_input.clone()])
     }
 
-    fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Infallible> {
+    async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Infallible> {
         if request.count_response_tokens {
             return Ok(i64::try_from(request.text.map_or(0, str::len)).unwrap_or(i64::MAX));
         }

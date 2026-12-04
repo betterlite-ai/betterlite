@@ -31,6 +31,7 @@ pub(crate) fn flow_reply_response(reply: FlowReply) -> Response {
     } = reply;
     let mut response = match body {
         FlowBody::Json(value) => (status, Json(value)).into_response(),
+        FlowBody::Token(value) => (status, Json(value)).into_response(),
         FlowBody::Redirect => (status, Body::empty()).into_response(),
     };
     for (name, value) in &headers {

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MCPCredentials};
 use betterlite_mcp::dcr_hydration::PersistedDcrCredentials;
@@ -16,10 +16,11 @@ use tokio::task::yield_now;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::dcr_flows::mint::MintState;
 use crate::mcp::dcr_flows::{
-    ClientStore, DcrFlows, DcrUpdate, DcrUpdateOutcome, DiscoveryJoin, FaultRenderer, ServerRow,
-    StoreFailure, TransportFailure, UpstreamHttp, UpstreamReply,
+    ClientStore, CredentialSource, DcrFlows, DcrUpdate, DcrUpdateOutcome, DiscoveryJoin,
+    FaultRenderer, ServerRow, StoreFailure, TokenFaultOutcome, TransportFailure, UpstreamHttp,
+    UpstreamReply,
 };
-use crate::mcp::oauth_routes::ports::{FlowError, RegisterArgs, RequestParts};
+use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RegisterArgs, RequestParts};
 
 pub(crate) const PROXY_BASE: &str = "https://proxy.example.test";
 pub(crate) const SERVER: &str = "test-oauth-1";
@@ -329,6 +330,9 @@ pub(crate) struct FakeFaults {
     pub(crate) status: u16,
     pub(crate) detail: Option<Json>,
     pub(crate) calls: Calls,
+    pub(crate) token_invalid_grant: bool,
+    pub(crate) token_status: Option<u16>,
+    pub(crate) token_detail: Option<Json>,
 }
 
 impl FakeFaults {
@@ -337,7 +341,21 @@ impl FakeFaults {
             status,
             detail: Some(detail),
             calls: Calls::default(),
+            token_invalid_grant: false,
+            token_status: None,
+            token_detail: None,
         }
+    }
+
+    pub(crate) fn token_rejecting(mut self, status: u16, detail: Json) -> Self {
+        self.token_status = Some(status);
+        self.token_detail = Some(detail);
+        self
+    }
+
+    pub(crate) fn with_invalid_grant(mut self) -> Self {
+        self.token_invalid_grant = true;
+        self
     }
 }
 
@@ -346,6 +364,40 @@ impl FaultRenderer for FakeFaults {
         self.calls
             .push(format!("reject {} {log_context}", reply.status));
         (self.status, self.detail.clone().unwrap_or(Json::Null))
+    }
+
+    fn token_rejection(
+        &self,
+        reply: &UpstreamReply,
+        source: CredentialSource,
+        log_context: &str,
+    ) -> TokenFaultOutcome {
+        self.calls.push(format!(
+            "token_reject {} {source:?} {log_context}",
+            reply.status
+        ));
+        let status = self.token_status.unwrap_or(502);
+        let detail = self
+            .token_detail
+            .clone()
+            .unwrap_or_else(|| Json::Text("the upstream rejected the token request".to_owned()));
+        TokenFaultOutcome {
+            invalid_grant: self.token_invalid_grant,
+            reply: FlowReply {
+                status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                headers: HeaderMap::new(),
+                body: FlowBody::Json(detail),
+            },
+        }
+    }
+
+    fn protocol_fault(&self, note: &str) -> FlowReply {
+        self.calls.push(format!("protocol_fault {note}"));
+        FlowReply {
+            status: StatusCode::BAD_GATEWAY,
+            headers: HeaderMap::new(),
+            body: FlowBody::Json(Json::Text(note.to_owned())),
+        }
     }
 }
 
