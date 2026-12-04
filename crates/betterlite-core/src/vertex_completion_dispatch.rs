@@ -91,24 +91,35 @@ impl fmt::Debug for Redacted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for (name, value) in self.0 {
-            let secret = [
-                "credential",
-                "api_key",
-                "refresh_token",
-                "client_secret",
-                "private_key",
-                "access_token",
-            ]
-            .iter()
-            .any(|marker| name.contains(marker));
-            if secret {
-                map.entry(name, &"redacted");
-            } else {
-                map.entry(name, value);
-            }
+            map.entry(name, Masked(name, value));
         }
         map.finish()
     }
+}
+
+// one parameter value as a log shows it: a credential-bearing name hides its value
+struct Masked<'params>(&'params str, &'params Json);
+
+impl fmt::Debug for Masked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_secret(self.0) {
+            return f.write_str("\"redacted\"");
+        }
+        fmt::Debug::fmt(self.1, f)
+    }
+}
+
+fn is_secret(name: &str) -> bool {
+    [
+        "credential",
+        "api_key",
+        "refresh_token",
+        "client_secret",
+        "private_key",
+        "access_token",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker))
 }
 
 #[derive(Debug, Error)]

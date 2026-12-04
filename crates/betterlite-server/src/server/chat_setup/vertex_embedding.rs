@@ -83,6 +83,10 @@ pub fn vertex_embedding_calls(
         return Ok(None);
     }
     let mesh = vertex_mesh(config, chat, tasks, aws)?;
+    let pins: BTreeMap<String, Pinned> = pinned
+        .into_iter()
+        .map(|(model_id, deployment)| (model_id, deployment.pins))
+        .collect();
     Ok(Some(Arc::new(VertexEmbeddingCalls {
         catalog: mesh.catalog,
         cache: mesh.cache,
@@ -93,10 +97,7 @@ pub fn vertex_embedding_calls(
         transport: mesh.transport,
         vertex: config.sections.vertex_credential_sources.clone(),
         embedding: embedding.clone(),
-        pinned: pinned
-            .into_iter()
-            .map(|(model_id, deployment)| (model_id, deployment.pins))
-            .collect(),
+        pinned: pins,
     })))
 }
 
