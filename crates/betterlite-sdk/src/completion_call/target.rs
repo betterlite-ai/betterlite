@@ -12,6 +12,7 @@ use crate::completion_request::args::{CompletionArgs, CompletionSettings};
 use crate::completion_request::call::{MockCall, ModelListCall, PreparedCall, PreparedCompletion};
 use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
+use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -196,7 +197,7 @@ impl CallTarget for CompletionTarget<'_> {
                     &self.redactor,
                 )
             })?;
-        let prepared = crate::mcp_loop::enrich_prepared(prepared, &request);
+        let prepared = enrich_prepared(prepared, &request);
         Box::pin(self.run(prepared, self, false, logging))
             .await
             .map_err(|error| match error {

@@ -9,6 +9,7 @@ use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{FallbackCall, MockCall, PreparedCompletion};
 use crate::completion_request::prepare_acompletion;
+use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
@@ -135,7 +136,7 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         let prepared = Box::pin(preparing)
             .await
             .map_err(|error| self.async_error(&CompletionCallError::from(error), &model, None))?;
-        let prepared = crate::mcp_loop::enrich_prepared(prepared, &request);
+        let prepared = enrich_prepared(prepared, &request);
         let provider = provider_of(&prepared).map(str::to_owned);
         let hooked = match prepared {
             PreparedCompletion::Fallbacks(call) => {
