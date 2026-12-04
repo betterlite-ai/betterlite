@@ -10,7 +10,6 @@ use betterlite_tokenizer::count::error::CountError;
 use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError, PyValueError};
-#[cfg(test)]
 mod tests;
 create_exception!(betterlite_native, NativeError, PyException);
 #[derive(Debug, thiserror::Error)]
