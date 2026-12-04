@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::responses_mcp_discovery::{AllowedServersRequest, McpToolListing};
 use betterlite_core::api::responses_mcp_execute::McpToolExecution;
 use betterlite_core::api::responses_mcp_execute::logging::ExecutionLog;
@@ -13,8 +14,10 @@ use betterlite_core::api::responses_mcp_selection::ports::{
     McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource,
 };
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_mcp::rest_access::headers::{ServerAuthHeader, server_auth_header};
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
+use secrecy::SecretString;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -617,4 +620,113 @@ fn runner_plain_reads_text_tags() {
         Some("tag")
     );
     assert_eq!(super::outcome::as_text(&Json::Bool(false)), None);
+}
+
+#[tokio::test]
+async fn runner_plain_prefers_the_authentication_token() {
+    let server = RawMcpServer::start().await;
+    let mut entry = settings(&server.url(), Some("configured"));
+    entry.authentication_token = Some(SecretString::from("token-secret"));
+    let runner = runner(entry);
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    drop(runner.run(&call, &target, true).await.unwrap());
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    assert!(
+        recorded
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some("Bearer token-secret"))
+    );
+}
+
+#[tokio::test]
+async fn runner_plain_answers_to_the_config_key() {
+    let mut entry = settings("http://127.0.0.1:1/mcp", None);
+    entry.server_id = Some("pinned".to_owned());
+    let servers =
+        resolve_servers(BTreeMap::from([("fake".to_owned(), entry)])).expect("the server resolves");
+    assert_eq!(
+        servers[0].record.fields.server_name.as_deref(),
+        Some("fake")
+    );
+    let per_server = BTreeMap::from([(
+        "fake".to_owned(),
+        BTreeMap::from([("authorization".to_owned(), SecretString::from("per-server"))]),
+    )]);
+    let chosen = server_auth_header(&servers[0].record, Some(&per_server), None);
+    assert!(matches!(chosen, Some(ServerAuthHeader::PerServer(_))));
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    let found = McpToolExecution::get_mcp_server_by_name(&service, "fake")
+        .await
+        .expect("the lookup never fails");
+    assert!(found.is_some());
+}
+
+#[tokio::test]
+async fn runner_loop_forwards_declared_extra_headers() {
+    let server = RawMcpServer::start().await;
+    let mut entry = settings(&server.url(), None);
+    entry.extra_headers = Some(vec!["X-Tenant".to_owned()]);
+    let runner = runner(entry);
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let secret_fields = json!({"raw_headers": {"x-tenant": "acme", "x-other": "private"}});
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![("secret_fields", secret_fields)]),
+    );
+    let outcome = runner
+        .run(&call, &target, true)
+        .await
+        .expect("the loop answers");
+    drop(outcome);
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    for request in &recorded {
+        assert_eq!(
+            request.headers.get("x-tenant").map(String::as_str),
+            Some("acme")
+        );
+        assert!(!request.headers.contains_key("x-other"));
+    }
+}
+
+#[test]
+fn runner_plain_rejects_unknown_server_settings() {
+    let encoded = json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "allowed_params": {"search": ["q"]},
+    });
+    let error = serde_json::from_value::<McpServerSettings>(encoded)
+        .expect_err("the unsupported setting is refused");
+    assert!(error.to_string().contains("allowed_params"), "{error}");
+}
+
+#[test]
+fn runner_plain_redacts_credential_settings() {
+    let encoded = json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "authentication_token": "token-secret",
+        "auth_value": {"authorization": "header-secret"},
+        "static_headers": {"x-api-key": "static-secret"},
+    });
+    let entry: McpServerSettings = serde_json::from_value(encoded).expect("the settings parse");
+    let rendered = format!("{entry:?}");
+    for secret in ["token-secret", "header-secret", "static-secret"] {
+        assert!(
+            !rendered.contains(secret),
+            "the Debug output hides {secret}"
+        );
+    }
+}
+
+#[test]
+fn runner_plain_keeps_the_loop_error_source() {
+    let source = serde_json::from_str::<Json>("not json").expect_err("the text is not JSON");
+    let error = super::outcome::loop_error(ChatMcpError::Record(source));
+    assert!(matches!(error, CompletionCallError::McpLoop(_)));
 }

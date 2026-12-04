@@ -1,7 +1,11 @@
 use crate::call_wrapper::error::CallError;
 use crate::completion_request::error::CompletionRequestError;
+use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_core::api::chat_agentic_loop::error::AgenticLoopError;
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
+use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
@@ -32,6 +36,10 @@ pub enum CompletionCallError {
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
     Call(#[from] CallError),
+    #[error(transparent)]
+    McpPlan(Box<ChatMcpPlanError<McpServiceError>>),
+    #[error(transparent)]
+    McpLoop(Box<ChatMcpError>),
     #[error(
         "Palm was decommi\u{73}ioned on October 2024. Please use the `gemini/` route for Gemini Google AI Studio Models. Announcement: https://ai.google.dev/palm_docs/palm?hl=en"
     )]
@@ -86,26 +94,42 @@ fn dispatch_parts(error: &DispatchError) -> (Option<u16>, String) {
 }
 fn chat_parts(failure: &ChatFailure) -> (Option<u16>, String) {
     match failure {
-        ChatFailure::Route(error) => {
-            let status = match error {
-                ChatError::Provider { response } => Some(response.status),
-                ChatError::Timeout => Some(408),
-                ChatError::MissingApiKey => Some(401),
-                ChatError::UnknownModel { .. }
-                | ChatError::UnknownProvider { .. }
-                | ChatError::Request { .. }
-                | ChatError::Streaming
-                | ChatError::UnsupportedProvider { .. } => Some(400),
-                ChatError::Encode { .. } | ChatError::Decode { .. } | ChatError::TooLarge => {
-                    Some(500)
-                }
-                ChatError::Http { .. } => None,
-            };
-            (status, error.to_string())
-        }
+        ChatFailure::Route(error) => (chat_status(error), error.to_string()),
         ChatFailure::Internal { message } => (Some(500), message.clone()),
         ChatFailure::InvalidControl { source } => (Some(400), source.to_string()),
         ChatFailure::Mismatched => (Some(500), failure.to_string()),
+    }
+}
+fn chat_status(error: &ChatError) -> Option<u16> {
+    match error {
+        ChatError::Provider { response } => Some(response.status),
+        ChatError::Timeout => Some(408),
+        ChatError::MissingApiKey => Some(401),
+        ChatError::UnknownModel { .. }
+        | ChatError::UnknownProvider { .. }
+        | ChatError::Request { .. }
+        | ChatError::Streaming
+        | ChatError::UnsupportedProvider { .. } => Some(400),
+        ChatError::Encode { .. } | ChatError::Decode { .. } | ChatError::TooLarge => Some(500),
+        ChatError::Http { .. } => None,
+    }
+}
+fn plan_status(error: &ChatMcpPlanError<McpServiceError>) -> Option<u16> {
+    match error {
+        ChatMcpPlanError::Limit(source) => Some(source.fields().status),
+        ChatMcpPlanError::Timeout { .. } | ChatMcpPlanError::Expired(_) => Some(408),
+        ChatMcpPlanError::Discovery(_) => None,
+    }
+}
+fn loop_status(error: &ChatMcpError) -> Option<u16> {
+    match error {
+        ChatMcpError::Limit(source) => Some(source.fields().status),
+        ChatMcpError::Timeout(_) | ChatMcpError::Execute(ExecuteError::Timeout { .. }) => Some(408),
+        ChatMcpError::Completion(source) => chat_status(source),
+        ChatMcpError::Execute(_)
+        | ChatMcpError::Followup(_)
+        | ChatMcpError::Assembly(_)
+        | ChatMcpError::Record(_) => None,
     }
 }
 fn status_of(error: &CompletionCallError) -> Option<u16> {
@@ -121,6 +145,8 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::AllFallbacksFailed { .. }
         | CompletionCallError::NoModelListAnswer => Some(500),
         CompletionCallError::Mock(source) => Some(source.status().unwrap_or(500)),
+        CompletionCallError::McpPlan(source) => plan_status(source),
+        CompletionCallError::McpLoop(source) => loop_status(source),
         CompletionCallError::Dispatch(_)
         | CompletionCallError::Palm
         | CompletionCallError::Http(_)

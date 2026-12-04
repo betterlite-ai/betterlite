@@ -55,10 +55,8 @@ fn chunks_stream(
     Ok(stream::iter(decoded.into_iter().map(Ok::<StreamChunk, ChatMcpError>)).boxed())
 }
 
-pub(crate) fn loop_error(error: &ChatMcpError) -> CompletionCallError {
-    CompletionCallError::Conversion {
-        message: error.to_string(),
-    }
+pub(crate) fn loop_error(error: ChatMcpError) -> CompletionCallError {
+    CompletionCallError::McpLoop(Box::new(error))
 }
 
 pub(crate) async fn outcome_of_loop(
@@ -80,7 +78,7 @@ async fn collect_chunks(
 ) -> Result<CallOutcome, CompletionCallError> {
     let mut chunks = Vec::new();
     while let Some(item) = stream.next().await {
-        let chunk = item.map_err(|error| loop_error(&error))?;
+        let chunk = item.map_err(loop_error)?;
         chunks.push(serde_json::from_value(serde_json::to_value(chunk)?)?);
     }
     Ok(CallOutcome::ChatStream(ChatStream {

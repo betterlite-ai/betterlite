@@ -86,8 +86,13 @@ impl ChatMcpRunner {
         let known_bytes = serde_json::to_vec(&(&input.messages, &input.tools, &input.parameters))
             .map_err(CompletionCallError::from)?
             .len();
+        // The injected clock owns the plan's start time; a value it cannot map falls back to the epoch.
+        let seconds = u64::try_from((self.clock)()).unwrap_or_default();
+        let planned_at = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
+            now: || planned_at,
             id: Uuid::new_v4,
             deadline: None,
             privacy: false,
@@ -170,7 +175,7 @@ impl ChatMcpRunner {
             .await;
         match result {
             Ok(value) => outcome_of_loop(value).await,
-            Err(error) => Err(loop_error(&error)),
+            Err(error) => Err(loop_error(error)),
         }
     }
 }
@@ -189,6 +194,13 @@ fn plan_calls(
         });
     };
     Ok((follow_up, discovery))
+}
+
+// The runner owns the one cleanup tracker every session shares, so dropping the session closes it.
+impl Drop for ChatMcpRunner {
+    fn drop(&mut self) {
+        self.service.close();
+    }
 }
 
 #[async_trait]
@@ -265,9 +277,7 @@ fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {
         | ChatMcpPlanError::Discovery(ResponsesMcpDiscoveryError::AllowedServers(
             McpServiceError::Denied(names),
         )) => denied(&names),
-        other => CompletionCallError::Conversion {
-            message: other.to_string(),
-        },
+        other => CompletionCallError::McpPlan(Box::new(other)),
     }
 }
 

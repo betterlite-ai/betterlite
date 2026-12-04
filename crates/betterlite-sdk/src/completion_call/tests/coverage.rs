@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use betterlite_config::sections::openai_credentials::Settings;
 use betterlite_context::agentic_loop_plan::{FollowupMessage, JsonMap};
+use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::chat_agentic_loop::{ChatContinuation, ChatLoopResult};
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_core::responses_bridge::ResponsesBridgeCapabilities as _;
 use betterlite_models::decisions::Json;
@@ -51,6 +54,24 @@ fn target_errors_carry_their_status() {
         &target.redactor,
     );
     assert_eq!(class_status(&no_fallback.class), Some(500));
+}
+
+#[test]
+fn target_mcp_failures_keep_their_status() {
+    let harness = Harness::new();
+    let target = harness.target();
+    let loop_timeout =
+        CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(ChatError::Timeout)));
+    let mapped_loop = into_call_error(&loop_timeout, "gpt-4o", "", &target.redactor);
+    assert_eq!(class_status(&mapped_loop.class), Some(408));
+    let plan_limit = CompletionCallError::McpPlan(Box::new(ChatMcpPlanError::Limit(
+        ApiLimitError::TooManyItems {
+            observed: 2,
+            limit: 1,
+        },
+    )));
+    let mapped_plan = into_call_error(&plan_limit, "gpt-4o", "", &target.redactor);
+    assert_eq!(class_status(&mapped_plan.class), Some(400));
 }
 
 #[tokio::test]
