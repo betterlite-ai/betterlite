@@ -57,3 +57,5 @@ compare:
     - {pointer: /3/created, why: LiteLLM timestamps stream chunks}
     - {pointer: /4/id, why: LiteLLM repeats its generated stream id}
     - {pointer: /4/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /3/usage/cost, why: LiteLLM's proxy stamps the streamed usage cost and the typed usage has no cost field}
+    - {pointer: /3/usage/completion_tokens_details/reasoning_tokens, why: LiteLLM's stream builder writes reasoning_tokens for every streamed usage and the vertex usage reports none}

@@ -38,6 +38,7 @@ compare:
   upstream_headers: [authorization]
   ignore:
     - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+    - {pointer: /0/choices/0/delta/provider_specific_fields, why: LiteLLM's delta keeps provider_specific_fields and the typed delta has no such key}
     - pointer: /0/id
       why: LiteLLM generates a stream id for each gateway process.
     - pointer: /0/created

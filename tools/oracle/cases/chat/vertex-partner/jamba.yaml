@@ -40,3 +40,5 @@ compare:
   upstream_headers: [authorization]
   ignore:
     - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+    - {pointer: /choices/0/provider_specific_fields, why: LiteLLM's choice omits the key and the typed choice always writes an empty map}
+    - {pointer: /choices/0/message/provider_specific_fields, why: LiteLLM's message omits the key and the typed message writes its null refusal}

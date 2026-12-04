@@ -40,3 +40,11 @@ compare:
     - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
     - {pointer: /id, why: LiteLLM generates the completion id and betterlite keeps the upstream message id}
     - {pointer: /created, why: the completion time is read from the clock on each side}
+    - {pointer: /choices/0/provider_specific_fields, why: LiteLLM keeps the choice's native_finish_reason and the typed choice writes an empty map}
+    - {pointer: /choices/0/message/provider_specific_fields, why: LiteLLM's message omits the key and the typed message writes its null refusal there}
+    - {pointer: /choices/0/message/images, why: LiteLLM declares images and thinking_blocks on MessageResponse; the typed message has neither}
+    - {pointer: /choices/0/message/thinking_blocks, why: LiteLLM declares images and thinking_blocks on MessageResponse; the typed message has neither}
+    - {pointer: /vertex_ai_grounding_metadata, why: LiteLLM's ModelResponse declares four vertex_ai_* lists and the typed completion has no such fields}
+    - {pointer: /vertex_ai_url_context_metadata, why: LiteLLM's ModelResponse declares four vertex_ai_* lists and the typed completion has no such fields}
+    - {pointer: /vertex_ai_safety_results, why: LiteLLM's ModelResponse declares four vertex_ai_* lists and the typed completion has no such fields}
+    - {pointer: /vertex_ai_citation_metadata, why: LiteLLM's ModelResponse declares four vertex_ai_* lists and the typed completion has no such fields}

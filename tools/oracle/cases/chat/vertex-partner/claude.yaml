@@ -40,3 +40,9 @@ compare:
   upstream_headers: [authorization]
   ignore:
     - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+    - {pointer: /id, why: the completion id is generated per call on each side}
+    - {pointer: /created, why: the completion time is read from the clock on each side}
+    - {pointer: /choices/0/provider_specific_fields, why: LiteLLM's choice omits the key and the typed choice always writes an empty map}
+    - {pointer: /choices/0/message/provider_specific_fields, why: LiteLLM's message keeps citations and thinking_blocks there and the typed message writes its null refusal}
+    - {pointer: /usage/cache_creation_input_tokens, why: LiteLLM's Usage keeps the two cache counters and the typed usage has no such fields}
+    - {pointer: /usage/cache_read_input_tokens, why: LiteLLM's Usage keeps the two cache counters and the typed usage has no such fields}
