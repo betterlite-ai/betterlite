@@ -135,6 +135,81 @@ async fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
 }
 
 #[tokio::test]
+async fn runner_loop_serves_two_calls_in_a_row() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let first = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let second = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let CallOutcome::Response(first_answer) = runner.run(&call, &first, true).await.unwrap() else {
+        panic!("a completion arrives");
+    };
+    let CallOutcome::Response(second_answer) = runner.run(&call, &second, true).await.unwrap()
+    else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&first_answer), "done");
+    assert_eq!(content_of(&second_answer), "done");
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|method| *method == "tools/call")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn runner_loop_serves_concurrent_calls() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let first = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let second = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let (left, right) = tokio::join!(
+        runner.run(&call, &first, true),
+        runner.run(&call, &second, true),
+    );
+    let CallOutcome::Response(left_answer) = left.unwrap() else {
+        panic!("a completion arrives");
+    };
+    let CallOutcome::Response(right_answer) = right.unwrap() else {
+        panic!("a completion arrives");
+    };
+    assert_eq!(content_of(&left_answer), "done");
+    assert_eq!(content_of(&right_answer), "done");
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|method| *method == "tools/call")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn runner_loop_sends_the_request_mcp_auth_header() {
     let server = RawMcpServer::start().await;
     let runner = runner(settings(&server.url(), Some("configured")));
@@ -858,6 +933,24 @@ fn runner_plain_closes_its_sessions_when_it_drops() {
     drop(runner);
     assert!(client.caller_cancelled.is_cancelled());
     assert!(client.tracker.is_closed());
+}
+
+#[tokio::test]
+async fn runner_plain_drop_drains_the_tracked_cleanup() {
+    let runner = runner(settings("http://127.0.0.1:1/mcp", None));
+    let service = runner.service.clone();
+    let client = service.session(&service.servers[0], None, None);
+    let handle = tokio::runtime::Handle::current();
+    let baseline = handle.metrics().num_alive_tasks();
+    let cleanup = client.tracker.spawn(std::future::pending::<()>());
+    drop(runner);
+    tokio::task::yield_now().await;
+    assert_eq!(handle.metrics().num_alive_tasks(), baseline + 2);
+    cleanup.abort();
+    cleanup.await.expect_err("the cleanup task is cancelled");
+    tokio::task::yield_now().await;
+    tokio::task::yield_now().await;
+    assert_eq!(handle.metrics().num_alive_tasks(), baseline);
 }
 
 #[tokio::test]

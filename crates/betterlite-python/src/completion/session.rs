@@ -199,7 +199,6 @@ impl SessionCore {
         } else {
             target.call(wire.arguments, None).await
         };
-        self.mcp.shutdown().await;
         outcome_parts(outcome?).map_err(|error| CallError::from(plain_error(&error.to_string())))
     }
     pub(crate) async fn count(&self, call: TokenCall) -> Result<TokenCountResponse, CallError> {

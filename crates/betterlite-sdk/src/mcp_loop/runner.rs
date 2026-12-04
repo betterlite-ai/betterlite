@@ -30,6 +30,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
+use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -197,6 +198,10 @@ fn plan_calls(
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
         self.service.close();
+        if let Ok(handle) = Handle::try_current() {
+            let tracker = self.service.tracker.clone();
+            drop(handle.spawn(async move { tracker.wait().await }));
+        }
     }
 }
 

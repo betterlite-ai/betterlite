@@ -112,6 +112,7 @@ impl ConfiguredServer {
         }
         let auth_type = auth_kind(entry.auth_type.unwrap_or_default(), &name)?;
         let timeout = resolve_timeout(entry.timeout, &name)?;
+        let record = server_record(&name, &entry, &url, transport)?;
         let protocol_version = match entry.protocol_version {
             Some(text) => ProtocolVersion::try_from(text.clone()).map_err(|_error| {
                 McpLoopSetupError::Invalid {
@@ -122,7 +123,6 @@ impl ConfiguredServer {
             })?,
             None => ProtocolVersion::Auto,
         };
-        let record = server_record(&name, &entry, &url, transport)?;
         // load_servers_from_config: authentication_token wins, auth_value is its fallback.
         let token_auth = entry
             .authentication_token
