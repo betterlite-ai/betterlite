@@ -1,9 +1,12 @@
 name: embeddings-ollama-env-base
 config: |
   model_list:
-    - model_name: ollama-embedding-env-base-model
+    - model_name: nomic-embed-text
       litellm_params:
         model: ollama/nomic-embed-text
+      # Register the unprefixed model before the backend entry so LiteLLM does
+      # not consume the embedding fixture with an unrelated /api/show lookup.
+      model_info: {id: nomic-embed-text, mode: embedding}
   router_settings: {num_retries: 0}
 env:
   OLLAMA_API_BASE: "{{upstream}}"
@@ -14,7 +17,7 @@ request:
     content-type: application/json
     authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-ollama-embedding-env-base
-  body: {model: ollama-embedding-env-base-model, input: hello}
+  body: {model: nomic-embed-text, input: hello}
 upstream:
   - status: 200
     headers: {content-type: application/json, x-request-id: upstream-ollama-embedding-env-base-1}

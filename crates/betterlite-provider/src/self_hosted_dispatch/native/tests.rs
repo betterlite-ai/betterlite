@@ -19,6 +19,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -401,14 +402,14 @@ async fn native_streams(
     "",
     r#"{"embeddings":[[0.1,0.2]],"prompt_eval_count":2}"#,
     "POST /api/embed HTTP/1.1",
-    "\"input\":[\"hello\"]"
+    r#"{"model":"up-model","input":["hello"]}"#
 )]
 #[case::triton(
     SelfHosted::Triton,
     "/infer",
     r#"{"outputs":[{"shape":[1,2],"data":[0.1,0.2]}],"model_name":"m"}"#,
     "POST /infer HTTP/1.1",
-    "\"inputs\""
+    r#"{"inputs":[{"name":"input_text","shape":[5],"datatype":"BYTES","data":"hello"}]}"#
 )]
 #[tokio::test(flavor = "multi_thread")]
 async fn native_embeddings(
@@ -420,7 +421,11 @@ async fn native_embeddings(
 ) {
     let (result, wire) = exchange(member, embedding(), path, reply, "application/json").await;
     assert!(wire.starts_with(expected_path), "{wire}");
-    assert!(body_of(&wire).contains(expected_body), "{wire}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_of(&wire)).unwrap(),
+        serde_json::from_str::<Value>(expected_body).unwrap(),
+        "{wire}"
+    );
     assert_eq!(
         header_of(&wire, "content-type").as_deref(),
         Some("application/json"),
@@ -527,4 +532,31 @@ fn native_authorization_is_sensitive() {
     let value = headers.get("authorization").unwrap();
     assert_eq!(value.to_str().unwrap(), "Bearer sk-key");
     assert!(value.is_sensitive());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ollama_embedding_options() {
+    let request = EmbeddingRequest::parse(
+        br#"{"model":"emb","input":["hello"],"truncate":false,"options":{"temperature":0.25},"keep_alive":"5m","dimensions":2}"#,
+    )
+    .unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("emb"),
+        request,
+    }));
+    let (_result, wire) = exchange(
+        SelfHosted::Ollama,
+        operation,
+        "",
+        r#"{"embeddings":[[0.1,0.2]],"prompt_eval_count":2}"#,
+        "application/json",
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_of(&wire)).unwrap(),
+        serde_json::json!({
+            "model": "up-model", "input": ["hello"], "truncate": false,
+            "options": {"temperature": 0.25}, "keep_alive": "5m", "dimensions": 2
+        })
+    );
 }
