@@ -852,8 +852,7 @@ async fn auth_required() {
         record_requests(listener, vec![(200, answer("0.5"))]),
     )
     .await;
-    let served = served_deployment(&deployments, &authorized);
-    authorized.served = Some(served);
+    authorized.served = Some(served_deployment(&deployments, &authorized));
     assert_success(&authorized);
     assert!(
         authorized
