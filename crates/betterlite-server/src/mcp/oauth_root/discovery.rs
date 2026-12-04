@@ -149,7 +149,7 @@ where
     let base_url = root.flows.request_base_url(snapshot);
     let client_ip = snapshot.client_ip.as_deref();
     let server = match name {
-        Some(name) => server_by_name_or_id(&root.registry, name, client_ip).await,
+        Some(lookup) => server_by_name_or_id(&root.registry, lookup, client_ip).await,
         None => single_oauth2_server(&root.registry, client_ip).await,
     };
     let metadata = authorization_server_response(&base_url, name, issuer_path, server.as_ref())?;

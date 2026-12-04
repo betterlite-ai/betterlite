@@ -69,13 +69,13 @@ where
     if server.is_none() && server_name.is_none() {
         server = single_oauth2_server(&root.registry, client_ip).await;
     }
-    let Some(server) = server else {
+    let Some(found) = server else {
         return server_not_found();
     };
     let client_secret = last_value(form, "client_secret").map(|secret| SecretString::from(secret.to_owned()));
     let reply = root.flows.exchange_token_with_server(TokenArgs {
         request: snapshot,
-        server: &server,
+        server: &found,
         grant_type,
         code: last_value(form, "code"),
         redirect_uri: last_value(form, "redirect_uri"),

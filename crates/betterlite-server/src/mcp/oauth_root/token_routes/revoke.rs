@@ -32,11 +32,11 @@ where
         Ok(form) => form,
         Err(response) => return response,
     };
-    let request = RevokeRequest {
+    let revocation = RevokeRequest {
         token: last_value(&form, "token").unwrap_or_default(),
         client_id: Some(last_value(&form, "client_id").unwrap_or_default()),
     };
     let setup = signing_setup(root.master_key.as_ref(), &root.signing);
-    let reply = revoke_refresh_token(&request, &setup, &root.guard, &root.cipher, root.clock.now().with_timezone(&Utc)).await;
+    let reply = revoke_refresh_token(&revocation, &setup, &root.guard, &root.cipher, root.clock.now().with_timezone(&Utc)).await;
     token_reply_response(reply)
 }
