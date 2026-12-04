@@ -231,6 +231,12 @@ async def two_concurrent_calls(
     )
 
 
+def two_sequential_answers(session: _native.NativeSession) -> list[str]:
+    first = answer_text(response_text(session.completion(mcp_request())))
+    second = answer_text(response_text(session.completion(mcp_request())))
+    return [first, second]
+
+
 def tool_loop(server: Server, openai: FakeOpenAi) -> tuple[str, list[ChatBody], list[str]]:
     session = mcp_session(server, openai)
     text = response_text(session.completion(mcp_request()))
@@ -636,18 +642,15 @@ def test_async_runs_mcp_loop() -> None:
     assert methods.count("tools/call") == 1
 
 
-def test_completion_reuses_the_session() -> None:
+def test_two_calls_both_use_mcp() -> None:
     with Server() as server, FakeOpenAi() as openai:
-        session = mcp_session(server, openai)
-        first = response_text(session.completion(mcp_request()))
-        second = response_text(session.completion(mcp_request()))
-        methods = server.record.methods
-    assert answer_text(first) == "done"
-    assert answer_text(second) == "done"
-    assert methods.count("tools/call") == REPEATED_CALLS
+        answers = two_sequential_answers(mcp_session(server, openai))
+        calls = server.record.methods.count("tools/call")
+    assert answers == ["done", "done"]
+    assert calls == REPEATED_CALLS
 
 
-def test_completion_serves_concurrent_calls() -> None:
+def test_two_concurrent_calls() -> None:
     with Server() as server, FakeOpenAi() as openai:
         session = mcp_session(server, openai)
         answers = asyncio.run(two_concurrent_calls(session))
