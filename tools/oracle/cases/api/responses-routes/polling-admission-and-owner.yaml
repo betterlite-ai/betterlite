@@ -18,7 +18,7 @@ config: |-
       url: "{{redis}}"
     responses:
       background_mode: {polling_via_cache: all, ttl: 17}
-env: {}
+env: {REDIS_PROTOCOL: "2"}
 steps:
   - name: missing-input-is-rejected-before-polling-allocation
     request:
