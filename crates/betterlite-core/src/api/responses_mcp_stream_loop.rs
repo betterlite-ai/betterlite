@@ -68,18 +68,24 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
             None => Err(LoopError::Cancelled),
             Some(outcome) => outcome.map_err(LoopError::from).and_then(|value| value),
         };
-        if result.is_err() {
+        let output = match result {
+            Ok(Some(event)) => self.emit(&event).map(Some),
+            Ok(None) => Ok(None),
+            Err(failure) => Err(failure),
+        };
+        if self.done || output.is_err() {
             self.done = true;
             self.events.clear();
+            self.input.round.phase = Phase::Finished;
             self.input.round.base_iterator = None;
         }
-        result
+        output
     }
 
-    async fn next_inner(&mut self) -> Result<Option<ResponsesMcpStreamLoopResult>, LoopError> {
+    async fn next_inner(&mut self) -> Result<Option<ResponsesAPIStreamingResponse>, LoopError> {
         loop {
             if let Some(event) = self.events.pop_front() {
-                return self.emit(&event).map(Some);
+                return Ok(Some(event));
             }
             let step = if self.followup_pending {
                 self.followup_pending = false;
@@ -88,7 +94,7 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
                 self.input.round.next_step().await?
             };
             match step {
-                RoundStep::Emit(event) => return self.emit(&transcode(&event)?).map(Some),
+                RoundStep::Emit(event) => return Ok(Some(transcode(&event)?)),
                 RoundStep::ExecuteTools(response) => {
                     self.check_bytes(serde_json::to_vec(&response)?.len())?;
                     run_tools(self, &response).await?;
@@ -98,13 +104,9 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
             }
         }
         self.done = true;
-        self.input.round.phase = Phase::Finished;
-        self.input.round.base_iterator = None;
         if self.input.round.stream_error.is_some() && !self.input.round.error_event_emitted {
             self.input.round.error_event_emitted = true;
-            return self
-                .emit(&self.input.round.make_stream_error_event())
-                .map(Some);
+            return Ok(Some(self.input.round.make_stream_error_event()));
         }
         Ok(None)
     }

@@ -29,7 +29,7 @@ use fixtures::{Script, collect};
 async fn tool_round_followup() {
     let script = Arc::new(Script::default());
     let mut service = fixtures::service(Arc::clone(&script), 2);
-    let events = collect(&mut service).await;
+    let events = collect(&mut service, usize::MAX).await;
     assert_composed_stream(&events);
     assert_eq!(script.executed.lock().unwrap().len(), 2);
     let requests = script.requests.lock().unwrap().clone();
@@ -66,7 +66,7 @@ async fn streamed_tool_error(
         .followup_failure
         .store(followup_failure, Ordering::SeqCst);
     let mut service = fixtures::service(Arc::clone(&script), 1);
-    let events = collect(&mut service).await;
+    let events = collect(&mut service, usize::MAX).await;
     assert_eq!(
         events.iter().filter(|event| event.kind == "error").count(),
         errors
@@ -85,7 +85,7 @@ async fn streamed_tool_error(
 async fn iteration_limit(#[case] rounds: usize, #[case] capped: bool) {
     let script = Arc::new(Script::default());
     let mut service = fixtures::service(Arc::clone(&script), rounds);
-    let events = collect(&mut service).await;
+    let events = collect(&mut service, usize::MAX).await;
     assert_eq!(events.last().unwrap().kind, "response.completed");
     let requests = script.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), rounds);
@@ -148,7 +148,7 @@ async fn nonstreaming_followup_ends() {
     let script = Arc::new(Script::default());
     script.complete.store(true, Ordering::SeqCst);
     let mut service = fixtures::service(Arc::clone(&script), 1);
-    let events = collect(&mut service).await;
+    let events = collect(&mut service, usize::MAX).await;
     assert_eq!(events.last().unwrap().kind, "error");
     assert_eq!(script.requests.lock().unwrap().len(), 1);
     assert!(service.next().await.unwrap().is_none());
@@ -357,9 +357,8 @@ async fn item_limits_are_independent(
     });
     let mut service = fixtures::service(script, 2);
     service.input.limits.max_items = 6;
-    for _ in 0..emitted {
-        service.next().await.unwrap().unwrap();
-    }
+    let prefix = collect(&mut service, emitted).await;
+    assert_eq!(prefix.len(), emitted);
     assert!(matches!(
         service.next().await,
         Err(LoopError::Limit(ApiLimitError::TooManyItems {

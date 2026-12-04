@@ -188,9 +188,12 @@ pub(super) struct View {
     pub(super) output_types: Vec<String>,
 }
 
-pub(super) async fn collect(service: &mut ResponsesMcpStreamLoop<'_>) -> Vec<View> {
+pub(super) async fn collect(service: &mut ResponsesMcpStreamLoop<'_>, limit: usize) -> Vec<View> {
     let mut events = Vec::new();
-    while let Some(result) = service.next().await.unwrap() {
+    while events.len() < limit {
+        let Some(result) = service.next().await.unwrap() else {
+            break;
+        };
         let wire: WireEvent =
             serde_json::from_str(&serde_json::to_string(&result.event).unwrap()).unwrap();
         events.push(View {

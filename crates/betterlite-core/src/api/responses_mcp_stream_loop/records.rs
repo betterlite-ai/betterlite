@@ -30,7 +30,6 @@ impl ToolExecutor for ResponsesMcpExecute<'_> {
     }
 }
 
-// ast-grep-ignore: no-long-names
 pub struct ResponsesMcpStreamLoopInput<'call> {
     pub round: ResponsesMcpStreamRound,
     pub executor: Arc<dyn ToolExecutor + 'call>,
@@ -40,7 +39,6 @@ pub struct ResponsesMcpStreamLoopInput<'call> {
     pub cancellation: CancellationToken,
 }
 
-// ast-grep-ignore: no-long-names
 pub struct ResponsesMcpStreamLoopResult {
     pub event: ResponsesAPIStreamingResponse,
 }
