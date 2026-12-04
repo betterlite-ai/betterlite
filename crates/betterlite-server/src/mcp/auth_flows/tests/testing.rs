@@ -112,7 +112,10 @@ impl World {
 
 pub(crate) trait FixtureSetup: Default {
     #[must_use]
-    fn with_setup(mut self, setup: impl FnOnce(&mut Self)) -> Self {
+    fn with_setup<Setup>(mut self, setup: Setup) -> Self
+    where
+        Setup: FnOnce(&mut Self),
+    {
         setup(&mut self);
         self
     }
@@ -640,6 +643,21 @@ impl FakeTokens {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn record_token_call(
+        &self,
+        server: &MCPServer,
+        records: &Mutex<Vec<StoredCall>>,
+        call: StoredCall,
+        failure: Option<&StoreFailure>,
+    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let _server_id = &server.fields.server_id;
+        records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+        failure.map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
+    }
 }
 
 impl UserTokenStore for FakeTokens {
@@ -650,14 +668,12 @@ impl UserTokenStore for FakeTokens {
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let _server_id = &server.fields.server_id;
-        self.stores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall::of(token, user_id, identity_binding_proof));
-        self.store_error
-            .as_ref()
-            .map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
+        self.record_token_call(
+            server,
+            &self.stores,
+            StoredCall::of(token, user_id, identity_binding_proof),
+            self.store_error.as_ref(),
+        )
     }
 
     fn warm_cache(
@@ -667,14 +683,15 @@ impl UserTokenStore for FakeTokens {
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let _server_id = &server.fields.server_id;
-        self.warms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall::of(token, user_id, identity_binding_proof));
-        self.warm_error
-            .as_ref()
-            .map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
+        async move {
+            self.record_token_call(
+                server,
+                &self.warms,
+                StoredCall::of(token, user_id, identity_binding_proof),
+                self.warm_error.as_ref(),
+            )
+            .await
+        }
     }
 }
 
