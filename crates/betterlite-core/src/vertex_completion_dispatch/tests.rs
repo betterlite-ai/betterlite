@@ -620,6 +620,10 @@ fn agent_engine_keeps_other_litellm_params() {
         resolution.litellm_params.get("vertex_project"),
         Some(&text("settings-project"))
     );
+    assert_eq!(
+        resolution.litellm_params.get("vertex_credentials"),
+        Some(&text("settings-creds"))
+    );
 }
 
 #[test]

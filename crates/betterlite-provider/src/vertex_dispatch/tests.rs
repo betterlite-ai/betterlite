@@ -1,10 +1,14 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::proxy::ProxiedClient;
@@ -14,11 +18,19 @@ use betterlite_openai::chat::deployment::vertex::{
     VertexChatRequest, VertexEntry, VertexFrameStream,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_vertex::credential_sources::sdk::SystemClock;
+use betterlite_vertex::gemini_http::call::VertexLlm;
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
+use betterlite_vertex::token_cache::record::CredentialSnapshot;
+use betterlite_vertex::token_refresh::CredentialRefresh;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::HeaderMap;
 use http::header::RETRY_AFTER;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::task::TaskTracker;
 use url::Url;
 
 use crate::operation::{OperationError, OperationRequest, OperationResult};
@@ -320,4 +332,93 @@ async fn unsupported_route_names_the_operation() {
         OperationError::UnsupportedOperation { provider, operation }
             if provider == "vertex_ai" && operation == "agent_engine"
     ));
+}
+
+// the load_auth and refresh_auth a deployment's runtime holds, counted so a second call shows reuse
+struct CountingExecutor {
+    loads: AtomicUsize,
+    refreshes: AtomicUsize,
+}
+
+impl CountingExecutor {
+    fn new() -> Self {
+        Self {
+            loads: AtomicUsize::new(0),
+            refreshes: AtomicUsize::new(0),
+        }
+    }
+
+    fn loaded(&self) -> usize {
+        self.loads.load(Ordering::SeqCst)
+    }
+
+    fn refreshed(&self) -> usize {
+        self.refreshes.load(Ordering::SeqCst)
+    }
+}
+
+impl CredentialExecutor for CountingExecutor {
+    fn load<'borrow>(
+        &'borrow self,
+        _credentials: Option<&'borrow ConfiguredCredentials>,
+        _project: Option<&'borrow str>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(LoadedCredential {
+                credential: Some(Arc::new(CredentialSnapshot {
+                    token: Some(SecretString::from(String::from("oracle-access-token"))),
+                    state: None,
+                    expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+                    expired: None,
+                    valid: None,
+                    quota_project_id: None,
+                    project_id: Some(String::from("oracle-project")),
+                })),
+                project: Some(String::from("oracle-project")),
+            })
+        })
+    }
+
+    fn refresh<'borrow>(
+        &'borrow self,
+        credential: &'borrow CredentialSnapshot,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(credential.clone()) })
+    }
+}
+
+// one VertexLlm stands for one deployment's credential state, so the second dispatch reads the first call's credential
+#[tokio::test]
+async fn a_second_call_through_the_same_deployment_reuses_its_credentials() {
+    let counting = Arc::new(CountingExecutor::new());
+    let executor: Arc<dyn CredentialExecutor> = Arc::clone(&counting);
+    let cache = Arc::new(CredentialCache::new(Arc::new(SystemClock), executor));
+    let llm = VertexLlm {
+        cache: Arc::clone(&cache),
+        refresh: Arc::new(CredentialRefresh::new(cache, TaskTracker::new())),
+    };
+    let credentials = ConfiguredCredentials::from_text(String::from(
+        r#"{"type": "service_account", "project_id": "oracle-project", "private_key": "oracle-key", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "universe_domain": "oracle.example"}"#,
+    ))
+    .expect("the service account fixture decodes");
+    let first = llm
+        .refresh
+        .get_access_token_async(Some(&credentials), Some("oracle-project"))
+        .await
+        .expect("the first call loads the credential");
+    let second = llm
+        .refresh
+        .get_access_token_async(Some(&credentials), Some("oracle-project"))
+        .await
+        .expect("the second call reads the cached credential");
+    assert_eq!(counting.loaded(), 1);
+    assert_eq!(counting.refreshed(), 0);
+    assert_eq!(first.token.expose_secret(), second.token.expose_secret());
+    assert_eq!(first.project, second.project);
 }
