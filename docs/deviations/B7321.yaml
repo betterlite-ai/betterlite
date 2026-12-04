@@ -3,7 +3,7 @@ deviations:
   - what: The gateway token routes (/token, /{mcp_server_name}/token, /revoke, /introspect) parse application/x-www-form-urlencoded bodies only; a multipart/form-data body is read as an empty form and answers 422 for the missing required fields.
     why: RFC 6749 token clients send urlencoded forms, and B4719's token route and B4678's OAuth routes already read this encoding only; FastAPI also accepts multipart here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L2024-L2070
-  - what: A form body over 1 MiB is rejected before parsing with 400 {"detail": "There was an error parsing the body"}, where LiteLLM caps one field at 1 MB and has no total limit.
+  - what: 'A form body over 1 MiB is rejected before parsing with 400 and the body {"detail": "There was an error parsing the body"}, where LiteLLM caps one field at 1 MB and has no total limit.'
     why: The shared form reader caps the encoded body so one request cannot make the parser hold an unbounded string; the same cap backs every FastAPI Form route in betterlite.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L2026-L2042
   - what: A discovery or token path with a trailing slash answers axum's 404, where Starlette redirects it (307, method preserved) to the path without the slash.
