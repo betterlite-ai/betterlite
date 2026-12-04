@@ -9,6 +9,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
+    response::Response,
 };
 use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -84,22 +85,10 @@ async fn aliased_stream_keeps_the_client_model_on_every_event() {
         Router::new(),
         Router::new(),
     );
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"client-model","input":"hello","stream":true}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let response = post_stream(app, "client-model").await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    let events = parse_events(&text);
+    let events = parse_events(&String::from_utf8(bytes.to_vec()).unwrap());
     let Some(Json::Object(first)) = events.first() else {
         panic!("expected a created event")
     };
@@ -260,19 +249,22 @@ fn stream_fixture(terminal: Terminal, pace: Pace) -> (Router, Serving) {
     (app, upstream)
 }
 
+async fn post_stream(app: Router, model: &str) -> Response {
+    app.oneshot(
+        Request::post("/v1/responses")
+            .header("authorization", "Bearer sk-test-master")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"model":"{model}","input":"hello","stream":true}}"#
+            )))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
 async fn stream_text(app: Router) -> String {
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let response = post_stream(app, "gpt-4o").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response

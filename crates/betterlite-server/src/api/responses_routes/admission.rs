@@ -74,24 +74,8 @@ async fn admitted(
 ) -> Response {
     let poll = polling::selected(&state, &data);
     // LiteLLM reads the client model before its pre-call rewrites and keeps the pre-alias name
-    let client_model = parts
-        .extensions
-        .get::<Markers>()
-        .and_then(|markers| markers.client_model.clone())
-        .or_else(|| {
-            data.get("model")
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned)
-        });
-    let input = PreCallInput {
-        data,
-        request: &parts,
-        key: &auth,
-        route_type: RouteType::Responses,
-        version: Some(&state.read.version),
-        model: None,
-        skip_guardrails: false,
-    };
+    let client_model = requested_client_model(&parts, &data);
+    let input = call_input(&state, data, &parts, &auth);
     match state.pre_call.pre_call(input).await {
         Ok(mut prepared) => {
             prepared.data.remove("enable_tag_filtering");
@@ -108,19 +92,56 @@ async fn admitted(
                 ))
                 .await;
             }
-            if let Some(guardrail) = &state.guardrail
-                && let Err(error) = guardrail.check(&prepared.data).await
-            {
-                let stream = prepared
-                    .data
-                    .get("stream")
-                    .is_some_and(|value| value.as_bool() == Some(true));
-                return blocked::answer(&error, stream, &auth, state.failure.as_deref()).await;
+            if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
+                return response;
             }
             processing::respond(Arc::clone(&state), prepared, context, client_model).await
         }
         Err(error) => processing::admission_failure(error),
     }
+}
+
+fn call_input<'input>(
+    state: &'input CreateState,
+    data: Object,
+    parts: &'input Parts,
+    auth: &'input UserAPIKeyAuth,
+) -> PreCallInput<'input, UserAPIKeyAuth> {
+    PreCallInput {
+        data,
+        request: parts,
+        key: auth,
+        route_type: RouteType::Responses,
+        version: Some(&state.read.version),
+        model: None,
+        skip_guardrails: false,
+    }
+}
+
+fn requested_client_model(parts: &Parts, data: &Object) -> Option<String> {
+    parts
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.clone())
+        .or_else(|| {
+            data.get("model")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        })
+}
+
+async fn guardrail_answer(
+    state: &CreateState,
+    prepared: &PreCallOutput,
+    auth: &UserAPIKeyAuth,
+) -> Option<Response> {
+    let guardrail = state.guardrail.as_ref()?;
+    let error = guardrail.check(&prepared.data).await.err()?;
+    let stream = prepared
+        .data
+        .get("stream")
+        .is_some_and(|value| value.as_bool() == Some(true));
+    Some(blocked::answer(&error, stream, auth, state.failure.as_deref()).await)
 }
 
 // The auth dependency's answer for a presented key whose Authorization value is not a bearer token

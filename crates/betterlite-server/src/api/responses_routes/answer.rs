@@ -16,11 +16,11 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
 use serde_json::value::RawValue;
 
-pub(super) struct AnswerRequest<'a> {
-    pub(super) context: Option<&'a AuthContext>,
+pub(super) struct AnswerRequest<'request> {
+    pub(super) context: Option<&'request AuthContext>,
     pub(super) background: bool,
-    pub(super) request_data: &'a Object,
-    pub(super) client_model: Option<&'a str>,
+    pub(super) request_data: &'request Object,
+    pub(super) client_model: Option<&'request str>,
 }
 
 pub(super) async fn answer(
@@ -31,27 +31,7 @@ pub(super) async fn answer(
 ) -> ProducedResponse {
     let plain = match created {
         ResponsesResult::Responses(mut stamped) => {
-            let response = &mut stamped.response;
-            if request.background
-                && matches!(response.status.as_deref(), Some("queued" | "in_progress"))
-            {
-                let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
-                return ProducedResponse::Plain(failure_response(
-                    &ProviderFailure::status(500, missing),
-                    None,
-                ));
-            }
-            override_response_model(response, hidden, request.request_data, request.client_model);
-            if let Some(caller) = request.context
-                && let Err(error) = state.read.policy.encrypt(response, &caller.principal)
-            {
-                return ProducedResponse::Plain(denial_response(
-                    error.to_string(),
-                    error.status_code(),
-                    None,
-                ));
-            }
-            Json(response).into_response()
+            plain_answer(state, &mut stamped.response, request, hidden)
         }
         ResponsesResult::Chat(_) => internal("unexpected unadapted chat response"),
         ResponsesResult::Raw(raw) => {
@@ -82,6 +62,26 @@ pub(super) async fn answer(
         },
     };
     ProducedResponse::Plain(plain)
+}
+
+// The typed body keeps LiteLLM's order: the background check, then the model restamp, then the policy
+fn plain_answer(
+    state: &CreateState,
+    response: &mut ResponsesApiResponse,
+    request: &AnswerRequest<'_>,
+    hidden: &Object,
+) -> Response {
+    if request.background && matches!(response.status.as_deref(), Some("queued" | "in_progress")) {
+        let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
+        return failure_response(&ProviderFailure::status(500, missing), None);
+    }
+    override_response_model(response, hidden, request.request_data, request.client_model);
+    if let Some(caller) = request.context
+        && let Err(error) = state.read.policy.encrypt(response, &caller.principal)
+    {
+        return denial_response(error.to_string(), error.status_code(), None);
+    }
+    Json(response).into_response()
 }
 
 // _override_openai_response_model for the typed body: the skip rules run, then the attribute is replaced
