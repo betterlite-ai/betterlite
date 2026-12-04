@@ -1,0 +1,6 @@
+task: B954
+deviations:
+  - what: A non-streaming follow-up emits one gateway error and ends iteration.
+    why: LiteLLM leaves the exhausted iterator and collected response installed, which can repeat follow-ups forever; no working stream can rely on that hang.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L938-L942
+kept_bugs: []
