@@ -21,6 +21,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use url::Url;
 
 use crate::operation::{
@@ -131,7 +132,10 @@ async fn exchange(
     let prepared = provider
         .prepare(&operation, &built, &catalog())
         .expect("the native prepare");
-    let server = tokio::spawn(serve_reply(listener, content_type, reply));
+    let mut server = JoinSet::new();
+    let content_type = content_type.to_owned();
+    let reply = reply.to_owned();
+    server.spawn(async move { serve_reply(listener, &content_type, &reply).await });
     let upstream = provider
         .execute(&client(), &prepared, &built)
         .await
@@ -139,7 +143,11 @@ async fn exchange(
     let result = provider
         .decode(&prepared, upstream)
         .expect("the native decode");
-    let wire = server.await.expect("the mock server");
+    let wire = server
+        .join_next()
+        .await
+        .expect("the mock task")
+        .expect("the mock server");
     (result, wire)
 }
 
