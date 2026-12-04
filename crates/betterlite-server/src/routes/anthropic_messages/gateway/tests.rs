@@ -47,6 +47,7 @@ use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
 mod cache_tests;
 mod chat_bridge_tests;
 mod stream_cost_tests;
+mod vertex;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
@@ -396,67 +397,6 @@ fn the_anthropic_selector_matches_every_anthropic_model() {
     let selector = GatewaySelector::new();
     let config = selector.select("anthropic", "claude-3-haiku-20240307");
     assert!(matches!(config, Some(GatewayMessagesConfig::Anthropic)));
-}
-
-#[test]
-fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
-    assert!(
-        GatewaySelector::new()
-            .select(
-                "bedrock",
-                "converse/anthropic.claude-3-5-sonnet-20240620-v1:0"
-            )
-            .is_none()
-    );
-    assert!(
-        GatewaySelector::new()
-            .select("vertex_ai", "gemini-2.0-flash")
-            .is_none()
-    );
-}
-
-#[test]
-fn the_selector_answers_unbuilt_for_claude_only_native_arms() {
-    let selector = GatewaySelector::new();
-    let vertex = selector.select("vertex_ai", "claude-3-5-sonnet@20240620");
-    assert!(matches!(
-        vertex,
-        Some(GatewayMessagesConfig::Unbuilt(
-            "anthropic_messages_vertex_ai"
-        ))
-    ));
-    let bedrock = selector.select("bedrock", "anthropic.claude-3-haiku-20240307-v1:0");
-    assert!(matches!(
-        bedrock,
-        Some(GatewayMessagesConfig::Unbuilt("anthropic_messages_bedrock"))
-    ));
-}
-
-#[rstest::rstest]
-#[case::meta("meta", "anthropic_messages_meta")]
-#[case::prism("prism", "anthropic_messages_prism")]
-#[case::cortecs("cortecs", "anthropic_messages_cortecs")]
-#[case::sail("sail", "anthropic_messages_sail")]
-fn the_selector_names_each_registered_json_messages_provider(
-    #[case] provider: &str,
-    #[case] entry: &str,
-) {
-    let selector = GatewaySelector::new();
-    assert!(matches!(
-        selector.select(provider, "claude-3-haiku"),
-        Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
-    ));
-}
-
-#[tokio::test]
-async fn a_vertex_claude_deployment_answers_the_not_built_failure() {
-    let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let data = object(
-        r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
-    );
-    let message = entry_of(error_of(dispatch.dispatch(data).await));
-    assert!(message.contains("anthropic_messages_vertex_ai"));
 }
 
 #[tokio::test]

@@ -1,0 +1,17 @@
+task: B032
+deviations:
+  - what: >-
+      betterlite serves vertex_ai/gemma and Vertex Model Garden models without the vertexai SDK, where
+      a LiteLLM install without google-cloud-aiplatform answers 400 before making an upstream call.
+    why: >-
+      The oracle's reference environment intentionally does not install google-cloud-aiplatform, so these
+      two operations are verified against captured local upstreams instead of the reference oracle.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_gemma_models/main.py#L63-L72
+  - what: >-
+      betterlite serves vertex_ai/gemma and Vertex Model Garden models without the vertexai SDK, where
+      a LiteLLM install without google-cloud-aiplatform answers 400 before making an upstream call.
+    why: >-
+      The oracle's reference environment intentionally does not install google-cloud-aiplatform, so these
+      two operations are verified against captured local upstreams instead of the reference oracle.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_model_garden/main.py#L80-L86
+kept_bugs: []

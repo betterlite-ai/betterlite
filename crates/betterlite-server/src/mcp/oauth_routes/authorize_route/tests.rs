@@ -153,6 +153,8 @@ async fn the_query_client_id_is_used_when_the_server_has_none() {
 async fn the_minted_client_becomes_the_client_id() {
     let minting = FakeFlows::default().with_ephemeral(EphemeralDcrClient {
         client_id: "minted-1".to_owned(),
+        client_secret: None,
+        token_endpoint_auth_method: None,
     });
     let (app, flows, _auth) = harness_with(
         Some(oauth_server(SERVER)),
