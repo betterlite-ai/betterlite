@@ -53,5 +53,7 @@ fn session_target_keeps_the_scope_mcp_runner() {
 #[tokio::test]
 async fn session_call_rejects_a_missing_model() {
     let core = SessionCore::build(r#"{"environment": {}}"#).unwrap();
-    assert!(core.call(CallWire::default(), false).await.is_err());
+    Box::pin(core.call(CallWire::default(), false))
+        .await
+        .expect_err("a completion without a model must fail");
 }

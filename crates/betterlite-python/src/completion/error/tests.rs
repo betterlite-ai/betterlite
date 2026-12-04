@@ -4,7 +4,7 @@ use super::SessionError;
 use crate::completion::convert::ConvertError;
 use betterlite_sdk::mcp_loop::error::McpLoopSetupError;
 use pyo3::Python;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 
 #[test]
 fn session_mcp_setup_errors_are_python_runtime_errors() {
@@ -23,5 +23,5 @@ fn malformed_session_json_stays_a_value_error() {
     });
     let raised = pyo3::PyErr::from(error);
     Python::initialize();
-    Python::attach(|py| assert!(raised.is_instance_of::<pyo3::exceptions::PyValueError>(py)));
+    Python::attach(|py| assert!(raised.is_instance_of::<PyValueError>(py)));
 }

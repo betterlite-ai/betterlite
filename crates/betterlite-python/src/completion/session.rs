@@ -42,6 +42,7 @@ use betterlite_sdk::completion_request::ports::ProviderLookup;
 use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+use pyo3_async_runtimes::tokio::get_runtime;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -101,7 +102,7 @@ impl SessionCore {
                 &transports,
                 now_seconds,
                 ApiLimits::default(),
-                pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
+                get_runtime().handle().clone(),
             )?,
             environment,
             facts: CatalogFacts { catalog },
