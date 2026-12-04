@@ -249,6 +249,11 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     assert!(!partner.body.contains("\"model\""));
     let streamed = &requests[3];
     assert!(streamed.line.contains("streamRawPredict?alt=sse"));
+    for captured in [partner, streamed] {
+        assert!(captured.body.contains(r#""max_tokens":16"#));
+        assert!(captured.body.contains(r#""hello""#));
+    }
+    assert!(streamed.body.contains(r#""stream":true"#));
 }
 
 #[test]

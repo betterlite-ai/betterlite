@@ -5,15 +5,12 @@ use std::sync::Arc;
 use super::super::host::GatewayHost;
 use super::GatewayMessagesConfig;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapabilities;
 use betterlite_core::api::vertex_messages::VertexMessagesOverrides;
 use betterlite_core::api::vertex_partner_bindings::NativeMessagesBinding;
-use betterlite_core::vertex_embedding_dispatch::{Defaults, Resolution, SelectionRequest, select};
-use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
@@ -23,11 +20,10 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
     FailureContext, MessagesFailure,
 };
 use betterlite_provider::api::messages_native_prepare::anthropic_send::request::{
-    deadline, forwarded_headers, outbound,
+    deadline, outbound,
 };
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::files::StdFiles;
-use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::probe::AccessToken;
@@ -38,6 +34,8 @@ use betterlite_vertex::vertex_messages::body::{
 use betterlite_vertex::vertex_messages::environment::{
     Environment, EnvironmentRequest, validate_environment,
 };
+
+mod request;
 
 pub(super) async fn execute(
     host: &GatewayHost,
@@ -51,10 +49,9 @@ pub(super) async fn execute(
         },
         String::as_str,
     );
-    let (messages, selection) = selection(host, &call, model)?;
-    let params_for_environment: PromptObject = convert(&selection.optional_params)?;
-    let body = body(host, model, &messages, &params_for_environment).await?;
-    let prepared = environment(host, &call, model, &messages, &selection).await?;
+    let selected = request::select(host, &call, model)?;
+    let body = body(host, model, &selected.messages, &selected.params).await?;
+    let prepared = selected.environment(host, &call.kwargs).await?;
     let encoded = serde_json::to_value(body)
         .and_then(serde_json::from_value)
         .map_err(|error| {
@@ -192,68 +189,6 @@ async fn body(
         };
         MessagesFailure::with_status(status, class, error.to_string()).into_native()
     })
-}
-
-fn selection(
-    host: &GatewayHost,
-    call: &NativeMessagesCall<GatewayMessagesConfig>,
-    model: &str,
-) -> Result<(Vec<PromptJson>, Resolution), NativeMessagesFailure> {
-    let (messages, request_params) = super::prompt_request(call).map_err(|error| *error)?;
-    let mut extra: Extra = call.kwargs.clone();
-    extra.extend(convert::<_, Extra>(&request_params)?);
-    extra.insert("stream".to_owned(), Json::Bool(call.stream));
-    let selected = select(
-        SelectionRequest {
-            model,
-            api_base: call.resolved_api_base(false),
-            optional_params: &extra,
-            pinned: host
-                .vertex_pinned
-                .get(&call.model)
-                .or_else(|| host.vertex_pinned.get(model)),
-        },
-        Defaults {
-            vertex: &host.vertex,
-            embedding: &host.vertex_embedding,
-        },
-        &host.anthropic.catalog,
-    )
-    .map_err(|error| {
-        MessagesFailure::with_status(400_u16, "BadRequestError", error.to_string()).into_native()
-    })?;
-    Ok((messages, selected))
-}
-
-async fn environment(
-    host: &GatewayHost,
-    call: &NativeMessagesCall<GatewayMessagesConfig>,
-    model: &str,
-    messages: &[PromptJson],
-    selection: &Resolution,
-) -> Result<Environment, NativeMessagesFailure> {
-    let params_for_environment = convert(&selection.optional_params)?;
-    let headers = forwarded_headers(&call.kwargs, VERTEX_PROVIDER)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-    let header_map = AnthropicHeaders { values: headers };
-    let environment_request = EnvironmentRequest {
-        headers: &header_map,
-        model,
-        messages,
-        optional_params: &params_for_environment,
-        params: VertexParams {
-            project: selection.project.as_deref(),
-            ai_project: None,
-            location: selection.location.as_deref(),
-            ai_location: None,
-            credentials: selection.credentials.as_ref(),
-            ai_credentials: None,
-        },
-        settings: &host.vertex,
-        catalog: &host.anthropic.catalog,
-        api_base: selection.api_base.as_deref(),
-    };
-    authenticate(host, &environment_request).await
 }
 
 async fn authenticate(
