@@ -121,7 +121,7 @@ impl McpToolListing for FakeListing {
         &self,
         request: &AllowedServersRequest<'_, CaseAuth>,
     ) -> Result<Vec<MCPServer>, ScriptError> {
-        self.allowed_servers_for(request)
+        Ok(self.allowed_servers_for(request))
     }
 
     async fn lookup_toolset(
@@ -139,19 +139,10 @@ impl McpToolListing for FakeListing {
 }
 
 impl FakeListing {
-    fn allowed_servers_for(
-        &self,
-        request: &AllowedServersRequest<'_, CaseAuth>,
-    ) -> Result<Vec<MCPServer>, ScriptError> {
+    fn allowed_servers_for(&self, request: &AllowedServersRequest<'_, CaseAuth>) -> Vec<MCPServer> {
         request.servers.map_or_else(
-            || Ok(self.allowed.clone()),
-            |requested| {
-                Ok(resolve_requested_servers(
-                    requested,
-                    &self.servers,
-                    &self.allowed,
-                ))
-            },
+            || self.allowed.clone(),
+            |requested| resolve_requested_servers(requested, &self.servers, &self.allowed),
         )
     }
 }
@@ -179,33 +170,32 @@ fn resolve_requested_servers(
 ) -> Vec<MCPServer> {
     let mut filtered: Vec<MCPServer> = Vec::new();
     for name in requested {
-        let matches = allowed
+        if let Some(server) = allowed
             .iter()
-            .filter(|server| server_answers_to(server, name));
-        let matched: Vec<&MCPServer> = matches.collect();
-        let group_matches = if matched.is_empty() {
-            servers
-                .iter()
-                .filter(|server| {
-                    server
-                        .fields
-                        .access_groups
-                        .as_ref()
-                        .is_some_and(|groups| groups.iter().any(|group| group == name))
-                })
-                .filter_map(|candidate| {
-                    allowed
-                        .iter()
-                        .find(|server| server.fields.server_id == candidate.fields.server_id)
-                })
-                .collect()
-        } else {
-            matched
-        };
-        for server in group_matches {
+            .find(|server| server_answers_to(server, name))
+        {
             if !filtered
                 .iter()
                 .any(|kept| kept.fields.server_id == server.fields.server_id)
+            {
+                filtered.push(server.clone());
+            }
+            continue;
+        }
+
+        for server in servers.iter().filter(|server| {
+            server
+                .fields
+                .access_groups
+                .as_ref()
+                .is_some_and(|groups| groups.iter().any(|group| group == name))
+        }) {
+            if allowed
+                .iter()
+                .any(|allowed_server| allowed_server.fields.server_id == server.fields.server_id)
+                && !filtered
+                    .iter()
+                    .any(|kept| kept.fields.server_id == server.fields.server_id)
             {
                 filtered.push(server.clone());
             }
