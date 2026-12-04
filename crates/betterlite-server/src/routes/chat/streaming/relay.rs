@@ -222,25 +222,12 @@ pub(super) fn anthropic_answer(
     }
 }
 
-pub(super) fn self_hosted_answer(
-    result: OperationResult,
-    upstream_headers: HeaderMap,
-    upstream_time: Duration,
-) -> Result<ChatStreamAnswer, ChatFailure> {
-    let OperationResult::SelfHosted(SelfHostedResult::Stream(body)) = result else {
-        return Err(ChatFailure::Mismatched);
-    };
-    Ok(ChatStreamAnswer {
-        body,
-        upstream_headers,
-        upstream_time,
-    })
-}
-
 pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
-    if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
+    if let OperationResult::Regional(RegionalResult::Stream(frames))
+    | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
+    {
         return Ok(frames);
     }
     let OperationResult::Stream(stream) = result else {

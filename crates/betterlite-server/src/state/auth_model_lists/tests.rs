@@ -167,163 +167,79 @@ enum Scenario {
 
 // Every server's own model list endpoint, with the credentials the listing carries for it.
 #[rstest]
-#[case::ollama_tags(Scenario::OllamaTags)]
-#[case::ollama_explicit_base(Scenario::OllamaExplicitBase)]
-#[case::ollama_explicit_key(Scenario::OllamaExplicitKey)]
-#[case::ollama_openai_key(Scenario::OllamaOpenaiKey)]
-#[case::ollama_unreachable(Scenario::OllamaUnreachable)]
-#[case::lemonade_models(Scenario::LemonadeModels)]
-#[case::other_provider(Scenario::OtherProvider)]
+#[case::ollama_tags(Scenario::OllamaTags, Reply { status: 200, body: TAGS }, &["ollama/llama3", "ollama/qwen"], "GET /api/tags ")]
+#[case::ollama_explicit_base(Scenario::OllamaExplicitBase, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_explicit_key(Scenario::OllamaExplicitKey, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_openai_key(Scenario::OllamaOpenaiKey, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_unreachable(Scenario::OllamaUnreachable, Reply { status: 500, body: r#"{"error":"no tags"}"# }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::lemonade_models(Scenario::LemonadeModels, Reply { status: 200, body: LEMONADE_MODELS }, &["lemonade/test-model"], "GET /models ")]
+#[case::other_provider(Scenario::OtherProvider, Reply { status: 200, body: ONE_TAG }, &[], "GET  ")]
 #[tokio::test(flavor = "multi_thread")]
-async fn endpoint_listing(#[case] scenario: Scenario) {
-    match scenario {
+async fn endpoint_listing(
+    #[case] scenario: Scenario,
+    #[case] reply: Reply,
+    #[case] expected: &[&str],
+    #[case] path: &str,
+) {
+    if matches!(scenario, Scenario::OtherProvider) {
+        other_provider().await;
+        return;
+    }
+    let (listener, base) = loopback().await;
+    let (source, variables, key) = listing_setup(scenario, &base);
+    let slot = slot(&source, &variables, CATALOG);
+    let parameters = litellm_parameters(&base, key);
+    let groups = IndexMap::new();
+    let call = match scenario {
+        Scenario::OllamaExplicitBase | Scenario::OllamaExplicitKey => {
+            Call::Valid(Some("ollama"), &parameters)
+        }
         Scenario::OllamaTags
-        | Scenario::OllamaExplicitBase
-        | Scenario::OllamaExplicitKey
         | Scenario::OllamaOpenaiKey
-        | Scenario::OllamaUnreachable => ollama_listing(scenario).await,
-        Scenario::LemonadeModels | Scenario::OtherProvider => other_listing(scenario).await,
+        | Scenario::OllamaUnreachable
+        | Scenario::LemonadeModels
+        | Scenario::OtherProvider => Call::Authorized(&groups),
+    };
+    let (models, wire) = listed(listener, reply, &slot, call).await;
+    assert_eq!(models, expected);
+    assert!(wire.starts_with(path), "{wire}");
+    match key {
+        Some(value) => assert!(
+            wire.to_lowercase()
+                .contains(&format!("authorization: bearer {value}")),
+            "{wire}"
+        ),
+        None => assert!(!wire.to_lowercase().contains("authorization:"), "{wire}"),
     }
 }
 
-async fn ollama_listing(scenario: Scenario) {
+fn listing_setup(
+    scenario: Scenario,
+    base: &str,
+) -> (String, BTreeMap<String, String>, Option<&'static str>) {
     match scenario {
-        Scenario::OllamaTags => ollama_tags().await,
-        Scenario::OllamaExplicitBase => ollama_explicit_base().await,
-        Scenario::OllamaExplicitKey => ollama_explicit_key().await,
-        Scenario::OllamaOpenaiKey => ollama_openai_key().await,
-        Scenario::OllamaUnreachable => ollama_unreachable().await,
-        Scenario::LemonadeModels | Scenario::OtherProvider => {}
+        Scenario::OllamaExplicitBase => (
+            CHECKED.to_owned(),
+            env_map(&[("OLLAMA_API_KEY", "env-ollama-key")]),
+            None,
+        ),
+        Scenario::OllamaExplicitKey => (CHECKED.to_owned(), BTreeMap::new(), Some("sk-explicit")),
+        Scenario::OllamaOpenaiKey => (
+            OPENAI_KEY_SOURCE.to_owned(),
+            env_map(&[("OLLAMA_API_BASE", base)]),
+            None,
+        ),
+        Scenario::LemonadeModels => (
+            wildcard_source("lemonade/*", "lemonade/test-model"),
+            env_map(&[("LEMONADE_API_BASE", base)]),
+            None,
+        ),
+        Scenario::OllamaTags | Scenario::OllamaUnreachable | Scenario::OtherProvider => (
+            wildcard_source("ollama/*", "ollama/llama3"),
+            env_map(&[("OLLAMA_API_BASE", base)]),
+            None,
+        ),
     }
-}
-
-async fn other_listing(scenario: Scenario) {
-    match scenario {
-        Scenario::LemonadeModels => lemonade_models().await,
-        Scenario::OtherProvider => other_provider().await,
-        Scenario::OllamaTags
-        | Scenario::OllamaExplicitBase
-        | Scenario::OllamaExplicitKey
-        | Scenario::OllamaOpenaiKey
-        | Scenario::OllamaUnreachable => {}
-    }
-}
-
-async fn ollama_tags() {
-    let (listener, base) = loopback().await;
-    let variables = env_map(&[("OLLAMA_API_BASE", base.as_str())]);
-    let slot = slot(
-        &wildcard_source("ollama/*", "ollama/llama3"),
-        &variables,
-        CATALOG,
-    );
-    let groups = IndexMap::new();
-    let reply = Reply {
-        status: 200,
-        body: TAGS,
-    };
-    let (models, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
-    assert_eq!(models, ["ollama/llama3", "ollama/qwen"].map(str::to_owned));
-    assert!(wire.starts_with("GET /api/tags "), "{wire}");
-    assert!(!wire.to_lowercase().contains("authorization:"), "{wire}");
-}
-
-async fn ollama_explicit_base() {
-    let (listener, base) = loopback().await;
-    let variables = env_map(&[("OLLAMA_API_KEY", "env-ollama-key")]);
-    let slot = slot(CHECKED, &variables, CATALOG);
-    let parameters = litellm_parameters(&base, None);
-    let reply = Reply {
-        status: 200,
-        body: ONE_TAG,
-    };
-    let (models, wire) = listed(
-        listener,
-        reply,
-        &slot,
-        Call::Valid(Some("ollama"), &parameters),
-    )
-    .await;
-    assert_eq!(models, ["ollama/llama3"].map(str::to_owned));
-    assert!(wire.starts_with("GET /api/tags "), "{wire}");
-    // the explicit base without its own key drops the environment's OLLAMA_API_KEY
-    assert!(!wire.to_lowercase().contains("authorization:"), "{wire}");
-}
-
-async fn ollama_explicit_key() {
-    let (listener, base) = loopback().await;
-    let slot = slot(CHECKED, &BTreeMap::new(), CATALOG);
-    let parameters = litellm_parameters(&base, Some("sk-explicit"));
-    let reply = Reply {
-        status: 200,
-        body: ONE_TAG,
-    };
-    let (models, wire) = listed(
-        listener,
-        reply,
-        &slot,
-        Call::Valid(Some("ollama"), &parameters),
-    )
-    .await;
-    assert_eq!(models, ["ollama/llama3"].map(str::to_owned));
-    assert!(
-        wire.to_lowercase()
-            .contains("authorization: bearer sk-explicit"),
-        "{wire}"
-    );
-}
-
-async fn ollama_openai_key() {
-    let (listener, base) = loopback().await;
-    let variables = env_map(&[("OLLAMA_API_BASE", base.as_str())]);
-    let slot = slot(OPENAI_KEY_SOURCE, &variables, CATALOG);
-    let groups = IndexMap::new();
-    let reply = Reply {
-        status: 200,
-        body: ONE_TAG,
-    };
-    let (models, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
-    assert_eq!(models, ["ollama/llama3"].map(str::to_owned));
-    // litellm_settings.openai_key never reaches an Ollama server
-    assert!(!wire.to_lowercase().contains("authorization:"), "{wire}");
-}
-
-async fn ollama_unreachable() {
-    let (listener, base) = loopback().await;
-    let variables = env_map(&[("OLLAMA_API_BASE", base.as_str())]);
-    let slot = slot(
-        &wildcard_source("ollama/*", "ollama/llama3"),
-        &variables,
-        CATALOG,
-    );
-    let groups = IndexMap::new();
-    let reply = Reply {
-        status: 500,
-        body: r#"{"error":"no tags"}"#,
-    };
-    let (models, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
-    assert_eq!(models, ["ollama/llama3"].map(str::to_owned));
-    assert!(wire.starts_with("GET /api/tags "), "{wire}");
-}
-
-async fn lemonade_models() {
-    let (listener, base) = loopback().await;
-    let variables = env_map(&[("LEMONADE_API_BASE", base.as_str())]);
-    let slot = slot(
-        &wildcard_source("lemonade/*", "lemonade/test-model"),
-        &variables,
-        CATALOG,
-    );
-    let groups = IndexMap::new();
-    let reply = Reply {
-        status: 200,
-        body: LEMONADE_MODELS,
-    };
-    let (models, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
-    assert_eq!(models, ["lemonade/test-model"].map(str::to_owned));
-    assert!(wire.starts_with("GET /models "), "{wire}");
-    // the default sentinel key is not a credential
-    assert!(!wire.to_lowercase().contains("authorization:"), "{wire}");
 }
 
 async fn other_provider() {
