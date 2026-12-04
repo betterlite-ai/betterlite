@@ -1,0 +1,60 @@
+kind: helper
+name: stream-error-frame
+call:
+  responses_mcp_stream_round:
+    operation: stream_error_frame
+    scenarios:
+      - params: null
+        mcp_tools: []
+        base_events: null
+        discovery: []
+        advances: []
+        last_sequence_number: 8
+        emit_error_frame: true
+        frame_error: {status_code: 502, message: upstream failed}
+      - params: null
+        mcp_tools: []
+        base_events: null
+        discovery: []
+        advances: []
+        emit_error_frame: true
+        frame_error: null
+      - params: null
+        mcp_tools:
+          - type: mcp
+            require_approval: never
+        base_events:
+          - type: response.created
+            sequence_number: 1
+            response:
+              id: resp_initial
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: in_progress
+              output: []
+          - type: response.completed
+            sequence_number: 2
+            response:
+              id: resp_initial
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: completed
+              output:
+                - type: function_call
+                  arguments: '{"city":"Paris"}'
+                  call_id: call_1
+                  name: get_weather
+                  id: fc_1
+                  caller: null
+                  namespace: null
+                  status: completed
+        discovery: []
+        advances:
+          - results: []
+            pending: []
+            follow_up_events: null
+            failure: {status_code: 502, message: upstream failed}
+env: {}
+compare: {ignore: []}
