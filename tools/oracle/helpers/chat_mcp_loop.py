@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Final, NotRequired, TypeVar
 
@@ -10,7 +11,7 @@ from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 from litellm.responses.mcp.chat_completions_handler import acompletion_with_mcp  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L85-L90
 from litellm.types.utils import ModelResponse, ModelResponseStream
 from mcp.types import CallToolResult
-from pydantic import JsonValue, TypeAdapter
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 
 from responses_mcp_discovery import (
@@ -57,6 +58,13 @@ class ChunkView(TypedDict):
     choices: list[ChunkChoice]
 
 
+class Answer(TypedDict):
+    messages: list[JsonValue]
+    requests: list[dict[str, JsonValue]]
+    effects: list[str]
+    diagnostics: list[JsonValue]
+
+
 JSON: Final = TypeAdapter(JsonValue)
 Argument = TypeVar("Argument")
 
@@ -79,15 +87,8 @@ class Execution(Script):
 
 
 class Stream(CustomStreamWrapper):
-    def __init__(self, chunks: list[dict[str, JsonValue]], effects: list[str]) -> None:
-        log = Logging(
-            model="gpt-4o-mini", messages=None, stream=True, call_type="acompletion",
-            start_time=datetime(2026, 1, 1, tzinfo=UTC), litellm_call_id="oracle",
-            function_id="oracle",
-        )
-        super().__init__(completion_stream=None, model="gpt-4o-mini", logging_obj=log)
-        self.steps = iter(chunks)
-        self.effects = effects
+    steps: Iterator[dict[str, JsonValue]]
+    effects: list[str]
 
     @override
     async def __anext__(self) -> ModelResponseStream:
@@ -96,6 +97,18 @@ class Stream(CustomStreamWrapper):
             self.effects.append("drained")
             raise StopAsyncIteration
         return TypeAdapter(ModelResponseStream).validate_python(raw)
+
+
+def scripted_stream(chunks: list[dict[str, JsonValue]], effects: list[str]) -> Stream:
+    log = Logging(
+        model="gpt-4o-mini", messages=None, stream=True, call_type="acompletion",
+        start_time=datetime(2026, 1, 1, tzinfo=UTC), litellm_call_id="oracle",
+        function_id="oracle",
+    )
+    wrapper = Stream(completion_stream=None, model="gpt-4o-mini", logging_obj=log)
+    wrapper.steps = iter(chunks)
+    wrapper.effects = effects
+    return wrapper
 
 
 class Completion:
@@ -109,30 +122,34 @@ class Completion:
         if not self.started:
             self.started = True
             if self.spec["stream"]:
-                return Stream(self.spec["chunks"], self.effects)
+                return scripted_stream(self.spec["chunks"], self.effects)
             return TypeAdapter(ModelResponse).validate_python(self.spec["initial"])
         self.effects.append("followup")
         self.requests.append(kwargs)
         if self.spec["followup_stream"]:
-            return Stream(self.spec["followup_chunks"], [])
+            return scripted_stream(self.spec["followup_chunks"], [])
         return TypeAdapter(ModelResponse).validate_python(self.spec["followup"])
 
 
 async def compute(spec: Input, completion: Completion, recorder: Recorder) -> JsonValue:
-    reply = await acompletion_with_mcp(
-        model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
-        tools=[{"type": "mcp", "server_url": "litellm_proxy", "require_approval": "never"}],
-        stream=spec["stream"],
-    )
+    original: list[dict[str, JsonValue]] = [{"role": "user", "content": "hi"}]
+    tools: list[dict[str, JsonValue]] = [
+        {"type": "mcp", "server_url": "litellm_proxy", "require_approval": "never"},
+    ]
+    kwargs: dict[str, JsonValue] = {"stream": spec["stream"]}
+    reply = await acompletion_with_mcp("gpt-4o-mini", original, tools, **kwargs)
     messages: list[MessageView] = []
-    match reply:
-        case ModelResponse():
-            view = TypeAdapter(ReplyView).validate_json(reply.model_dump_json())
-            messages.extend(choice["message"] for choice in view["choices"])
-        case CustomStreamWrapper():
-            async for chunk in reply:
-                view_chunk = TypeAdapter(ChunkView).validate_json(chunk.model_dump_json())
-                messages.extend(choice["delta"] for choice in view_chunk["choices"])
+    if spec["stream"]:
+        wrapper = TypeAdapter(
+            CustomStreamWrapper, config=ConfigDict(arbitrary_types_allowed=True),
+        ).validate_python(reply)
+        async for chunk in wrapper:
+            view_chunk = TypeAdapter(ChunkView).validate_json(chunk.model_dump_json())
+            messages.extend(choice["delta"] for choice in view_chunk["choices"])
+    else:
+        response = TypeAdapter(ModelResponse).validate_python(reply)
+        view = TypeAdapter(ReplyView).validate_json(response.model_dump_json())
+        messages.extend(choice["message"] for choice in view["choices"])
     normalized: list[JsonValue] = []
     for message in messages:
         fields = message.get("provider_specific_fields")
@@ -146,10 +163,11 @@ async def compute(spec: Input, completion: Completion, recorder: Recorder) -> Js
         }
         for record in recorder.messages if record["message"].startswith("Follow-up")
     ]
-    return JSON.validate_python({
+    answer: Answer = {
         "messages": normalized, "requests": completion.requests,
         "effects": completion.effects, "diagnostics": diagnostics,
-    })
+    }
+    return JSON.validate_python(answer)
 
 
 def run(input_value: Input) -> JsonValue:

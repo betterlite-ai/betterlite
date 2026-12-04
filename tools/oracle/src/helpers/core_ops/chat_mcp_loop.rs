@@ -120,7 +120,13 @@ async fn execute(input: &Input) -> Result<Answer, Box<HelperError>> {
     let counter = CollectedCounter::bundled()
         .ok_or("bundled counter missing")
         .or_value_error()?;
-    let messages = run(&script, &call, &tools, &counter).await?;
+    let headers = McpHeaders {
+        auth_header: None,
+        server_auth_headers: None,
+        oauth2_headers: None,
+        raw_headers: None,
+    };
+    let messages = run(&script, &call, &tools, &counter, &headers).await?;
     Ok(Answer {
         messages,
         requests: script.requests.into_inner().or_value_error()?,
@@ -134,6 +140,7 @@ async fn run(
     call: &InitialCall,
     tools: &[OpenAiTool],
     counter: &CollectedCounter,
+    headers: &McpHeaders,
 ) -> Result<Vec<MessageView>, Box<HelperError>> {
     let context = CallContext {
         auth: None,
@@ -160,42 +167,34 @@ async fn run(
         clock: || 1,
         timeout: Duration::from_secs(5),
     };
-    consume(service, script, call, tools, &context).await
+    let map = BTreeMap::from([("lookup".to_owned(), String::new())]);
+    let execution = ExecutionContext {
+        tool_server_map: &map,
+        headers,
+        context: &context,
+    };
+    let input = loop_input(script, call, tools, execution);
+    let reply = service.run(input).await.or_value_error()?;
+    views(reply).await
 }
 
-async fn consume(
-    service: ChatMcpLoop<'_>,
+fn loop_input<'call>(
     script: &Script<'_>,
-    call: &InitialCall,
-    tools: &[OpenAiTool],
-    context: &CallContext,
-) -> Result<Vec<MessageView>, Box<HelperError>> {
-    let headers = McpHeaders {
-        auth_header: None,
-        server_auth_headers: None,
-        oauth2_headers: None,
-        raw_headers: None,
-    };
+    call: &'call InitialCall,
+    tools: &'call [OpenAiTool],
+    execution: ExecutionContext<'call>,
+) -> ChatMcpLoopInput<'call> {
     let initial = if script.input.stream {
         initial_stream(script)
     } else {
         ChatMcpLoopResult::Completion(Box::new(script.input.initial.clone()))
     };
-    let map = BTreeMap::from([("lookup".to_owned(), String::new())]);
-    let reply = service
-        .run(ChatMcpLoopInput {
-            initial,
-            follow_up: call,
-            openai_tools: tools,
-            execution: ExecutionContext {
-                tool_server_map: &map,
-                headers: &headers,
-                context,
-            },
-        })
-        .await
-        .or_value_error()?;
-    views(reply).await
+    ChatMcpLoopInput {
+        initial,
+        follow_up: call,
+        openai_tools: tools,
+        execution,
+    }
 }
 
 async fn views(reply: ChatMcpLoopResult<'_>) -> Result<Vec<MessageView>, Box<HelperError>> {

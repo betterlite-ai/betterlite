@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use betterlite_config::sections::responses_mcp_execute::Settings;
@@ -109,26 +110,25 @@ impl Fixture {
     }
 
     pub(super) fn initial_stream(&self) -> ChatMcpLoopResult<'static> {
+        let mut chunks = [
+            chunk(r#"{"role":"assistant","tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]}"#, None),
+            chunk("{}", Some("tool_calls")),
+            chunk("{}", None),
+        ].into_iter();
         let effects = Arc::clone(&self.effects);
-        let chunks = stream::unfold((0_u8, effects), |(index, effects)| async move {
-            let item = match index {
-                0 => chunk(
-                    r#"{"role":"assistant","tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]}"#,
-                    None,
-                ),
-                1 => chunk("{}", Some("tool_calls")),
-                2 => {
+        let source = stream::poll_fn(move |_context| match chunks.next() {
+            Some(item) => {
+                if chunks.as_slice().is_empty() {
                     effects.lock().unwrap().push("usage");
-                    chunk("{}", None)
                 }
-                _ => {
-                    effects.lock().unwrap().push("logged");
-                    return None;
-                }
-            };
-            Some((Ok(item), (index.checked_add(1).unwrap(), effects)))
+                Poll::Ready(Some(Ok(item)))
+            }
+            None => {
+                effects.lock().unwrap().push("logged");
+                Poll::Ready(None)
+            }
         });
-        ChatMcpLoopResult::Stream(chunks.boxed())
+        ChatMcpLoopResult::Stream(source.boxed())
     }
 }
 
