@@ -214,8 +214,7 @@ fn carried_usage(body: &IndexMap<String, Json>) -> bool {
     matches!(response.get("usage"), Some(Json::Object(_)))
 }
 
-// An estimated usage takes the whole stamped object, without the unset detail fields LiteLLM's dump leaves out;
-// a usage the provider sent takes only the cost, so its own fields stay as sent.
+// An estimated usage takes the whole object without null fields; a provider usage takes only cost.
 fn write_back(body: &mut IndexMap<String, Json>, stamped: &IndexMap<String, Json>, carried: bool) {
     let Some(Json::Object(stamped_response)) = stamped.get("response") else {
         return;
