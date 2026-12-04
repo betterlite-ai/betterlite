@@ -1,3 +1,4 @@
+mod reply;
 mod tests;
 
 use axum::Json;
@@ -16,23 +17,23 @@ use betterlite_mcp::gateway_token::grants::{TokenForm, TokenPorts, aggregate_tok
 use betterlite_mcp::gateway_token::introspection::introspect_gateway_token;
 use betterlite_mcp::gateway_token::revocation::{RevokeRequest, revoke_refresh_token};
 use betterlite_mcp::gateway_token::support::SigningSetup;
-use betterlite_mcp::gateway_token::support::reply::{TokenBody, TokenReply};
+use betterlite_mcp::gateway_token::support::reply::TokenReply;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::session_credentials::resolve_session_signing_keys;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use self::reply::{flow_error_response, server_not_found, token_reply_response};
 use super::{JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server};
 use crate::api::request_form::{
     URLENCODED_FORM_CONTENT_TYPES, last_value, read_form, validation_body,
 };
 use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::auth_resource_grants::denial_response;
-use crate::mcp::oauth_browser::reply::{append_named, oauth_error_response};
-use crate::mcp::oauth_routes::ports::{FlowError, OauthFlows, RequestParts, RouteAuth, TokenArgs};
+use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth, TokenArgs};
+use crate::mcp::oauth_routes::text_response;
 use crate::mcp::oauth_routes::wire::{flow_reply_response, request_snapshot};
-use crate::mcp::oauth_routes::{Detail, text_response};
 
 pub(crate) const TOKEN_PATH: &str = "/token";
 pub(crate) const NAMED_TOKEN_PATH: &str = "/{mcp_server_name}/token";
@@ -282,54 +283,4 @@ fn missing_fields(form: &FormParts, required: &[&'static str]) -> Option<Respons
         )
             .into_response(),
     )
-}
-
-fn server_not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(Detail {
-            detail: SERVER_NOT_FOUND,
-        }),
-    )
-        .into_response()
-}
-
-fn flow_error_response(error: FlowError) -> Response {
-    (
-        error.status,
-        Json(Detail {
-            detail: error.detail,
-        }),
-    )
-        .into_response()
-}
-
-// A gateway token reply keeps its status, body and headers; an OAuth error keeps its public body.
-fn token_reply_response(reply: TokenReply) -> Response {
-    match reply {
-        TokenReply::Json {
-            status,
-            body,
-            headers,
-        } => {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let mut response = token_body_response(*body);
-            *response.status_mut() = status;
-            for (name, value) in &headers {
-                append_named(&mut response, name, value);
-            }
-            response
-        }
-        TokenReply::Error(error) => oauth_error_response(&error),
-    }
-}
-
-// B4676's four token bodies, each serialized through its own wire model.
-fn token_body_response(body: TokenBody) -> Response {
-    match body {
-        TokenBody::SessionPair(pair) => Json(pair).into_response(),
-        TokenBody::ProxyCredential(credential) => Json(credential).into_response(),
-        TokenBody::Revoked(revoked) => Json(revoked).into_response(),
-        TokenBody::Introspection(introspection) => Json(introspection).into_response(),
-    }
 }
