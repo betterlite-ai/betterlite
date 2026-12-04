@@ -100,7 +100,7 @@ pub struct ResponsesMcpDiscoveryResult<Auth> {
 }
 
 #[derive(Debug)]
-pub struct ResponsesMcpOpenAiDiscoveryResult<Auth> {
+pub struct OpenAiDiscoveryResult<Auth> {
     pub discovery: ResponsesMcpDiscoveryResult<Auth>,
     pub openai_tools: Vec<McpOpenAiTool>,
 }

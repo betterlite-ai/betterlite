@@ -25,12 +25,8 @@ pub fn gateway_server_names(tools: &[McpToolConfig]) -> Vec<String> {
         .iter()
         .filter_map(|tool| tool.server_url.as_deref())
         .filter(|url| url.starts_with(LITELLM_PROXY_PREFIX))
-        .map(last_segment)
+        .map(|url| url.rsplit('/').next().unwrap_or_default().to_owned())
         .collect()
-}
-
-fn last_segment(url: &str) -> String {
-    url.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 // get_mcp_server_by_name over the registry's records, with no client IP so every record is reachable
@@ -101,20 +97,9 @@ where
     }
 }
 
-// toolset scope restricts through object_permission, so the name filter yields to it
-#[must_use]
-pub fn effective_server_filter(resolved: &ResolvedServers) -> Option<&[String]> {
-    let filtered = resolved.toolset_ids.is_empty() && !resolved.mcp_servers.is_empty();
-    filtered.then_some(resolved.mcp_servers.as_slice())
-}
-
 // server.server_name or server.alias or server.name, the display name the dedupe stage keys on
 #[must_use]
-pub fn allowed_server_names(servers: &[MCPServer]) -> Vec<String> {
-    servers.iter().map(server_display_name).collect()
-}
-
-fn server_display_name(server: &MCPServer) -> String {
+pub(super) fn server_display_name(server: &MCPServer) -> String {
     let fields = &server.fields;
     fields
         .server_name

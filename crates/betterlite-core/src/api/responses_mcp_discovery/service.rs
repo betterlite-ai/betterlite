@@ -12,13 +12,10 @@ use crate::api::responses_mcp_selection::tools::{deduplicate_mcp_tools, filter_b
 use super::error::ResponsesMcpDiscoveryError;
 use super::limits::check_input;
 use super::records::{
-    DiscoverySettings, McpRequestContext, ResponsesMcpDiscoveryInput, ResponsesMcpDiscoveryResult,
-    ResponsesMcpOpenAiDiscoveryResult,
+    DiscoverySettings, McpRequestContext, OpenAiDiscoveryResult, ResponsesMcpDiscoveryInput,
+    ResponsesMcpDiscoveryResult,
 };
-use super::servers::{
-    ResolvedServers, allowed_server_names, effective_server_filter, gateway_server_names,
-    resolve_servers,
-};
+use super::servers::{ResolvedServers, gateway_server_names, resolve_servers, server_display_name};
 use super::transform::{McpOpenAiTool, ToolTargetFormat, transform_mcp_tools};
 use super::{AllowedServersRequest, McpToolListing, ToolListingRequest};
 
@@ -72,7 +69,9 @@ where
         let names = gateway_server_names(&input.gateway_tools);
         let mut resolved = resolve_servers(&self.listing, &self.registry, auth, &names).await;
         let (permissions, applied) = self.permission_stage(auth, input, &mut resolved).await;
-        let filter = effective_server_filter(&resolved);
+        // toolset scope restricts through object_permission, so the name filter yields to it
+        let filtered = resolved.toolset_ids.is_empty() && !resolved.mcp_servers.is_empty();
+        let filter = filtered.then_some(resolved.mcp_servers.as_slice());
         let listing = ToolListingRequest {
             auth,
             permissions: permissions.as_ref(),
@@ -142,11 +141,11 @@ where
     pub async fn discover_to_openai(
         &self,
         input: &ResponsesMcpDiscoveryInput<Listing::Auth>,
-    ) -> Result<ResponsesMcpOpenAiDiscoveryResult<Listing::Auth>, ResponsesMcpDiscoveryError> {
+    ) -> Result<OpenAiDiscoveryResult<Listing::Auth>, ResponsesMcpDiscoveryError> {
         let discovery = self.discover(input).await?;
         let openai_tools: Vec<McpOpenAiTool> =
             transform_mcp_tools(&discovery.tools, ToolTargetFormat::Responses);
-        Ok(ResponsesMcpOpenAiDiscoveryResult {
+        Ok(OpenAiDiscoveryResult {
             discovery,
             openai_tools,
         })
@@ -175,7 +174,7 @@ fn selected_tools<Auth>(
     fetched: Vec<McpTool>,
     allowed: Vec<MCPServer>,
 ) -> (Vec<McpTool>, BTreeMap<String, String>, Vec<String>) {
-    let server_names = allowed_server_names(&allowed);
+    let server_names: Vec<String> = allowed.iter().map(server_display_name).collect();
     let separator = &settings.tags.separator;
     let filtered = filter_by_allowed_tools(&fetched, &input.gateway_tools, separator);
     let (deduplicated, tool_server_map) =

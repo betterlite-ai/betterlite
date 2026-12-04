@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
-use super::super::records::ResponsesMcpOpenAiDiscoveryResult;
-use super::super::servers::{allowed_server_names, gateway_server_names};
+use super::super::records::OpenAiDiscoveryResult;
+use super::super::servers::{gateway_server_names, server_display_name};
 use super::super::transform::{ToolTargetFormat, transform_mcp_tools};
 use super::{
     FakeListing, FakePermissions, FakeRegistry, ServerKind, discover_input, discovery,
@@ -20,7 +20,7 @@ use crate::api::responses_mcp_selection::tools::McpToolConfig;
 #[test]
 fn display_names_chain_server_name_alias_name(#[case] expected: &str) {
     let servers = vec![server(ServerKind::Weather), team_server(), unknown_server()];
-    let names = allowed_server_names(&servers);
+    let names: Vec<String> = servers.iter().map(server_display_name).collect();
     assert_eq!(names, strings(&["weather", "team", "unknown-srv"]));
     assert!(names.iter().any(|name| name == expected));
 }
@@ -105,8 +105,7 @@ async fn discover_to_openai_returns_responses_tools() {
         vec![gateway_tool("weather")],
         None,
     );
-    let result: ResponsesMcpOpenAiDiscoveryResult<String> =
-        service.discover_to_openai(&input).await.unwrap();
+    let result: OpenAiDiscoveryResult<String> = service.discover_to_openai(&input).await.unwrap();
     assert_eq!(
         tool_names(&result.discovery.tools),
         strings(&["weather-forecast"])

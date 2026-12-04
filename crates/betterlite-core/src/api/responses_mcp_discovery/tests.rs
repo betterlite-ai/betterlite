@@ -293,6 +293,17 @@ impl FakeListing {
             .insert(name.to_owned(), message.to_owned());
         self
     }
+
+    fn record_allowed(&self, request: &AllowedServersRequest<'_, String>) {
+        push_call(
+            &self.allowed_calls,
+            AllowedCall {
+                auth: request.auth.cloned(),
+                permissions: request.permissions.cloned(),
+                servers: request.servers.map(<[String]>::to_vec),
+            },
+        );
+    }
 }
 
 fn exposed(
@@ -308,6 +319,22 @@ fn exposed(
             (alias.clone(), values)
         })
         .collect()
+}
+
+fn push_call<T>(calls: &Mutex<Vec<T>>, call: T) {
+    calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(call);
+}
+
+fn scripted_result<T: Clone>(error: &Option<String>, values: &[T]) -> Result<Vec<T>, ScriptError> {
+    match error {
+        Some(message) => Err(ScriptError {
+            message: message.clone(),
+        }),
+        None => Ok(values.to_vec()),
+    }
 }
 
 #[async_trait]
@@ -337,36 +364,21 @@ impl McpToolListing for FakeListing {
             spendlogs: request.log_list_tools_to_spendlogs,
             source: request.list_tools_log_source.to_owned(),
         };
-        self.listing_calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
-        match &self.listing_error {
-            Some(message) => Err(ScriptError {
-                message: message.clone(),
-            }),
-            None => Ok(self.tools.clone()),
-        }
+        push_call(&self.listing_calls, call);
+        scripted_result(&self.listing_error, &self.tools)
     }
 
     async fn allowed_servers(
         &self,
         request: &AllowedServersRequest<'_, String>,
     ) -> Result<Vec<MCPServer>, ScriptError> {
-        self.allowed_calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(AllowedCall {
-                auth: request.auth.cloned(),
-                permissions: request.permissions.cloned(),
-                servers: request.servers.map(<[String]>::to_vec),
-            });
-        match &self.allowed_error {
-            Some(message) => Err(ScriptError {
+        self.record_allowed(request);
+        if let Some(message) = &self.allowed_error {
+            return Err(ScriptError {
                 message: message.clone(),
-            }),
-            None => Ok(self.allowed.clone()),
+            });
         }
+        Ok(self.allowed.clone())
     }
 
     async fn lookup_toolset(
