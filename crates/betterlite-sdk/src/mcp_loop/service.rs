@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_core::api::responses_mcp_discovery::ToolListingRequest;
 use betterlite_mcp::client::http_transport::capture::{
     BodyChunks, CapturedBody, ErrorCapture, Exchange,
 };
@@ -18,14 +17,13 @@ use betterlite_mcp::client::sessions::negotiate::Callbacks;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
 use betterlite_mcp::client::tools::listing;
 use betterlite_mcp::credentials::{AuthValue, McpAuthType, McpClient};
-use betterlite_mcp::rest_access::headers::{ServerAuthHeader, server_auth_header};
+use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
 use betterlite_mcp::server_utils::prefixes::{
     PrefixPolicy, get_server_prefix, iter_known_server_prefixes, match_known_server_prefix,
 };
 use betterlite_mcp::tools::schemas::McpTool;
-use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -221,14 +219,6 @@ fn answers_to(server: &MCPServer, name: &str, policy: &PrefixPolicy) -> bool {
     iter_known_server_prefixes(server, policy)
         .into_iter()
         .any(|known| known.eq_ignore_ascii_case(name))
-}
-
-pub(crate) fn auth_override(
-    server: &ConfiguredServer,
-    request: &ToolListingRequest<'_, Json>,
-) -> Option<ServerAuthHeader> {
-    let shared = request.mcp_auth_header.map(|value| value.expose_secret());
-    server_auth_header(&server.record, request.mcp_server_auth_headers, shared)
 }
 
 // filter_tools_by_allowed_tools: a set allowlist keeps only its names, a set denylist drops its names.

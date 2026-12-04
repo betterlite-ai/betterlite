@@ -9,11 +9,13 @@ use betterlite_core::api::responses_mcp_discovery::{
 use betterlite_core::api::responses_mcp_selection::ports::{
     McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource,
 };
+use betterlite_mcp::rest_access::headers::server_auth_header;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::decisions::Json;
+use secrecy::ExposeSecret as _;
 
-use super::service::{McpService, McpServiceError, auth_override};
+use super::service::{McpService, McpServiceError};
 
 #[async_trait]
 impl McpToolListing for McpService {
@@ -32,7 +34,8 @@ impl McpToolListing for McpService {
         let selected = self.select(request.servers, request.auth.is_some())?;
         let mut tools = Vec::new();
         for server in selected {
-            let auth = auth_override(server, request);
+            let shared = request.mcp_auth_header.map(|value| value.expose_secret());
+            let auth = server_auth_header(&server.record, request.mcp_server_auth_headers, shared);
             tools.extend(self.list_one(server, auth, request.raw_headers).await);
         }
         Ok(tools)
