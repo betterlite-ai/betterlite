@@ -1,4 +1,3 @@
-use betterlite_logging::logging_metadata::params::MetadataMap;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -10,9 +9,7 @@ use crate::api::responses_mcp_selection::tools::McpToolConfig;
 use crate::api::responses_parameters::mcp_headers::extract_mcp_headers;
 
 use super::error::ResponsesMcpDiscoveryError;
-use super::records::{
-    DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext, MetadataBucket,
-};
+use super::records::{DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext};
 
 // MCPRequestContext.resolve_guardrail_context reads these keys out of both metadata buckets.
 const GUARDRAIL_METADATA_KEYS: [&str; 7] = [
@@ -38,10 +35,20 @@ where
         let user_api_key_auth = request
             .user_api_key_auth
             .as_ref()
-            .or_else(|| metadata_auth(request.litellm_metadata.as_ref()))
-            .or_else(|| metadata_auth(request.metadata.as_ref()))
+            .or_else(|| {
+                request
+                    .litellm_metadata
+                    .as_ref()
+                    .and_then(|bucket| bucket.user_api_key_auth.as_ref())
+            })
+            .or_else(|| {
+                request
+                    .metadata
+                    .as_ref()
+                    .and_then(|bucket| bucket.user_api_key_auth.as_ref())
+            })
             .cloned();
-        let tool_views = tool_header_views(tools);
+        let tool_views: Vec<JsonValue> = tools.iter().map(tool_header_view).collect();
         let headers = extract_mcp_headers(
             request.secret_fields.as_ref(),
             Some(tool_views.as_slice()),
@@ -58,28 +65,22 @@ where
     }
 }
 
-fn metadata_auth<Auth>(bucket: Option<&MetadataBucket<Auth>>) -> Option<&Auth> {
-    bucket.and_then(|bucket| bucket.user_api_key_auth.as_ref())
-}
-
 fn parent_request<Auth>(request: &DiscoveryRequest<Auth>) -> ParentRequest {
     ParentRequest {
         litellm_params: request.litellm_params.clone(),
-        metadata: bucket_fields(request.metadata.as_ref()),
-        litellm_metadata: bucket_fields(request.litellm_metadata.as_ref()),
+        metadata: request
+            .metadata
+            .as_ref()
+            .map(|bucket| bucket.fields.clone()),
+        litellm_metadata: request
+            .litellm_metadata
+            .as_ref()
+            .map(|bucket| bucket.fields.clone()),
         proxy_server_request: request.proxy_server_request.clone(),
     }
 }
 
-fn bucket_fields<Auth>(bucket: Option<&MetadataBucket<Auth>>) -> Option<MetadataMap> {
-    bucket.map(|bucket| bucket.fields.clone())
-}
-
 // extract_mcp_headers reads a tool only for its type and headers, so the view carries nothing else.
-fn tool_header_views(tools: &[McpToolConfig]) -> Vec<JsonValue> {
-    tools.iter().map(tool_header_view).collect()
-}
-
 fn tool_header_view(tool: &McpToolConfig) -> JsonValue {
     let mut fields = IndexMap::new();
     if let Some(kind) = &tool.kind {

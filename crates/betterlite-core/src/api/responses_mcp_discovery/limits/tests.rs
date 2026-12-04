@@ -1,13 +1,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt as _;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use betterlite_openai::api::responses_objects::sdk::tools::McpToolFilter;
 use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
 use rstest::rstest;
-use serde::Serialize;
-use serde::Serializer;
-use serde::ser::Error as SerdeError;
 
 use super::super::error::ResponsesMcpDiscoveryError;
 use super::super::records::{DiscoveryRequest, ResponsesMcpDiscoveryInput};
@@ -303,28 +306,22 @@ fn a_tool_without_allowed_names_counts_zero() {
     check_input(&limits(1024, 1), &input).unwrap();
 }
 
-struct FailingPayload;
-
-impl Serialize for FailingPayload {
-    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        Err(SerdeError::custom("cannot encode"))
-    }
-}
-
+// a path that is not valid UTF-8 fails to serialize before writing any byte
+#[cfg(unix)]
 #[test]
 fn a_serializer_failure_is_a_payload_error() {
+    let payload = PathBuf::from(OsString::from_vec(vec![0xFF_u8]));
     let mut cap = PayloadCap { seen: 16, cap: 16 };
-    let error = cap.encode(&FailingPayload).unwrap_err();
+    let error = cap.encode(&payload).unwrap_err();
     assert!(matches!(error, ResponsesMcpDiscoveryError::Payload(_)));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_over_cap_serializer_failure_is_a_limit_error() {
+    let payload = PathBuf::from(OsString::from_vec(vec![0xFF_u8]));
     let mut cap = PayloadCap { seen: 17, cap: 16 };
-    let error = cap.encode(&FailingPayload).unwrap_err();
+    let error = cap.encode(&payload).unwrap_err();
     assert!(matches!(
         error,
         ResponsesMcpDiscoveryError::Limit(ApiLimitError::JsonTooLarge {
