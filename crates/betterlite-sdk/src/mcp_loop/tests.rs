@@ -5,7 +5,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;

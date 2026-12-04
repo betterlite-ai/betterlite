@@ -507,7 +507,9 @@ async fn runner_drop_waits_for_real_cleanup_after_call_cancellation() {
     }
     drop(operation);
     let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let drop_started = Instant::now();
     caller_runtime.block_on(async move { drop(runner) });
+    assert!(drop_started.elapsed() < Duration::from_secs(4));
     assert!(
         server
             .requests()
