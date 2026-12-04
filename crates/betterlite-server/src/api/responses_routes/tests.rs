@@ -10,6 +10,7 @@ use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
 
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
+use std::str::from_utf8;
 use std::time::Duration;
 
 use axum::Extension;
@@ -478,7 +479,7 @@ async fn estimate_request(app: Router, instructions: Option<&str>) -> Vec<Json> 
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    parse_events(core::str::from_utf8(&bytes).unwrap())
+    parse_events(from_utf8(&bytes).unwrap())
 }
 
 fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {

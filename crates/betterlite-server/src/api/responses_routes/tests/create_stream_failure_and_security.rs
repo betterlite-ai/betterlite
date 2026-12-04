@@ -28,6 +28,7 @@ use rstest::rstest;
 use std::{
     collections::BTreeMap,
     str::FromStr as _,
+    str::from_utf8,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -89,7 +90,7 @@ async fn aliased_stream_keeps_the_client_model_on_every_event() {
     let response = post_stream(app, "client-model").await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let events = parse_events(core::str::from_utf8(&bytes).unwrap());
+    let events = parse_events(from_utf8(&bytes).unwrap());
     let Some(Json::Object(first)) = events.first() else {
         panic!("expected a created event")
     };
