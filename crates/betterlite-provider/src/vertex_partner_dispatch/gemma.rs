@@ -135,7 +135,7 @@ pub(super) async fn execute(
         headers: None,
     })? {
         GemmaReply::Response(response) => Ok(VertexPartnerResult::Chat(response)),
-        GemmaReply::Stream(Ok(stream)) => Ok(VertexPartnerResult::Stream(stream)),
+        GemmaReply::Stream(Ok(frames)) => Ok(VertexPartnerResult::Stream(frames)),
         GemmaReply::Stream(Err(error)) => Err(internal_error(error)),
     }
 }

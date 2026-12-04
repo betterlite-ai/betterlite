@@ -450,13 +450,13 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept upstream request");
-        let mut request = Vec::new();
+        let mut received = Vec::new();
         let mut chunk = [0_u8; 2048];
-        while !request_complete(&request) {
-            let count = stream.read(&mut chunk).await.expect("read request");
-            request.extend_from_slice(&chunk[..count]);
+        while !received_complete(&received) {
+            let count = stream.read(&mut chunk).await.expect("read received");
+            received.extend_from_slice(&chunk[..count]);
         }
-        let request = String::from_utf8(request).expect("request is UTF-8");
+        let request = String::from_utf8(received).expect("request is UTF-8");
         assert!(request.starts_with("POST "));
         assert!(request.contains("HTTP/1.1"));
         assert!(request.contains(&format!("POST /vertex/{model}")));
@@ -533,10 +533,10 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
             chunk,
             Some(betterlite_models::decisions::Json::Object(_))
         ));
-        let chunk = serde_json::to_string(&chunk).expect("the stream chunk serializes");
-        assert!(chunk.contains("hello"));
+        let encoded_chunk = serde_json::to_string(&chunk).expect("the stream chunk serializes");
+        assert!(encoded_chunk.contains("hello"));
         if model.starts_with("meta/") || model.starts_with("openai/gpt-oss") {
-            assert!(chunk.contains(r#""role":"assistant""#));
+            assert!(encoded_chunk.contains(r#""role":"assistant""#));
         }
     } else if successful {
         assert!(matches!(

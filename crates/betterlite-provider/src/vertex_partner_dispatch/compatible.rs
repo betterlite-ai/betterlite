@@ -109,8 +109,8 @@ impl AsyncChunkStream for CompatibleStreamBridge {
                 let repaired = state.push(reply);
                 let chunks = repaired
                     .into_iter()
-                    .map(|chunk| {
-                        serde_json::to_value(chunk)
+                    .map(|repaired_chunk| {
+                        serde_json::to_value(repaired_chunk)
                             .and_then(serde_json::from_value)
                             .map_err(stream_failure)
                     })
@@ -144,8 +144,8 @@ where
     }
 }
 
-async fn read_chunk(stream: &mut CompatibleChatStream) -> Result<Option<Json>, StreamFailure> {
-    match stream {
+async fn read_chunk(source: &mut CompatibleChatStream) -> Result<Option<Json>, StreamFailure> {
+    match source {
         CompatibleChatStream::Lines(stream) => match stream.next().await {
             None => Ok(None),
             Some(Err(error)) => Err(stream_failure(error)),
