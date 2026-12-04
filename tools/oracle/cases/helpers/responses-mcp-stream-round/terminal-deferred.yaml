@@ -1,0 +1,108 @@
+kind: helper
+name: terminal-deferred
+call:
+  responses_mcp_stream_round:
+    operation: terminal_deferred
+    scenarios:
+      - params: null
+        mcp_tools:
+          - type: mcp
+            require_approval: never
+        base_events:
+          - type: response.output_item.added
+            output_index: 0
+            sequence_number: 1
+            item:
+              type: message
+              id: msg_1
+              content: []
+              role: assistant
+              status: completed
+              phase: null
+          - type: response.output_item.added
+            output_index: 1
+            sequence_number: 2
+            item:
+              type: function_call
+              arguments: '{"city":"Paris"}'
+              call_id: call_1
+              name: get_weather
+              id: fc_1
+              caller: null
+              namespace: null
+              status: completed
+          - type: response.completed
+            sequence_number: 3
+            response:
+              id: resp_initial
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: completed
+              output:
+                - type: message
+                  id: msg_1
+                  content: []
+                  role: assistant
+                  status: completed
+                  phase: null
+                - type: function_call
+                  arguments: '{"city":"Paris"}'
+                  call_id: call_1
+                  name: get_weather
+                  id: fc_1
+                  caller: null
+                  namespace: null
+                  status: completed
+        discovery: []
+        advances:
+          - results:
+              - {tool_call_id: call_1, result: sunny, name: get_weather}
+            pending: []
+            follow_up_events:
+              - type: response.created
+                sequence_number: 1
+                response:
+                  id: resp_follow
+                  created_at: 2
+                  model: oracle-model
+                  object: response
+                  status: in_progress
+                  output: []
+              - type: response.in_progress
+                sequence_number: 2
+                response:
+                  id: resp_follow
+                  created_at: 2
+                  model: oracle-model
+                  object: response
+                  status: in_progress
+                  output: []
+              - type: response.output_item.added
+                output_index: 0
+                sequence_number: 3
+                item:
+                  type: message
+                  id: msg_2
+                  content: []
+                  role: assistant
+                  status: in_progress
+                  phase: null
+              - type: response.completed
+                sequence_number: 4
+                response:
+                  id: resp_follow
+                  created_at: 2
+                  model: oracle-model
+                  object: response
+                  status: completed
+                  output:
+                    - type: message
+                      id: msg_2
+                      content: []
+                      role: assistant
+                      status: completed
+                      phase: null
+            failure: null
+env: {}
+compare: {ignore: []}

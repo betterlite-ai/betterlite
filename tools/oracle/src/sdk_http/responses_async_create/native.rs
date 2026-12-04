@@ -5,6 +5,7 @@ use super::scripted::{HookScript, ScriptedPort};
 use super::{Call, Outcome, RunOutcome};
 use crate::sdk_http::error::SdkHttpError;
 use crate::sdk_http::result::Failure;
+use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
@@ -16,14 +17,25 @@ use betterlite_core::api::responses_create_call::deps::{
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::CallbackLists;
+use betterlite_core::api::responses_mcp_stream_round::{
+    error::StreamError,
+    input::{RoundDeps, RoundInput},
+    log::NoLog,
+    provider::{InitialAnswer, InitialProvider, PayloadEvents, ProviderStream},
+    round::ResponsesMcpStreamRound,
+    step::RoundStep,
+};
+use betterlite_core::api::responses_provider_selection::ParameterMap;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 type CreateDeps<'deps> = ResponsesCreateDeps<'deps, Outbound, Configs, Nothing, Nothing, ()>;
 
@@ -85,7 +97,11 @@ async fn run_once(
     api_base: &str,
     deps: &CreateDeps<'_>,
 ) -> Result<RunOutcome, SdkHttpError> {
-    let request = create_call(run, api_base)?;
+    let mut request = create_call(run, api_base)?;
+    let streaming = matches!(run, Json::Object(fields) if fields.get("stream_round") == Some(&Json::Bool(true)));
+    if streaming {
+        request.stream = Some(true);
+    }
     let hook = hook_script(run)?;
     let enabled = hook.is_some();
     let scripted = ScriptedPort::new(hook);
@@ -110,17 +126,22 @@ async fn run_once(
     };
     let answer = wrapped(deps, &request, enabled.then_some(&scripted), &mut log).await;
     let hooks = scripted.observation();
-    match answer {
-        Ok(created) => Ok(RunOutcome {
-            result: Some(created_json(created)?),
-            failure: None,
-            hooks,
-        }),
-        Err(error) => Ok(RunOutcome {
-            result: None,
-            failure: Some(failure_outcome(&error, &fixture.redactor)),
-            hooks,
-        }),
+    let (result, failure) = match answer {
+        Ok(created) => (Some(answered(created, streaming).await?), None),
+        Err(error) => (None, Some(failure_outcome(&error, &fixture.redactor))),
+    };
+    Ok(RunOutcome {
+        result,
+        failure,
+        hooks,
+    })
+}
+
+async fn answered(created: Created<()>, streaming: bool) -> Result<Json, SdkHttpError> {
+    if streaming {
+        stream_round_json(created).await
+    } else {
+        created_json(created)
     }
 }
 
@@ -175,15 +196,84 @@ fn created_json(created: Created<()>) -> Result<Json, SdkHttpError> {
         }
         Created::Raw(raw) => serde_json::from_str(raw.get())
             .map_err(|error| SdkHttpError::Invalid(error.to_string())),
-        Created::Chat(_) => Err(SdkHttpError::Invalid(String::from(
-            "a chat outcome is not an async create answer",
-        ))),
-        Created::Live(_) => Err(SdkHttpError::Invalid(String::from(
-            "a live stream is not an async create answer",
-        ))),
-        Created::Synthetic(_) => Err(SdkHttpError::Invalid(String::from(
-            "a synthetic stream is not an async create answer",
-        ))),
+        Created::Chat(_) | Created::Live(_) | Created::Synthetic(_) => Err(SdkHttpError::Invalid(
+            String::from("a chat, live or synthetic answer has no responses body"),
+        )),
+    }
+}
+
+async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
+    let Created::Live(live) = created else {
+        return Err(SdkHttpError::Invalid(String::from(
+            "the stream round needs a live provider stream",
+        )));
+    };
+    let ready = Arc::new(Ready(Mutex::new(Some(ProviderStream {
+        stream: Box::new(PayloadEvents {
+            source: live.source,
+        }),
+        model: Some(live.setup.model),
+        litellm_metadata: transcode(&live.setup.litellm_metadata)
+            .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
+        custom_llm_provider: Some(live.setup.custom_llm_provider),
+        label: String::from("ResponsesAPIStreamingIterator"),
+    }))));
+    let input = RoundInput {
+        base_iterator: None,
+        mcp_events: Vec::new(),
+        tool_server_map: BTreeMap::new(),
+        mcp_tools_with_litellm_proxy: Vec::new(),
+        user_api_key_auth: None,
+        original_request_params: ParameterMap::new(),
+        client_side_auth_header_name: String::from("x-mcp-auth"),
+    };
+    let deps = RoundDeps {
+        provider: ready,
+        log: Arc::new(NoLog),
+        ids: Arc::new(|| String::from("mcp-call")),
+    };
+    let mut round = ResponsesMcpStreamRound::new(input, deps)
+        .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
+    drive_round(&mut round).await
+}
+async fn drive_round(round: &mut ResponsesMcpStreamRound) -> Result<Json, SdkHttpError> {
+    let mut events: Vec<Json> = Vec::new();
+    loop {
+        match round
+            .next_step()
+            .await
+            .map_err(|error| SdkHttpError::Invalid(error.to_string()))?
+        {
+            RoundStep::Emit(event) => events
+                .push(transcode(&event).map_err(|error| SdkHttpError::Invalid(error.to_string()))?),
+            RoundStep::ExecuteTools(_response) => {
+                return Err(SdkHttpError::Invalid(String::from(
+                    "a stream round without tools cannot execute them",
+                )));
+            }
+            RoundStep::Finished => break,
+        }
+    }
+    Ok(Json::Object(IndexMap::from([(
+        String::from("events"),
+        Json::List(events),
+    )])))
+}
+
+struct Ready(Mutex<Option<ProviderStream>>);
+
+#[async_trait]
+impl InitialProvider for Ready {
+    async fn create_initial(&self, _params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(InitialAnswer::Stream)
+            .ok_or_else(|| StreamError {
+                status_code: None,
+                message: String::from("the provider stream was already taken"),
+            })
     }
 }
 
