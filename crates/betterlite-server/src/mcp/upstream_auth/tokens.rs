@@ -45,23 +45,10 @@ pub fn obo_subject_token(
     headers: &RawHeaders,
     auth: Option<&UserAPIKeyAuth>,
 ) -> Result<Option<SecretString>, AuthError> {
-    match server.fields.auth_type {
-        Some(MCPAuth::Oauth2TokenExchange) => extract_subject_token(None, headers, auth),
-        None
-        | Some(
-            MCPAuth::None
-            | MCPAuth::ApiKey
-            | MCPAuth::BearerToken
-            | MCPAuth::Basic
-            | MCPAuth::Authorization
-            | MCPAuth::Token
-            | MCPAuth::Oauth2
-            | MCPAuth::AwsSigv4
-            | MCPAuth::Oauth2IdJag
-            | MCPAuth::TruePassthrough
-            | MCPAuth::OauthDelegate,
-        ) => Ok(None),
-    }
+    (server.fields.auth_type == Some(MCPAuth::Oauth2TokenExchange))
+        .then(|| extract_subject_token(None, headers, auth))
+        .transpose()
+        .map(Option::flatten)
 }
 
 #[must_use]
