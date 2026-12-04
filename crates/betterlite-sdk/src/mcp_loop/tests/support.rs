@@ -306,10 +306,16 @@ pub(crate) struct Recorded {
 const BODY_LIMIT: usize = 0x0010_0000;
 
 #[derive(Clone)]
+enum ServerMode {
+    Normal,
+    Refusing,
+    Delayed,
+}
+
+#[derive(Clone)]
 struct ServerState {
     requests: Arc<Mutex<Vec<Recorded>>>,
-    refusing: bool,
-    delayed_cleanup: bool,
+    mode: ServerMode,
     cleanup_release: Option<Arc<Notify>>,
     tool_call_started: Arc<Notify>,
     completed_deletes: Arc<AtomicUsize>,
@@ -325,30 +331,22 @@ pub(crate) struct RawMcpServer {
 
 impl RawMcpServer {
     pub(crate) async fn start() -> Self {
-        Self::start_with(false).await
+        Self::start_with_options(ServerMode::Normal, None).await
     }
 
     pub(crate) async fn refusing() -> Self {
-        Self::start_with(true).await
+        Self::start_with_options(ServerMode::Refusing, None).await
     }
 
     pub(crate) async fn delayed_cleanup(cleanup_release: Option<Arc<Notify>>) -> Self {
-        Self::start_with_options(false, true, cleanup_release).await
+        Self::start_with_options(ServerMode::Delayed, cleanup_release).await
     }
 
     pub(crate) async fn tool_call_started(&self) {
         self.tool_call_started.notified().await;
     }
 
-    async fn start_with(refusing: bool) -> Self {
-        Self::start_with_options(refusing, false, None).await
-    }
-
-    async fn start_with_options(
-        refusing: bool,
-        delayed_cleanup: bool,
-        cleanup_release: Option<Arc<Notify>>,
-    ) -> Self {
+    async fn start_with_options(mode: ServerMode, cleanup_release: Option<Arc<Notify>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the test server binds");
@@ -360,8 +358,7 @@ impl RawMcpServer {
         let completed_deletes = Arc::new(AtomicUsize::new(0));
         let state = ServerState {
             requests: Arc::clone(&requests),
-            refusing,
-            delayed_cleanup,
+            mode,
             cleanup_release,
             tool_call_started: Arc::clone(&tool_call_started),
             completed_deletes: Arc::clone(&completed_deletes),
@@ -422,7 +419,7 @@ async fn record(State(state): State<ServerState>, request: IncomingRequest) -> R
     if text_field(&message, "method") == Some("tools/call") {
         delay_tool_call(&state).await;
     }
-    let (status, body_text) = respond(&message, state.refusing);
+    let (status, body_text) = respond(&message, matches!(state.mode, ServerMode::Refusing));
     let mut response = Response::new(Body::from(body_text));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     response
@@ -467,7 +464,7 @@ async fn delete_response(state: &ServerState) -> Response {
     if let Some(release) = &state.cleanup_release {
         release.notified().await;
     }
-    if state.delayed_cleanup {
+    if matches!(state.mode, ServerMode::Delayed) {
         sleep(Duration::from_millis(100)).await;
     }
     state.completed_deletes.fetch_add(1, Ordering::SeqCst);
@@ -479,7 +476,7 @@ async fn delete_response(state: &ServerState) -> Response {
 
 async fn delay_tool_call(state: &ServerState) {
     state.tool_call_started.notify_one();
-    if state.delayed_cleanup {
+    if matches!(state.mode, ServerMode::Delayed) {
         sleep(Duration::from_secs(5)).await;
     }
 }

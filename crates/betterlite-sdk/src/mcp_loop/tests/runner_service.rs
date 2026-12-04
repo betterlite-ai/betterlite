@@ -556,6 +556,7 @@ fn runner_plain_cancelled_call_finishes_real_cleanup() {
     runtime.block_on(async {
         let mut operation = Box::pin(runner.run(&call, &target, true));
         tokio::select! {
+            biased;
             () = server.tool_call_started() => {}
             result = &mut operation => panic!("the delayed MCP tool call is still pending: {result:?}"),
         }
@@ -564,7 +565,7 @@ fn runner_plain_cancelled_call_finishes_real_cleanup() {
     let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let drop_started = Instant::now();
     caller_runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(4), async {
+        timeout(Duration::from_secs(4), async {
             while server.completed_deletes.load(Ordering::SeqCst) != 2 {
                 sleep(Duration::from_millis(10)).await;
             }
@@ -615,10 +616,9 @@ fn runner_failure_cancelled_wait_keeps_cleanup_tracked() {
         runner.plan_timeout = Duration::from_millis(500);
         let target = ScriptedTarget::new(vec![]);
         let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-        let _elapsed =
-            tokio::time::timeout(Duration::from_millis(750), runner.run(&call, &target, true))
-                .await
-                .expect_err("the caller times out while the planner's DELETE remains pending");
+        let _elapsed = timeout(Duration::from_millis(750), runner.run(&call, &target, true))
+            .await
+            .expect_err("the caller times out while the planner's DELETE remains pending");
         assert_eq!(server.completed_deletes.load(Ordering::SeqCst), 0);
         assert!(
             server
@@ -628,12 +628,12 @@ fn runner_failure_cancelled_wait_keeps_cleanup_tracked() {
         );
         runner.service.tracker.close();
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), runner.service.tracker.wait())
+            timeout(Duration::from_millis(20), runner.service.tracker.wait())
                 .await
                 .is_err()
         );
         release.notify_one();
-        tokio::time::timeout(Duration::from_secs(2), runner.service.tracker.wait())
+        timeout(Duration::from_secs(2), runner.service.tracker.wait())
             .await
             .expect("the session tracker drains the cancelled caller's cleanup");
         assert_eq!(server.completed_deletes.load(Ordering::SeqCst), 1);

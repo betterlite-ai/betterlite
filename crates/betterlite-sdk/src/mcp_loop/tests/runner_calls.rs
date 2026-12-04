@@ -25,14 +25,7 @@ fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
         assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|request| skipped(request, false)));
         assert!(request_has_text(&calls[1], "called search"));
-        assert_eq!(
-            server
-                .methods()
-                .iter()
-                .filter(|method| *method == "tools/list")
-                .count(),
-            1
-        );
+        assert_method_count(&server, "tools/list", 1);
         let calls_made: Vec<_> = server
             .requests()
             .into_iter()
@@ -76,14 +69,7 @@ fn runner_loop_serves_two_calls_in_a_row() {
         };
         assert_eq!(content_of(&first_answer), "done");
         assert_eq!(content_of(&second_answer), "done");
-        assert_eq!(
-            server
-                .methods()
-                .iter()
-                .filter(|method| *method == "tools/call")
-                .count(),
-            2
-        );
+        assert_method_count(&server, "tools/call", 2);
     });
 }
 
@@ -121,14 +107,7 @@ fn runner_loop_serves_concurrent_calls() {
         };
         assert_eq!(content_of(&left_answer), "done");
         assert_eq!(content_of(&right_answer), "done");
-        assert_eq!(
-            server
-                .methods()
-                .iter()
-                .filter(|method| *method == "tools/call")
-                .count(),
-            2
-        );
+        assert_method_count(&server, "tools/call", 2);
     });
 }
 
@@ -233,14 +212,7 @@ fn runner_stream_follow_up_is_a_chat_stream() {
         assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|request| skipped(request, true)));
         assert!(request_has_text(&calls[1], "called search"));
-        assert_eq!(
-            server
-                .methods()
-                .iter()
-                .filter(|method| *method == "tools/call")
-                .count(),
-            1
-        );
+        assert_method_count(&server, "tools/call", 1);
     });
 }
 
@@ -473,6 +445,11 @@ fn runner_plain_rejects_bad_server_settings() {
             ..
         })
     ));
+}
+
+#[test]
+fn runner_plain_rejects_invalid_server_settings() {
+    let runtime = support::test_runtime();
     assert!(matches!(
         attempt(
             runtime.handle(),

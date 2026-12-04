@@ -161,6 +161,41 @@ impl ChatMcpRunner {
             Err(error) => Err(CompletionCallError::McpLoop(Box::new(error))),
         }
     }
+    async fn execute(
+        &self,
+        call: &PreparedCall,
+        target: &dyn CallTarget,
+    ) -> Result<CallOutcome, CompletionCallError> {
+        let plan = self.plan(call).await?;
+        let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
+        let mut outcome = target
+            .call(request, None)
+            .await
+            .map_err(CompletionCallError::Call)?;
+        let reply = reply_kind(&outcome)?;
+        match plan.after_initial(reply) {
+            InitialAction::Return => Ok(outcome),
+            InitialAction::AttachMetadata => {
+                attach_metadata(&mut outcome, &plan.openai_tools)?;
+                Ok(outcome)
+            }
+            InitialAction::RunTools => {
+                let transport = TargetTransport {
+                    target,
+                    failure: Mutex::new(None),
+                };
+                let initial = convert_outcome::<CompletionCallError>(outcome)?;
+                let result = self.run_loop(&plan, initial, &transport).await;
+                // A follow-up model call failed inside the loop, and the loop can only report its own error type.
+                let failure = transport
+                    .failure
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                failure.map_or(result, Err)
+            }
+        }
+    }
 }
 
 fn reply_kind(outcome: &CallOutcome) -> Result<InitialReply, CompletionCallError> {
@@ -228,10 +263,10 @@ impl McpLoopRunner for ChatMcpRunner {
             loop_timeout: self.loop_timeout,
             owns_shutdown: false,
         };
-        let call = call.clone();
+        let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.execute(&call, &proxy).await;
+                let result = worker.execute(&prepared, &proxy).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;
@@ -240,43 +275,5 @@ impl McpLoopRunner for ChatMcpRunner {
             &self.runtime,
         );
         drive_target_task(task, receiver, target).await
-    }
-}
-
-impl ChatMcpRunner {
-    async fn execute(
-        &self,
-        call: &PreparedCall,
-        target: &dyn CallTarget,
-    ) -> Result<CallOutcome, CompletionCallError> {
-        let plan = self.plan(call).await?;
-        let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
-        let mut outcome = target
-            .call(request, None)
-            .await
-            .map_err(CompletionCallError::Call)?;
-        let reply = reply_kind(&outcome)?;
-        match plan.after_initial(reply) {
-            InitialAction::Return => Ok(outcome),
-            InitialAction::AttachMetadata => {
-                attach_metadata(&mut outcome, &plan.openai_tools)?;
-                Ok(outcome)
-            }
-            InitialAction::RunTools => {
-                let transport = TargetTransport {
-                    target,
-                    failure: Mutex::new(None),
-                };
-                let initial = convert_outcome::<CompletionCallError>(outcome)?;
-                let result = self.run_loop(&plan, initial, &transport).await;
-                // A follow-up model call failed inside the loop, and the loop can only report its own error type.
-                let failure = transport
-                    .failure
-                    .lock()
-                    .ok()
-                    .and_then(|mut slot| slot.take());
-                failure.map_or(result, Err)
-            }
-        }
     }
 }

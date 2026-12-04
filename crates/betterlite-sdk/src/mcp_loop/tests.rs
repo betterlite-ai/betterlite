@@ -32,7 +32,7 @@ use serde_json::Number;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::{JoinError, yield_now};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -98,6 +98,18 @@ fn object(text: &str) -> Json {
     serde_json::from_str(text).expect("the object parses")
 }
 
+fn assert_method_count(server: &RawMcpServer, method: &str, expected: usize) {
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|recorded| recorded.as_str() == method)
+            .count(),
+        expected,
+        "unexpected MCP request count for {method}"
+    );
+}
+
 fn attempt(runtime: &Handle, text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
     let entry: McpServerSettings =
         serde_json::from_str(text).map_err(|error| McpLoopSetupError::Invalid {
@@ -124,7 +136,7 @@ async fn runner_loop_proxy_routes_retry_to_target() {
     assert_eq!(proxy.name(), "mcp-loop-proxy");
     let request = kwargs(vec![("marker", Json::Bool(true))]);
     let (outcome, ()) = tokio::join!(proxy.retry(request.clone(), None), async {
-        let (forwarded, response) = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+        let (forwarded, response) = timeout(Duration::from_secs(1), receiver.recv())
             .await
             .expect("the proxy forwards its request")
             .expect("the request sender remains alive");
@@ -149,12 +161,13 @@ async fn runner_failure_worker_ends_pending_model_call() {
     let tracker = TaskTracker::new();
     let worker = tracker.spawn(async move {
         tokio::select! {
+            biased;
             () = started.cancelled() => {},
             result = proxy.call(RequestMap::default(), None) => panic!("the model is pending: {result:?}"),
         }
         Err(CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(ChatError::Timeout))))
     });
-    let error = tokio::time::timeout(
+    let error = timeout(
         Duration::from_secs(1),
         drive_target_task(worker, receiver, &target),
     )

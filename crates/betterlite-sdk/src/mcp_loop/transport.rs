@@ -6,6 +6,7 @@ use betterlite_core::api::chat_mcp_loop::records::{ChatMcpLoopResult, Completion
 use betterlite_core::api::chat_mcp_plans::records::InitialCall;
 use betterlite_openai::chat::execution::ChatError;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
@@ -24,21 +25,23 @@ pub(super) struct TargetProxy {
 }
 
 pub(super) async fn drive_target_task(
-    task: tokio::task::JoinHandle<Result<CallOutcome, CompletionCallError>>,
+    task: JoinHandle<Result<CallOutcome, CompletionCallError>>,
     mut receiver: mpsc::Receiver<TargetRequest>,
     target: &dyn CallTarget,
 ) -> Result<CallOutcome, CompletionCallError> {
     tokio::pin!(task);
     loop {
         tokio::select! {
+            biased;
             result = &mut task => {
                 return result.map_err(|source| CompletionCallError::McpTask { source })?;
             }
-            request = receiver.recv() => {
-                let Some((request, response)) = request else {
+            incoming = receiver.recv() => {
+                let Some((request, response)) = incoming else {
                     return task.await.map_err(|source| CompletionCallError::McpTask { source })?;
                 };
                 let result = tokio::select! {
+                    biased;
                     result = &mut task => {
                         return result.map_err(|source| CompletionCallError::McpTask { source })?;
                     }
