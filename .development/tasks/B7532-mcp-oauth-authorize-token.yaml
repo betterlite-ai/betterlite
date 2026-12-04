@@ -47,6 +47,7 @@ scope:
     - "crates/betterlite-server/src/mcp/dcr_flows/mint.rs"
     - crates/betterlite-server/src/mcp/auth_flows.rs
     - crates/betterlite-server/src/mcp/auth_flows/**
+    - tools/oracle/src/helpers/mcp/b7530.rs
   lint_tables: false
 
 references:
@@ -98,6 +99,7 @@ out_of_scope:
   - "ensure_oauth2: B4719. The routes and the OauthFlows implementation: B4719 (routes) and B7321 (implementation)."
   - "bridge_token_flow.py functions (prepare, finish, error mapping, credential checks): B4658 and B4666. enforce_oauth_identity_binding: B4659, with one change this task makes (architect, 12-04): BindingRequest and EnforceCall carry the id_token as Option<&SecretString>, set only for a non-empty string id_token as enforce.rs reads it today, instead of the whole token response, so no token travels through the binding port as plain JSON. The one untyped provider passthrough field may carry the budgeted #[expect(clippy::disallowed_types)] the way crates/betterlite-core/src/api/mcp_client_resources.rs does."
   - "validate_token_response is B7530's function, and this task changes it once (architect, 12-04 01:40, replacing the 00:30 call): it takes a typed view instead of a JSON object, with access_token, refresh_token and id_token as Option<&SecretString>, token_type, scope and expires_in typed, and the provider extensions as the one untyped passthrough map. A rule keyed by a modeled field reads that field, any other key reads the extensions with LiteLLM's top-level then dot-path lookup (discoverable_endpoints.py L583-L596), and comparison_text keeps its normalization. A token field compares in constant time with subtle and matches when LiteLLM's would, so token_validation={access_token: up-1} succeeds as on the pin; on a mismatch or absence of a token field the 403 detail writes [REDACTED] for both values where LiteLLM writes the upstream token and the expected value, and that redaction is the deviation row (security), replacing the old token-free view row."
+  - "One parser builds that typed view (architect, 12-04 02:20). The typed token response parse (TokenFields, TokenText, TextValue, ExpiresIn, ProviderFields and validation_input) moves from crates/betterlite-server/src/mcp/auth_flows/exchange/json.rs into a module under crates/betterlite-mcp/src/oauth_state/token_rules/, with a public parse from the response body. The server's UpstreamToken keeps its mint field and holds the moved type, token_rules tests build their views through it instead of their own Fixture builder, and B7530's oracle helper tools/oracle/src/helpers/mcp/b7530.rs (token_rules at L60-L80) serializes its token_response JSON and parses it the same way, so the helper compiles against the new signature with no third copy of the parse. The budgeted provider passthrough #[expect] moves with the field."
   - "The faults package and normalize of upstream rejections: B7970, which implements the FaultRenderer port; this task only uses the port."
   - "The /callback route that receives the upstream code: B7971."
 
@@ -114,5 +116,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 2600
+  max_changed_lines: 3000
   max_new_expects: 1
