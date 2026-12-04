@@ -1,0 +1,45 @@
+name: chat-ollama-openai-key
+config: |
+  model_list:
+    - model_name: ollama-chat-openai-key-model
+      litellm_params:
+        model: ollama_chat/llama3.1
+        api_base: "{{upstream}}"
+  router_settings: {num_retries: 0}
+env:
+  OPENAI_API_KEY: oracle-openai-key
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-ollama-chat-openai-key
+  body:
+    model: ollama-chat-openai-key-model
+    messages:
+      - {role: user, content: Say hello over ollama chat.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-ollama-chat-openai-key-1}
+    body:
+      model: llama3.1
+      created_at: "2024-07-22T00:00:00Z"
+      message: {role: assistant, content: hello from ollama chat}
+      done: true
+      done_reason: stop
+      prompt_eval_count: 4
+      eval_count: 3
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /id
+      why: each side mints its own chat completion id for the Ollama reply.
+    - pointer: /created
+      why: each side stamps the Ollama reply from its own clock.
+    - pointer: /choices/0/provider_specific_fields
+      why: betterlite always writes the empty map its shared choice type carries, and the Ollama transform never sets one.
+    - pointer: /choices/0/message/provider_specific_fields
+      why: betterlite always writes the refusal holder its shared message type carries, and the Ollama transform never sets one.
