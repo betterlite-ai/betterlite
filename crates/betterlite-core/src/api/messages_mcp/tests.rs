@@ -622,9 +622,8 @@ async fn guardrail_context_reaches_the_executor_across_rounds() {
     ]);
     let effects = harness.effects();
     assert_eq!(effects.len(), 2);
-    for effect in effects {
-        assert_eq!(effect.guardrail_context, expected);
-    }
+    assert_eq!(effects[0].guardrail_context, expected);
+    assert_eq!(effects[1].guardrail_context, expected);
 }
 
 #[test]

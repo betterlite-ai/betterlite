@@ -195,8 +195,12 @@ where
             if results.is_empty() {
                 break;
             }
-            messages.push(conversation::assistant_message(&response));
-            messages.push(conversation::tool_result_message(&results));
+            messages
+                .generated
+                .push(conversation::assistant_message(&response));
+            messages
+                .generated
+                .push(conversation::tool_result_message(&results));
             response = self
                 .call_response(expansion.call, &messages, expansion.tools.clone())
                 .await?;

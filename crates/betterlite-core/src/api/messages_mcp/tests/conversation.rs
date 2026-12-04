@@ -99,7 +99,7 @@ fn tool_result_message_writes_one_block_per_result() {
 fn encoded(messages: Vec<GeneratedMessage>) -> Vec<Json> {
     let mut list = MessageList::new(Vec::new());
     for message in messages {
-        list.push(message);
+        list.generated.push(message);
     }
     list.encode().expect("the generated turns encode")
 }
