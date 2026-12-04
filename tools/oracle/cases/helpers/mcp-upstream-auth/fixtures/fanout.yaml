@@ -1,0 +1,790 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-auth-fanout",
+  "call": {
+    "b8460": {
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "transport": "http",
+        "alias": "alias"
+      },
+      "headers": [],
+      "header_name": "authorization",
+      "auth": null,
+      "oauth2": null,
+      "byok": null,
+      "per_server": {},
+      "selected": null,
+      "subject": null,
+      "scope": [
+        {
+          "server_id": "two",
+          "name": "two",
+          "transport": "http"
+        }
+      ],
+      "materialized": null,
+      "failure_status": null
+    }
+  },
+  "calls": [
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "none"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "none"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "api_key"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "api_key"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "basic"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "basic"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "true_passthrough"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "true_passthrough"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth_delegate"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth_delegate"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "delegate_auth_to_upstream": true
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "delegate_auth_to_upstream": true
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "is_byok": true
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "is_byok": true
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "oauth2_flow": "client_credentials"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "oauth2_flow": "client_credentials"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2_token_exchange"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2_token_exchange"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2_id_jag"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "auth_type": "oauth2_id_jag"
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "two",
+            "name": "two",
+            "transport": "http",
+            "oauth_passthrough": true,
+            "extra_headers": [
+              "Authorization"
+            ]
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [
+          {
+            "server_id": "one",
+            "name": "two",
+            "transport": "http",
+            "oauth_passthrough": true,
+            "extra_headers": [
+              "Authorization"
+            ]
+          }
+        ],
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias"
+        },
+        "headers": [],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": null,
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": [],
+        "materialized": null,
+        "failure_status": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
