@@ -25,7 +25,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
-use serde_json::json;
+use serde_json::Number;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ use crate::call_wrapper::error::{CallError, plain_error};
 use crate::completion_call::error::CompletionCallError;
 use crate::completion_call::ports::McpLoopRunner as _;
 use crate::completion_request::call::PreparedCompletion;
-use crate::mcp_loop::convert::{McpServerSettings, resolve_servers};
+use crate::mcp_loop::convert::{AuthType, McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
 use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::outcome::outcome_of_loop;
@@ -81,7 +81,7 @@ fn skipped(request: &RequestMap, stream: bool) -> bool {
 }
 
 fn number(value: f64) -> Json {
-    serde_json::from_value(json!(value)).expect("the number parses")
+    Json::Number(Number::from_f64(value).expect("the number is representable"))
 }
 
 fn object(text: &str) -> Json {
@@ -89,7 +89,12 @@ fn object(text: &str) -> Json {
 }
 
 fn attempt(text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
-    let entry: McpServerSettings = serde_json::from_str(text).expect("the server settings parse");
+    let entry: McpServerSettings =
+        serde_json::from_str(text).map_err(|error| McpLoopSetupError::Invalid {
+            server: "fake".to_owned(),
+            feature: "server settings",
+            value: error.to_string(),
+        })?;
     let servers = BTreeMap::from([("fake".to_owned(), entry)]);
     ChatMcpRunner::new(servers, &transports(), fixed_clock, ApiLimits::default())
 }
@@ -365,15 +370,15 @@ async fn runner_plain_keeps_request_parameters_and_prepared_kwargs() {
     ]);
     let call = prepared(None, false, kwargs(vec![("top_p", prepared_top_p.clone())]));
     let enriched = enrich_prepared(PreparedCompletion::McpLoop(call), &request);
-    let PreparedCompletion::McpLoop(call) = enriched else {
+    let PreparedCompletion::McpLoop(mcp_call) = enriched else {
         panic!("the MCP loop call survives");
     };
-    assert!(call.stream);
-    assert_eq!(call.kwargs.get("temperature"), Some(&temperature));
-    assert_eq!(call.kwargs.get("top_p"), Some(&prepared_top_p));
-    assert!(!call.kwargs.contains_key("model"));
-    assert!(!call.kwargs.contains_key("messages"));
-    assert!(!call.kwargs.contains_key("stream"));
+    assert!(mcp_call.stream);
+    assert_eq!(mcp_call.kwargs.get("temperature"), Some(&temperature));
+    assert_eq!(mcp_call.kwargs.get("top_p"), Some(&prepared_top_p));
+    assert!(!mcp_call.kwargs.contains_key("model"));
+    assert!(!mcp_call.kwargs.contains_key("messages"));
+    assert!(!mcp_call.kwargs.contains_key("stream"));
 }
 
 #[tokio::test]
@@ -430,9 +435,8 @@ async fn runner_plain_unauthenticated_unknown_server_lists_nothing() {
 #[tokio::test]
 async fn runner_plain_allowed_tools_keep_their_names() {
     let server = RawMcpServer::start().await;
-    let entry: McpServerSettings =
-        serde_json::from_value(json!({"url": server.url(), "allowed_tools": ["search"]}))
-            .expect("the server settings parse");
+    let mut entry = settings(&server.url(), None);
+    entry.allowed_tools = Some(vec!["search".to_owned()]);
     let runner = runner(entry);
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
@@ -450,9 +454,8 @@ async fn runner_plain_allowed_tools_keep_their_names() {
 #[tokio::test]
 async fn runner_plain_disallowed_tools_are_dropped() {
     let server = RawMcpServer::start().await;
-    let entry: McpServerSettings =
-        serde_json::from_value(json!({"url": server.url(), "disallowed_tools": ["search"]}))
-            .expect("the server settings parse");
+    let mut entry = settings(&server.url(), None);
+    entry.disallowed_tools = Some(vec!["search".to_owned()]);
     let runner = runner(entry);
     let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
     let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
@@ -592,7 +595,7 @@ async fn runner_plain_sends_the_server_auth_value() {
 fn runner_plain_reads_the_server_settings() {
     let default_entry = settings("http://127.0.0.1:1/mcp", None);
     let mut short_entry = settings("http://127.0.0.1:2/mcp", None);
-    short_entry.timeout = Some(2.5);
+    short_entry.timeout = Some(2.5_f64);
     let servers = resolve_servers(BTreeMap::from([
         ("default".to_owned(), default_entry),
         ("short".to_owned(), short_entry),
@@ -776,14 +779,11 @@ async fn runner_loop_forwards_declared_extra_headers() {
     }));
 }
 
-fn caller_headers_settings(url: &str, auth_type: &str) -> McpServerSettings {
-    serde_json::from_value(json!({
-        "url": url,
-        "transport": "http",
-        "auth_type": auth_type,
-        "extra_headers": ["Authorization", "X-Tenant"],
-    }))
-    .expect("the server settings parse")
+fn caller_headers_settings(url: &str, auth_type: AuthType) -> McpServerSettings {
+    let mut entry = settings(url, None);
+    entry.auth_type = Some(auth_type);
+    entry.extra_headers = Some(vec!["Authorization".to_owned(), "X-Tenant".to_owned()]);
+    entry
 }
 
 #[tokio::test]
@@ -791,7 +791,7 @@ async fn runner_loop_strips_the_caller_bearer_for_token_exchange() {
     let server = RawMcpServer::start().await;
     let runner = runner(caller_headers_settings(
         &server.url(),
-        "oauth2_token_exchange",
+        AuthType::Oauth2TokenExchange,
     ));
     let target = ScriptedTarget::new(vec![
         Ok(CallOutcome::Response(tool_call("fake-search"))),
@@ -821,7 +821,7 @@ async fn runner_loop_strips_the_caller_bearer_for_token_exchange() {
 #[tokio::test]
 async fn runner_loop_strips_the_caller_bearer_for_oauth2() {
     let server = RawMcpServer::start().await;
-    let runner = runner(caller_headers_settings(&server.url(), "oauth2"));
+    let runner = runner(caller_headers_settings(&server.url(), AuthType::Oauth2));
     let target = ScriptedTarget::new(vec![
         Ok(CallOutcome::Response(tool_call("fake-search"))),
         Ok(CallOutcome::Response(completion("done"))),
@@ -850,7 +850,10 @@ async fn runner_loop_strips_the_caller_bearer_for_oauth2() {
 #[tokio::test]
 async fn runner_loop_forwards_the_caller_bearer_for_a_bearer_server() {
     let server = RawMcpServer::start().await;
-    let runner = runner(caller_headers_settings(&server.url(), "bearer_token"));
+    let runner = runner(caller_headers_settings(
+        &server.url(),
+        AuthType::BearerToken,
+    ));
     let target = ScriptedTarget::new(vec![
         Ok(CallOutcome::Response(tool_call("fake-search"))),
         Ok(CallOutcome::Response(completion("done"))),
@@ -878,12 +881,10 @@ async fn runner_loop_forwards_the_caller_bearer_for_a_bearer_server() {
 
 #[test]
 fn runner_plain_rejects_unknown_server_settings() {
-    let encoded = json!({
-        "url": "http://127.0.0.1:1/mcp",
-        "allowed_params": {"search": ["q"]},
-    });
-    let error = serde_json::from_value::<McpServerSettings>(encoded)
-        .expect_err("the unsupported setting is refused");
+    let error = serde_json::from_str::<McpServerSettings>(
+        r#"{"url": "http://127.0.0.1:1/mcp", "allowed_params": {"search": ["q"]}}"#,
+    )
+    .expect_err("the unsupported setting is refused");
     assert!(error.to_string().contains("allowed_params"), "{error}");
 }
 
@@ -892,13 +893,10 @@ fn runner_plain_rejects_unknown_server_settings() {
 #[case::header("header-secret")]
 #[case::static_header("static-secret")]
 fn runner_plain_redacts_credential_settings(#[case] secret: &str) {
-    let encoded = json!({
-        "url": "http://127.0.0.1:1/mcp",
-        "authentication_token": "token-secret",
-        "auth_value": {"authorization": "header-secret"},
-        "static_headers": {"x-api-key": "static-secret"},
-    });
-    let entry: McpServerSettings = serde_json::from_value(encoded).expect("the settings parse");
+    let entry: McpServerSettings = serde_json::from_str(
+        r#"{"url": "http://127.0.0.1:1/mcp", "authentication_token": "token-secret", "auth_value": {"authorization": "header-secret"}, "static_headers": {"x-api-key": "static-secret"}}"#,
+    )
+    .expect("the settings parse");
     let rendered = format!("{entry:?}");
     assert!(
         !rendered.contains(secret),
@@ -913,9 +911,8 @@ async fn runner_plain_keeps_the_loop_error_source() {
     let error = outcome_of_loop(ChatMcpLoopResult::Stream(stream))
         .await
         .expect_err("the loop's failure surfaces");
-    let typed = match error {
-        CompletionCallError::McpLoop(source) => source,
-        other => panic!("the loop failure keeps its typed source: {other}"),
+    let CompletionCallError::McpLoop(typed) = error else {
+        panic!("the loop failure keeps its typed source");
     };
     assert!(matches!(
         *typed,
@@ -936,25 +933,7 @@ fn runner_plain_closes_its_sessions_when_it_drops() {
 }
 
 #[tokio::test]
-async fn runner_plain_drop_drains_the_tracked_cleanup() {
-    let runner = runner(settings("http://127.0.0.1:1/mcp", None));
-    let service = runner.service.clone();
-    let client = service.session(&service.servers[0], None, None);
-    let handle = tokio::runtime::Handle::current();
-    let baseline = handle.metrics().num_alive_tasks();
-    let cleanup = client.tracker.spawn(std::future::pending::<()>());
-    drop(runner);
-    tokio::task::yield_now().await;
-    assert_eq!(handle.metrics().num_alive_tasks(), baseline + 2);
-    cleanup.abort();
-    cleanup.await.expect_err("the cleanup task is cancelled");
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-    assert_eq!(handle.metrics().num_alive_tasks(), baseline);
-}
-
-#[tokio::test]
-async fn runner_plain_shutdown_awaits_tracked_cleanup() {
+async fn runner_close_drains_the_cleanup_a_cancelled_call_leaves() {
     let runner = runner(settings("http://127.0.0.1:1/mcp", None));
     let service = runner.service.clone();
     let client = service.session(&service.servers[0], None, None);
@@ -962,10 +941,16 @@ async fn runner_plain_shutdown_awaits_tracked_cleanup() {
     let cleanup = client.tracker.spawn(async move {
         held.await.expect("the release arrives");
     });
-    let mut shutdown = Box::pin(runner.shutdown());
-    assert!(shutdown.as_mut().now_or_never().is_none());
+    let target = ScriptedTarget::new(vec![]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    let mut cancelled = Box::pin(runner.run(&call, &target, true));
+    assert!(cancelled.as_mut().now_or_never().is_none());
+    drop(cancelled);
+    runner.close();
+    let mut drained = Box::pin(runner.tracker().wait());
+    assert!(drained.as_mut().now_or_never().is_none());
     release.send(()).expect("the cleanup task is listening");
-    shutdown.await;
+    drained.await;
     cleanup.await.expect("the cleanup task finishes");
     assert!(client.caller_cancelled.is_cancelled());
     assert!(client.tracker.is_closed());

@@ -45,6 +45,7 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio_util::task::TaskTracker;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(600);
 // The MCP loop stamps tool logs and loop metadata from the session clock.
 fn now_seconds() -> i64 {
@@ -121,6 +122,13 @@ impl SessionCore {
                 .medium_thinking_budget
                 .unwrap_or(DEFAULT_MEDIUM_THINKING_BUDGET),
         })
+    }
+    // The session owns the MCP runner: dropping it cancels its sessions and drains their tracked cleanup.
+    pub(crate) fn close(&self) {
+        self.mcp.close();
+    }
+    pub(crate) const fn tracker(&self) -> &TaskTracker {
+        self.mcp.tracker()
     }
     pub(crate) fn resolve(
         &self,

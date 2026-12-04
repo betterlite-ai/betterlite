@@ -30,7 +30,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
-use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -59,7 +59,6 @@ pub struct ChatMcpRunner {
 }
 
 impl ChatMcpRunner {
-    #[must_use]
     pub fn new(
         settings: BTreeMap<String, McpServerSettings>,
         transports: &McpTransports,
@@ -78,10 +77,14 @@ impl ChatMcpRunner {
         })
     }
 
-    // Cancels every session's MCP traffic and waits until the tracked cleanup tasks finish.
-    pub async fn shutdown(&self) {
+    // Cancels every session's MCP traffic; the tracked cleanup keeps running until its owner drains it.
+    pub fn close(&self) {
         self.service.close();
-        self.service.tracker.wait().await;
+    }
+
+    // The session owner drains the tracker when it drops, on whatever thread Python calls from.
+    pub const fn tracker(&self) -> &TaskTracker {
+        &self.service.tracker
     }
 
     async fn plan(
@@ -195,13 +198,10 @@ fn plan_calls(
     Ok((follow_up, discovery))
 }
 
+// The runner's owner drains the tracker before dropping it; closing here only stops new MCP traffic.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
         self.service.close();
-        if let Ok(handle) = Handle::try_current() {
-            let tracker = self.service.tracker.clone();
-            drop(handle.spawn(async move { tracker.wait().await }));
-        }
     }
 }
 
@@ -273,13 +273,14 @@ impl CompletionTransport for TargetTransport<'_> {
 }
 
 fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {
-    match error {
-        ChatMcpPlanError::Discovery(
-            ResponsesMcpDiscoveryError::Listing(McpServiceError::Denied(names))
-            | ResponsesMcpDiscoveryError::AllowedServers(McpServiceError::Denied(names)),
-        ) => denied(&names),
-        other => CompletionCallError::McpPlan(Box::new(other)),
+    if let ChatMcpPlanError::Discovery(
+        ResponsesMcpDiscoveryError::Listing(McpServiceError::Denied(names))
+        | ResponsesMcpDiscoveryError::AllowedServers(McpServiceError::Denied(names)),
+    ) = &error
+    {
+        return denied(names);
     }
+    CompletionCallError::McpPlan(Box::new(error))
 }
 
 fn denied(names: &str) -> CompletionCallError {
