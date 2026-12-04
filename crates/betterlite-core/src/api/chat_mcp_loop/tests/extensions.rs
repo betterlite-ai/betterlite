@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_models::decisions::Json;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
@@ -46,10 +47,10 @@ async fn followup_preserves_extensions(#[case] raw: Option<&str>, #[case] retain
     assert!(assistant["audio"].get("data").is_none());
     assert_eq!(assistant.contains_key("provider_specific_fields"), retained);
     if retained {
-        assert_eq!(
-            assistant["provider_specific_fields"],
-            serde_json::from_str::<serde_json::Value>(raw.unwrap()).unwrap()
-        );
+        let expected: Json = serde_json::from_str(raw.unwrap()).unwrap();
+        let actual: Json =
+            serde_json::from_value(assistant["provider_specific_fields"].clone()).unwrap();
+        assert_eq!(actual, expected);
     }
     drop(requests);
 }
