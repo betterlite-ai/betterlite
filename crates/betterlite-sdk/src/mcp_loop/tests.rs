@@ -730,3 +730,15 @@ fn runner_plain_keeps_the_loop_error_source() {
     let error = super::outcome::loop_error(ChatMcpError::Record(source));
     assert!(matches!(error, CompletionCallError::McpLoop(_)));
 }
+
+#[test]
+fn runner_plain_closes_its_sessions_when_it_drops() {
+    let runner = runner(settings("http://127.0.0.1:1/mcp", None));
+    let service = runner.service.clone();
+    let client = service.session(&service.servers[0], None, None);
+    assert!(!client.caller_cancelled.is_cancelled());
+    assert!(!client.tracker.is_closed());
+    drop(runner);
+    assert!(client.caller_cancelled.is_cancelled());
+    assert!(client.tracker.is_closed());
+}

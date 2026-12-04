@@ -50,7 +50,7 @@ const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct ChatMcpRunner {
-    service: McpService,
+    pub(crate) service: McpService,
     counter: CollectedCounter,
     limits: ApiLimits,
     clock: fn() -> i64,
@@ -196,7 +196,6 @@ fn plan_calls(
     Ok((follow_up, discovery))
 }
 
-// The runner owns the one cleanup tracker every session shares, so dropping the session closes it.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
         self.service.close();

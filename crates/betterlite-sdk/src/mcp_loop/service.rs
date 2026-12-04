@@ -64,8 +64,7 @@ impl McpService {
         servers: Vec<ConfiguredServer>,
         clock: fn() -> i64,
     ) -> Self {
-        // One cleanup tracker and cancellation signal for every session this runner opens, so the
-        // runner's owner can close them once at shutdown instead of each session dropping the handles.
+        // One cleanup tracker and cancellation signal for every session this runner opens, closed by its owner at shutdown.
         let tracker = TaskTracker::default();
         let runtime = SdkRuntime::new(
             HttpBase {
