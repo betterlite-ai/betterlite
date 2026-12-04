@@ -30,6 +30,7 @@ use betterlite_core::api::responses_poll_stream::{
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use http::{header::CONTENT_TYPE, request::Parts};
 use indexmap::IndexMap;
@@ -77,6 +78,7 @@ pub(super) async fn admit(
     context: Option<AuthContext>,
     parts: &Parts,
     client_model: Option<String>,
+    counter: Option<Arc<Counter>>,
 ) -> Response {
     let Some(tasks) = parts.extensions.get::<TaskTracker>().cloned() else {
         return internal("background task tracker unavailable");
@@ -108,6 +110,7 @@ pub(super) async fn admit(
         context,
         logging: Mutex::new(Some(prepared.logging)),
         client_model,
+        counter,
     };
     tasks.spawn(worker(processor, polling_id, data, scope));
     Json(queued).into_response()
@@ -186,6 +189,7 @@ struct BackgroundProcessor {
     context: Option<AuthContext>,
     logging: Mutex<Option<LoggingState>>,
     client_model: Option<String>,
+    counter: Option<Arc<Counter>>,
 }
 #[async_trait]
 impl PollRequestProcessor for BackgroundProcessor {
@@ -211,6 +215,7 @@ impl PollRequestProcessor for BackgroundProcessor {
             PreCallOutput { data, logging },
             self.context.clone(),
             self.client_model.clone(),
+            self.counter.clone(),
         )
         .await;
         response_source(response)

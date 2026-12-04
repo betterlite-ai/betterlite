@@ -16,6 +16,7 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_tokenizer::count::Counter;
 
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 
@@ -68,12 +69,13 @@ pub(super) async fn respond(
     prepared: PreCallOutput,
     context: Option<AuthContext>,
     client_model: Option<String>,
+    counter: Option<Arc<Counter>>,
 ) -> Response {
     let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
     let produced = async move {
         Ok::<ProducedResponse, SseFailure>(
-            Box::pin(execute(&state, prepared, context, client_model)).await,
+            Box::pin(execute(&state, prepared, context, client_model, counter)).await,
         )
     };
     let mut response =

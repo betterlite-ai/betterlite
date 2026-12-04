@@ -34,12 +34,16 @@ use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
+use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 use uuid::Uuid;
 
 mod cost;
+mod estimate;
+mod state;
 use self::cost::StreamCost;
+use self::state::stream_state;
 
 use crate::data_generator_select::GeneratorInput;
 use crate::first_byte_sse::ProducedResponse;
@@ -105,8 +109,9 @@ pub(super) async fn answer(
     context: Option<AuthContext>,
     data: &Object,
     client_model: Option<&str>,
+    counter: Option<Arc<Counter>>,
 ) -> ProducedResponse {
-    let items = events(live, Arc::clone(&state.server), context);
+    let items = events(live, Arc::clone(&state.server), context, counter);
     let mut request_data: BTreeMap<String, JsonValue> = data
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -145,10 +150,13 @@ fn events(
     live: CreateLive,
     server: Arc<ServerState>,
     context: Option<AuthContext>,
+    counter: Option<Arc<Counter>>,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
-    let cost = StreamCost::new(&server, &live.setup);
+    let setup = live.setup;
+    let cost = StreamCost::new(&server, &setup, counter);
     let mut source = live.source;
     async_stream::stream! {
+        let mut state = stream_state(&setup);
         let failure = |message| StreamFailure {
             message, error_type: FailureType::Missing, param: FailureParam::Null,
             status_code: Some(500), code: None, body: None, kind: FailureKind::Other,
@@ -166,7 +174,7 @@ fn events(
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
                 Ok(mut body) => {
                     terminal |= matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
-                    cost.stamp(&mut body);
+                    cost.stamp(&mut body, &mut state).await;
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
                 Err(error) => { yield Err(failure(error.to_string())); return; }

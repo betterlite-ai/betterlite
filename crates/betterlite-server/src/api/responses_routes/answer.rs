@@ -14,13 +14,16 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_tokenizer::count::Counter;
 use serde_json::value::RawValue;
+use std::sync::Arc;
 
 pub(super) struct AnswerRequest<'request> {
     pub(super) context: Option<&'request AuthContext>,
     pub(super) background: bool,
     pub(super) request_data: &'request Object,
     pub(super) client_model: Option<&'request str>,
+    pub(super) counter: Option<&'request Arc<Counter>>,
 }
 
 pub(super) async fn answer(
@@ -44,6 +47,7 @@ pub(super) async fn answer(
                 request.context.cloned(),
                 request.request_data,
                 request.client_model,
+                request.counter.cloned(),
             )
             .await;
         }
@@ -55,6 +59,7 @@ pub(super) async fn answer(
                     request.context.cloned(),
                     request.request_data,
                     request.client_model,
+                    request.counter.cloned(),
                 )
                 .await;
             }

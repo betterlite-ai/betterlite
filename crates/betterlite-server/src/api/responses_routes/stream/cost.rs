@@ -2,14 +2,14 @@ use crate::cost_service::Call;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::api::response_synthetic_events::billing::{
-    UsageEstimate, UsageSource, usage_as_model,
-};
+use betterlite_core::api::response_synthetic_events::billing::{UsageSource, usage_as_model};
 use betterlite_core::api::response_synthetic_events::stamping::{
     CostTarget, ResponsesCostCalculator,
 };
 use betterlite_core::api::responses_create_http::service::StreamSetup;
-use betterlite_core::api::responses_stream_events::terminal::{Terminal, bill};
+use betterlite_core::api::responses_stream_events::ResponsesStreamBaseState;
+use betterlite_core::api::responses_stream_events::deltas;
+use betterlite_core::api::responses_stream_events::terminal::{Terminal, bill_terminal};
 use betterlite_core::cost::completion::args::{
     ChargeInputs, CompletionArgs, ResponseParts, ToolInputs,
 };
@@ -26,57 +26,74 @@ use betterlite_models::decisions::Json;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
-use betterlite_openai::api::responses_objects::ResponseApiUsage;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use serde_json::Number;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-// The terminal stamp LiteLLM runs over a Responses stream: usage.cost from the proxy's cost service.
+use super::estimate::StreamTokenization;
+use crate::spend::estimates::counter::TokenizerCounter;
+
+// The terminal stamp LiteLLM runs over a Responses stream: estimated usage and usage.cost from the cost service.
 pub(super) struct StreamCost {
     server: Arc<ServerState>,
     model: String,
     provider: String,
+    tokenization: Option<StreamTokenization>,
 }
 
 impl StreamCost {
-    pub(super) fn new(server: &Arc<ServerState>, setup: &StreamSetup) -> Self {
+    // Only the live iterator estimates: LiteLLM's synthetic events arrive already carrying usage.
+    pub(super) fn new(
+        server: &Arc<ServerState>,
+        setup: &StreamSetup,
+        counter: Option<Arc<Counter>>,
+    ) -> Self {
+        let tokenization = setup
+            .request_data
+            .as_ref()
+            .zip(counter)
+            .and_then(|(_data, counter)| StreamTokenization::new(TokenizerCounter { counter }));
         Self {
             server: Arc::clone(server),
             model: setup.model.clone(),
             provider: setup.custom_llm_provider.clone(),
+            tokenization,
         }
     }
 
     // A failed stamp leaves the terminal event as the provider sent it, like the source's except block.
-    pub(super) fn stamp(&self, body: &mut IndexMap<String, Json>) {
+    pub(super) async fn stamp(
+        &self,
+        body: &mut IndexMap<String, Json>,
+        state: &mut ResponsesStreamBaseState,
+    ) {
         let Ok(mut event) = transcode::<_, ResponsesAPIStreamingResponse>(&*body) else {
             return;
         };
-        if Terminal::of(&event).is_none() {
+        deltas::accumulate(&event, state);
+        let Some(kind) = Terminal::of(&event) else {
             return;
-        }
-        bill(&mut event, None::<&NoEstimate>, Some(self));
+        };
+        let carried = carried_usage(body);
+        bill_terminal(
+            &mut event,
+            kind,
+            state,
+            self.tokenization.as_ref(),
+            Some(self),
+        )
+        .await;
         let Ok(stamped) = transcode::<_, IndexMap<String, Json>>(&event) else {
             return;
         };
-        let Some(cost) = stamped_cost(&stamped) else {
-            return;
-        };
-        let Some(Json::Object(response)) = body.get_mut("response") else {
-            return;
-        };
-        let Some(Json::Object(usage)) = response.get_mut("usage") else {
-            return;
-        };
-        usage.insert(String::from("cost"), Json::Number(cost));
+        write_back(body, &stamped, carried);
     }
 
-    fn price(&self, target: &CostTarget<'_>) -> Option<Decimal> {
+    async fn price(&self, target: &CostTarget<'_>) -> Option<Decimal> {
         let usage = match target {
             CostTarget::Model(response) => response.usage.clone()?,
             CostTarget::Object(object) => {
@@ -100,18 +117,19 @@ impl StreamCost {
             counter: &ZeroCounts,
         };
         let mut clock = SystemTime::now;
-        let settled = service
+        service
             .completion_cost(&call, &mut clock, None::<&mut NoBreakdown>)
-            .now_or_never()?;
-        settled.ok()
+            .await
+            .ok()
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for StreamCost {
     type Error = Infallible;
 
-    fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Infallible> {
-        Ok(self.price(target))
+    async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Infallible> {
+        Ok(self.price(target).await)
     }
 }
 
@@ -178,25 +196,44 @@ fn charge_inputs() -> ChargeInputs<'static> {
     }
 }
 
-fn stamped_cost(stamped: &IndexMap<String, Json>) -> Option<Number> {
-    let Json::Object(response) = stamped.get("response")? else {
-        return None;
+// LiteLLM estimates only when the terminal response has no usage; a present usage keeps the provider's fields.
+fn carried_usage(body: &IndexMap<String, Json>) -> bool {
+    let Some(Json::Object(response)) = body.get("response") else {
+        return false;
     };
-    let Json::Object(usage) = response.get("usage")? else {
-        return None;
-    };
-    let Json::Number(cost) = usage.get("cost")? else {
-        return None;
-    };
-    Some(cost.clone())
+    matches!(response.get("usage"), Some(Json::Object(_)))
 }
 
-// The create stream carries no tokenization port, so a terminal event without usage stays unpriced.
-struct NoEstimate;
-impl UsageEstimate for NoEstimate {
-    fn estimate(&self) -> Option<ResponseApiUsage> {
-        None
+// An estimated usage takes the whole stamped object, without the unset detail fields LiteLLM's dump leaves out;
+// a usage the provider sent takes only the cost, so its own fields stay as sent.
+fn write_back(body: &mut IndexMap<String, Json>, stamped: &IndexMap<String, Json>, carried: bool) {
+    let Some(Json::Object(stamped_response)) = stamped.get("response") else {
+        return;
+    };
+    let Some(Json::Object(stamped_usage)) = stamped_response.get("usage") else {
+        return;
+    };
+    let Some(Json::Object(response)) = body.get_mut("response") else {
+        return;
+    };
+    if carried {
+        let Some(Json::Object(usage)) = response.get_mut("usage") else {
+            return;
+        };
+        if let Some(cost) = stamped_usage
+            .get("cost")
+            .filter(|cost| !matches!(cost, Json::Null))
+        {
+            usage.insert(String::from("cost"), cost.clone());
+        }
+        return;
     }
+    let usage: IndexMap<String, Json> = stamped_usage
+        .iter()
+        .filter(|(_key, value)| !matches!(value, Json::Null))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    response.insert(String::from("usage"), Json::Object(usage));
 }
 
 // The existing usage always carries its token counts, so the pricing pipeline never asks for one.

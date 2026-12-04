@@ -17,15 +17,18 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_tokenizer::count::Counter;
 use http::request::Parts;
 use std::sync::Arc;
 
 pub(crate) async fn create(
     State(state): State<Arc<CreateState>>,
     caller: Option<Extension<AuthContext>>,
+    counter: Option<Extension<Arc<Counter>>>,
     request: Request,
 ) -> Response {
     let context = caller.map(|Extension(value)| value);
+    let counter = counter.map(|Extension(value)| value);
     let source_key = context
         .as_ref()
         .and_then(|value| value.principal.source_key.0.as_ref());
@@ -36,7 +39,7 @@ pub(crate) async fn create(
         Ok(decoded) => decoded,
         Err(response) => return *response,
     };
-    Box::pin(admitted(state, context, auth, parts, data)).await
+    Box::pin(admitted(state, context, auth, parts, data, counter)).await
 }
 
 async fn body(state: &CreateState, request: Request) -> Result<(Parts, Object), Box<Response>> {
@@ -63,6 +66,7 @@ async fn admitted(
     auth: UserAPIKeyAuth,
     parts: Parts,
     data: Object,
+    counter: Option<Arc<Counter>>,
 ) -> Response {
     let poll = polling::selected(&state, &data);
     // LiteLLM reads the client model before its pre-call rewrites and keeps the pre-alias name
@@ -82,13 +86,14 @@ async fn admitted(
             context,
             &parts,
             client_model,
+            counter,
         ))
         .await;
     }
     if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
         return response;
     }
-    processing::respond(Arc::clone(&state), prepared, context, client_model).await
+    processing::respond(Arc::clone(&state), prepared, context, client_model, counter).await
 }
 
 async fn run_pre_call(

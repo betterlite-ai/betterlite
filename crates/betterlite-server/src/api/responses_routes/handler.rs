@@ -32,6 +32,7 @@ use crate::pre_call_step::{PreCall, PreCallOutput};
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_tokenizer::count::Counter;
 
 pub(crate) struct CreateState {
     pub(crate) server: Arc<ServerState>,
@@ -54,6 +55,7 @@ pub(super) async fn execute(
     mut prepared: PreCallOutput,
     context: Option<AuthContext>,
     client_model: Option<String>,
+    counter: Option<Arc<Counter>>,
 ) -> ProducedResponse {
     let source_key = context
         .as_ref()
@@ -85,6 +87,7 @@ pub(super) async fn execute(
         background,
         request_data: &prepared.data,
         client_model: client_model.as_deref(),
+        counter: counter.as_ref(),
     };
     let mut response = complete(state, created, &mut headers, &request).await;
     let target = match &mut response {
