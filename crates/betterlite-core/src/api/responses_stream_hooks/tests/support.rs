@@ -775,10 +775,15 @@ impl Calculator {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Calculator {
     type Error = IoError;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
+        tokio::task::yield_now().await;
         if self.fails {
             return Err(IoError::other("the cost lookup failed"));
         }

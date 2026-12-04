@@ -167,24 +167,29 @@ impl ResponsesEventTransform for DecodingTransform {
 
 struct NoTokenization;
 
+#[async_trait]
 impl UsageTokenization for NoTokenization {
     type Error = io::Error;
 
-    fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
+    async fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
         Ok(Vec::new())
     }
 
-    fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+    async fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
         Ok(0)
     }
 }
 
 struct NoCost;
 
+#[async_trait]
 impl ResponsesCostCalculator for NoCost {
     type Error = io::Error;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
         Ok(None)
     }
 }
@@ -567,7 +572,7 @@ impl Fixture {
         )
     }
 
-    fn synthetic<'run>(
+    async fn synthetic<'run>(
         &'run self,
         hooks: &'run ResponsesStreamHooks<'run>,
         cache_hit: Option<bool>,
@@ -599,6 +604,7 @@ impl Fixture {
             },
             Some(&self.calculator),
         )
+        .await
         .expect("the synthetic events build")
     }
 }
@@ -986,4 +992,5 @@ async fn a_prefetched_source_yields_each_payload_once_then_ends() {
     assert!(source.next_payload().await.is_none());
 }
 
+mod pending;
 mod terminal;
