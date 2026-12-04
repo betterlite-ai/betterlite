@@ -10,6 +10,7 @@ config: |-
   general_settings:
     master_key: sk-test-master
     database_url: "{{postgres}}"
+    disable_prisma_schema_update: true
     coordination_redis: {url: "{{redis}}"}
   router_settings:
     redis_url: "{{redis}}"

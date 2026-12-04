@@ -10,6 +10,7 @@ config: |-
   general_settings:
     master_key: sk-test-master
     database_url: "{{postgres}}"
+    disable_prisma_schema_update: true
     coordination_redis: {url: "{{redis}}"}
   router_settings:
     redis_url: "{{redis}}"
@@ -40,6 +41,11 @@ steps:
       ignore:
         - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
         - {pointer: /1/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /0/response/output/0/phase, why: The provider omitted phase; betterlite's typed output item (B1138) serializes it as null where LiteLLM relays the raw event.}
+        - {pointer: /0/response/output/0/content/0/logprobs, why: The provider omitted logprobs; betterlite's typed output_text part (B1138) serializes it as null where LiteLLM relays the raw event.}
+        - {pointer: /1/response/output/0/phase, why: The provider omitted phase; betterlite's typed output item (B1138) serializes it as null where LiteLLM relays the raw event.}
+        - {pointer: /1/response/output/0/content/0/logprobs, why: The provider omitted logprobs; betterlite's typed output_text part (B1138) serializes it as null where LiteLLM relays the raw event.}
+        - {pointer: /1/response/usage/cost, why: The terminal usage cost stamp is B925's _process_chunk branch over B928's helpers; the create route relays provider events without a billing logging object.}
   - name: unmanaged-continuation-is-rejected-before-provider-http
     request:
       method: POST
@@ -66,3 +72,5 @@ steps:
         - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
         - {pointer: /1/response/id, why: Response ID encryption uses a fresh random nonce.}
         - {pointer: /1/response/error/message, why: Error wording differs between implementations.}
+        - {pointer: /0/response/output/0/phase, why: The provider omitted phase; betterlite's typed output item (B1138) serializes it as null where LiteLLM relays the raw event.}
+        - {pointer: /0/response/output/0/content/0/logprobs, why: The provider omitted logprobs; betterlite's typed output_text part (B1138) serializes it as null where LiteLLM relays the raw event.}

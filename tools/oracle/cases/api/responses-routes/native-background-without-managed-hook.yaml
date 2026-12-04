@@ -1,6 +1,6 @@
 {
   "name": "native-background-without-managed-hook",
-  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n  database_url: \"{{postgres}}\"\n  coordination_redis: {url: \"{{redis}}\"}\n",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n  coordination_redis: {url: \"{{redis}}\"}\n",
   "env": {},
   "steps": [
     {

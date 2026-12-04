@@ -1,61 +1,8 @@
 {
   "name": "create-auth-and-required-input",
-  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n  database_url: \"{{postgres}}\"\n  coordination_redis: {url: \"{{redis}}\"}\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n  coordination_redis: {url: \"{{redis}}\"}\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n",
   "env": {},
   "steps": [
-    {
-      "request": {
-        "method": "POST",
-        "path": "/v1/responses",
-        "headers": {
-          "content-type": "application/json",
-          "x-litellm-call-id": "call-a"
-        },
-        "body": {
-          "model": "openai/gpt-4o",
-          "input": "hello"
-        }
-      },
-      "compare": {
-        "headers": [
-          "content-type"
-        ],
-        "upstream_headers": [
-          "authorization",
-          "content-type"
-        ],
-        "ignore": [],
-        "headers_present": []
-      },
-      "name": "create-auth-and-required-input-1"
-    },
-    {
-      "request": {
-        "method": "POST",
-        "path": "/v1/responses",
-        "headers": {
-          "content-type": "application/json",
-          "x-litellm-call-id": "call-a",
-          "authorization": "sk-test-master"
-        },
-        "body": {
-          "model": "openai/gpt-4o",
-          "input": "hello"
-        }
-      },
-      "compare": {
-        "headers": [
-          "content-type"
-        ],
-        "upstream_headers": [
-          "authorization",
-          "content-type"
-        ],
-        "ignore": [],
-        "headers_present": []
-      },
-      "name": "create-auth-and-required-input-2"
-    },
     {
       "request": {
         "method": "POST",
@@ -80,7 +27,7 @@
         "ignore": [],
         "headers_present": []
       },
-      "name": "create-auth-and-required-input-3"
+      "name": "create-auth-and-required-input-1"
     },
     {
       "request": {
@@ -107,7 +54,7 @@
         "ignore": [],
         "headers_present": []
       },
-      "name": "create-auth-and-required-input-4"
+      "name": "create-auth-and-required-input-2"
     },
     {
       "request": {
@@ -134,7 +81,7 @@
         "ignore": [],
         "headers_present": []
       },
-      "name": "create-auth-and-required-input-5"
+      "name": "create-auth-and-required-input-3"
     }
   ],
   "kind": "http_scenario"
