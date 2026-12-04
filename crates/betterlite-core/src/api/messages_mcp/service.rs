@@ -79,7 +79,7 @@ where
         if selected.split.gateway_tools.is_empty() {
             return self.pass_through(input, selected).await;
         }
-        self.expand(input, &configs, selected).await
+        Box::pin(self.expand(input, &configs, selected)).await
     }
 
     async fn pass_through(
@@ -89,7 +89,10 @@ where
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
         let call = &input.call.call;
         let tools = call.tools.clone().filter(|tools| !tools.is_empty());
-        let messages = conversation::MessageList::new(call.messages.clone());
+        let messages = conversation::MessageList {
+            caller: call.messages.clone(),
+            generated: Vec::new(),
+        };
         let body = self
             .call_entry(&input.call, &messages, tools, call.stream)
             .await?;
@@ -105,7 +108,7 @@ where
         configs: &[McpToolConfig],
         selected: ResponsesMcpSelectionResult,
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
-        let discovered = self.discover(input, configs, &selected).await?;
+        let discovered = Box::pin(self.discover(input, configs, &selected)).await?;
         let mut diagnostics = selected.diagnostics;
         diagnostics.extend(discovered.diagnostics);
         let tools = tool_definitions(&discovered.tools, &selected.split.other_tools)?;
@@ -118,7 +121,10 @@ where
             .collect::<Result<Vec<Json>, MessagesMcpError<Listing::Error>>>()?;
         if !should_auto_execute_tools(&references) {
             let call = &input.call;
-            let messages = conversation::MessageList::new(call.call.messages.clone());
+            let messages = conversation::MessageList {
+                caller: call.call.messages.clone(),
+                generated: Vec::new(),
+            };
             let body = self
                 .call_entry(call, &messages, tools, call.call.stream)
                 .await?;
@@ -159,7 +165,10 @@ where
         caller_messages: Vec<Json>,
         mut diagnostics: Vec<SelectionDiagnostic>,
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
-        let messages = conversation::MessageList::new(caller_messages);
+        let messages = conversation::MessageList {
+            caller: caller_messages,
+            generated: Vec::new(),
+        };
         let first = self
             .call_response(expansion.call, &messages, expansion.tools.clone())
             .await?;
@@ -237,15 +246,15 @@ where
         self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
             known_count: encoded.len(),
         }))?;
-        if let Some(tools) = &tools {
+        if let Some(tool_list) = &tools {
             self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
-                known_count: tools.len(),
+                known_count: tool_list.len(),
             }))?;
         }
         let request = entry_request(expansion, encoded, tools, stream)?;
         match self.calls.call(request).await? {
             MessagesEntryResult::Response(response) => Ok(MessagesMcpBody::Response(response)),
-            MessagesEntryResult::Stream(stream) => Ok(MessagesMcpBody::Stream(stream)),
+            MessagesEntryResult::Stream(stream_body) => Ok(MessagesMcpBody::Stream(stream_body)),
             MessagesEntryResult::None => Err(MessagesMcpError::NoResult),
         }
     }

@@ -60,19 +60,11 @@ fn as_tool_call(block: Json) -> Option<McpToolCall> {
 
 // The messages one provider call sends: the caller's turns as sent, plus the generated turns, which become JSON only at the entry boundary.
 pub(super) struct MessageList {
-    caller: Vec<Json>,
+    pub(super) caller: Vec<Json>,
     pub(super) generated: Vec<GeneratedMessage>,
 }
 
 impl MessageList {
-    #[must_use]
-    pub(super) const fn new(caller: Vec<Json>) -> Self {
-        Self {
-            caller,
-            generated: Vec::new(),
-        }
-    }
-
     pub(super) fn encode(&self) -> Result<Vec<Json>, serde_json::Error> {
         let mut messages = self.caller.clone();
         for message in &self.generated {

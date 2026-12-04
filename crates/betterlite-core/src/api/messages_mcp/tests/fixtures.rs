@@ -106,18 +106,20 @@ impl MessagesMcpCalls for Harness {
             skip_mcp: request.kwargs.get(SKIP_MCP_KEY).cloned(),
         };
         lock(&self.calls).push(view);
-        let reply = lock(&self.replies).pop_front();
-        match reply {
-            Some(reply) => Ok(MessagesEntryResult::Response(reply)),
-            None => Err(MessagesExecuteError::Raised(Box::new(RaisedException {
-                class: "Unscripted".to_owned(),
-                message: "the harness ran out of scripted replies".to_owned(),
-                status: None,
-                kind: None,
-                param: None,
-                code: None,
-            }))),
-        }
+        let scripted = lock(&self.replies).pop_front();
+        scripted.map_or_else(
+            || {
+                Err(MessagesExecuteError::Raised(Box::new(RaisedException {
+                    class: "Unscripted".to_owned(),
+                    message: "the harness ran out of scripted replies".to_owned(),
+                    status: None,
+                    kind: None,
+                    param: None,
+                    code: None,
+                })))
+            },
+            |reply| Ok(MessagesEntryResult::Response(reply)),
+        )
     }
 }
 
@@ -153,10 +155,10 @@ impl McpToolExecution for Harness {
             arguments: call.arguments.clone(),
             guardrail_context: call.context.guardrail_context.clone(),
         });
-        match self.status {
-            Some(status) => Err(ExecuteError::Http { status }),
-            None => Ok(self.result.clone()),
-        }
+        self.status.map_or_else(
+            || Ok(self.result.clone()),
+            |status| Err(ExecuteError::Http { status }),
+        )
     }
 
     async fn post_mcp_call_hook(
@@ -177,6 +179,7 @@ impl McpToolExecution for Harness {
     ) -> Result<(), ExecuteError> {
         let mut count = lock(&self.failures);
         *count = count.saturating_add(1);
+        drop(count);
         Ok(())
     }
 }

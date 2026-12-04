@@ -17,7 +17,7 @@ use super::fixtures::json;
 #[case::null_content(r#"{"content":null}"#)]
 #[case::object_content(r#"{"content":{"type":"text"}}"#)]
 #[case::text_content(r#"{"content":"tool_use"}"#)]
-#[case::list_response(r#"[]"#)]
+#[case::list_response("[]")]
 #[case::text_response(r#""text""#)]
 fn response_content_treats_non_list_content_as_empty(#[case] source: &str) {
     assert!(response_content(&json(source)).is_empty(), "{source}");
@@ -40,8 +40,8 @@ fn stop_reason_reads_only_a_string() {
     assert_eq!(stop_reason(&json(r#"{"stop_reason":""}"#)), Some(""));
     assert_eq!(stop_reason(&json(r#"{"stop_reason":7}"#)), None);
     assert_eq!(stop_reason(&json(r#"{"stop_reason":null}"#)), None);
-    assert_eq!(stop_reason(&json(r#"{}"#)), None);
-    assert_eq!(stop_reason(&json(r#"[]"#)), None);
+    assert_eq!(stop_reason(&json("{}")), None);
+    assert_eq!(stop_reason(&json("[]")), None);
 }
 
 #[test]
@@ -97,9 +97,9 @@ fn tool_result_message_writes_one_block_per_result() {
 }
 
 fn encoded(messages: Vec<GeneratedMessage>) -> Vec<Json> {
-    let mut list = MessageList::new(Vec::new());
-    for message in messages {
-        list.generated.push(message);
-    }
+    let list = MessageList {
+        caller: Vec::new(),
+        generated: messages,
+    };
     list.encode().expect("the generated turns encode")
 }

@@ -15,11 +15,11 @@ pub(super) fn parse_tools<Failure>(
 where
     Failure: StdError + Send + Sync + 'static,
 {
-    let Some(tools) = tools else {
+    let Some(specs) = tools else {
         return Ok(Vec::new());
     };
-    let mut configs = Vec::with_capacity(tools.len());
-    for tool in tools {
+    let mut configs = Vec::with_capacity(specs.len());
+    for tool in specs {
         let config: McpToolConfig = serde_json::from_value(serde_json::to_value(tool)?)?;
         configs.push(config);
     }

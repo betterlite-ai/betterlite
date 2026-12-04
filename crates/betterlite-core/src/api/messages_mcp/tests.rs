@@ -21,10 +21,8 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::api::api_boundaries::ApiLimits;
-use crate::api::messages_native_call::records::{
-    McpExpansionCall, MessagesForwardCall, SKIP_MCP_KEY,
-};
-use crate::api::messages_native_execute::entry::{MessagesEntryResult, MessagesExecuteStream};
+use crate::api::messages_native_call::records::{McpExpansionCall, MessagesForwardCall};
+use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::request_principal_metadata::PrincipalFacts;
 use crate::api::responses_mcp_discovery::records::{
     DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext,
@@ -193,7 +191,7 @@ async fn run(
         calls: harness,
         limits: ApiLimits::default(),
     };
-    service.run(input).await
+    Box::pin(service.run(input)).await
 }
 
 #[tokio::test]
@@ -208,13 +206,13 @@ async fn native_mcp_tool_result() {
         r#"{"name":"lookup","description":"caller supplied","input_schema":{"type":"object"}}"#,
     );
     let mut call = forward(Some(vec![gateway_tool(), custom_tool.clone()]), false);
-    call.temperature = Some(0.2);
+    call.temperature = Some(0.2_f64);
     let input = messages_input(call, Some(container.clone()));
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("the loop returns its last response");
 
@@ -271,11 +269,11 @@ async fn mcp_error_result() {
     );
     harness.status = Some(500);
     let input = messages_input(forward(Some(vec![gateway_tool()]), false), None);
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("the loop returns the response after the failed call");
 
@@ -317,11 +315,11 @@ async fn mcp_error_result() {
 async fn no_tool_use_stop(#[case] reply: Json, #[case] stream: bool) {
     let harness = Harness::new(vec![weather_server()], sunny_result(), vec![reply.clone()]);
     let input = messages_input(forward(Some(vec![gateway_tool()]), stream), None);
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("the loop returns without executing a tool");
 
@@ -367,11 +365,11 @@ async fn mcp_iteration_limit() {
     let replies = vec![tool_use_reply("toolu_1"); MAX_MCP_TOOL_USE_ITERATIONS.saturating_add(1)];
     let harness = Harness::new(vec![weather_server()], sunny_result(), replies);
     let input = messages_input(forward(Some(vec![gateway_tool()]), false), None);
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("the cap returns the last response instead of failing");
 
@@ -447,9 +445,13 @@ async fn pass_through_without_mcp_tools() {
     );
     let harness = Harness::new(Vec::new(), sunny_result(), vec![final_reply("hello")]);
     let input = messages_input(forward(Some(vec![custom_tool.clone()]), false), None);
-    let result = run(&input, &harness, TestListing::new(Vec::new(), Vec::new()))
-        .await
-        .expect("a request without an mcp reference reaches the provider once");
+    let result = Box::pin(run(
+        &input,
+        &harness,
+        TestListing::new(Vec::new(), Vec::new()),
+    ))
+    .await
+    .expect("a request without an mcp reference reaches the provider once");
 
     let MessagesMcpBody::Response(response) = result.body else {
         panic!("a non-streaming request returns the response");
@@ -480,11 +482,11 @@ async fn mcp_tool_requiring_approval_returns_the_response() {
         forward(Some(vec![approval_tool, custom_tool.clone()]), false),
         None,
     );
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("a request awaiting approval returns the tool_use response");
 
@@ -507,11 +509,11 @@ async fn tool_call_without_a_name_returns_the_response() {
     );
     let harness = Harness::new(vec![weather_server()], sunny_result(), vec![reply.clone()]);
     let input = messages_input(forward(Some(vec![gateway_tool()]), false), None);
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("a skipped tool call returns the tool_use response");
 
@@ -600,11 +602,11 @@ async fn guardrail_context_reaches_the_executor_across_rounds() {
         "pii".to_owned(),
         Json::Text("block".to_owned()),
     )]));
-    let result = run(
+    let result = Box::pin(run(
         &input,
         &harness,
         TestListing::new(vec![weather_tool()], vec![weather_server()]),
-    )
+    ))
     .await
     .expect("two tool rounds end on the final reply");
 
