@@ -34,6 +34,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::request::
 use super::optional_params::drop_host_params;
 
 mod stream;
+mod vertex;
 use self::stream::HostSseStream;
 
 type PortResult<T> = Result<T, Box<NativeMessagesFailure>>;
@@ -56,6 +57,15 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
         };
         match config {
             GatewayMessagesConfig::Unbuilt(entry) => Err(not_built(entry)),
+            GatewayMessagesConfig::VertexAi => {
+                let host = self
+                    .host
+                    .as_ref()
+                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                vertex::execute(host, call)
+                    .await
+                    .map_err(|failure| *failure)
+            }
             GatewayMessagesConfig::Anthropic => {
                 let host = self
                     .host

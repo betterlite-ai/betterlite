@@ -10,6 +10,7 @@ use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::messages_native_call::records::{BehaviorSettings, CallSettings};
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
@@ -18,6 +19,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::error::CountError;
+use betterlite_vertex::credential_sources::sdk::{
+    CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
+};
 use thiserror::Error;
 
 mod bridge;
@@ -57,6 +61,8 @@ pub(crate) enum GatewaySetupError {
     Chat(#[source] ChatCallsError),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
+    #[error("the Vertex deployment settings are invalid")]
+    VertexDispatch(#[source] VertexEmbeddingDispatchError),
 }
 pub(crate) struct GatewayMessagesDispatch {
     parts: Arc<GatewayParts>,
@@ -80,17 +86,26 @@ impl GatewayMessagesDispatch {
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
         clock: host::Clock,
     ) -> Self {
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let vertex_clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
+        Self::new_with_vertex_auth(state, interceptors, clock, google, vertex_clock)
+    }
+
+    fn new_with_vertex_auth(
+        state: &ServerState,
+        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+        clock: host::Clock,
+        vertex_google: GoogleAuth,
+        vertex_credential_clock: Arc<dyn CredentialClock>,
+    ) -> Self {
         let config = &state.config;
         let executor = Arc::clone(&state.executor);
-        let host = host::build(
-            config,
-            executor.client.clone(),
-            Arc::clone(&state.shared.bundled_catalog),
-            &state.shared.environment,
-            clock,
-        )
-        .map(Arc::new)
-        .map_err(Arc::new);
+        let host = host::build(state, clock, vertex_google, vertex_credential_clock)
+            .map(Arc::new)
+            .map_err(Arc::new);
         Self {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),
