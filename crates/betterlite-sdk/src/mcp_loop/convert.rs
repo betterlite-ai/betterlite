@@ -12,8 +12,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::ToolCall;
 use betterlite_prompts::arguments::json::Object;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 
 use crate::completion_call::error::CompletionCallError;
 use crate::completion_request::call::PreparedCall;
@@ -96,11 +96,9 @@ pub(crate) fn resolve_servers(
 }
 
 impl ConfiguredServer {
-    fn build(name: String, entry: McpServerSettings) -> Result<Self, McpLoopSetupError> {
-        let Some(url) = entry.url.clone().filter(|url| !url.is_empty()) else {
-            return Err(McpLoopSetupError::MissingUrl {
-                server: name.clone(),
-            });
+    fn build(name: String, mut entry: McpServerSettings) -> Result<Self, McpLoopSetupError> {
+        let Some(url) = entry.url.take().filter(|url| !url.is_empty()) else {
+            return Err(McpLoopSetupError::MissingUrl { server: name });
         };
         let transport = entry.transport.unwrap_or_default();
         if transport == TransportType::Stdio {
@@ -113,16 +111,7 @@ impl ConfiguredServer {
         let auth_type = auth_kind(entry.auth_type.unwrap_or_default(), &name)?;
         let timeout = resolve_timeout(entry.timeout, &name)?;
         let record = server_record(&name, &entry, &url, transport)?;
-        let protocol_version = match entry.protocol_version {
-            Some(text) => ProtocolVersion::try_from(text.clone()).map_err(|_error| {
-                McpLoopSetupError::Invalid {
-                    server: name.clone(),
-                    feature: "protocol_version",
-                    value: text,
-                }
-            })?,
-            None => ProtocolVersion::Auto,
-        };
+        let protocol_version = resolve_protocol_version(&entry, &name)?;
         // load_servers_from_config: authentication_token wins, auth_value is its fallback.
         let token_auth = entry
             .authentication_token
@@ -147,6 +136,21 @@ impl ConfiguredServer {
     }
 }
 
+// One MCP server record in LiteLLM's own field names, built from a configured entry.
+#[derive(Serialize)]
+struct ServerRecord<'entry> {
+    server_id: &'entry str,
+    name: &'entry str,
+    alias: Option<&'entry str>,
+    server_name: &'entry str,
+    url: &'entry str,
+    transport: TransportType,
+    authentication_token: Option<&'entry str>,
+    allowed_tools: Option<&'entry [String]>,
+    disallowed_tools: Option<&'entry [String]>,
+    extra_headers: Option<&'entry [String]>,
+}
+
 fn server_record(
     name: &str,
     entry: &McpServerSettings,
@@ -154,25 +158,44 @@ fn server_record(
     transport: TransportType,
 ) -> Result<MCPServer, McpLoopSetupError> {
     // The config map key is the server_name LiteLLM answers to and matches x-mcp-{name}-* against.
-    let encoded = serde_json::json!({
-        "server_id": entry.server_id.as_deref().unwrap_or(name),
-        "name": name,
-        "alias": entry.alias.as_deref(),
-        "server_name": entry.server_name.as_deref().unwrap_or(name),
-        "url": url,
-        "transport": transport,
-        "authentication_token": entry
+    let encoded = serde_json::to_value(ServerRecord {
+        server_id: entry.server_id.as_deref().unwrap_or(name),
+        name,
+        alias: entry.alias.as_deref(),
+        server_name: entry.server_name.as_deref().unwrap_or(name),
+        url,
+        transport,
+        authentication_token: entry
             .authentication_token
             .as_ref()
-            .map(|token| token.expose_secret()),
-        "allowed_tools": entry.allowed_tools.as_deref(),
-        "disallowed_tools": entry.disallowed_tools.as_deref(),
-        "extra_headers": entry.extra_headers.as_deref(),
-    });
+            .map(ExposeSecret::expose_secret),
+        allowed_tools: entry.allowed_tools.as_deref(),
+        disallowed_tools: entry.disallowed_tools.as_deref(),
+        extra_headers: entry.extra_headers.as_deref(),
+    })
+    .map_err(|error| McpLoopSetupError::Invalid {
+        server: name.to_owned(),
+        feature: "server settings",
+        value: error.to_string(),
+    })?;
     serde_json::from_value(encoded).map_err(|error| McpLoopSetupError::Invalid {
         server: name.to_owned(),
         feature: "server settings",
         value: error.to_string(),
+    })
+}
+
+fn resolve_protocol_version(
+    entry: &McpServerSettings,
+    server: &str,
+) -> Result<ProtocolVersion, McpLoopSetupError> {
+    let Some(text) = entry.protocol_version.as_deref() else {
+        return Ok(ProtocolVersion::Auto);
+    };
+    ProtocolVersion::try_from(text.to_owned()).map_err(|_error| McpLoopSetupError::Invalid {
+        server: server.to_owned(),
+        feature: "protocol_version",
+        value: text.to_owned(),
     })
 }
 

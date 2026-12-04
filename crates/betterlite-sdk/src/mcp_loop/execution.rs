@@ -16,7 +16,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tools::tool_calls::CallRequest;
 use betterlite_prompts::arguments::json::Object;
 use chrono::{DateTime, Utc};
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use uuid::Uuid;
 
 use super::service::McpService;
@@ -47,7 +47,7 @@ impl McpToolExecution for McpService {
         name: &str,
     ) -> Result<Option<MCPServer>, ExecuteError> {
         Ok(self
-            .from_tool_name(name)
+            .server_for_tool(name)
             .map(|server| server.record.clone()))
     }
 
@@ -68,7 +68,7 @@ impl McpToolExecution for McpService {
             .headers
             .auth_header
             .as_ref()
-            .map(|value| value.expose_secret());
+            .map(ExposeSecret::expose_secret);
         let auth = server_auth_header(
             &server.record,
             call.headers.server_auth_headers.as_ref(),

@@ -95,53 +95,9 @@ impl McpService {
         auth: Option<ServerAuthHeader>,
         raw: Option<&BTreeMap<String, String>>,
     ) -> SessionClient<SdkRuntime> {
-        // _prepare_mcp_server_headers: listed extra_headers only, and no caller bearer when the server resolves its own token.
-        let strip_bearer = server.auth_type == McpAuthType::Oauth2
-            || server.auth_type == McpAuthType::Oauth2TokenExchange;
-        let mut headers = BTreeMap::new();
-        for name in server
-            .record
-            .fields
-            .extra_headers
-            .as_deref()
-            .unwrap_or_default()
-        {
-            if strip_bearer && name.eq_ignore_ascii_case("authorization") {
-                continue;
-            }
-            if let Some(raw) = raw
-                && let Some((_, value)) = raw.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-            {
-                headers.insert(name.clone(), value.clone());
-            }
-        }
-        headers.extend(
-            server
-                .static_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned())),
-        );
-        let mut credential = McpClient::new(
-            server.url.clone(),
-            server.auth_type,
-            None,
-            server.auth_header_name.clone(),
-            headers,
-            server.timeout,
-            None,
-            None,
-        );
-        let value = match auth {
-            Some(ServerAuthHeader::PerServer(headers)) => Some(AuthValue::Headers(headers)),
-            Some(ServerAuthHeader::Shared(shared)) => Some(AuthValue::Text(shared)),
-            None => server.auth_value.clone(),
-        };
-        if let Some(value) = value {
-            credential.update_auth_value(value);
-        }
         SessionClient {
             runtime: Arc::clone(&self.runtime),
-            auth: credential,
+            auth: credential(server, auth, raw),
             settings: SessionSettings {
                 transport_type: server.transport,
                 stdio: None,
@@ -165,19 +121,19 @@ impl McpService {
         names: Option<&[String]>,
         authenticated: bool,
     ) -> Result<Vec<&ConfiguredServer>, McpServiceError> {
-        let Some(names) = names else {
+        let Some(scoped) = names else {
             return Ok(self.servers.iter().collect());
         };
         let mut selected: Vec<&ConfiguredServer> = Vec::new();
-        for name in names {
+        for name in scoped {
             if let Some(found) = self.find(name)
                 && !selected.iter().any(|server| eq(*server, found))
             {
                 selected.push(found);
             }
         }
-        if selected.is_empty() && authenticated && !names.is_empty() && !self.servers.is_empty() {
-            return Err(McpServiceError::Denied(names.join(", ")));
+        if selected.is_empty() && authenticated && !scoped.is_empty() && !self.servers.is_empty() {
+            return Err(McpServiceError::Denied(scoped.join(", ")));
         }
         Ok(selected)
     }
@@ -189,7 +145,7 @@ impl McpService {
             .find(|server| answers_to(&server.record, name, &self.policy))
     }
 
-    pub(crate) fn from_tool_name(&self, name: &str) -> Option<&ConfiguredServer> {
+    pub(crate) fn server_for_tool(&self, name: &str) -> Option<&ConfiguredServer> {
         self.servers.iter().find(|server| {
             let prefixes = iter_known_server_prefixes(&server.record, &self.policy);
             match_known_server_prefix(name, &prefixes, &self.policy).is_some()
@@ -215,6 +171,67 @@ impl McpService {
     }
 }
 
+// _prepare_mcp_server_headers: listed extra_headers only, and no caller bearer when the server resolves its own token.
+fn server_headers(
+    server: &ConfiguredServer,
+    raw: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let strip_bearer = server.auth_type == McpAuthType::Oauth2
+        || server.auth_type == McpAuthType::Oauth2TokenExchange;
+    let mut headers = BTreeMap::new();
+    for name in server
+        .record
+        .fields
+        .extra_headers
+        .as_deref()
+        .unwrap_or_default()
+    {
+        if strip_bearer && name.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
+        if let Some(request_headers) = raw
+            && let Some((_, value)) = request_headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
+            headers.insert(name.clone(), value.clone());
+        }
+    }
+    headers.extend(
+        server
+            .static_headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned())),
+    );
+    headers
+}
+
+fn credential(
+    server: &ConfiguredServer,
+    auth: Option<ServerAuthHeader>,
+    raw: Option<&BTreeMap<String, String>>,
+) -> McpClient {
+    let mut credential = McpClient::new(
+        server.url.clone(),
+        server.auth_type,
+        None,
+        server.auth_header_name.clone(),
+        server_headers(server, raw),
+        server.timeout,
+        None,
+        None,
+    );
+    let chosen = match auth {
+        Some(ServerAuthHeader::PerServer(per_server)) => Some(AuthValue::Headers(per_server)),
+        Some(ServerAuthHeader::Shared(shared)) => Some(AuthValue::Text(shared)),
+        None => server.auth_value.clone(),
+    };
+    if let Some(value) = chosen {
+        credential.update_auth_value(value);
+    }
+    credential
+}
+
 fn answers_to(server: &MCPServer, name: &str, policy: &PrefixPolicy) -> bool {
     iter_known_server_prefixes(server, policy)
         .into_iter()
@@ -236,11 +253,7 @@ fn tool_permitted(tool: &McpTool, server: &MCPServer) -> bool {
         .disallowed_tools
         .as_deref()
         .unwrap_or_default();
-    let permitted = match allowed {
-        None => true,
-        Some(names) => names.iter().any(|name| *name == tool.name),
-    };
-    permitted && !disallowed.iter().any(|name| *name == tool.name)
+    allowed.is_none_or(|names| names.contains(&tool.name)) && !disallowed.contains(&tool.name)
 }
 
 // The client relays a non-2xx JSON-RPC error body, so the bytes are kept whole; nothing here masks a preview.

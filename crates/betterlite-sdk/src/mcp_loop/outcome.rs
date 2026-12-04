@@ -33,7 +33,11 @@ where
         }
         CallOutcome::ChatStream(stream) => match stream.model_response {
             Json::List(chunks) => Ok(ChatMcpLoopResult::Stream(chunks_stream(chunks)?)),
-            value => Ok(ChatMcpLoopResult::Other(serde_json::from_value(
+            value @ (Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::Object(_)) => Ok(ChatMcpLoopResult::Other(serde_json::from_value(
                 serde_json::to_value(&value)?,
             )?)),
         },
@@ -134,7 +138,7 @@ pub(crate) fn attach_metadata(
     match outcome {
         CallOutcome::Response(json) => attach_to_messages(json, &added),
         CallOutcome::ChatStream(stream) => {
-            attach_to_final_chunk(&mut stream.model_response, &added)
+            attach_to_final_chunk(&mut stream.model_response, &added);
         }
         CallOutcome::ResponsesStream(_) => {}
     }
@@ -149,10 +153,10 @@ fn attach_to_messages(json: &mut Json, added: &Json) {
         return;
     };
     for choice in choices {
-        let Json::Object(choice) = choice else {
+        let Json::Object(choice_fields) = choice else {
             continue;
         };
-        let Some(Json::Object(message)) = choice.get_mut("message") else {
+        let Some(Json::Object(message)) = choice_fields.get_mut("message") else {
             continue;
         };
         let slot = message
@@ -167,20 +171,20 @@ fn attach_to_final_chunk(response: &mut Json, added: &Json) {
         return;
     };
     for chunk in chunks.iter_mut().rev() {
-        let Json::Object(chunk) = chunk else {
+        let Json::Object(chunk_fields) = chunk else {
             continue;
         };
-        let Some(Json::List(choices)) = chunk.get_mut("choices") else {
+        let Some(Json::List(choices)) = chunk_fields.get_mut("choices") else {
             continue;
         };
         if choices.is_empty() {
             continue;
         }
         for choice in choices.iter_mut() {
-            let Json::Object(choice) = choice else {
+            let Json::Object(choice_fields) = choice else {
                 continue;
             };
-            let Some(Json::Object(delta)) = choice.get_mut("delta") else {
+            let Some(Json::Object(delta)) = choice_fields.get_mut("delta") else {
                 continue;
             };
             let slot = delta

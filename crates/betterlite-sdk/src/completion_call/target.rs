@@ -197,12 +197,14 @@ impl CallTarget for CompletionTarget<'_> {
                     &self.redactor,
                 )
             })?;
-        let prepared = enrich_prepared(prepared, &request);
-        Box::pin(self.run(prepared, self, false, logging))
+        let enriched = enrich_prepared(prepared, &request);
+        Box::pin(self.run(enriched, self, false, logging))
             .await
-            .map_err(|error| match error {
-                CompletionCallError::Call(inner) => inner,
-                other => into_call_error(&other, &model, "", &self.redactor),
+            .map_err(|error| {
+                if let CompletionCallError::Call(inner) = &error {
+                    return inner.clone();
+                }
+                into_call_error(&error, &model, "", &self.redactor)
             })
     }
     async fn retry(

@@ -1,3 +1,13 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::default_numeric_fallback,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        reason = "the fake MCP server's wire payloads are serde_json values built with json!"
+    )
+)]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +26,7 @@ use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
 use http::StatusCode;
 use http::header::{CONTENT_TYPE, HeaderValue};
+use indexmap::IndexMap;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -70,11 +81,14 @@ pub(crate) fn runner(settings: McpServerSettings) -> ChatMcpRunner {
 
 pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
     let url = format!("litellm_proxy/mcp/{server}");
-    let encoded = match approval {
-        Some(value) => json!({"type": "mcp", "server_url": url, "require_approval": value}),
-        None => json!({"type": "mcp", "server_url": url}),
-    };
-    serde_json::from_value(encoded).expect("the tool parses")
+    let mut fields = IndexMap::from([
+        ("type".to_owned(), Json::Text("mcp".to_owned())),
+        ("server_url".to_owned(), Json::Text(url)),
+    ]);
+    if let Some(value) = approval {
+        fields.insert("require_approval".to_owned(), Json::Text(value.to_owned()));
+    }
+    Json::Object(fields)
 }
 
 pub(crate) fn completion(content: &str) -> Json {
@@ -343,8 +357,8 @@ async fn record(State(state): State<ServerState>, request: IncomingRequest) -> R
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(recorded);
-    let (status, payload) = respond(&message, state.refusing);
-    let mut response = Response::new(Body::from(payload));
+    let (status, body_text) = respond(&message, state.refusing);
+    let mut response = Response::new(Body::from(body_text));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     response
         .headers_mut()

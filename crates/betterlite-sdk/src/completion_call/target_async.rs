@@ -136,9 +136,9 @@ impl CallTarget for AsyncCompletionTarget<'_> {
         let prepared = Box::pin(preparing)
             .await
             .map_err(|error| self.async_error(&CompletionCallError::from(error), &model, None))?;
-        let prepared = enrich_prepared(prepared, &request);
-        let provider = provider_of(&prepared).map(str::to_owned);
-        let hooked = match prepared {
+        let enriched = enrich_prepared(prepared, &request);
+        let provider = provider_of(&enriched).map(str::to_owned);
+        let hooked = match enriched {
             PreparedCompletion::Fallbacks(call) => {
                 return self
                     .fallbacks_answer(call, &model, provider.as_deref(), logging)

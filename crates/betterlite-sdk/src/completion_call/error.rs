@@ -116,9 +116,9 @@ fn chat_status(error: &ChatError) -> Option<u16> {
         ChatError::Http { .. } => None,
     }
 }
-fn plan_status(error: &ChatMcpPlanError<McpServiceError>) -> Option<u16> {
+const fn plan_status(error: &ChatMcpPlanError<McpServiceError>) -> Option<u16> {
     match error {
-        ChatMcpPlanError::Limit(source) => Some(source.fields().status),
+        ChatMcpPlanError::Limit(limit) => Some(limit.fields().status),
         ChatMcpPlanError::Timeout { .. } | ChatMcpPlanError::Expired(_) => Some(408),
         ChatMcpPlanError::Discovery(_) => None,
     }
@@ -138,11 +138,11 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Mock(source) => Some(source.status().unwrap_or(500)),
         CompletionCallError::McpPlan(source) => plan_status(source),
         CompletionCallError::McpLoop(source) => match source.as_ref() {
-            ChatMcpError::Limit(source) => Some(source.fields().status),
+            ChatMcpError::Limit(limit) => Some(limit.fields().status),
             ChatMcpError::Timeout(_) | ChatMcpError::Execute(ExecuteError::Timeout { .. }) => {
                 Some(408)
             }
-            ChatMcpError::Completion(source) => chat_status(source),
+            ChatMcpError::Completion(completion) => chat_status(completion),
             ChatMcpError::Execute(_)
             | ChatMcpError::Followup(_)
             | ChatMcpError::Assembly(_)
