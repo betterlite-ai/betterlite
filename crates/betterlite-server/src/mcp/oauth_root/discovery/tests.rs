@@ -71,6 +71,13 @@ async fn an_empty_scope_list_stays_empty() {
 }
 
 #[tokio::test]
+async fn a_trailing_slash_is_not_a_discovery_route() {
+    let app = fixture(vec![oauth_server("")], no_signer());
+    let reply = call(&app.router, get(&named_path(&format!("/{SERVER}/")))).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn an_unknown_server_is_a_404_with_litellms_detail() {
     let app = fixture(vec![oauth_server("")], no_signer());
     let reply = call(&app.router, get(&named_path("/missing"))).await;
