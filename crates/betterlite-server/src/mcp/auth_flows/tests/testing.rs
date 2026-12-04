@@ -445,10 +445,7 @@ impl BridgeMint for FakeBridge {
             upstream_refresh_token: SecretString::from(upstream_refresh_token),
             upstream_scope: self.upstream_scope.clone(),
         };
-        let result = match self.refresh_error.clone() {
-            Some(error) => Err(error),
-            None => Ok(prepared),
-        };
+        let result = self.refresh_error.clone().map_or(Ok(prepared), Err);
         self.preparation("prepare_refresh", server, result)
     }
 
@@ -651,44 +648,41 @@ impl FakeTokens {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-
-    fn record_store(
-        &self,
-        call: StoredCall,
-    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        push_record(&self.stores, call);
-        self.store_error
-            .as_ref()
-            .map_or_else(|| ready(Ok(())), |failure| ready(Err(failure.clone())))
-    }
 }
 
-fn push_record(records: &Mutex<Vec<StoredCall>>, call: StoredCall) {
-    let mut stored = records.lock().unwrap_or_else(PoisonError::into_inner);
-    stored.push(call);
+fn record_call(
+    records: &Mutex<Vec<StoredCall>>,
+    failure: Option<&StoreFailure>,
+    call: StoredCall,
+) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+    records
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(call);
+    ready(failure.cloned().map_or(Ok(()), Err))
 }
 
 impl UserTokenStore for FakeTokens {
-    // The trait methods share a signature; compact bodies stay below the similarity check's line floor.
-    #[rustfmt::skip]
-    fn store(&self, server: &MCPServer, user_id: &str, token: &StoredToken<'_>, identity_binding_proof: Option<&str>) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        self.record_store(StoredCall::of(server, token, user_id, identity_binding_proof))
-    }
-
-    async fn warm_cache(
+    fn store(
         &self,
         server: &MCPServer,
         user_id: &str,
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
-    ) -> Result<(), StoreFailure> {
-        push_record(
-            &self.warms,
-            StoredCall::of(server, token, user_id, identity_binding_proof),
-        );
-        self.warm_error
-            .as_ref()
-            .map_or(Ok(()), |failure| Err(failure.clone()))
+    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let call = StoredCall::of(server, token, user_id, identity_binding_proof);
+        record_call(&self.stores, self.store_error.as_ref(), call)
+    }
+
+    fn warm_cache(
+        &self,
+        server: &MCPServer,
+        user_id: &str,
+        token: &StoredToken<'_>,
+        identity_binding_proof: Option<&str>,
+    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let call = StoredCall::of(server, token, user_id, identity_binding_proof);
+        record_call(&self.warms, self.warm_error.as_ref(), call)
     }
 }
 

@@ -63,21 +63,21 @@ fn client_secret(
     args: &TokenArgs<'_>,
     has_stored_client: bool,
 ) -> Option<secrecy::SecretString> {
-    match has_stored_client {
-        true => server
+    if has_stored_client {
+        return server
             .fields
             .client_secret
             .as_ref()
-            .map(|credential| credential.0.0.clone()),
-        false => args.client_secret.cloned(),
+            .map(|credential| credential.0.0.clone());
     }
+    args.client_secret.cloned()
 }
 
-fn client_auth_method(
+fn client_auth_method<'flow>(
     server: &MCPServer,
-    args: &TokenArgs<'_>,
+    args: &TokenArgs<'flow>,
     has_stored_client: bool,
-) -> Option<&'static str> {
+) -> Option<&'flow str> {
     if has_stored_client {
         return server
             .fields
