@@ -36,8 +36,8 @@ pub(crate) struct Input {
     allowed_server_ids: Vec<String>,
 }
 
-pub(super) type Discovery = ResponsesMcpDiscovery<FakeListing, FakePermissions, FakeRegistry>;
-pub(super) type DiscoveryResult = ResponsesMcpDiscoveryResult<CaseAuth>;
+type Discovery = ResponsesMcpDiscovery<FakeListing, FakePermissions, FakeRegistry>;
+type DiscoveryResult = ResponsesMcpDiscoveryResult<CaseAuth>;
 
 pub(crate) struct Op;
 
@@ -65,7 +65,7 @@ impl Helper for Op {
         let result = runtime
             .block_on(service.discover(&request))
             .or_value_error()?;
-        Ok(serde_json::to_value(views::answer(&service, &result)).or_value_error()?)
+        serde_json::to_value(views::answer(&service, &result)).or_value_error()
     }
 }
 

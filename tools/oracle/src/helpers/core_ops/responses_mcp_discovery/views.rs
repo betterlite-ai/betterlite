@@ -21,8 +21,8 @@ pub(super) fn answer(service: &Discovery, result: &DiscoveryResult) -> Value {
 fn context_view(context: &McpRequestContext<CaseAuth>) -> Value {
     json!({
         "user_id": context.user_api_key_auth.as_ref().map(|auth| auth.user_id.as_str()),
-        "mcp_auth_header": context.headers.auth_header.as_ref().map(|value| value.expose_secret()),
-        "mcp_server_auth_headers": nested_headers(context.headers.server_auth_headers.as_ref()),
+        "mcp_auth_header": context.headers.auth_header.as_ref().map(secrecy::ExposeSecret::expose_secret),
+        "mcp_server_auth_headers": context.headers.server_auth_headers.as_ref().map(nested_headers),
         "oauth2_headers": context.headers.oauth2_headers.as_ref().map(exposed),
         "raw_headers": &context.headers.raw_headers,
         "request_tags": &context.request_tags,
@@ -41,14 +41,12 @@ fn tool_view(tool: &McpTool) -> Value {
 }
 
 pub(super) fn nested_headers(
-    source: Option<&BTreeMap<String, BTreeMap<String, SecretString>>>,
-) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
-    source.map(|entries| {
-        entries
-            .iter()
-            .map(|(alias, headers)| (alias.clone(), exposed(headers)))
-            .collect()
-    })
+    source: &BTreeMap<String, BTreeMap<String, SecretString>>,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    source
+        .iter()
+        .map(|(alias, headers)| (alias.clone(), exposed(headers)))
+        .collect()
 }
 
 fn exposed(entries: &BTreeMap<String, SecretString>) -> BTreeMap<String, String> {

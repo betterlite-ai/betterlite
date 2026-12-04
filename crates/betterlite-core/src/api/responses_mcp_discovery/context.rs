@@ -107,8 +107,7 @@ pub(super) fn resolve_guardrail_context<Auth>(
         .as_ref()
         .map(|bucket| &bucket.fields);
     let metadata = request.metadata.as_ref().map(|bucket| &bucket.fields);
-    let guardrails = resolve_guardrails(request, litellm_metadata, metadata)?;
-    let config = resolve_guardrail_config(request, litellm_metadata, metadata)?;
+    let (guardrails, config) = resolve_guardrail_values(request, litellm_metadata, metadata)?;
     let mut values = IndexMap::new();
     for fields in [litellm_metadata, metadata].into_iter().flatten() {
         for (key, value) in fields {
@@ -125,69 +124,63 @@ pub(super) fn resolve_guardrail_context<Auth>(
     })
 }
 
-fn resolve_guardrails<Auth>(
+fn resolve_guardrail_values<Auth>(
     request: &DiscoveryRequest<Auth>,
     litellm_metadata: Option<&IndexMap<String, Json>>,
     metadata: Option<&IndexMap<String, Json>>,
-) -> Result<Vec<Json>, DiscoveryPrepError> {
-    merge_guardrail_field(
-        [
-            (litellm_metadata, "litellm_metadata.guardrails"),
-            (metadata, "metadata.guardrails"),
-        ],
-        "guardrails",
-        request.guardrails.as_ref(),
-        Vec::new(),
-        |value, field| match value {
-            Json::Null => Ok(Vec::new()),
-            Json::List(items) => Ok(items.clone()),
-            Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
-                Err(DiscoveryPrepError::GuardrailsNotList { field })
-            }
-        },
-    )
-}
-
-fn resolve_guardrail_config<Auth>(
-    request: &DiscoveryRequest<Auth>,
-    litellm_metadata: Option<&IndexMap<String, Json>>,
-    metadata: Option<&IndexMap<String, Json>>,
-) -> Result<IndexMap<String, Json>, DiscoveryPrepError> {
-    merge_guardrail_field(
-        [
-            (litellm_metadata, "litellm_metadata.guardrail_config"),
-            (metadata, "metadata.guardrail_config"),
-        ],
-        "guardrail_config",
-        request.guardrail_config.as_ref(),
-        IndexMap::new(),
-        |value, field| match value {
-            Json::Null => Ok(IndexMap::new()),
-            Json::Object(entries) => Ok(entries.clone()),
-            Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-                Err(DiscoveryPrepError::GuardrailConfigNotObject { field })
-            }
-        },
-    )
-}
-
-fn merge_guardrail_field<T: Clone>(
-    buckets: [(Option<&IndexMap<String, Json>>, &'static str); 2],
-    key: &str,
-    top: Option<&T>,
-    mut merged: T,
-    mut parse: impl FnMut(&Json, &'static str) -> Result<T, DiscoveryPrepError>,
-) -> Result<T, DiscoveryPrepError>
-where
-    T: Extend<<T as IntoIterator>::Item> + IntoIterator,
-{
-    for (bucket, field) in buckets {
-        if let Some(value) = bucket.and_then(|fields| fields.get(key)) {
-            merged.extend(parse(value, field)?);
+) -> Result<(Vec<Json>, IndexMap<String, Json>), DiscoveryPrepError> {
+    let mut guardrails = Vec::new();
+    let mut config = IndexMap::new();
+    for (bucket, bucket_name) in [
+        (litellm_metadata, "litellm_metadata"),
+        (metadata, "metadata"),
+    ] {
+        if let Some(fields) = bucket {
+            merge_guardrail_bucket(fields, bucket_name, &mut guardrails, &mut config)?;
         }
     }
-    if let Some(top) = top {
-        merged.extend(top.clone());
+    if let Some(top) = &request.guardrails {
+        guardrails.extend(top.iter().cloned());
     }
-    Ok(merged)
+    if let Some(top) = &request.guardrail_config {
+        config.extend(top.clone());
+    }
+    Ok((guardrails, config))
+}
+
+fn merge_guardrail_bucket(
+    fields: &IndexMap<String, Json>,
+    bucket: &'static str,
+    guardrails: &mut Vec<Json>,
+    config: &mut IndexMap<String, Json>,
+) -> Result<(), DiscoveryPrepError> {
+    if let Some(value) = fields.get("guardrails") {
+        let field = if bucket == "metadata" {
+            "metadata.guardrails"
+        } else {
+            "litellm_metadata.guardrails"
+        };
+        match value {
+            Json::Null => {}
+            Json::List(items) => guardrails.extend(items.iter().cloned()),
+            Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
+                return Err(DiscoveryPrepError::GuardrailsNotList { field });
+            }
+        }
+    }
+    if let Some(value) = fields.get("guardrail_config") {
+        let field = if bucket == "metadata" {
+            "metadata.guardrail_config"
+        } else {
+            "litellm_metadata.guardrail_config"
+        };
+        match value {
+            Json::Null => {}
+            Json::Object(entries) => config.extend(entries.clone()),
+            Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+                return Err(DiscoveryPrepError::GuardrailConfigNotObject { field });
+            }
+        }
+    }
+    Ok(())
 }

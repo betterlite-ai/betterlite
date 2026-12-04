@@ -113,19 +113,7 @@ impl McpToolListing for FakeListing {
         self.listing_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(ListingCall {
-                auth: request.auth.map(|auth| auth.user_id.clone()),
-                servers: request.servers.map(<[String]>::to_vec),
-                mcp_auth_header: request
-                    .mcp_auth_header
-                    .map(|value| value.expose_secret().to_owned()),
-                mcp_server_auth_headers: nested_headers(request.mcp_server_auth_headers),
-                raw_headers: request.raw_headers.cloned(),
-                litellm_trace_id: request.litellm_trace_id.map(str::to_owned),
-                request_tags: request.request_tags.to_vec(),
-                log_list_tools_to_spendlogs: request.log_list_tools_to_spendlogs,
-                list_tools_log_source: request.list_tools_log_source.to_owned(),
-            });
+            .push(listing_call(request));
         Ok(self.fetched.clone())
     }
 
@@ -143,12 +131,29 @@ impl McpToolListing for FakeListing {
         &self,
         request: &ToolsetLookupRequest<'_, CaseAuth>,
     ) -> Result<ToolsetLookup, ScriptError> {
-        match self.toolset_errors.get(request.name) {
-            Some(message) => Err(ScriptError {
-                message: message.clone(),
-            }),
-            None => Ok(ToolsetLookup::Missing),
-        }
+        self.toolset_errors
+            .get(request.name)
+            .map_or(Ok(ToolsetLookup::Missing), |message| {
+                Err(ScriptError {
+                    message: message.clone(),
+                })
+            })
+    }
+}
+
+fn listing_call(request: &ToolListingRequest<'_, CaseAuth>) -> ListingCall {
+    ListingCall {
+        auth: request.auth.map(|auth| auth.user_id.clone()),
+        servers: request.servers.map(<[String]>::to_vec),
+        mcp_auth_header: request
+            .mcp_auth_header
+            .map(|value| value.expose_secret().to_owned()),
+        mcp_server_auth_headers: request.mcp_server_auth_headers.map(nested_headers),
+        raw_headers: request.raw_headers.cloned(),
+        litellm_trace_id: request.litellm_trace_id.map(str::to_owned),
+        request_tags: request.request_tags.to_vec(),
+        log_list_tools_to_spendlogs: request.log_list_tools_to_spendlogs,
+        list_tools_log_source: request.list_tools_log_source.to_owned(),
     }
 }
 
