@@ -267,7 +267,10 @@ fn assert_vertex_body(body: &str, stream: bool) {
     let mut expected = object(
         r#"{"anthropic_version":"vertex-2023-10-16","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}"#,
     );
-    expected.insert(String::from("stream"), Json::Bool(stream));
+    expected.insert(
+        String::from("stream"),
+        serde_json::to_value(stream).unwrap(),
+    );
     assert_eq!(object(body), expected);
 }
 
