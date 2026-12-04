@@ -49,7 +49,7 @@ pub(super) fn state_value(round: &ResponsesMcpStreamRound) -> Result<Value, Box<
             .map(|response| response.id.as_str()),
         "mcp_discovery_len": round.mcp_discovery_events.len(),
         "tool_execution_len": round.tool_execution_events.len(),
-        "follow_up_pending": round.follow_up_pending(),
+        "follow_up_pending": round.collected_response.is_some() && round.tool_results_for_response,
     }))
 }
 

@@ -134,19 +134,6 @@ impl ResponsesMcpStreamRound {
         })
     }
 
-    // max(len(response.output), _round_max_output_index + 1)
-    #[must_use]
-    pub fn round_output_width(&self, response: &ResponsesApiResponse) -> i64 {
-        let listed = i64::try_from(response.output.len()).unwrap_or(i64::MAX);
-        listed.max(self.round_max_output_index.saturating_add(1_i64))
-    }
-
-    // _follow_up_pending: the current round's tool calls were executed.
-    #[must_use]
-    pub fn follow_up_pending(&self) -> bool {
-        self.collected_response.is_some() && self.tool_results_for_response
-    }
-
     // _make_stream_error_event: the pinned error frame and its no-exception fallbacks.
     #[must_use]
     pub fn make_stream_error_event(&self) -> ResponsesAPIStreamingResponse {

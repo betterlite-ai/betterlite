@@ -3,6 +3,7 @@ use betterlite_openai::api::responses_event_records::records::ResponsesAPIStream
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 
 use crate::api::responses_handler::streams::AsyncResponsesEventStream;
+// ast-grep-ignore: no-long-names
 use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
@@ -49,7 +50,7 @@ impl ResponsesMcpStreamRound {
     // _handle_initial_response_phase (L517-L577).
     async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError> {
         if self.base_iterator.is_none() {
-            self.create_initial_response_iterator().await;
+            self.create_initial_stream().await;
         }
         let Some(mut base) = self.base_iterator.take() else {
             if self.mcp_discovery_events.is_empty() {
@@ -95,18 +96,16 @@ impl ResponsesMcpStreamRound {
     }
 
     fn cache_initial_response_id(&mut self, event: &ResponsesAPIStreamingResponse) {
-        if self.cached_response_id.is_some() {
-            return;
+        if self.cached_response_id.is_none()
+            && let Some(response) = nested_response(event)
+        {
+            let id = response.id.clone();
+            self.cached_response_id = Some(id.clone());
+            self.log.record(RoundDiagnostic {
+                level: RoundLevel::Debug,
+                message: format!("Cached response ID: {id}"),
+            });
         }
-        let Some(response) = nested_response(event) else {
-            return;
-        };
-        let id = response.id.clone();
-        self.cached_response_id = Some(id.clone());
-        self.log.record(RoundDiagnostic {
-            level: RoundLevel::Debug,
-            message: format!("Cached response ID: {id}"),
-        });
     }
 
     // _process_base_iterator_chunk (L655-L685).
@@ -133,14 +132,14 @@ impl ResponsesMcpStreamRound {
         RoundStep::Finished
     }
 
-    // A whole ResponsesAPIResponse as the base: auto-execution collects it, and a round without
-    // tool calls ends the stream with no follow-up, as the pinned phase 4 does.
+    // A whole response as the base: auto-execution collects it; a round without tool calls ends the stream.
     fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep {
         if !self.should_auto_execute {
             self.phase = Phase::Finished;
             return RoundStep::Finished;
         }
         self.collected_response = Some(response.clone());
+        // ast-grep-ignore: no-long-names
         if extract_tool_calls_from_response(&response).is_empty() {
             self.tool_results_for_response = false;
             self.phase = Phase::Finished;
@@ -152,28 +151,28 @@ impl ResponsesMcpStreamRound {
 
     // Phase 3: a later response event takes the first cached id and rewrites any other.
     fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse) {
-        let Some(response) = nested_response(event) else {
+        let Some(cached) = self.cached_response_id.clone() else {
+            let current = nested_response(event).map(|response| response.id.clone());
+            if let Some(current) = current.filter(|id| !id.is_empty()) {
+                self.cached_response_id = Some(current);
+            }
             return;
         };
-        let current = response.id.clone();
-        match self.cached_response_id.clone() {
-            None => {
-                if !current.is_empty() {
-                    self.cached_response_id = Some(current);
-                }
-            }
-            Some(cached) => {
-                if cached.is_empty() || current == cached {
-                    return;
-                }
-                self.log.record(RoundDiagnostic {
-                    level: RoundLevel::Debug,
-                    message: format!("Updating response ID from {current} to {cached}"),
-                });
-                if let Some(response) = nested_response_mut(event) {
-                    response.id = cached;
-                }
-            }
+        if cached.is_empty() {
+            return;
+        }
+        let Some(current) = nested_response(event).map(|response| response.id.clone()) else {
+            return;
+        };
+        if current == cached {
+            return;
+        }
+        self.log.record(RoundDiagnostic {
+            level: RoundLevel::Debug,
+            message: format!("Updating response ID from {current} to {cached}"),
+        });
+        if let Some(response) = nested_response_mut(event) {
+            response.id = cached;
         }
     }
 
@@ -189,7 +188,7 @@ impl ResponsesMcpStreamRound {
     }
 
     // _create_initial_response_iterator (L687-L729).
-    async fn create_initial_response_iterator(&mut self) {
+    async fn create_initial_stream(&mut self) {
         let mut params = self.original_request_params.clone();
         params.insert(String::from("stream"), JsonValue::Bool(true));
         let tools_count = tool_count(&params);

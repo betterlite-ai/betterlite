@@ -16,11 +16,12 @@ use crate::api::responses_handler::streams::AsyncResponsesEventStream;
 use crate::api::responses_mcp_events::event::{EventField, StreamEvent};
 use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_provider_selection::ParameterMap;
+use crate::api::responses_stream_driver::source::PrefetchedSource;
 
 use super::error::StreamError;
 use super::input::{BaseIterator, RoundDeps, RoundInput};
 use super::log::{RoundDiagnostic, RoundLevel, RoundLog};
-use super::provider::{InitialAnswer, InitialProvider, ProviderStream};
+use super::provider::{InitialAnswer, InitialProvider, PayloadEvents, ProviderStream};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Phase, RoundEvent, RoundStep, SuppliedToolRound};
 
@@ -67,24 +68,17 @@ fn added(index: i64, item: Json) -> ResponsesAPIStreamingResponse {
 }
 
 fn function_call(call_id: &str) -> Json {
-    object(vec![
-        ("type", text("function_call")),
-        ("id", text("fc_1")),
-        ("call_id", text(call_id)),
-        ("name", text("weather")),
-        ("arguments", text("{}")),
-        ("status", text("completed")),
-    ])
+    let mut pairs = vec![("type", text("function_call")), ("id", text("fc_1"))];
+    pairs.extend([("call_id", text(call_id)), ("name", text("weather"))]);
+    pairs.extend([("arguments", text("{}")), ("status", text("completed"))]);
+    object(pairs)
 }
 
 fn message(id: &str) -> Json {
-    object(vec![
-        ("type", text("message")),
-        ("id", text(id)),
-        ("status", text("completed")),
-        ("role", text("assistant")),
-        ("content", list(Vec::new())),
-    ])
+    let mut pairs = vec![("type", text("message")), ("id", text(id))];
+    pairs.extend([("status", text("completed")), ("role", text("assistant"))]);
+    pairs.push(("content", list(Vec::new())));
+    object(pairs)
 }
 
 fn mcp_call() -> Json {
@@ -134,12 +128,11 @@ fn response(id: &str, output: Vec<Json>) -> Box<ResponsesApiResponse> {
 }
 
 fn result(call_id: &str) -> McpToolResult {
-    transcode(&object(vec![
-        ("tool_call_id", text(call_id)),
-        ("result", text("sunny")),
-        ("name", text("weather")),
-    ]))
-    .expect("the tool result converts")
+    McpToolResult {
+        tool_call_id: Some(call_id.to_owned()),
+        result: String::from("sunny"),
+        name: Some(String::from("weather")),
+    }
 }
 
 fn pending() -> ResponseOutputItem {
@@ -177,6 +170,21 @@ fn event_response_id(event: &ResponsesAPIStreamingResponse) -> Option<Json> {
         return None;
     };
     response.get("id").cloned()
+}
+
+fn collected_id(round: &ResponsesMcpStreamRound) -> Option<&str> {
+    round
+        .collected_response
+        .as_ref()
+        .map(|item| item.id.as_str())
+}
+
+async fn created_frame(built: &mut Built) -> Option<Json> {
+    let step = built.round.next_step().await.expect("a created frame");
+    let RoundStep::Emit(RoundEvent::Base(event)) = step else {
+        panic!("a created frame");
+    };
+    event_response_id(&event)
 }
 
 fn wire(step: &RoundStep) -> Option<String> {
@@ -515,13 +523,7 @@ async fn initial_response_tool_call() {
     };
     assert_eq!(response.id, "resp_initial");
     assert_eq!(auto.round.phase, Phase::ToolExecution);
-    assert_eq!(
-        auto.round
-            .collected_response
-            .as_ref()
-            .map(|item| item.id.as_str()),
-        Some("resp_initial")
-    );
+    assert_eq!(collected_id(&auto.round), Some("resp_initial"));
     let mut plain = build("{}", Some(stream(events())), Vec::new(), "[]");
     let _ = plain
         .round
@@ -567,16 +569,9 @@ async fn round_output_offset() {
     assert_eq!(built.round.output_index_offset, 3_i64);
     assert_eq!(built.round.round_max_output_index, 0_i64);
     assert!(built.round.pending_mcp_call_items.is_empty());
-    assert_eq!(
-        built
-            .round
-            .collected_response
-            .as_ref()
-            .map(|item| item.id.as_str()),
-        Some("resp_follow")
-    );
+    assert_eq!(collected_id(&built.round), Some("resp_follow"));
     assert!(!built.round.tool_results_for_response);
-    assert!(!built.round.follow_up_pending());
+    assert!(built.round.collected_response.is_none() || !built.round.tool_results_for_response);
 }
 
 #[tokio::test]
@@ -621,14 +616,9 @@ async fn repair_keeps_the_first_response_id() {
     ]);
     let mut built = build("{}", Some(base), Vec::new(), "[]");
     let _ = built.round.next_step().await.expect("the item");
-    for expected in ["resp_a", "resp_a", "resp_a"] {
-        let RoundStep::Emit(RoundEvent::Base(event)) =
-            built.round.next_step().await.expect("a created frame")
-        else {
-            panic!("a created frame");
-        };
-        assert_eq!(event_response_id(&event), Some(text(expected)));
-    }
+    assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
+    assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
+    assert_eq!(created_frame(&mut built).await, Some(text("resp_a")));
     let updates = built
         .log
         .messages()
@@ -661,15 +651,8 @@ async fn whole_response_base() {
     assert!(matches!(ended, RoundStep::Finished));
     assert_eq!(quiet.round.phase, Phase::Finished);
     assert!(quiet.round.base_iterator.is_none());
-    assert_eq!(
-        quiet
-            .round
-            .collected_response
-            .as_ref()
-            .map(|item| item.id.as_str()),
-        Some("resp_quiet")
-    );
-    assert!(!quiet.round.follow_up_pending());
+    assert_eq!(collected_id(&quiet.round), Some("resp_quiet"));
+    assert!(quiet.round.collected_response.is_none() || !quiet.round.tool_results_for_response);
 
     let mut working = build("{}", None, Vec::new(), AUTO);
     working.round.base_iterator = Some(BaseIterator::Complete(response(
@@ -698,7 +681,7 @@ async fn whole_response_base() {
         .await
         .expect("the whole response round ends");
     assert!(matches!(ended, RoundStep::Finished));
-    assert!(working.round.follow_up_pending());
+    assert!(working.round.collected_response.is_some() && working.round.tool_results_for_response);
     assert_eq!(working.round.output_index_offset, 2_i64);
     assert_eq!(working.round.composed_output.len(), 1);
 
@@ -992,4 +975,22 @@ fn assert_provider_params(params: &ParameterMap) {
 
 fn text_value(value: &str) -> JsonValue {
     JsonValue::Text(value.to_owned())
+}
+
+#[tokio::test]
+async fn payload_events_decode_and_end_the_stream() {
+    let created = lifecycle("response.created", "resp_1", Vec::new());
+    let payload = serde_json::to_vec(&transcode::<_, Json>(&created).expect("the event converts"))
+        .expect("the payload serializes");
+    let frames = vec![Ok(payload), Ok(b"[DONE]".to_vec())];
+    let mut events = PayloadEvents {
+        source: Box::new(PrefetchedSource::new(frames)),
+    };
+    let decoded = events
+        .next_event()
+        .await
+        .expect("a frame")
+        .expect("a decoded event");
+    assert_eq!(field(&decoded, "type"), Some(text("response.created")));
+    assert!(events.next_event().await.is_none());
 }

@@ -169,20 +169,19 @@ pub(super) fn build_round(
 
 // StreamEvent is Serialize only, so a discovery record becomes the same field map by hand.
 fn parse_discovery(values: &[Value]) -> Result<Vec<StreamEvent>, Box<HelperError>> {
-    values
-        .iter()
-        .map(|value| {
-            let Value::Object(fields) = value else {
-                return Err(String::from("a discovery record is an object")).or_value_error();
-            };
-            Ok(StreamEvent {
-                fields: fields
-                    .iter()
-                    .map(|(name, value)| (name.clone(), EventField::Json(value.clone())))
-                    .collect(),
-            })
-        })
-        .collect()
+    let mut events = Vec::with_capacity(values.len());
+    for value in values {
+        let Value::Object(fields) = value else {
+            return Err(String::from("a discovery record is an object")).or_value_error();
+        };
+        events.push(StreamEvent {
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), EventField::Json(value.clone())))
+                .collect(),
+        });
+    }
+    Ok(events)
 }
 
 fn parse_all<T>(values: &[Value]) -> Result<Vec<T>, Box<HelperError>>

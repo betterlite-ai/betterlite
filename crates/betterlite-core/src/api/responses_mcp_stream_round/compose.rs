@@ -4,6 +4,7 @@ use betterlite_openai::api::responses_event_records::records::ResponsesAPIStream
 use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
 
 use crate::api::responses_mcp_events::function_call::function_call_id;
+// ast-grep-ignore: no-long-names
 use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
 
@@ -39,6 +40,7 @@ impl ResponsesMcpStreamRound {
         self.phase = Phase::ToolExecution;
         let response = Box::new(response);
         self.collected_response = Some(response.clone());
+        // ast-grep-ignore: no-long-names
         if extract_tool_calls_from_response(&response).is_empty() {
             self.tool_results_for_response = false;
             if !self.composed_output.is_empty() {
@@ -55,7 +57,9 @@ impl ResponsesMcpStreamRound {
 
     // _absorb_round: bank a finished round, each answered function_call replaced by its mcp_call.
     pub(crate) fn absorb_round(&mut self, response: &ResponsesApiResponse) {
-        let width = self.round_output_width(response);
+        let width = i64::try_from(response.output.len())
+            .unwrap_or(i64::MAX)
+            .max(self.round_max_output_index.saturating_add(1_i64));
         let answered: BTreeSet<String> = self
             .tool_results
             .iter()

@@ -1,4 +1,3 @@
-// verbose_logger.debug, .warning, .error and traceback.print_exc() at the iterator's own call sites
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundLevel {
     Debug,
@@ -15,4 +14,11 @@ pub struct RoundDiagnostic {
 
 pub trait RoundLog: Send + Sync {
     fn record(&self, diagnostic: RoundDiagnostic);
+}
+
+// A log that keeps nothing, for callers that only read the round's frames.
+pub struct NoLog;
+
+impl RoundLog for NoLog {
+    fn record(&self, _diagnostic: RoundDiagnostic) {}
 }
