@@ -15,7 +15,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::chunk::Chunk;
+use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
@@ -63,7 +63,7 @@ impl FrameSource<io::Error> for RelaySource {
                 break;
             }
             if let Some(chunk) =
-                Chunk::parse(&event, &self.model, self.include_usage).map_err(io::Error::other)?
+                frame(&event, &self.model, self.include_usage).map_err(io::Error::other)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
@@ -71,6 +71,26 @@ impl FrameSource<io::Error> for RelaySource {
         }
         Ok(ended)
     }
+}
+
+// The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the frame.
+const TYPED_DELTA_KEYS: &str =
+    "role content refusal tool_calls function_call reasoning_content thinking_blocks";
+fn frame(event: &[u8], model: &str, include_usage: bool) -> Result<Option<Chunk>, ChunkError> {
+    let mut body: JsonObject = serde_json::from_slice(event)?;
+    if let Some(Json::List(choices)) = body.get_mut("choices") {
+        for choice in choices {
+            let Json::Object(fields) = choice else {
+                continue;
+            };
+            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
+                delta.retain(|name, _value| {
+                    TYPED_DELTA_KEYS.split(' ').any(|key| key == name.as_str())
+                });
+            }
+        }
+    }
+    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
 }
 
 // The text provider's chunks rebuilt as chat chunks; B5366's text wrapper is the reverse direction.

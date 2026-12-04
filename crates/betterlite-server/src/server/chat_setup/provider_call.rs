@@ -116,18 +116,22 @@ async fn provider_chat(
     let upstream_time = started.elapsed();
     let upstream_headers = upstream.headers().clone();
     let result = provider.decode(&prepared, upstream).map_err(chat_error)?;
-    Ok((completed_vertex(result)?, upstream_headers, upstream_time))
+    let completed = completed_vertex(result, request.model.as_deref())?;
+    Ok((completed, upstream_headers, upstream_time))
 }
 
 // The vertex composition answers its complete body as bytes; the chat route reads the typed completion.
-fn completed_vertex(result: OperationResult) -> Result<OperationResult, CallError<ChatError>> {
+fn completed_vertex(
+    result: OperationResult,
+    client_model: Option<&str>,
+) -> Result<OperationResult, CallError<ChatError>> {
     let OperationResult::VertexAi(VertexAiResult::Complete { body, .. }) = result else {
         return Ok(result);
     };
     let response: ChatResponse = serde_json::from_slice(&body)
         .map_err(|source| CallError::Route(ChatError::Decode { source }))?;
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        response,
+        response.for_client(client_model),
     ))))
 }
 
