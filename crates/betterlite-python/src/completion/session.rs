@@ -1,3 +1,4 @@
+mod tests;
 use super::convert::{
     CallWire, OutcomeParts, ProbeCall, SessionWire, TokenCall, outcome_parts, parse,
 };

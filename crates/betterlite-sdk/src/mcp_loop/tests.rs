@@ -1,13 +1,20 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::responses_mcp_discovery::McpToolListing;
-use betterlite_core::api::responses_mcp_selection::ports::ToolsetCatalog;
+use betterlite_core::api::responses_mcp_discovery::{AllowedServersRequest, McpToolListing};
+use betterlite_core::api::responses_mcp_execute::McpToolExecution;
+use betterlite_core::api::responses_mcp_execute::logging::ExecutionLog;
+use betterlite_core::api::responses_mcp_selection::ports::{
+    McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource,
+};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::decisions::Json;
+use chrono::{DateTime, Utc};
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
@@ -477,4 +484,136 @@ async fn runner_failure_model_call_is_a_litellm_error() {
         panic!("the provider failure surfaces unchanged");
     };
     assert_eq!(reported, failure);
+}
+
+#[tokio::test]
+async fn runner_plain_sends_the_server_auth_value() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(settings(&server.url(), Some("configured")));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(completion("hi")))]);
+    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
+    drop(runner.run(&call, &target, true).await.unwrap());
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    for request in recorded {
+        assert_eq!(request.authorization.as_deref(), Some("Bearer configured"));
+    }
+}
+
+#[test]
+fn runner_plain_reads_the_server_settings() {
+    let default_entry = settings("http://127.0.0.1:1/mcp", None);
+    let mut short_entry = settings("http://127.0.0.1:2/mcp", None);
+    short_entry.timeout = Some(2.5);
+    let servers = resolve_servers(BTreeMap::from([
+        ("default".to_owned(), default_entry),
+        ("short".to_owned(), short_entry),
+    ]))
+    .expect("both servers resolve");
+    assert_eq!(servers[0].timeout, Duration::from_secs(60));
+    assert_eq!(
+        servers[1].timeout,
+        Duration::try_from_secs_f64(2.5).expect("2.5 seconds is a valid timeout")
+    );
+}
+
+#[tokio::test]
+async fn runner_plain_lists_registered_servers() {
+    let servers = resolve_servers(BTreeMap::from([(
+        "fake".to_owned(),
+        settings("http://127.0.0.1:1/mcp", None),
+    )]))
+    .expect("the server resolves");
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    let registered = McpServerRegistry::registered_servers(&service);
+    assert_eq!(registered.len(), 1);
+    assert_eq!(registered[0].fields.name, "fake");
+    let names = ["fake".to_owned()];
+    let request: AllowedServersRequest<'_, Json> = AllowedServersRequest {
+        auth: None,
+        permissions: None,
+        servers: Some(&names),
+    };
+    let allowed = McpToolListing::allowed_servers(&service, &request)
+        .await
+        .expect("the allowed servers resolve");
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].fields.name, "fake");
+}
+
+#[tokio::test]
+async fn runner_plain_has_no_toolsets() {
+    let servers = resolve_servers(BTreeMap::from([(
+        "fake".to_owned(),
+        settings("http://127.0.0.1:1/mcp", None),
+    )]))
+    .expect("the server resolves");
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    let toolset = ToolsetCatalog::toolset_by_name_cached(&service, "ts")
+        .await
+        .expect("the catalog never fails");
+    assert!(toolset.is_none());
+    let permissions =
+        ToolsetPermissionSource::resolve_toolset_permissions(&service, &["ts".to_owned()])
+            .await
+            .expect("the permission source never fails");
+    assert!(permissions.is_empty());
+}
+
+#[tokio::test]
+async fn runner_plain_resolves_server_names() {
+    let servers = resolve_servers(BTreeMap::from([(
+        "fake".to_owned(),
+        settings("http://127.0.0.1:1/mcp", None),
+    )]))
+    .expect("the server resolves");
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    let found = McpToolExecution::get_mcp_server_by_name(&service, "fake")
+        .await
+        .expect("the lookup never fails")
+        .expect("the server is registered");
+    assert_eq!(found.fields.name, "fake");
+    let missing = McpToolExecution::get_mcp_server_by_name(&service, "other")
+        .await
+        .expect("the lookup never fails");
+    assert!(missing.is_none());
+    let from_tool = McpToolExecution::get_server_from_tool_name(&service, "fake-search")
+        .await
+        .expect("the lookup never fails")
+        .expect("the tool name carries its server");
+    assert_eq!(from_tool.fields.name, "fake");
+    let unknown_tool = McpToolExecution::get_server_from_tool_name(&service, "other-search")
+        .await
+        .expect("the lookup never fails");
+    assert!(unknown_tool.is_none());
+    let display = McpToolExecution::resolve_display_name(&service, "fake-search", &found)
+        .await
+        .expect("the display name resolves");
+    assert_eq!(display, "fake-search");
+}
+
+#[test]
+fn runner_plain_stamps_logs_from_the_session_clock() {
+    let servers = resolve_servers(BTreeMap::from([(
+        "fake".to_owned(),
+        settings("http://127.0.0.1:1/mcp", None),
+    )]))
+    .expect("the server resolves");
+    let service = McpService::new(&transports(), servers, fixed_clock);
+    let stamped = ExecutionLog::now(&service);
+    let expected: DateTime<Utc> =
+        DateTime::from_timestamp(fixed_clock(), 0).expect("the fixed clock is a valid timestamp");
+    assert_eq!(stamped, expected);
+    let call_id = ExecutionLog::new_call_id(&service);
+    let parsed = Uuid::parse_str(&call_id).expect("the call id is a UUID");
+    assert_eq!(parsed.to_string(), call_id);
+}
+
+#[test]
+fn runner_plain_reads_text_tags() {
+    assert_eq!(
+        super::outcome::as_text(&Json::Text("tag".to_owned())),
+        Some("tag")
+    );
+    assert_eq!(super::outcome::as_text(&Json::Bool(false)), None);
 }

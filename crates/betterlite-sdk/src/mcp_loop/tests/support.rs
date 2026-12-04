@@ -178,7 +178,7 @@ pub(crate) struct ScriptedTarget {
 impl ScriptedTarget {
     pub(crate) fn new(replies: Vec<Result<CallOutcome, CallError>>) -> Self {
         Self {
-            replies: Mutex::new(replies.into()),
+            replies: Mutex::new(VecDeque::from(replies)),
             calls: Mutex::new(Vec::new()),
         }
     }
