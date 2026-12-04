@@ -717,6 +717,11 @@ async fn forwarded_mcp_headers() {
     );
     assert_eq!(context.litellm_call_id, Some("call-9".to_owned()));
     assert_eq!(context.request_tags, json_tags(&["team-a"]));
+    let rendered = format!("{context:?}");
+    assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    for secret in ["auth-secret", "Bearer raw", "Bearer oauth", "Bearer tool"] {
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
     let calls = listing_calls(&service.listing);
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
@@ -741,6 +746,31 @@ async fn forwarded_mcp_headers() {
     assert!(call.spendlogs);
     assert_eq!(call.source, "responses");
     assert_eq!(call.servers, Some(strings(&["zapier"])));
+}
+
+#[test]
+fn listing_request_debug_redacts_raw_headers() {
+    let raw_headers = BTreeMap::from([
+        ("authorization".to_owned(), "Bearer oauth".to_owned()),
+        ("x-mcp-auth".to_owned(), "auth-secret".to_owned()),
+    ]);
+    let request = ToolListingRequest {
+        auth: None::<&String>,
+        permissions: None,
+        servers: None,
+        mcp_auth_header: None,
+        mcp_server_auth_headers: None,
+        raw_headers: Some(&raw_headers),
+        litellm_trace_id: None,
+        request_tags: &[],
+        log_list_tools_to_spendlogs: false,
+        list_tools_log_source: "responses",
+    };
+    let rendered = format!("{request:?}");
+    assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    for secret in ["auth-secret", "Bearer oauth"] {
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
 }
 
 #[derive(Clone, Copy)]
