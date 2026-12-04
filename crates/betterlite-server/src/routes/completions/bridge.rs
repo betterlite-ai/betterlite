@@ -164,26 +164,22 @@ async fn streamed_answer(
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
     let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
     let model = call.request.model.as_deref();
+    let options = call.request.stream_options.as_ref();
+    let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
+    let took = started.elapsed();
     // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
     if let OperationResult::Stream(stream) = result {
-        let options = call.request.stream_options.as_ref();
-        let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
-        return Ok(chat_stream_answer(*stream, model, usage, started.elapsed()));
+        return Ok(chat_stream_answer(*stream, model, usage, took));
     }
     // the self-hosted gateway already wrote OpenAI chat frames, read like any provider's chat stream
     if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
-        let include_usage = call
-            .request
-            .stream_options
-            .as_ref()
-            .is_some_and(|flag| flag.include_usage == Some(true));
         let chunks = ChatChunks {
             bytes: frames,
             parser: SseParser::default(),
             model: model.unwrap_or_default().to_owned(),
-            usage: ChunkUsage::Chat(include_usage),
+            usage: ChunkUsage::Chat(usage),
         };
-        return Ok(frames_answer(chunks, headers, started.elapsed()));
+        return Ok(frames_answer(chunks, headers, took));
     }
     let (OperationResult::Anthropic(AnthropicResult::Stream(frames))
     | OperationResult::Regional(RegionalResult::Stream(frames))) = result
@@ -196,7 +192,7 @@ async fn streamed_answer(
         model: model.unwrap_or_default().to_owned(),
         usage: ChunkUsage::Anthropic,
     };
-    Ok(frames_answer(chunks, headers, started.elapsed()))
+    Ok(frames_answer(chunks, headers, took))
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.

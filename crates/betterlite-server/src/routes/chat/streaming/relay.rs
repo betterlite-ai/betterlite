@@ -185,13 +185,13 @@ pub(super) fn streamed_result(
         model,
         include_usage,
     };
-    ChatResult::Stream(ChatStreamAnswer {
-        body: stream::unfold(Pump::new(source), next_frame)
+    ChatResult::Stream(stream_answer(
+        stream::unfold(Pump::new(source), next_frame)
             .map(|item| item.map(|bytes| bytes.to_vec()))
             .boxed(),
-        upstream_headers: HeaderMap::new(),
-        upstream_time: answer.upstream_time,
-    })
+        HeaderMap::new(),
+        answer.upstream_time,
+    ))
 }
 
 // the adapter's answer in the shape the call asked for; the call rejects the other shape
@@ -217,11 +217,11 @@ pub(super) fn anthropic_answer(
                 upstream_time,
             }))
         }
-        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(ChatStreamAnswer {
-            body: frames,
+        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(stream_answer(
+            frames,
             upstream_headers,
             upstream_time,
-        })),
+        ))),
     }
 }
 
@@ -234,11 +234,19 @@ pub(super) fn self_hosted_answer(
     let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
         return Err(ChatFailure::Mismatched);
     };
-    Ok(ChatStreamAnswer {
-        body: frames,
+    Ok(stream_answer(frames, upstream_headers, upstream_time))
+}
+
+fn stream_answer(
+    body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    upstream_headers: HeaderMap,
+    upstream_time: Duration,
+) -> ChatStreamAnswer {
+    ChatStreamAnswer {
+        body,
         upstream_headers,
         upstream_time,
-    })
+    }
 }
 
 // The stream a chat call relays: the regional gateway's OpenAI frames or the provider's own body.

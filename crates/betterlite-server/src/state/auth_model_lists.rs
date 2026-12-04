@@ -20,7 +20,6 @@ use crate::state::shared::Shared;
 use self::endpoint::ProviderEndpointListing;
 
 mod endpoint;
-#[cfg(test)]
 mod tests;
 
 pub struct Slot {
