@@ -80,12 +80,12 @@ fn transforms_target_the_responses_and_chat_shapes() {
     let responses = transform_mcp_tools(&tools, ToolTargetFormat::Responses);
     assert_eq!(
         serde_json::to_string(&responses[0]).unwrap(),
-        r#"{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{}},"strict":false,"type":"function"}"#
+        r#"{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{},"additionalProperties":false},"strict":false,"type":"function"}"#
     );
     let chat = transform_mcp_tools(&tools, ToolTargetFormat::Chat);
     assert_eq!(
         serde_json::to_string(&chat[0]).unwrap(),
-        r#"{"type":"function","function":{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{}},"strict":false}}"#
+        r#"{"type":"function","function":{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{},"additionalProperties":false},"strict":false}}"#
     );
     assert_eq!(ToolTargetFormat::default(), ToolTargetFormat::Responses);
 }
@@ -113,6 +113,6 @@ async fn discover_to_openai_returns_responses_tools() {
     assert_eq!(result.openai_tools.len(), 1);
     assert_eq!(
         serde_json::to_string(&result.openai_tools[0]).unwrap(),
-        r#"{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{}},"strict":false,"type":"function"}"#
+        r#"{"name":"weather-forecast","description":"daily","parameters":{"type":"object","properties":{},"additionalProperties":false},"strict":false,"type":"function"}"#
     );
 }

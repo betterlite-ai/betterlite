@@ -95,6 +95,13 @@ impl FakeListing {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn allowed_servers_for(&self, request: &AllowedServersRequest<'_, CaseAuth>) -> Vec<MCPServer> {
+        request.servers.map_or_else(
+            || self.allowed.clone(),
+            |requested| resolve_requested_servers(requested, &self.servers, &self.allowed),
+        )
+    }
 }
 
 #[async_trait]
@@ -135,15 +142,6 @@ impl McpToolListing for FakeListing {
                     message: message.clone(),
                 })
             })
-    }
-}
-
-impl FakeListing {
-    fn allowed_servers_for(&self, request: &AllowedServersRequest<'_, CaseAuth>) -> Vec<MCPServer> {
-        request.servers.map_or_else(
-            || self.allowed.clone(),
-            |requested| resolve_requested_servers(requested, &self.servers, &self.allowed),
-        )
     }
 }
 
