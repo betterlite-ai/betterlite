@@ -5,6 +5,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::future::pending;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -160,12 +162,17 @@ async fn runner_failure_worker_ends_pending_model_call() {
     let proxy = TargetProxy { requests: sender };
     let tracker = TaskTracker::new();
     let worker = tracker.spawn(async move {
-        tokio::select! {
-            biased;
-            () = started.cancelled() => {},
-            result = proxy.call(RequestMap::default(), None) => panic!("the model is pending: {result:?}"),
+        if let Either::Right((result, _)) = select(
+            pin!(started.cancelled()),
+            proxy.call(RequestMap::default(), None),
+        )
+        .await
+        {
+            panic!("the model is pending: {result:?}");
         }
-        Err(CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(ChatError::Timeout))))
+        Err(CompletionCallError::McpLoop(Box::new(
+            ChatMcpError::Completion(ChatError::Timeout),
+        )))
     });
     let error = timeout(
         Duration::from_secs(1),

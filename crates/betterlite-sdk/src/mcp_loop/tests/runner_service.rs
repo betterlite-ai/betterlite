@@ -555,10 +555,10 @@ fn runner_plain_cancelled_call_finishes_real_cleanup() {
     );
     runtime.block_on(async {
         let mut operation = Box::pin(runner.run(&call, &target, true));
-        tokio::select! {
-            biased;
-            () = server.tool_call_started() => {}
-            result = &mut operation => panic!("the delayed MCP tool call is still pending: {result:?}"),
+        if let Either::Right((result, _)) =
+            select(pin!(server.tool_call_started()), &mut operation).await
+        {
+            panic!("the delayed MCP tool call is still pending: {result:?}");
         }
         drop(operation);
     });

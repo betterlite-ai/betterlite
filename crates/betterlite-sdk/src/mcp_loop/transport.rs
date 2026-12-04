@@ -1,3 +1,4 @@
+use std::pin::pin;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -5,6 +6,7 @@ use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::chat_mcp_loop::records::{ChatMcpLoopResult, CompletionTransport};
 use betterlite_core::api::chat_mcp_plans::records::InitialCall;
 use betterlite_openai::chat::execution::ChatError;
+use futures_util::future::{Either, select};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -25,31 +27,29 @@ pub(super) struct TargetProxy {
 }
 
 pub(super) async fn drive_target_task(
-    task: JoinHandle<Result<CallOutcome, CompletionCallError>>,
+    mut task: JoinHandle<Result<CallOutcome, CompletionCallError>>,
     mut receiver: mpsc::Receiver<TargetRequest>,
     target: &dyn CallTarget,
 ) -> Result<CallOutcome, CompletionCallError> {
-    tokio::pin!(task);
     loop {
-        tokio::select! {
-            biased;
-            result = &mut task => {
+        let incoming = match select(&mut task, pin!(receiver.recv())).await {
+            Either::Left((result, _)) => {
                 return result.map_err(|source| CompletionCallError::McpTask { source })?;
             }
-            incoming = receiver.recv() => {
-                let Some((request, response)) = incoming else {
-                    return task.await.map_err(|source| CompletionCallError::McpTask { source })?;
-                };
-                let result = tokio::select! {
-                    biased;
-                    result = &mut task => {
-                        return result.map_err(|source| CompletionCallError::McpTask { source })?;
-                    }
-                    outcome = target.call(request, None) => outcome,
-                };
-                let _send_error = response.send(result);
+            Either::Right((message, _)) => message,
+        };
+        let Some((request, response)) = incoming else {
+            return task
+                .await
+                .map_err(|source| CompletionCallError::McpTask { source })?;
+        };
+        let result = match select(&mut task, target.call(request, None)).await {
+            Either::Left((finished, _)) => {
+                return finished.map_err(|source| CompletionCallError::McpTask { source })?;
             }
-        }
+            Either::Right((outcome, _)) => outcome,
+        };
+        let _send_error = response.send(result);
     }
 }
 
