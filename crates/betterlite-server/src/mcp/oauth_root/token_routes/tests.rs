@@ -395,12 +395,32 @@ async fn introspect_passes_the_raw_bearer_header_to_route_auth() {
 }
 
 #[tokio::test]
-async fn introspect_accepts_an_api_key_header() {
+async fn introspect_keeps_a_basic_authorization_header_raw() {
     let seen = Calls::default();
     let app = root(
         FakeFlows::new(),
         no_signer(),
         FakeAuth::recording(seen.clone()),
+        vec![],
+    )
+    .router();
+    let mut request = form_post(INTROSPECT_PATH, "token=abc");
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Basic sk-valid"),
+    );
+    let reply = call(&app, request).await;
+    assert_eq!(seen.entries(), vec!["Basic sk-valid".to_owned()]);
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn introspect_accepts_an_api_key_header() {
+    let seen = Calls::default();
+    let app = root(
+        FakeFlows::new(),
+        no_signer(),
+        FakeAuth::parsing(seen.clone()),
         vec![],
     )
     .router();
@@ -419,7 +439,7 @@ async fn x_litellm_api_key_wins_over_authorization_on_introspect() {
     let app = root(
         FakeFlows::new(),
         no_signer(),
-        FakeAuth::recording(seen.clone()),
+        FakeAuth::parsing(seen.clone()),
         vec![],
     )
     .router();

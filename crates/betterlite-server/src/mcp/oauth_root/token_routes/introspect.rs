@@ -60,11 +60,24 @@ where
 
 // LiteLLM's user_api_key_auth reads x-litellm-api-key first, then the raw Authorization header, then the other key headers.
 fn presented_key(headers: &HeaderMap) -> String {
-    let litellm_key = header_text(headers, "x-litellm-api-key").filter(|text| !text.is_empty());
+    if let Some(value) = header_text(headers, "x-litellm-api-key") {
+        return with_bearer_scheme(value);
+    }
     let authorization =
         header_text(headers, header::AUTHORIZATION.as_str()).filter(|text| !text.is_empty());
-    if let Some(value) = litellm_key.or(authorization) {
+    if let Some(value) = authorization {
         return value;
     }
-    extract_key(headers).map_or_else(String::new, |key| key.expose_secret().to_owned())
+    extract_key(headers).map_or_else(String::new, |key| {
+        with_bearer_scheme(key.expose_secret().to_owned())
+    })
+}
+
+// RouteAuth's builder strips one scheme and reads a scheme-less value as an empty key, so an alternate key is sent as a bearer key.
+fn with_bearer_scheme(value: String) -> String {
+    let schemes = ["Bearer ", "Basic ", "bearer ", "AWS4-HMAC-SHA256"];
+    if schemes.into_iter().any(|scheme| value.starts_with(scheme)) {
+        return value;
+    }
+    format!("Bearer {value}")
 }

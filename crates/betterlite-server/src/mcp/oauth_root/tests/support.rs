@@ -9,7 +9,7 @@ use aws_lc_rs::error::Unspecified;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
@@ -35,6 +35,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 
+use crate::auth::parse_key_header;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::auth_flows::{RequestBase, no_cache_headers};
 use crate::mcp::dcr_flows::tests::testing::{FakeClock, PROXY_BASE, fixed_now};
@@ -251,6 +252,7 @@ impl ReloadUser for FakeReload {
 pub(crate) struct FakeAuth {
     deny: bool,
     seen: Option<Calls>,
+    builder_parse: bool,
 }
 
 impl FakeAuth {
@@ -258,6 +260,7 @@ impl FakeAuth {
         Self {
             deny: false,
             seen: None,
+            builder_parse: false,
         }
     }
 
@@ -265,6 +268,7 @@ impl FakeAuth {
         Self {
             deny: true,
             seen: None,
+            builder_parse: false,
         }
     }
 
@@ -272,6 +276,15 @@ impl FakeAuth {
         Self {
             deny: false,
             seen: Some(calls),
+            builder_parse: false,
+        }
+    }
+
+    pub(crate) fn parsing(calls: Calls) -> Self {
+        Self {
+            deny: false,
+            seen: Some(calls),
+            builder_parse: true,
         }
     }
 }
@@ -283,10 +296,16 @@ impl RouteAuth for FakeAuth {
         api_key: &str,
         _request_data: &RequestData,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, AuthFailure>> + Send {
+        let presented = if self.builder_parse {
+            parse_key_header(header::AUTHORIZATION.as_str(), api_key.as_bytes())
+                .map_or_else(String::new, |secret| secret.expose_secret().to_owned())
+        } else {
+            api_key.to_owned()
+        };
         if let Some(seen) = &self.seen {
-            seen.push(api_key.to_owned());
+            seen.push(presented.clone());
         }
-        if self.deny {
+        if self.deny || (self.builder_parse && presented.is_empty()) {
             return ready(Err(AuthFailure::Http {
                 detail: DENIED.to_owned(),
                 param: None,
