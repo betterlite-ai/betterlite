@@ -44,43 +44,40 @@ pub fn validate_token_response(
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
     for (key, expected) in rules {
-        validate_rule(token_response, key, expected, server_id)?;
+        compare_rule(key, token_field(token_response, key), expected, server_id)?;
     }
     Ok(())
 }
 
-fn validate_rule(
-    input: &TokenValidationInput<'_>,
+fn compare_rule(
     key: &str,
+    actual: Option<RuleValue<'_>>,
     expected: &JsonValue,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
-    let Some(actual) = token_field(input, key) else {
-        if matches!(key, "access_token" | "refresh_token" | "id_token") {
-            let message =
-                format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
-            return Err(TokenValidationFailure {
-                server_id: server_id.to_owned(),
-                field: key.to_owned(),
-                message,
-            });
-        }
-        let message = format!("OAuth token rejected: required field '{key}' is absent");
-        return Err(TokenValidationFailure {
+    let message = match actual {
+        Some(actual) => mismatch_message(key, &actual, expected),
+        None => Some(missing_field_message(key)),
+    };
+    match message {
+        Some(message) => Err(TokenValidationFailure {
             server_id: server_id.to_owned(),
             field: key.to_owned(),
             message,
-        });
-    };
-    compare_rule(key, actual, expected, server_id)
+        }),
+        None => Ok(()),
+    }
 }
 
-fn compare_rule(
-    key: &str,
-    actual: RuleValue<'_>,
-    expected: &JsonValue,
-    server_id: &str,
-) -> Result<(), TokenValidationFailure> {
+fn missing_field_message(key: &str) -> String {
+    if matches!(key, "access_token" | "refresh_token" | "id_token") {
+        format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'")
+    } else {
+        format!("OAuth token rejected: required field '{key}' is absent")
+    }
+}
+
+fn mismatch_message(key: &str, actual: &RuleValue<'_>, expected: &JsonValue) -> Option<String> {
     match actual {
         RuleValue::Secret(secret) => {
             let expected_text = comparison_text(expected);
@@ -90,33 +87,23 @@ fn compare_rule(
                     .as_bytes()
                     .ct_eq(expected_text.as_bytes()),
             ) {
-                return Ok(());
+                None
+            } else {
+                Some(format!(
+                    "OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'"
+                ))
             }
-            let message =
-                format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
-            Err(TokenValidationFailure {
-                server_id: server_id.to_owned(),
-                field: key.to_owned(),
-                message,
-            })
         }
         RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_)
             if actual.text(&TextMode::Comparison) == comparison_text(expected) =>
         {
-            Ok(())
+            None
         }
-        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => {
-            let message = format!(
-                "OAuth token rejected: '{key}' = '{}', expected '{}'",
-                actual.text(&TextMode::Diagnostic),
-                json_value_text(expected)
-            );
-            Err(TokenValidationFailure {
-                server_id: server_id.to_owned(),
-                field: key.to_owned(),
-                message,
-            })
-        }
+        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => Some(format!(
+            "OAuth token rejected: '{key}' = '{}', expected '{}'",
+            actual.text(&TextMode::Diagnostic),
+            json_value_text(expected)
+        )),
     }
 }
 
