@@ -259,6 +259,7 @@ fn chat_fetcher(
     .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
 }
 
+// the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
         SystemTime::now()
