@@ -128,15 +128,19 @@ fn binding_failure_code(
     context: &GrantContext<'_>,
     identity: Option<&BridgeAuthorizationCode>,
 ) -> Option<&'static str> {
-    let Some(identity) = identity else {
+    let Some(sealed_identity) = identity else {
         return Some("oauth_identity_binding_failed");
     };
-    if identity.oauth_nonce.as_deref().is_none_or(str::is_empty) {
+    if sealed_identity
+        .oauth_nonce
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
         return Some("oauth_identity_binding_failed");
     }
     if context
         .request_user_id
-        .is_some_and(|user_id| user_id != identity.litellm_user_id.as_str())
+        .is_some_and(|user_id| user_id != sealed_identity.litellm_user_id.as_str())
     {
         return Some("oauth_principal_mismatch");
     }
