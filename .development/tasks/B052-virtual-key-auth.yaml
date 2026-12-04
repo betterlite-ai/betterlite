@@ -99,6 +99,8 @@ scope:
     - crates/betterlite-server/src/release_info/tests/composition.rs
     - crates/betterlite-server/src/router_settings/tests.rs
     - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/moderations/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
     - crates/betterlite-server/src/state/virtual_key_auth.rs
     - crates/betterlite-server/src/state/virtual_key_auth/**
     - crates/betterlite-auth/src/auth_key_validation.rs
