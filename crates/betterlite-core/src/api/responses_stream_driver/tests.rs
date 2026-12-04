@@ -581,32 +581,30 @@ impl Fixture {
     ) -> SyntheticStream<'run> {
         let response: ResponsesApiResponse =
             serde_json::from_str(RESPONSE_FIXTURE).expect("the response fixture decodes");
-        SyntheticStream::build(
-            response,
-            SyntheticSetup {
-                state: base_stream_state(&BaseStreamStateInput {
-                    model: "gpt-4o",
-                    custom_llm_provider: Some("openai"),
-                    litellm_metadata: None,
-                    request_data: None,
-                    call_type: Some("responses"),
-                    logging: LoggingSnapshot::read(&self.logging),
-                    headers: &self.headers,
-                    api_base: &self.api_base,
-                    times: StreamTimes {
-                        now: timestamp(START),
-                        created_timestamp: CREATED_AT,
-                    },
-                    max_streaming_duration_seconds: None,
-                }),
-                hooks,
-                cache_hit,
-                persist_before_logging,
+        let state = base_stream_state(&BaseStreamStateInput {
+            model: "gpt-4o",
+            custom_llm_provider: Some("openai"),
+            litellm_metadata: None,
+            request_data: None,
+            call_type: Some("responses"),
+            logging: LoggingSnapshot::read(&self.logging),
+            headers: &self.headers,
+            api_base: &self.api_base,
+            times: StreamTimes {
+                now: timestamp(START),
+                created_timestamp: CREATED_AT,
             },
-            Some(&self.calculator),
-        )
-        .await
-        .expect("the synthetic events build")
+            max_streaming_duration_seconds: None,
+        });
+        let setup = SyntheticSetup {
+            state,
+            hooks,
+            cache_hit,
+            persist_before_logging,
+        };
+        SyntheticStream::build(response, setup, Some(&self.calculator))
+            .await
+            .expect("the synthetic events build")
     }
 }
 

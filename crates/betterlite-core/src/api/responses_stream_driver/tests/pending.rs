@@ -44,7 +44,7 @@ impl ResponsesCostCalculator for YieldingCalculator {
     }
 }
 
-fn base_state<'run>(fixture: &'run Fixture) -> BaseStreamStateInput<'run> {
+fn base_state(fixture: &Fixture) -> BaseStreamStateInput<'_> {
     BaseStreamStateInput {
         model: "gpt-4o",
         custom_llm_provider: Some("openai"),
@@ -84,6 +84,7 @@ fn live_stream_bills_on_a_second_thread() {
     let hooks = fixture.hooks();
     let tokenization = YieldingTokenization;
     let calculator = YieldingCalculator;
+    let payloads = [DELTA, COMPLETED, DONE].map(|text| Ok(payload(text)));
     let mut stream = LiveStream::new(
         StreamEngine {
             transform: Some(&fixture.transform),
@@ -95,11 +96,7 @@ fn live_stream_bills_on_a_second_thread() {
             limits: &fixture.limits,
         },
         &base_state(&fixture),
-        prefetched(vec![
-            Ok(payload(DELTA)),
-            Ok(payload(COMPLETED)),
-            Ok(payload(DONE)),
-        ]),
+        prefetched(Vec::from(payloads)),
     );
     let drain = async move {
         let mut completed_event = None;
@@ -110,15 +107,13 @@ fn live_stream_bills_on_a_second_thread() {
         }
         completed_event.expect("the completed event is yielded")
     };
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime builds");
     let completed = scope(|scope| {
         scope
-            .spawn(move || {
-                Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("the runtime builds")
-                    .block_on(drain)
-            })
+            .spawn(move || runtime.block_on(drain))
             .join()
             .expect("the stream thread finishes")
     });
