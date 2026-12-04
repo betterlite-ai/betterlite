@@ -6,7 +6,15 @@ from types import TracebackType
 from typing import ClassVar, NotRequired, Self, TypedDict
 
 import pytest
-from mcp_server import INSTRUCTIONS, NORMAL, REFUSE, SLOW, UNAUTHORIZED_MODE, Server
+from mcp_server import (
+    INSTRUCTIONS,
+    NORMAL,
+    REFUSE,
+    SLOW,
+    UNAUTHORIZED_MODE,
+    Message,
+    Server,
+)
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
@@ -221,19 +229,19 @@ async def async_mcp_call(
 
 
 async def two_concurrent_calls(
-    session: _native.NativeSession,
+    server: Server, openai: FakeOpenAi
 ) -> list[str | _native.NativeChatStream]:
     return list(
         await asyncio.gather(
-            session.acompletion(mcp_request()),
-            session.acompletion(mcp_request()),
+            mcp_session(server, openai).acompletion(mcp_request()),
+            mcp_session(server, openai).acompletion(mcp_request()),
         )
     )
 
 
-def two_sequential_answers(session: _native.NativeSession) -> list[str]:
-    first = answer_text(response_text(session.completion(mcp_request())))
-    second = answer_text(response_text(session.completion(mcp_request())))
+def two_sequential_answers(server: Server, openai: FakeOpenAi) -> list[str]:
+    first = answer_text(response_text(mcp_session(server, openai).completion(mcp_request())))
+    second = answer_text(response_text(mcp_session(server, openai).completion(mcp_request())))
     return [first, second]
 
 
@@ -644,7 +652,7 @@ def test_async_runs_mcp_loop() -> None:
 
 def test_two_calls_both_use_mcp() -> None:
     with Server() as server, FakeOpenAi() as openai:
-        answers = two_sequential_answers(mcp_session(server, openai))
+        answers = two_sequential_answers(server, openai)
         calls = server.record.methods.count("tools/call")
     assert answers == ["done", "done"]
     assert calls == REPEATED_CALLS
@@ -652,8 +660,124 @@ def test_two_calls_both_use_mcp() -> None:
 
 def test_two_concurrent_calls() -> None:
     with Server() as server, FakeOpenAi() as openai:
-        session = mcp_session(server, openai)
-        answers = asyncio.run(two_concurrent_calls(session))
+        answers = asyncio.run(two_concurrent_calls(server, openai))
         methods = server.record.methods
     assert [answer_text(response_text(answer)) for answer in answers] == ["done", "done"]
     assert methods.count("tools/call") == REPEATED_CALLS
+
+
+class DelayedMcp(Server):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tool_started = threading.Event()
+        self.tool_release = threading.Event()
+        self.delete_started = threading.Event()
+        self.delete_release = threading.Event()
+        self.delete_finished = threading.Event()
+        self.RequestHandlerClass = _DelayedMcpHandler
+        _DelayedMcpHandler.recording = self
+
+
+class _DelayedMcpHandler(BaseHTTPRequestHandler):
+    recording: ClassVar[DelayedMcp | None] = None
+
+    def do_POST(self) -> None:
+        server = self._server()
+        declared = self.headers.get("Content-Length")
+        length = 0 if declared is None else int(declared)
+        message = TypeAdapter(Message).validate_json(self.rfile.read(length))
+        result: dict[str, JsonValue]
+        method = message["method"]
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "delayed", "version": "1"},
+            }
+        elif method == "tools/list":
+            result = {"tools": [{"name": "search", "inputSchema": {"type": "object"}}]}
+        elif method == "tools/call":
+            server.tool_started.set()
+            server.tool_release.wait(DEFAULT_TIMEOUT)
+            result = {"content": [{"type": "text", "text": "done"}], "isError": False}
+        else:
+            self._reply(202, b"")
+            return
+        payload = {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+        self._reply(OK, json.dumps(payload).encode())
+
+    def do_GET(self) -> None:
+        self.send_response(OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_DELETE(self) -> None:
+        server = self._server()
+        if server.tool_started.is_set():
+            server.delete_started.set()
+            server.delete_release.wait(DEFAULT_TIMEOUT)
+            server.delete_finished.set()
+        self._reply(OK, b"")
+
+    def _reply(self, status: int, payload: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Mcp-Session-Id", "delayed-session")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _server(self) -> DelayedMcp:
+        server = _DelayedMcpHandler.recording
+        if server is None:
+            raise RuntimeError("the delayed MCP server is missing")
+        return server
+
+
+async def await_call_cleanup(
+    server: DelayedMcp, session: _native.NativeSession, request: str, entry: str
+) -> None:
+    pending = asyncio.create_task(async_mcp_call(session, mcp_request()))
+    assert await asyncio.to_thread(server.tool_started.wait, DEFAULT_TIMEOUT)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert await asyncio.to_thread(server.delete_started.wait, DEFAULT_TIMEOUT)
+    # Keep the native session alive so Drop cannot satisfy the call's shutdown obligation.
+    finish = (
+        asyncio.to_thread(session.completion, request)
+        if entry == "completion"
+        else async_mcp_call(session, request)
+    )
+    finishing = asyncio.create_task(finish)
+    try:
+        done, _waiting = await asyncio.wait({finishing}, timeout=SHORT_TIMEOUT)
+        assert not done
+        assert not server.delete_finished.is_set()
+    finally:
+        server.delete_release.set()
+        server.tool_release.set()
+    try:
+        answer = await finishing
+        assert answer_text(response_text(answer)) == "done"
+    finally:
+        assert server.delete_finished.is_set()
+
+
+@pytest.mark.parametrize("entry", ["completion", "acompletion"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_call_awaits_delayed_delete(entry: str, *, fails: bool) -> None:
+    with DelayedMcp() as server, FakeOpenAi() as openai:
+        session = mcp_session(server, openai)
+        arguments: dict[str, JsonValue] = {
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "hi"}],
+            "mock_response": "done",
+        }
+        request = json.dumps({"arguments": arguments})
+        if fails:
+            with pytest.raises(_native.NativeError):
+                asyncio.run(await_call_cleanup(server, session, "{}", entry))
+        else:
+            asyncio.run(await_call_cleanup(server, session, request, entry))

@@ -3,6 +3,8 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -27,15 +29,17 @@ use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
-use tokio::runtime::Builder;
-use tokio::sync::mpsc;
+use tokio::runtime::{Builder, Handle};
+use tokio::sync::{Notify, mpsc};
+use tokio::task::{JoinError, yield_now};
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, plain_error};
-use crate::call_wrapper::target::CallTarget as _;
 use crate::call_wrapper::target::CallTarget as _;
 use crate::completion_call::error::CompletionCallError;
 use crate::completion_call::ports::McpLoopRunner as _;
@@ -44,8 +48,9 @@ use crate::mcp_loop::convert::{AuthType, McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
 use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::outcome::outcome_of_loop;
+use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpService;
-use crate::mcp_loop::transport::{TargetProxy, TargetRequest};
+use crate::mcp_loop::transport::{TargetProxy, TargetRequest, drive_target_task};
 
 use support::{
     RawMcpServer, ScriptedTarget, completion, empty_delta, fixed_clock, kwargs, prepared, runner,
@@ -93,15 +98,20 @@ fn object(text: &str) -> Json {
     serde_json::from_str(text).expect("the object parses")
 }
 
-fn attempt(text: &str) -> Result<support::RunnerFixture, McpLoopSetupError> {
+fn attempt(runtime: &Handle, text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
     let entry: McpServerSettings =
         serde_json::from_str(text).map_err(|error| McpLoopSetupError::Invalid {
             server: "fake".to_owned(),
             feature: "server settings",
             value: error.to_string(),
         })?;
-    let runtime = support::test_runtime();
-    support::runner_with_runtime(entry, runtime)
+    ChatMcpRunner::new(
+        BTreeMap::from([("fake".to_owned(), entry)]),
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        runtime.clone(),
+    )
 }
 
 include!("tests/runner_calls.rs");
@@ -109,7 +119,7 @@ include!("tests/runner_service.rs");
 
 #[tokio::test]
 async fn runner_loop_proxy_routes_retry_to_target() {
-    let (sender, mut receiver) = mpsc::unbounded_channel::<TargetRequest>();
+    let (sender, mut receiver) = mpsc::channel::<TargetRequest>(1);
     let proxy = TargetProxy { requests: sender };
     assert_eq!(proxy.name(), "mcp-loop-proxy");
     let request = kwargs(vec![("marker", Json::Bool(true))]);
@@ -126,4 +136,63 @@ async fn runner_loop_proxy_routes_retry_to_target() {
         panic!("the proxy returns the target completion");
     };
     assert_eq!(content_of(&answer), "proxied");
+}
+
+#[tokio::test]
+async fn runner_failure_worker_ends_pending_model_call() {
+    let target = support::PendingTarget {
+        started: CancellationToken::new(),
+        dropped: CancellationToken::new(),
+    };
+    let started = target.started.clone();
+    let (sender, receiver) = mpsc::channel(1);
+    let proxy = TargetProxy { requests: sender };
+    let tracker = TaskTracker::new();
+    let worker = tracker.spawn(async move {
+        tokio::select! {
+            () = started.cancelled() => {},
+            result = proxy.call(RequestMap::default(), None) => panic!("the model is pending: {result:?}"),
+        }
+        Err(CompletionCallError::McpLoop(Box::new(ChatMcpError::Completion(ChatError::Timeout))))
+    });
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        drive_target_task(worker, receiver, &target),
+    )
+    .await
+    .expect("worker completion cancels the stalled model call")
+    .unwrap_err();
+    assert!(matches!(error, CompletionCallError::McpLoop(_)));
+    assert!(target.dropped.is_cancelled());
+    tracker.close();
+    tracker.wait().await;
+}
+
+#[rstest]
+#[case::cancelled(false)]
+#[case::panicked(true)]
+#[tokio::test]
+async fn runner_failure_preserves_join_source(#[case] panicked: bool) {
+    let tracker = TaskTracker::new();
+    let worker = tracker.spawn(async move {
+        assert!(!panicked, "the worker panicked");
+        pending::<Result<CallOutcome, CompletionCallError>>().await
+    });
+    if !panicked {
+        worker.abort();
+    }
+    let (sender, receiver) = mpsc::channel(1);
+    drop(sender);
+    let target = ScriptedTarget::new(vec![]);
+    let error = drive_target_task(worker, receiver, &target)
+        .await
+        .unwrap_err();
+    let CompletionCallError::McpTask { source } = &error else {
+        panic!("the worker join error remains typed");
+    };
+    assert_eq!(source.is_panic(), panicked);
+    assert_eq!(source.is_cancelled(), !panicked);
+    assert!(error.source().unwrap().is::<JoinError>());
+    tracker.close();
+    tracker.wait().await;
 }

@@ -3,9 +3,6 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::mpsc;
-use tokio::task::block_in_place;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSettings;
@@ -83,6 +80,12 @@ impl ChatMcpRunner {
             loop_timeout: LOOP_TIMEOUT,
             owns_shutdown: true,
         })
+    }
+
+    pub async fn shutdown(&self) {
+        self.service.cancelled.cancel();
+        self.service.tracker.close();
+        self.service.tracker.wait().await;
     }
 
     async fn plan(
@@ -204,24 +207,7 @@ impl Drop for ChatMcpRunner {
         }
         self.service.cancelled.cancel();
         self.service.tracker.close();
-        match Handle::try_current() {
-            Ok(handle) => match handle.runtime_flavor() {
-                RuntimeFlavor::MultiThread => {
-                    block_in_place(|| self.runtime.block_on(self.service.tracker.wait()));
-                }
-                RuntimeFlavor::CurrentThread => {
-                    wait_for_cleanup_on_thread(&self.runtime, &self.service.tracker);
-                }
-            },
-            Err(_) => wait_for_cleanup_on_thread(&self.runtime, &self.service.tracker),
-        }
     }
-}
-
-fn wait_for_cleanup_on_thread(runtime: &Handle, tracker: &TaskTracker) {
-    std::thread::scope(|scope| {
-        scope.spawn(|| runtime.block_on(tracker.wait()));
-    });
 }
 
 #[async_trait]
@@ -235,7 +221,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let cancellation = self.service.cancelled.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let service = self.service.for_call(cancellation);
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(1);
         let proxy = TargetProxy { requests: sender };
         let worker = Self {
             service,

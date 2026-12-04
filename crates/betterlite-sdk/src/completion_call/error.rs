@@ -14,6 +14,7 @@ use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
+use tokio::task::JoinError;
 #[derive(Debug, Error)]
 pub enum CompletionCallError {
     #[error(transparent)]
@@ -42,8 +43,11 @@ pub enum CompletionCallError {
     McpLoop(Box<ChatMcpError>),
     #[error("the clock value {value} is not a representable timestamp")]
     Clock { value: i64 },
-    #[error("the MCP loop task failed: {message}")]
-    McpTask { message: String },
+    #[error("the MCP loop task failed: {source}")]
+    McpTask {
+        #[source]
+        source: JoinError,
+    },
     #[error(
         "Palm was decommi\u{73}ioned on October 2024. Please use the `gemini/` route for Gemini Google AI Studio Models. Announcement: https://ai.google.dev/palm_docs/palm?hl=en"
     )]

@@ -9,7 +9,9 @@
 )]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::pending;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -30,10 +32,11 @@ use http::header::{CONTENT_TYPE, HeaderValue};
 use indexmap::IndexMap;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
@@ -43,7 +46,6 @@ use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::JsonObject;
 use crate::completion_request::call::{PreparedCall, PreparedOptionalParams};
 use crate::mcp_loop::convert::McpServerSettings;
-use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpTransports;
 
@@ -78,31 +80,16 @@ pub(crate) fn settings(url: &str, auth_value: Option<&str>) -> McpServerSettings
     serde_json::from_value(encoded).expect("the server settings parse")
 }
 
-pub(crate) struct RunnerFixture {
-    pub(crate) runner: ChatMcpRunner,
-    _runtime: Runtime,
-}
-
-pub(crate) fn runner(settings: McpServerSettings) -> RunnerFixture {
-    runner_with_runtime(settings, test_runtime()).expect("the runner builds")
-}
-
-pub(crate) fn runner_with_runtime(
-    settings: McpServerSettings,
-    runtime: Runtime,
-) -> Result<RunnerFixture, McpLoopSetupError> {
+pub(crate) fn runner(settings: McpServerSettings, runtime: &Handle) -> ChatMcpRunner {
     let servers = BTreeMap::from([("fake".to_owned(), settings)]);
-    let runner = ChatMcpRunner::new(
+    ChatMcpRunner::new(
         servers,
         &transports(),
         fixed_clock,
         ApiLimits::default(),
-        runtime.handle().clone(),
-    )?;
-    Ok(RunnerFixture {
-        runner,
-        _runtime: runtime,
-    })
+        runtime.clone(),
+    )
+    .expect("the runner builds")
 }
 
 pub(crate) fn test_runtime() -> Runtime {
@@ -300,13 +287,15 @@ struct ServerState {
     refusing: bool,
     delayed_cleanup: bool,
     tool_call_started: Arc<Notify>,
+    completed_deletes: Arc<AtomicUsize>,
 }
 
 pub(crate) struct RawMcpServer {
-    address: SocketAddr,
-    requests: Arc<Mutex<Vec<Recorded>>>,
-    tool_call_started: Arc<Notify>,
-    _acceptor: JoinSet<()>,
+    pub(crate) address: SocketAddr,
+    pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
+    pub(crate) tool_call_started: Arc<Notify>,
+    pub(crate) completed_deletes: Arc<AtomicUsize>,
+    pub(crate) _acceptor: JoinSet<()>,
 }
 
 impl RawMcpServer {
@@ -339,11 +328,13 @@ impl RawMcpServer {
             .expect("the test server has an address");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let tool_call_started = Arc::new(Notify::new());
+        let completed_deletes = Arc::new(AtomicUsize::new(0));
         let state = ServerState {
             requests: Arc::clone(&requests),
             refusing,
             delayed_cleanup,
             tool_call_started: Arc::clone(&tool_call_started),
+            completed_deletes: Arc::clone(&completed_deletes),
         };
         let app = Router::new().fallback(record).with_state(state);
         let mut acceptor = JoinSet::new();
@@ -356,6 +347,7 @@ impl RawMcpServer {
             address,
             requests,
             tool_call_started,
+            completed_deletes,
             _acceptor: acceptor,
         }
     }
@@ -406,6 +398,11 @@ async fn record(State(state): State<ServerState>, request: IncomingRequest) -> R
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if text_field(&message, "method") == Some("initialize") {
+        response
+            .headers_mut()
+            .insert("mcp-session-id", HeaderValue::from_static("test-session"));
+    }
     response
 }
 
@@ -440,6 +437,7 @@ async fn delete_response(state: &ServerState) -> Response {
     if state.delayed_cleanup {
         sleep(Duration::from_millis(100)).await;
     }
+    state.completed_deletes.fetch_add(1, Ordering::SeqCst);
     Response::builder()
         .status(StatusCode::OK)
         .body(Body::empty())
@@ -528,5 +526,35 @@ fn as_text(json: &Json) -> Option<&str> {
     match json {
         Json::Text(text) => Some(text),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+pub(crate) struct PendingTarget {
+    pub(crate) started: CancellationToken,
+    pub(crate) dropped: CancellationToken,
+}
+
+#[async_trait]
+impl CallTarget for PendingTarget {
+    fn name(&self) -> &'static str {
+        "pending-model"
+    }
+
+    async fn call(
+        &self,
+        _request: RequestMap,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        let _dropped = self.dropped.clone().drop_guard();
+        self.started.cancel();
+        pending().await
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.call(request, logging).await
     }
 }

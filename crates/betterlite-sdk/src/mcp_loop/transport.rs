@@ -21,29 +21,30 @@ pub(super) type TargetResponse = Result<CallOutcome, CallError>;
 pub(super) type TargetRequest = (RequestMap, oneshot::Sender<TargetResponse>);
 
 pub(super) struct TargetProxy {
-    pub(super) requests: mpsc::UnboundedSender<TargetRequest>,
+    pub(super) requests: mpsc::Sender<TargetRequest>,
 }
 
 pub(super) async fn drive_target_task(
     task: tokio::task::JoinHandle<Result<CallOutcome, CompletionCallError>>,
-    mut receiver: mpsc::UnboundedReceiver<TargetRequest>,
+    mut receiver: mpsc::Receiver<TargetRequest>,
     target: &dyn CallTarget,
 ) -> Result<CallOutcome, CompletionCallError> {
     tokio::pin!(task);
     loop {
         tokio::select! {
             result = &mut task => {
-                return result.map_err(|error| CompletionCallError::McpTask {
-                    message: error.to_string(),
-                })?;
+                return result.map_err(|source| CompletionCallError::McpTask { source })?;
             }
             request = receiver.recv() => {
                 let Some((request, response)) = request else {
-                    return task.await.map_err(|error| CompletionCallError::McpTask {
-                        message: error.to_string(),
-                    })?;
+                    return task.await.map_err(|source| CompletionCallError::McpTask { source })?;
                 };
-                let result = target.call(request, None).await;
+                let result = tokio::select! {
+                    result = &mut task => {
+                        return result.map_err(|source| CompletionCallError::McpTask { source })?;
+                    }
+                    outcome = target.call(request, None) => outcome,
+                };
                 let _send_error = response.send(result);
             }
         }
@@ -60,6 +61,7 @@ impl CallTarget for TargetProxy {
         let (response, receive) = oneshot::channel();
         self.requests
             .send((request, response))
+            .await
             .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
         receive
             .await
