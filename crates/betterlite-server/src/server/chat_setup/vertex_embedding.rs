@@ -84,7 +84,7 @@ pub fn vertex_embedding_calls(
     })))
 }
 
-fn pinned_deployments(
+pub(crate) fn pinned_deployments(
     deployments: &[ChatDeployment],
     embedding: &EmbeddingSettings,
 ) -> Result<BTreeMap<String, Pinned>, VertexEmbeddingSetupError> {

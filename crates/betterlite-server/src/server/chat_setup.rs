@@ -154,7 +154,52 @@ fn chat_deployments(
         }
         resolved.push(chat);
     }
+    // The builder owns the only model-list zip; the returned pins fill the deployment seam by id.
+    if let Ok(pinned) =
+        vertex_embedding::pinned_deployments(&resolved, &config.sections.vertex_embedding_dispatch)
+    {
+        for chat in &mut resolved {
+            let Some(pins) = pinned.get(&chat.model_id) else {
+                continue;
+            };
+            chat.vertex_project = ["vertex_project", "vertex_ai_project"]
+                .into_iter()
+                .find_map(|name| pins.options.get(name).and_then(vertex_text));
+            chat.vertex_location = ["vertex_location", "vertex_ai_location"]
+                .into_iter()
+                .find_map(|name| pins.options.get(name).and_then(vertex_text));
+            chat.vertex_credentials = pins
+                .credentials
+                .iter()
+                .find(|(name, _)| *name == "vertex_credentials")
+                .or_else(|| {
+                    pins.credentials
+                        .iter()
+                        .find(|(name, _)| *name == "vertex_ai_credentials")
+                })
+                .map(|(_, credentials)| {
+                    secrecy::SecretString::from(vertex_credential_text(credentials))
+                });
+        }
+    }
     Ok(resolved)
+}
+
+fn vertex_text(value: &betterlite_models::decisions::Json) -> Option<String> {
+    if let betterlite_models::decisions::Json::Text(text) = value {
+        return Some(text.clone());
+    }
+    None
+}
+
+fn vertex_credential_text(
+    credentials: &betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials,
+) -> String {
+    use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+    match credentials {
+        ConfiguredCredentials::Text(text) => secrecy::ExposeSecret::expose_secret(text).to_owned(),
+        ConfiguredCredentials::Source(source) => source.document(),
+    }
 }
 
 // B10006 adds the process-wide chains these three providers fall back to, so until then a deployment needs its own values
