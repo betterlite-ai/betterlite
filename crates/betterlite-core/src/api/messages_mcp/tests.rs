@@ -24,18 +24,22 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_call::records::{
     McpExpansionCall, MessagesForwardCall, SKIP_MCP_KEY,
 };
-use crate::api::messages_native_execute::entry::MessagesExecuteStream;
+use crate::api::messages_native_execute::entry::{MessagesEntryResult, MessagesExecuteStream};
 use crate::api::request_principal_metadata::PrincipalFacts;
-use crate::api::responses_mcp_discovery::records::{DiscoveryRequest, DiscoverySettings};
+use crate::api::responses_mcp_discovery::records::{
+    DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext,
+};
 use crate::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
 use crate::api::responses_mcp_execute::ResponsesMcpExecute;
 use crate::api::responses_mcp_selection::records::SelectionSettings;
 use crate::api::responses_mcp_selection::selection::ResponsesMcpSelection;
+use crate::api::responses_parameters::mcp_headers::McpHeaders;
 
 use self::fixtures::{
     Harness, ScriptError, TestCatalog, TestListing, TestPermissions, TestRegistry, json, server,
     tool, tool_result,
 };
+use super::context::call_context;
 use super::error::MessagesMcpError;
 use super::service::MessagesMcp;
 use super::{MAX_MCP_TOOL_USE_ITERATIONS, MessagesMcpBody, MessagesMcpInput, MessagesMcpResult};
@@ -200,10 +204,9 @@ async fn native_mcp_tool_result() {
         vec![tool_use_reply("toolu_1"), final_reply("Sunny in Paris")],
     );
     let container = json(r#"{"id":"container_1"}"#);
-    let input = messages_input(
-        forward(Some(vec![gateway_tool()]), false),
-        Some(container.clone()),
-    );
+    let mut call = forward(Some(vec![gateway_tool()]), false);
+    call.temperature = Some(0.2);
+    let input = messages_input(call, Some(container.clone()));
     let result = run(
         &input,
         &harness,
@@ -224,6 +227,7 @@ async fn native_mcp_tool_result() {
     assert_eq!(calls[0].max_tokens, 256);
     assert_eq!(calls[0].messages, vec![user_message()]);
     assert_eq!(calls[0].tools, Some(vec![anthropic_tool()]));
+    assert_eq!(calls[0].temperature, Some(json("0.2")));
     assert_eq!(calls[0].skip_mcp, Some(Json::Bool(true)));
     assert_eq!(calls[0].container, Some(container));
     assert!(!calls[0].stream);
@@ -429,6 +433,124 @@ fn loads_settings(
                 config.litellm_settings.default_max_tokens,
                 default_max_tokens
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn pass_through_without_mcp_tools() {
+    let custom_tool = json(
+        r#"{"name":"lookup","description":"caller supplied","input_schema":{"type":"object"}}"#,
+    );
+    let harness = Harness::new(Vec::new(), sunny_result(), vec![final_reply("hello")]);
+    let input = messages_input(forward(Some(vec![custom_tool.clone()]), false), None);
+    let result = run(&input, &harness, TestListing::new(Vec::new(), Vec::new()))
+        .await
+        .expect("a request without an mcp reference reaches the provider once");
+
+    let MessagesMcpBody::Response(response) = result.body else {
+        panic!("a non-streaming request returns the response");
+    };
+    assert_eq!(response, final_reply("hello"));
+
+    let calls = harness.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tools, Some(vec![custom_tool]));
+    assert_eq!(calls[0].skip_mcp, Some(Json::Bool(true)));
+    assert!(harness.effects().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_tool_requiring_approval_returns_the_response() {
+    let approval_tool = json(
+        r#"{"type":"mcp","server_url":"litellm_proxy/mcp/weather","require_approval":"always"}"#,
+    );
+    let harness = Harness::new(
+        vec![weather_server()],
+        sunny_result(),
+        vec![tool_use_reply("toolu_1")],
+    );
+    let input = messages_input(forward(Some(vec![approval_tool]), false), None);
+    let result = run(
+        &input,
+        &harness,
+        TestListing::new(vec![weather_tool()], vec![weather_server()]),
+    )
+    .await
+    .expect("a request awaiting approval returns the tool_use response");
+
+    let MessagesMcpBody::Response(response) = result.body else {
+        panic!("a non-streaming request returns the response");
+    };
+    assert_eq!(response, tool_use_reply("toolu_1"));
+
+    let calls = harness.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tools, Some(vec![anthropic_tool()]));
+    assert_eq!(calls[0].skip_mcp, Some(Json::Bool(true)));
+    assert!(harness.effects().is_empty());
+}
+
+#[test]
+fn call_context_carries_the_request_facts() {
+    let mut metadata = IndexMap::new();
+    metadata.insert("guardrail".to_owned(), Json::Text("checked".to_owned()));
+    let context = McpRequestContext {
+        user_api_key_auth: None,
+        headers: McpHeaders {
+            auth_header: None,
+            server_auth_headers: None,
+            oauth2_headers: None,
+            raw_headers: None,
+        },
+        request_tags: vec![
+            Json::Text("team-a".to_owned()),
+            json("7"),
+            Json::Text("team-b".to_owned()),
+            Json::Null,
+        ],
+        litellm_trace_id: Some("trace-1".to_owned()),
+        litellm_call_id: Some("call-1".to_owned()),
+        guardrail_context: GuardrailContext {
+            model: Some("claude-test".to_owned()),
+            metadata,
+        },
+    };
+    let mut input = messages_input(forward(None, false), None);
+    input.principal = PrincipalFacts {
+        key_alias: Some("alias".to_owned()),
+        ..PrincipalFacts::default()
+    };
+    input.proxy_logging = true;
+    input.key_header_name = Some("x-litellm-key".to_owned());
+    input.upstream_header_names = vec!["x-upstream".to_owned()];
+
+    let call = call_context(&context, &input);
+
+    assert_eq!(call.tags, vec!["team-a".to_owned(), "team-b".to_owned()]);
+    assert_eq!(call.call_id.as_deref(), Some("call-1"));
+    assert_eq!(call.trace_id.as_deref(), Some("trace-1"));
+    assert_eq!(call.principal.key_alias.as_deref(), Some("alias"));
+    assert!(call.auth.is_none());
+    assert_eq!(
+        call.guardrail_context.get("guardrail"),
+        Some(&Json::Text("checked".to_owned()))
+    );
+    assert!(call.proxy_logging);
+    assert_eq!(call.key_header_name.as_deref(), Some("x-litellm-key"));
+    assert_eq!(call.upstream_header_names, vec!["x-upstream".to_owned()]);
+}
+
+#[test]
+fn into_entry_keeps_the_response() {
+    let result = MessagesMcpResult {
+        body: MessagesMcpBody::Response(final_reply("hello")),
+        diagnostics: Vec::new(),
+    };
+    match result.into_entry() {
+        MessagesEntryResult::Response(response) => assert_eq!(response, final_reply("hello")),
+        MessagesEntryResult::Stream(_) | MessagesEntryResult::None => {
+            panic!("a response body enters the entry as that response")
         }
     }
 }
