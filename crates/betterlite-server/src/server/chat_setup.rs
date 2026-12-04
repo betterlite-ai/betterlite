@@ -266,3 +266,6 @@ mod mock;
 pub(crate) mod provider_call;
 mod tests;
 pub mod vertex_embedding;
+// regional_defaults/tests.rs lost its parent module when B10232 removed regional_defaults.rs; this reaches it so its tests compile
+#[path = "chat_setup/regional_defaults/tests.rs"]
+mod vertex_seam_tests;
