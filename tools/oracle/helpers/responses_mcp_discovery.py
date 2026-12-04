@@ -204,7 +204,8 @@ def plain(value: object) -> JsonValue:  # ast-grep-ignore: no-loose-types  # htt
     if isinstance(value, Mapping):  # ast-grep-ignore: no-isinstance
         return JSON.validate_python(plain_mapping(cast(Mapping[str, object], value)))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L108-L136
     if isinstance(value, (list, tuple)):  # ast-grep-ignore: no-isinstance
-        return JSON.validate_python([plain(item) for item in cast(Sequence[object], value)])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L132
+        plain_list: list[JsonValue] = [plain(item) for item in cast(Sequence[object], value)]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L132
+        return JSON.validate_python(plain_list)
     return JSON.validate_python(value)
 
 
@@ -261,16 +262,14 @@ async def compute(input_value: DiscoveryInput, recorder: Recorder) -> JsonValue:
     context = MCPRequestContext.resolve(kwargs, input_value["tools"])
     listing = Listing(tools_of(input_value["fetched_tools"]))
     patch_gateway(listing, AllowedIds(input_value["allowed_server_ids"]))
-    raw = context.raw_headers
-    tags = context.request_tags
     found, mapping = await Proxy._process_mcp_tools_without_openai_transform(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L450-L503
         user_api_key_auth=context.user_api_key_auth,
         mcp_tools_with_litellm_proxy=input_value["gateway_tools"],
         litellm_trace_id=context.litellm_trace_id,
         mcp_auth_header=context.mcp_auth_header,
         mcp_server_auth_headers=nested(context.mcp_server_auth_headers),
-        request_tags=[] if tags is None else list(tags),
-        raw_headers=None if raw is None else dict(raw),
+        request_tags=[] if context.request_tags is None else list(context.request_tags),
+        raw_headers=None if context.raw_headers is None else dict(context.raw_headers),
     )
     return answer(context, listing, recorder, found, mapping)
 
