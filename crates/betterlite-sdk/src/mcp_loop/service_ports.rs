@@ -33,7 +33,7 @@ impl McpToolListing for McpService {
         let mut tools = Vec::new();
         for server in selected {
             let auth = auth_override(server, request);
-            tools.extend(self.list_one(server, auth).await);
+            tools.extend(self.list_one(server, auth, request.raw_headers).await);
         }
         Ok(tools)
     }

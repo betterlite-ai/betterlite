@@ -1,51 +1,19 @@
 task: B5849
 deviations:
-  - what: >-
-      The follow-up model call goes through the calling B5656 target with
-      _skip_mcp_handler set, not through litellm.acompletion. The request and
-      the skip flag are the same; only the function that performs the call is
-      Rust's target object instead of a module-level Python function.
-    why: >-
-      There is no module-level acompletion in Rust; the target is the same
-      completion code path, and running the async target for acompletion keeps
-      the follow-up on the same call type LiteLLM's coroutine uses.
+  - what: The follow-up model call goes through the calling B5656 target with _skip_mcp_handler set, not through litellm.acompletion; the request and the skip flag are the same.
+    why: There is no module-level acompletion in Rust, and the target is the same completion code path the coroutine uses.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L460-L480
-  - what: >-
-      A native session reads its mcp_servers map once, when the session is
-      built. A later change to the settings text, or to the process's
-      litellm.mcp_servers global, does not reach a session that is already
-      open.
-    why: >-
-      The session hands ChatMcpRunner the settings it parsed, and the runner
-      reads no global and no environment. LiteLLM reads its module-level
-      server manager on every request.
+  - what: A native session reads its mcp_servers map once, when the session is built; a later settings change or litellm.mcp_servers update does not reach an open session.
+    why: The session hands ChatMcpRunner the settings it parsed, and the runner reads no global and no environment, where LiteLLM reads its module-level server manager per request.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5260-L5330
-  - what: >-
-      The native session builds only the server shapes the native client can
-      run: http and sse transports, and the auth types that need no OAuth
-      discovery or AWS signing at build time. A settings entry naming stdio,
-      aws_sigv4, oauth2_id_jag, true_passthrough or oauth_delegate fails the
-      session build with a typed error.
-    why: >-
-      The session has no stdio environment, OAuth discovery, token exchange or
-      AWS credential machinery; failing loudly at build beats a server that
-      fails at the first tool call.
+  - what: The native session builds only the server shapes the native client can run, http and sse transports and the auth types that need no OAuth discovery or AWS signing; stdio, aws_sigv4, oauth2_id_jag, true_passthrough and oauth_delegate fail the build with a typed error.
+    why: The session has no stdio environment, OAuth discovery, token exchange or AWS credential machinery, and failing at build beats a server that fails at the first tool call.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/experimental_mcp_client/client.py#L376-L430
-  - what: >-
-      The runner bounds MCP planning at 60 seconds and one whole tool loop at
-      300 seconds. LiteLLM bounds each MCP client request (60s) and one
-      tools/list (30s) but has no whole-loop deadline.
-    why: >-
-      The session has no request deadline to inherit from, so the runner needs
-      its own bound to keep one stuck server from holding a call forever.
+  - {what: "A server entry that sets a setting this session does not support (allowed_params, pinned_tools or an OAuth field) fails the session build with an error naming the key, where LiteLLM accepts the key and applies it.", why: "A silently dropped setting changes what the server does without saying so; failing at build names the key instead.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88"}
+  - what: The runner bounds MCP planning at 60 seconds and one whole tool loop at 300 seconds; LiteLLM bounds each MCP client request (60s) and one tools/list (30s) but has no whole-loop deadline.
+    why: The session has no request deadline to inherit from, so the runner needs its own bound to keep one stuck server from holding a call forever.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L328-L360
 kept_bugs:
-  - what: >-
-      When the initial model call streams and the follow-up model call returns
-      a finished response instead of a stream, the loop drops the finished
-      follow-up with LiteLLM's warning and ends the stream without it.
-    why: >-
-      A working gateway setup can stream a request whose follow-up provider
-      answers without streaming; B957's loop keeps LiteLLM's warning and
-      drop, and this task passes the transport result through unchanged.
+  - what: When the initial model call streams and the follow-up model call returns a finished response instead of a stream, the loop drops the finished follow-up with LiteLLM's warning and ends the stream without it.
+    why: A working gateway setup can stream a request whose follow-up provider answers without streaming; B957's loop keeps LiteLLM's warning and drop, and this task passes the transport result through unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L480-L500

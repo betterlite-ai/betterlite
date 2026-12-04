@@ -3,6 +3,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request as IncomingRequest, State};
+use axum::response::Response;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
@@ -10,9 +14,10 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
+use http::StatusCode;
+use http::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use crate::call_setup::RequestMap;
@@ -230,8 +235,18 @@ impl CallTarget for ScriptedTarget {
 pub(crate) struct Recorded {
     pub(crate) method: Option<String>,
     pub(crate) authorization: Option<String>,
+    pub(crate) headers: BTreeMap<String, String>,
     pub(crate) tool: Option<String>,
     pub(crate) arguments: Json,
+}
+
+// axum serves the same framing the real MCP server does; the handler scripts the JSON-RPC answers.
+const BODY_LIMIT: usize = 1_048_576;
+
+#[derive(Clone)]
+struct ServerState {
+    requests: Arc<Mutex<Vec<Recorded>>>,
+    refusing: bool,
 }
 
 pub(crate) struct RawMcpServer {
@@ -257,8 +272,17 @@ impl RawMcpServer {
             .local_addr()
             .expect("the test server has an address");
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = ServerState {
+            requests: Arc::clone(&requests),
+            refusing,
+        };
+        let app = Router::new().fallback(record).with_state(state);
         let mut acceptor = JoinSet::new();
-        acceptor.spawn(accept(listener, Arc::clone(&requests), refusing));
+        acceptor.spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the test server runs");
+        });
         Self {
             address,
             requests,
@@ -285,23 +309,24 @@ impl RawMcpServer {
     }
 }
 
-async fn accept(listener: TcpListener, requests: Arc<Mutex<Vec<Recorded>>>, refusing: bool) {
-    loop {
-        let Ok((socket, _)) = listener.accept().await else {
-            return;
-        };
-        serve(socket, &requests, refusing).await;
-    }
-}
-
-async fn serve(mut socket: TcpStream, requests: &Mutex<Vec<Recorded>>, refusing: bool) {
-    let Some((body, authorization)) = read_request(&mut socket).await else {
-        return;
-    };
+async fn record(State(state): State<ServerState>, request: IncomingRequest) -> Response {
+    let (parts, payload) = request.into_parts();
+    let body = to_bytes(payload, BODY_LIMIT).await.unwrap_or_default();
     let message: Json = serde_json::from_slice(&body).unwrap_or(Json::Null);
+    let headers: BTreeMap<String, String> = parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|text| (name.as_str().to_owned(), text.to_owned()))
+        })
+        .collect();
     let recorded = Recorded {
         method: text_field(&message, "method").map(str::to_owned),
-        authorization,
+        authorization: headers.get("authorization").cloned(),
+        headers,
         tool: field(&message, "params")
             .and_then(|params| field(params, "name"))
             .and_then(as_text)
@@ -311,18 +336,18 @@ async fn serve(mut socket: TcpStream, requests: &Mutex<Vec<Recorded>>, refusing:
             .cloned()
             .unwrap_or(Json::Null),
     };
-    requests
+    state
+        .requests
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(recorded);
-    let (status, payload) = respond(&message, refusing);
-    let head = format!(
-        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        payload.len()
-    );
-    drop(socket.write_all(head.as_bytes()).await);
-    drop(socket.write_all(payload.as_bytes()).await);
-    drop(socket.shutdown().await);
+    let (status, payload) = respond(&message, state.refusing);
+    let mut response = Response::new(Body::from(payload));
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
 }
 
 fn respond(message: &Json, refusing: bool) -> (u16, String) {
@@ -401,52 +426,4 @@ fn as_text(json: &Json) -> Option<&str> {
         Json::Text(text) => Some(text),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
-}
-
-async fn read_request(socket: &mut TcpStream) -> Option<(Vec<u8>, Option<String>)> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 1024];
-    let head_end = read_head(socket, &mut bytes, &mut chunk).await?;
-    let (length, authorization) = parse_head(&bytes[..head_end])?;
-    while bytes.len() < head_end.saturating_add(length) {
-        let read = socket.read(&mut chunk).await.ok()?;
-        if read == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-    Some((bytes[head_end..].to_vec(), authorization))
-}
-
-async fn read_head(socket: &mut TcpStream, bytes: &mut Vec<u8>, chunk: &mut [u8]) -> Option<usize> {
-    loop {
-        let read = socket.read(chunk).await.ok()?;
-        if read == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk[..read]);
-        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            return Some(position.saturating_add(4));
-        }
-    }
-}
-
-fn parse_head(head: &[u8]) -> Option<(usize, Option<String>)> {
-    let text = String::from_utf8(head.to_vec()).ok()?;
-    let mut lines = text.split("\r\n");
-    drop(lines.next()?);
-    let mut length = 0_usize;
-    let mut authorization = None;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().ok()?;
-        }
-        if name.trim().eq_ignore_ascii_case("authorization") {
-            authorization = Some(value.trim().to_owned());
-        }
-    }
-    Some((length, authorization))
 }

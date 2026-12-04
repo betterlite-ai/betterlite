@@ -39,6 +39,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+axum = { workspace = true }
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }

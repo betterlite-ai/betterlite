@@ -34,7 +34,7 @@ use tokio_util::task::TaskTracker;
 use super::convert::{ConfiguredServer, LISTING_TIMEOUT};
 
 #[derive(Debug, Error)]
-pub(crate) enum McpServiceError {
+pub enum McpServiceError {
     #[error("The key is not allowed to access the requested MCP servers: {0}")]
     Denied(String),
 }
@@ -54,6 +54,8 @@ pub(crate) struct McpService {
     tls: TlsPolicy,
     policy: PrefixPolicy,
     clock: fn() -> i64,
+    tracker: TaskTracker,
+    cancelled: CancellationToken,
 }
 
 impl McpService {
@@ -62,13 +64,16 @@ impl McpService {
         servers: Vec<ConfiguredServer>,
         clock: fn() -> i64,
     ) -> Self {
+        // One cleanup tracker and cancellation signal for every session this runner opens, so the
+        // runner's owner can close them once at shutdown instead of each session dropping the handles.
+        let tracker = TaskTracker::default();
         let runtime = SdkRuntime::new(
             HttpBase {
                 proxy: Arc::clone(&transports.proxy),
                 tls: transports.tls.clone(),
             },
             Arc::new(McpBodyCapture),
-            TaskTracker::default(),
+            tracker.clone(),
             SDK_SHUTDOWN,
         );
         Self {
@@ -77,20 +82,50 @@ impl McpService {
             tls: transports.tls.clone(),
             policy: PrefixPolicy::default(),
             clock,
+            tracker,
+            cancelled: CancellationToken::default(),
         }
+    }
+
+    pub(crate) fn close(&self) {
+        self.cancelled.cancel();
+        self.tracker.close();
     }
 
     pub(crate) fn session(
         &self,
         server: &ConfiguredServer,
         auth: Option<ServerAuthHeader>,
+        raw: Option<&BTreeMap<String, String>>,
     ) -> SessionClient<SdkRuntime> {
+        // _prepare_mcp_server_headers: only the names a server lists in extra_headers are forwarded,
+        // under the configured spelling, and static_headers applied afterwards win on a clash.
+        let mut headers = BTreeMap::new();
+        for name in server
+            .record
+            .fields
+            .extra_headers
+            .as_deref()
+            .unwrap_or_default()
+        {
+            if let Some(raw) = raw
+                && let Some((_, value)) = raw.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+            {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
+        headers.extend(
+            server
+                .static_headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned())),
+        );
         let mut credential = McpClient::new(
             server.url.clone(),
             server.auth_type,
             None,
             server.auth_header_name.clone(),
-            server.static_headers.clone(),
+            headers,
             server.timeout,
             None,
             None,
@@ -117,8 +152,8 @@ impl McpService {
                 callbacks: Callbacks::default(),
                 handlers: ServerRequestHandlers::default(),
             },
-            tracker: TaskTracker::default(),
-            caller_cancelled: CancellationToken::default(),
+            tracker: self.tracker.clone(),
+            caller_cancelled: self.cancelled.clone(),
             last_initialize_instructions: None,
         }
     }
@@ -164,9 +199,10 @@ impl McpService {
         &self,
         server: &ConfiguredServer,
         auth: Option<ServerAuthHeader>,
+        raw: Option<&BTreeMap<String, String>>,
     ) -> Vec<McpTool> {
         let prefix = get_server_prefix(&server.record, &self.policy);
-        let mut client = self.session(server, auth);
+        let mut client = self.session(server, auth, raw);
         let Ok(tools) = listing::list_tools(&mut client, LISTING_TIMEOUT, true).await else {
             return Vec::new();
         };

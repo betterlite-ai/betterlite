@@ -12,8 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::ToolCall;
 use betterlite_prompts::arguments::json::Object;
-use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 use crate::completion_call::error::CompletionCallError;
@@ -27,7 +26,7 @@ pub(crate) const LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 // One entry of the session's mcp_servers map, with LiteLLM's MCPServer field names.
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct McpServerSettings {
     pub alias: Option<String>,
     pub server_name: Option<String>,
@@ -36,11 +35,11 @@ pub struct McpServerSettings {
     pub transport: Option<TransportType>,
     pub auth_type: Option<AuthType>,
     pub auth_value: Option<AuthValueSetting>,
-    pub authentication_token: Option<String>,
+    pub authentication_token: Option<SecretString>,
     pub auth_header_name: Option<String>,
     pub timeout: Option<f64>,
     pub extra_headers: Option<Vec<String>>,
-    pub static_headers: Option<BTreeMap<String, String>>,
+    pub static_headers: Option<BTreeMap<String, SecretString>>,
     pub protocol_version: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
     pub disallowed_tools: Option<Vec<String>>,
@@ -68,8 +67,8 @@ pub enum AuthType {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum AuthValueSetting {
-    Text(String),
-    Headers(BTreeMap<String, String>),
+    Text(SecretString),
+    Headers(BTreeMap<String, SecretString>),
 }
 
 // One MCP server this session can reach, with everything the native client needs to open a session.
@@ -81,7 +80,7 @@ pub(crate) struct ConfiguredServer {
     pub(crate) auth_type: McpAuthType,
     pub(crate) auth_value: Option<AuthValue>,
     pub(crate) auth_header_name: Option<String>,
-    pub(crate) static_headers: BTreeMap<String, String>,
+    pub(crate) static_headers: BTreeMap<String, SecretString>,
     pub(crate) timeout: Duration,
     pub(crate) protocol_version: ProtocolVersion,
 }
@@ -124,12 +123,22 @@ impl ConfiguredServer {
             None => ProtocolVersion::Auto,
         };
         let record = server_record(&name, &entry, &url, transport)?;
+        // load_servers_from_config: authentication_token wins, auth_value is its fallback.
+        let token_auth = entry
+            .authentication_token
+            .as_ref()
+            .map(|token| AuthValue::Text(token.clone()));
         Ok(Self {
             record,
             url,
             transport,
             auth_type,
-            auth_value: resolve_auth_value(entry.auth_value),
+            auth_value: token_auth.or_else(|| {
+                entry.auth_value.map(|setting| match setting {
+                    AuthValueSetting::Text(text) => AuthValue::Text(text),
+                    AuthValueSetting::Headers(headers) => AuthValue::Headers(headers),
+                })
+            }),
             auth_header_name: entry.auth_header_name,
             static_headers: entry.static_headers.unwrap_or_default(),
             timeout,
@@ -144,63 +153,27 @@ fn server_record(
     url: &str,
     transport: TransportType,
 ) -> Result<MCPServer, McpLoopSetupError> {
-    let mut fields = IndexMap::new();
-    insert_text(
-        &mut fields,
-        "server_id",
-        entry.server_id.as_deref().or(Some(name)),
-    );
-    insert_text(&mut fields, "name", Some(name));
-    insert_text(&mut fields, "alias", entry.alias.as_deref());
-    insert_text(&mut fields, "server_name", entry.server_name.as_deref());
-    insert_text(&mut fields, "url", Some(url));
-    insert_text(&mut fields, "transport", Some(transport_name(transport)));
-    insert_text(
-        &mut fields,
-        "authentication_token",
-        entry.authentication_token.as_deref(),
-    );
-    insert_list(&mut fields, "allowed_tools", entry.allowed_tools.as_deref());
-    insert_list(
-        &mut fields,
-        "disallowed_tools",
-        entry.disallowed_tools.as_deref(),
-    );
-    insert_list(&mut fields, "extra_headers", entry.extra_headers.as_deref());
-    let encoded = Json::Object(fields);
-    let decoded = serde_json::from_value(serde_json::to_value(encoded).map_err(|error| {
-        McpLoopSetupError::Invalid {
-            server: name.to_owned(),
-            feature: "server settings",
-            value: error.to_string(),
-        }
-    })?);
-    decoded.map_err(|error| McpLoopSetupError::Invalid {
+    // The config map key is the server_name LiteLLM answers to and matches x-mcp-{name}-* against.
+    let encoded = serde_json::json!({
+        "server_id": entry.server_id.as_deref().unwrap_or(name),
+        "name": name,
+        "alias": entry.alias.as_deref(),
+        "server_name": entry.server_name.as_deref().unwrap_or(name),
+        "url": url,
+        "transport": transport,
+        "authentication_token": entry
+            .authentication_token
+            .as_ref()
+            .map(|token| token.expose_secret()),
+        "allowed_tools": entry.allowed_tools.as_deref(),
+        "disallowed_tools": entry.disallowed_tools.as_deref(),
+        "extra_headers": entry.extra_headers.as_deref(),
+    });
+    serde_json::from_value(encoded).map_err(|error| McpLoopSetupError::Invalid {
         server: name.to_owned(),
         feature: "server settings",
         value: error.to_string(),
     })
-}
-
-fn insert_text(fields: &mut IndexMap<String, Json>, key: &str, value: Option<&str>) {
-    if let Some(text) = value {
-        fields.insert(key.to_owned(), Json::Text(text.to_owned()));
-    }
-}
-
-fn insert_list(fields: &mut IndexMap<String, Json>, key: &str, value: Option<&[String]>) {
-    if let Some(items) = value {
-        let encoded = items.iter().map(|item| Json::Text(item.clone())).collect();
-        fields.insert(key.to_owned(), Json::List(encoded));
-    }
-}
-
-const fn transport_name(transport: TransportType) -> &'static str {
-    match transport {
-        TransportType::Sse => "sse",
-        TransportType::Http => "http",
-        TransportType::Stdio => "stdio",
-    }
 }
 
 fn auth_kind(kind: AuthType, server: &str) -> Result<McpAuthType, McpLoopSetupError> {
@@ -237,20 +210,6 @@ fn resolve_timeout(timeout: Option<f64>, server: &str) -> Result<Duration, McpLo
         feature: "timeout",
         value: seconds.to_string(),
     })
-}
-
-fn resolve_auth_value(setting: Option<AuthValueSetting>) -> Option<AuthValue> {
-    match setting {
-        Some(AuthValueSetting::Text(text)) => Some(AuthValue::Text(SecretString::from(text))),
-        Some(AuthValueSetting::Headers(headers)) => {
-            let secret_headers = headers
-                .into_iter()
-                .map(|(name, value)| (name, SecretString::from(value)))
-                .collect();
-            Some(AuthValue::Headers(secret_headers))
-        }
-        None => None,
-    }
 }
 
 pub(crate) fn plan_input(

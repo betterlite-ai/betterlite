@@ -74,7 +74,7 @@ impl McpToolExecution for McpService {
             call.headers.server_auth_headers.as_ref(),
             shared,
         );
-        let mut client = self.session(server, auth);
+        let mut client = self.session(server, auth, call.headers.raw_headers.as_ref());
         let request = call_request(call)?;
         let result = call_tool(
             &mut client,
