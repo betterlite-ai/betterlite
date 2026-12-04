@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use indexmap::IndexMap;
@@ -13,13 +14,14 @@ pub enum CostTarget<'target> {
     Object(&'target IndexMap<String, Json>),
 }
 
-pub trait ResponsesCostCalculator {
+#[async_trait]
+pub trait ResponsesCostCalculator: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
-    fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error>;
+    async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error>;
 }
 
-pub fn stamp_usage_cost<C>(response: &mut ResponsesApiResponse, calculator: Option<&C>)
+pub async fn stamp_usage_cost<C>(response: &mut ResponsesApiResponse, calculator: Option<&C>)
 where
     C: ResponsesCostCalculator,
 {
@@ -33,7 +35,9 @@ where
     {
         return;
     }
-    let answer = cost_calculator.response_cost(&CostTarget::Model(response));
+    let answer = cost_calculator
+        .response_cost(&CostTarget::Model(response))
+        .await;
     let Ok(Some(cost)) = answer else {
         return;
     };
@@ -45,7 +49,7 @@ where
     }
 }
 
-pub fn stamp_object_usage_cost<C>(object: &mut IndexMap<String, Json>, calculator: Option<&C>)
+pub async fn stamp_object_usage_cost<C>(object: &mut IndexMap<String, Json>, calculator: Option<&C>)
 where
     C: ResponsesCostCalculator,
 {
@@ -66,7 +70,9 @@ where
     if usage.cost.is_some() {
         return;
     }
-    let answer = cost_calculator.response_cost(&CostTarget::Object(object));
+    let answer = cost_calculator
+        .response_cost(&CostTarget::Object(object))
+        .await;
     let Ok(Some(cost)) = answer else {
         return;
     };

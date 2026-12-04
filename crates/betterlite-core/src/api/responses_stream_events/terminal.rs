@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
     KnownResponseEvent, ResponsesAPIStreamingResponse,
@@ -19,9 +20,10 @@ pub struct EstimatedUsage<'estimate, Tokenization> {
     pub request: EstimateRequest<'estimate>,
 }
 
+#[async_trait]
 impl<Tokenization: UsageTokenization> UsageEstimate for EstimatedUsage<'_, Tokenization> {
-    fn estimate(&self) -> Option<ResponseApiUsage> {
-        estimate_usage_safely(self.tokenization, &self.request)
+    async fn estimate(&self) -> Option<ResponseApiUsage> {
+        estimate_usage_safely(self.tokenization, &self.request).await
     }
 }
 
@@ -56,7 +58,7 @@ impl Terminal {
     }
 }
 
-pub fn bill<Estimate, Calculator>(
+pub async fn bill<Estimate, Calculator>(
     event: &mut ResponsesAPIStreamingResponse,
     estimate: Option<&Estimate>,
     calculator: Option<&Calculator>,
@@ -70,24 +72,24 @@ pub fn bill<Estimate, Calculator>(
             | KnownResponseEvent::ResponseIncomplete(record) = known.as_mut()
             {
                 if let BilledTerminal::Estimated(copy) =
-                    billed_terminal_response(&record.response, estimate)
+                    billed_terminal_response(&record.response, estimate).await
                 {
                     record.response = *copy;
                 }
-                stamp_usage_cost(&mut record.response, calculator);
+                stamp_usage_cost(&mut record.response, calculator).await;
             }
             if let KnownResponseEvent::ResponseFailed(record) = known.as_mut() {
-                stamp_usage_cost(&mut record.response, calculator);
+                stamp_usage_cost(&mut record.response, calculator).await;
             }
         }
         ResponsesAPIStreamingResponse::Generic(record) => {
             let Some(response) = record.extra.get("response") else {
                 return;
             };
-            let Some(mut billed) = billed_terminal_object(response, estimate) else {
+            let Some(mut billed) = billed_terminal_object(response, estimate).await else {
                 return;
             };
-            stamp_object_usage_cost(&mut billed, calculator);
+            stamp_object_usage_cost(&mut billed, calculator).await;
             record
                 .extra
                 .insert("response".to_owned(), Json::Object(billed));
