@@ -1,0 +1,9 @@
+kind: helper
+name: token-invalid-client-supplied
+call:
+  b7970: {"operation": "token", "status": 500, "body": "{\"error\": \"invalid_client\"}", "source": "caller_supplied"}
+calls:
+  - b7970: {"operation": "token", "status": 500, "body": "{\"error\": \"unauthorized_client\"}", "source": "caller_supplied"}
+env: {}
+compare:
+  ignore: []
