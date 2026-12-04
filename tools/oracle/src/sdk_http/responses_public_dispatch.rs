@@ -70,35 +70,39 @@ async fn collect_runs(
     api_base: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<Vec<RunOutcome>, SdkHttpError> {
-    if let EntryPoint::Sync = mode {
-        let outcome = SyncCall {
-            runs: vec![request],
+    match mode {
+        EntryPoint::Sync => {
+            let outcome = SyncCall {
+                runs: vec![request],
+            }
+            .send(api_base, env)
+            .await?;
+            let SdkResult::ResponsesCreate { value } = outcome else {
+                return Err(SdkHttpError::Invalid(String::from(
+                    "unexpected sync result",
+                )));
+            };
+            Ok(value.runs)
         }
-        .send(api_base, env)
-        .await?;
-        let SdkResult::ResponsesCreate { value } = outcome else {
-            return Err(SdkHttpError::Invalid(String::from(
-                "unexpected sync result",
-            )));
-        };
-        return Ok(value.runs);
+        EntryPoint::Async => {
+            let outcome = AsyncCall {
+                runs: vec![request],
+            }
+            .send(api_base, env)
+            .await?;
+            let SdkResult::ResponsesAsyncCreate { value } = outcome else {
+                return Err(SdkHttpError::Invalid(String::from(
+                    "unexpected async result",
+                )));
+            };
+            Ok(value
+                .runs
+                .into_iter()
+                .map(|result| RunOutcome {
+                    result: result.result,
+                    failure: result.failure,
+                })
+                .collect())
+        }
     }
-    let outcome = AsyncCall {
-        runs: vec![request],
-    }
-    .send(api_base, env)
-    .await?;
-    let SdkResult::ResponsesAsyncCreate { value } = outcome else {
-        return Err(SdkHttpError::Invalid(String::from(
-            "unexpected async result",
-        )));
-    };
-    Ok(value
-        .runs
-        .into_iter()
-        .map(|result| RunOutcome {
-            result: result.result,
-            failure: result.failure,
-        })
-        .collect())
 }
