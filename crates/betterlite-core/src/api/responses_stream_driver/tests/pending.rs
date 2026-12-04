@@ -156,7 +156,7 @@ fn synthetic_build_runs_on_a_second_thread() {
     let fixture = Fixture::new(Ports::default(), fixed_clock());
     let hooks = fixture.hooks();
     let calculator = YieldingCalculator;
-    let build = SyntheticStream::build(
+    let pending = SyntheticStream::build(
         response_with_usage(),
         SyntheticSetup {
             state: base_stream_state(&base_state(&fixture)),
@@ -166,19 +166,19 @@ fn synthetic_build_runs_on_a_second_thread() {
         },
         Some(&calculator),
     );
-    let joined = scope(|scope| {
+    let stream = scope(|scope| {
         scope
             .spawn(move || {
                 Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .expect("the runtime builds")
-                    .block_on(build)
+                    .block_on(pending)
             })
             .join()
             .expect("the build thread finishes")
-    });
-    let stream = joined.expect("the synthetic events build");
+    })
+    .expect("the synthetic events build");
     let completed = stream.events.last().expect("the completed event is last");
     assert_eq!(event_type(completed), "response.completed");
     assert_stamped_usage(completed);
