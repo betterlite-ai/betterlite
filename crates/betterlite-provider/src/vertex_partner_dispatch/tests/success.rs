@@ -70,8 +70,13 @@ async fn call_upstream(
         .insert("text_completion".to_owned(), serde_json::json!(true));
     request.messages =
         serde_json::from_str::<Vec<ChatMessage>>(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-    let (result, captured) = invoke(request, body, 200).await;
+    let (result, mut upstream) = invoke(request, body, 200).await;
     let (kind, encoded) = encode_reply(result.unwrap()).await;
+    let captured = timeout(EXCHANGE_TIMEOUT, upstream.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     (kind, encoded, captured)
 }
 
@@ -79,7 +84,7 @@ pub(super) async fn invoke(
     mut request: VertexPartnerInput,
     response: String,
     status: u16,
-) -> (Result<VertexPartnerResult, VertexAiError>, String) {
+) -> (Result<VertexPartnerResult, VertexAiError>, JoinSet<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -93,7 +98,7 @@ pub(super) async fn invoke(
     )
     .await
     .unwrap();
-    (result, tasks.join_next().await.unwrap().unwrap())
+    (result, tasks)
 }
 
 #[test]

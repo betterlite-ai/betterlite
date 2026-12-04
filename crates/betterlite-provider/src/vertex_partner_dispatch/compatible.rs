@@ -42,7 +42,7 @@ pub(super) async fn compatible_chat(
         api_key: Some(&call.access_token),
         headers: llama_stream.then_some(&call.headers),
         optional_params: &optional_params,
-        custom_endpoint: !llama_stream,
+        custom_endpoint: true,
         timeout: call.timeout,
         mode: Mode::Async,
         fake_stream: false,

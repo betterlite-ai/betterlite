@@ -13,6 +13,8 @@ use url::Url;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::containers::container_file_http::proxied::reply_headers;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -54,6 +56,7 @@ pub(super) async fn send_raw(
         .buffered(client.limits.body_bytes)
         .await
         .map_err(internal_error)?;
+    check_status(&response)?;
     Ok(response)
 }
 
@@ -130,4 +133,15 @@ fn chat_body(call: &HandlerCall, options: &Object) -> Result<Object, VertexAiErr
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     Ok(body)
+}
+
+fn check_status(response: &UpstreamResponse) -> Result<(), VertexAiError> {
+    if !(200..300).contains(&response.status) {
+        return Err(VertexAiError {
+            status_code: response.status,
+            message: decode_replacing_invalid(&response.body),
+            headers: Some(reply_headers(&response.headers)),
+        });
+    }
+    Ok(())
 }

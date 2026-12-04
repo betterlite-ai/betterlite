@@ -5,8 +5,9 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use tokio::time::timeout;
 
 use super::success::invoke;
-use super::{EXCHANGE_TIMEOUT, object, routed};
+use super::{EXCHANGE_TIMEOUT, LOCATION, PROJECT, object, routed};
 use crate::vertex_partner_dispatch::{VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute};
+use betterlite_openai::openai_base_config::Object;
 
 #[derive(Clone, Copy)]
 enum ReplyKind {
@@ -31,9 +32,14 @@ pub(super) async fn capture_endpoint(route: VertexPartnerRoute, model: &str, par
         ReplyKind::Failure => 429_u16,
     };
     let outgoing = request(route, model, params);
-    let (result, received) = invoke(outgoing, response_body(model, kind).to_owned(), status).await;
+    let (result, mut tasks) = invoke(outgoing, response_body(model, kind).to_owned(), status).await;
     verify_reply(result, route, model, kind).await;
-    verify_wire(&received, model);
+    let received = timeout(EXCHANGE_TIMEOUT, tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    verify_wire(&received, route, model, matches!(kind, ReplyKind::Stream));
 }
 
 fn response_body(model: &str, kind: ReplyKind) -> &'static str {
@@ -56,6 +62,7 @@ fn response_body(model: &str, kind: ReplyKind) -> &'static str {
 
 fn request(route: VertexPartnerRoute, model: &str, params: &str) -> VertexPartnerInput {
     let mut request = VertexPartnerInput {
+        messages: serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap(),
         optional_params: object(params),
         ..routed(route, model)
     };
@@ -77,41 +84,72 @@ fn request(route: VertexPartnerRoute, model: &str, params: &str) -> VertexPartne
     request
 }
 
-fn verify_wire(request: &str, model: &str) {
-    assert!(request.starts_with("POST "));
-    assert!(request.contains("HTTP/1.1"));
-    assert!(request.contains(&format!("POST /vertex/{model}")));
-    if model.starts_with("mistral") || model.starts_with("jamba") {
-        assert!(request.starts_with(&format!("POST /vertex/{model} HTTP/1.1")));
-    }
+fn verify_wire(request: &str, route: VertexPartnerRoute, model: &str, stream: bool) {
+    let path = expected_path(route, model, stream);
     assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("authorization: bearer partner-token")
+        request.starts_with(&format!("POST {path} HTTP/1.1\r\n")),
+        "{request}"
     );
-    verify_body(request, model);
-    if model.starts_with("mistral")
-        || model.starts_with("jamba")
-        || model.starts_with("codestral")
-        || model.starts_with("openai/")
-    {
-        assert!(!request.contains("x-deployment-only"));
+    let head = request
+        .split_once("\r\n\r\n")
+        .unwrap()
+        .0
+        .to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer partner-token"));
+    if model.starts_with("openai/gpt-oss") {
+        assert!(head.contains("x-deployment-only: not-forwarded"));
+    } else {
+        assert!(!head.contains("x-deployment-only"));
+    }
+    verify_body(&captured_body(request), route, model, stream);
+}
+
+fn expected_path(route: VertexPartnerRoute, model: &str, stream: bool) -> String {
+    let base = format!("/vertex/{model}");
+    match route {
+        VertexPartnerRoute::CountTokens => format!(
+            "{base}/v1/projects/{PROJECT}/locations/{LOCATION}/publishers/mistralai/models/count-tokens:rawPredict"
+        ),
+        VertexPartnerRoute::Gemma => format!("{base}:predict"),
+        VertexPartnerRoute::ModelGarden => format!("{base}/chat/completions"),
+        VertexPartnerRoute::Partner => {
+            if model.starts_with("meta/") || model.starts_with("openai/") {
+                format!(
+                    "{base}/v1/projects/{PROJECT}/locations/{LOCATION}/endpoints/openapi/chat/completions"
+                )
+            } else if stream {
+                format!("{base}:streamRawPredict?alt=sse")
+            } else {
+                format!("{base}:rawPredict")
+            }
+        }
     }
 }
 
-fn verify_body(request: &str, model: &str) {
-    if model.starts_with("gemma/") {
-        assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
+pub(super) fn captured_body(request: &str) -> Object {
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    object(body)
+}
+
+fn verify_body(body: &Object, route: VertexPartnerRoute, model: &str, stream: bool) {
+    if route == VertexPartnerRoute::Gemma {
+        assert_eq!(body["@requestFormat"], "chatCompletions");
     } else if model.starts_with("claude-") {
-        assert!(request.contains(r#""anthropic_version":"vertex-2023-10-16""#));
-        assert!(!request.contains(r#""is_vertex_request""#));
+        assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
+        assert!(!body.contains_key("is_vertex_request"));
+    } else if route == VertexPartnerRoute::ModelGarden {
+        assert_eq!(body["model"], "");
     } else {
-        assert!(request.contains(&format!(r#""model":"{model}""#)));
+        assert_eq!(body["model"], model);
     }
-    if model.starts_with("meta/") && !request.contains(r#""stream":true""#) {
-        assert!(request.contains(r#""max_tokens":7""#));
-        assert!(!request.contains("max_completion_tokens"));
-        assert!(!request.contains("max_retries"));
+    if model.starts_with("meta/") && !stream {
+        assert_eq!(body["max_tokens"], 7_u64);
+        assert!(!body.contains_key("max_completion_tokens"));
+        assert!(!body.contains_key("max_retries"));
+    }
+    if model.starts_with("openai/gpt-oss") {
+        assert_eq!(body["max_completion_tokens"], 7_u64);
+        assert!(!body.contains_key("max_tokens"));
     }
 }
 
@@ -138,12 +176,17 @@ async fn verify_stream(reply: VertexPartnerResult, model: &str) {
     let VertexPartnerResult::Stream(mut stream) = reply else {
         panic!("the compatible partner returns a stream");
     };
-    let chunk = timeout(EXCHANGE_TIMEOUT, stream.next())
-        .await
-        .expect("the stream yields a chunk")
-        .expect("the stream chunk is valid");
-    assert!(matches!(chunk, Some(Json::Object(_))));
-    let encoded_chunk = serde_json::to_string(&chunk).expect("the stream chunk serializes");
+    let chunks = timeout(EXCHANGE_TIMEOUT, async {
+        let mut chunks = Vec::new();
+        while let Some(chunk) = stream.next().await.unwrap() {
+            assert!(matches!(chunk, Json::Object(_)));
+            chunks.push(chunk);
+        }
+        chunks
+    })
+    .await
+    .expect("the stream finishes");
+    let encoded_chunk = serde_json::to_string(&chunks).expect("the stream chunks serialize");
     assert!(encoded_chunk.contains("hello"));
     if model.starts_with("meta/") || model.starts_with("openai/gpt-oss") {
         assert!(encoded_chunk.contains(r#""role":"assistant""#));

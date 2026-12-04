@@ -4,15 +4,23 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use rstest::rstest;
 
+use super::EXCHANGE_TIMEOUT;
+use super::capture::captured_body;
 use super::success::{encode_reply, invoke};
 use super::{input, object, production_handlers, seed_credentials};
 use crate::vertex_partner_dispatch::compatible::llama_reply;
 use crate::vertex_partner_dispatch::{VertexPartnerInput, completion};
+use tokio::time::timeout;
 
 async fn captured(mut request: VertexPartnerInput, response: &str) -> (String, String) {
     request.messages = serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-    let (result, upstream) = invoke(request, response.to_owned(), 200).await;
+    let (result, mut tasks) = invoke(request, response.to_owned(), 200).await;
     let (_, encoded) = encode_reply(result.unwrap()).await;
+    let upstream = timeout(EXCHANGE_TIMEOUT, tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     (encoded, upstream)
 }
 
@@ -38,7 +46,7 @@ async fn openai_stream_preserves_tool_calls() {
         parsed["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
         r#"{"city":"Paris"}"#
     );
-    assert!(request.contains(r#""stream":true"#));
+    assert_eq!(captured_body(&request)["stream"], true);
     assert!(
         request
             .to_ascii_lowercase()
@@ -69,8 +77,9 @@ async fn claude_restores_tool_names_and_forwards_metadata() {
     request.litellm_params = object(r#"{"metadata":{"user_id":"person-123"}}"#);
     let wire = r#"{"id":"msg_tool","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_weather","name":"lookup_weather","input":{"city":"Paris"}}],"model":"claude-sonnet-4-6","stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#;
     let (reply, upstream) = captured(request, wire).await;
-    assert!(upstream.contains(r#""name":"lookup_weather""#));
-    assert!(upstream.contains(r#""user_id":"person-123""#));
+    let body = captured_body(&upstream);
+    assert_eq!(body["tools"][0]["name"], "lookup_weather");
+    assert_eq!(body["metadata"]["user_id"], "person-123");
     assert!(reply.contains(r#""name":"lookup.weather""#));
     assert!(!reply.contains("lookup_weather"));
 }
