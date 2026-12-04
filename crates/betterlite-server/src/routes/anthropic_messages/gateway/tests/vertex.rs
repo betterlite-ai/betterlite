@@ -207,10 +207,11 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
         },
         Arc::new(FixedCredentialClock),
     );
+    // This dispatcher receives the deployment model after the router resolves the group alias.
     let body = answer_of(
         dispatch
             .dispatch(object(
-                r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"litellm_call_id":"00000000-0000-0000-0000-000000000001","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
+                r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"litellm_call_id":"00000000-0000-0000-0000-000000000001","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
             ))
             .await
             .unwrap(),
@@ -218,7 +219,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     assert_eq!(text_of(&body), Some("hello"));
     let outcome = dispatch
         .dispatch(object(
-            r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true,"litellm_call_id":"00000000-0000-0000-0000-000000000002","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
+            r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true,"litellm_call_id":"00000000-0000-0000-0000-000000000002","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
         ))
         .await
         .unwrap();
