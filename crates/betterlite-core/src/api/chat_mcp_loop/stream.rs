@@ -45,7 +45,7 @@ impl<'call> LoopStream<'call> {
         execution: ExecutionContext<'call>,
         tools: &[OpenAiTool],
     ) -> BoxStream<'call, Result<StreamChunk, ChatMcpError>> {
-        let state = Self {
+        let initial_state = Self {
             service,
             initial: initial.fuse().boxed(),
             call,
@@ -63,7 +63,7 @@ impl<'call> LoopStream<'call> {
             observed: 0,
             followup_started: false,
         };
-        try_unfold(state, |mut state| async move {
+        try_unfold(initial_state, |mut state| async move {
             let item = state.next().await?;
             Ok(item.map(|chunk| (chunk, state)))
         })

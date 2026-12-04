@@ -57,11 +57,11 @@ impl<'service> ChatMcpLoop<'service> {
                 if !input.follow_up.stream {
                     self.execute(&response, input.execution, &mut metadata)
                         .await?;
-                    if let Some(results) = &metadata.mcp_call_results {
-                        let call = self.followup(input.follow_up, &response, results)?;
-                        let reply = timeout(self.timeout, self.transport.complete(&call)).await??;
-                        return attach(reply, metadata);
-                    }
+                }
+                if let Some(results) = &metadata.mcp_call_results {
+                    let call = self.followup(input.follow_up, &response, results)?;
+                    let reply = timeout(self.timeout, self.transport.complete(&call)).await??;
+                    return attach(reply, metadata);
                 }
                 completion_metadata(&mut response, &metadata)?;
                 Ok(ChatMcpLoopResult::Completion(response))
@@ -149,10 +149,10 @@ impl<'service> ChatMcpLoop<'service> {
     }
 }
 
-fn attach<'stream>(
-    reply: ChatMcpLoopResult<'stream>,
+fn attach(
+    reply: ChatMcpLoopResult<'_>,
     metadata: McpMetadata,
-) -> Result<ChatMcpLoopResult<'stream>, ChatMcpError> {
+) -> Result<ChatMcpLoopResult<'_>, ChatMcpError> {
     match reply {
         ChatMcpLoopResult::Completion(mut response) => {
             completion_metadata(&mut response, &metadata)?;

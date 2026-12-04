@@ -6,12 +6,24 @@ use futures_util::StreamExt as _;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::runtime::Builder;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
 use super::super::error::ChatMcpError;
 use super::super::records::ChatMcpLoopResult;
 use super::support::{Fixture, ReplyMode, chunk};
 use betterlite_openai::chat::execution::ChatError;
 use futures_util::stream;
+
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl<'writer> MakeWriter<'writer> for Captured {
+    type Writer = MutexGuardWriter<'writer, Vec<u8>>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+}
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Record {
@@ -38,7 +50,7 @@ fn lifecycle_diagnostics(#[case] mode: ReplyMode, #[case] expected: &str) {
         .json()
         .without_time()
         .with_max_level(tracing::Level::DEBUG)
-        .with_writer(Arc::clone(&output))
+        .with_writer(Captured(Arc::clone(&output)))
         .finish();
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     tracing::subscriber::with_default(subscriber, || {
@@ -72,7 +84,7 @@ fn drain_failure_logs_error() {
     let subscriber = tracing_subscriber::fmt()
         .json()
         .without_time()
-        .with_writer(Arc::clone(&output))
+        .with_writer(Captured(Arc::clone(&output)))
         .finish();
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     tracing::subscriber::with_default(subscriber, || runtime.block_on(drain_failure()));

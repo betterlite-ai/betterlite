@@ -17,7 +17,7 @@ pub(super) fn completion_metadata(
         let fields = choice
             .message
             .passthrough
-            .remove("provider_specific_fields");
+            .shift_remove("provider_specific_fields");
         let mut existing: JsonObject = fields
             .filter(|value| !value.is_null())
             .map(serde_json::from_value)
