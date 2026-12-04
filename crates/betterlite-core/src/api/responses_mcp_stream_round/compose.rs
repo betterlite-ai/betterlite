@@ -8,7 +8,7 @@ use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
 
 use super::error::RoundError;
-use super::events::{is_completed, is_follow_up_opener, output_index, shift_output_index};
+use super::events::{has_type, output_index, shift_output_index};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Composition, Phase};
 
@@ -18,7 +18,9 @@ impl ResponsesMcpStreamRound {
         &mut self,
         mut event: ResponsesAPIStreamingResponse,
     ) -> Result<Composition, RoundError> {
-        if self.round_index > 0_i64 && is_follow_up_opener(&event) {
+        let opener =
+            has_type(&event, "response.created")? || has_type(&event, "response.in_progress")?;
+        if self.round_index > 0_i64 && opener {
             return Ok(Composition::Suppressed);
         }
         if let Some(index) = output_index(&event)? {
@@ -27,7 +29,7 @@ impl ResponsesMcpStreamRound {
                 shift_output_index(&mut event, self.output_index_offset)?;
             }
         }
-        if !(self.should_auto_execute && is_completed(&event)) {
+        if !(self.should_auto_execute && has_type(&event, "response.completed")?) {
             return Ok(Composition::Emit(Box::new(event)));
         }
         let Some(response) = nested_response(&event).cloned() else {
@@ -36,28 +38,19 @@ impl ResponsesMcpStreamRound {
         };
         self.phase = Phase::ToolExecution;
         let response = Box::new(response);
+        self.collected_response = Some(response.clone());
         if extract_tool_calls_from_response(&response).is_empty() {
+            self.tool_results_for_response = false;
             if !self.composed_output.is_empty() {
-                self.merge_composed_output(&mut event, &response);
+                if let Some(nested) = nested_response_mut(&mut event) {
+                    let mut output = self.composed_output.clone();
+                    output.extend(response.output.iter().cloned());
+                    nested.output = output;
+                }
             }
             return Ok(Composition::Emit(Box::new(event)));
         }
-        self.collected_response = Some(response.clone());
         Ok(Composition::ExecuteTools(response))
-    }
-
-    // The final completion lists every banked item, then the last round's own output.
-    fn merge_composed_output(
-        &self,
-        event: &mut ResponsesAPIStreamingResponse,
-        response: &ResponsesApiResponse,
-    ) {
-        let Some(nested) = nested_response_mut(event) else {
-            return;
-        };
-        let mut output = self.composed_output.clone();
-        output.extend(response.output.iter().cloned());
-        nested.output = output;
     }
 
     // _absorb_round: bank a finished round, each answered function_call replaced by its mcp_call.

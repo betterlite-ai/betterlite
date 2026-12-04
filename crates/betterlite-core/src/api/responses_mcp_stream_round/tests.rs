@@ -6,9 +6,7 @@ use async_trait::async_trait;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::responses_event_records::records::{
-    KnownResponseEvent, ResponsesAPIStreamingResponse,
-};
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
@@ -20,7 +18,6 @@ use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_provider_selection::ParameterMap;
 
 use super::error::StreamError;
-use super::events::{is_completed, is_output_item_added};
 use super::input::{BaseIterator, RoundDeps, RoundInput};
 use super::log::{RoundDiagnostic, RoundLevel, RoundLog};
 use super::provider::{InitialAnswer, InitialProvider, ProviderStream};
@@ -103,7 +100,23 @@ fn mcp_call() -> Json {
 fn discovery(texts: &[&str]) -> Vec<StreamEvent> {
     texts
         .iter()
-        .map(|item| serde_json::from_str(item).expect("the discovery record parses"))
+        .map(|text| {
+            let Json::Object(fields) =
+                serde_json::from_str::<Json>(text).expect("the discovery record parses")
+            else {
+                panic!("a discovery record is an object");
+            };
+            StreamEvent {
+                fields: fields
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let wire =
+                            serde_json::to_value(&value).expect("the discovery field converts");
+                        (name, EventField::Json(wire))
+                    })
+                    .collect(),
+            }
+        })
         .collect()
 }
 
@@ -161,26 +174,13 @@ fn output_types(event: &ResponsesAPIStreamingResponse) -> Vec<String> {
 
 fn wire(step: &RoundStep) -> Option<String> {
     match step {
-        RoundStep::Emit(RoundEvent::Base(event)) => {
-            if is_output_item_added(event) {
-                Some(String::from("response.output_item.added"))
-            } else if is_completed(event) {
-                Some(String::from("response.completed"))
-            } else {
-                match event {
-                    ResponsesAPIStreamingResponse::Known(known) => match known.as_ref() {
-                        KnownResponseEvent::ResponseCreated(_) => {
-                            Some(String::from("response.created"))
-                        }
-                        KnownResponseEvent::ResponseInProgress(_) => {
-                            Some(String::from("response.in_progress"))
-                        }
-                        _ => None,
-                    },
-                    ResponsesAPIStreamingResponse::Generic(_) => None,
-                }
-            }
-        }
+        RoundStep::Emit(RoundEvent::Base(event)) => match field(event, "type") {
+            Some(Json::Text(kind)) => Some(kind),
+            Some(
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+            )
+            | None => None,
+        },
         RoundStep::Emit(RoundEvent::Discovery(record)) => match record.fields.get("type") {
             Some(EventField::Json(value)) => value.as_str().map(str::to_owned),
             Some(EventField::Item(_)) | None => None,
@@ -424,6 +424,13 @@ async fn list_tools_before_model() {
     );
     let fourth = built.round.next_step().await.expect("the next base event");
     assert_eq!(wire(&fourth).as_deref(), Some("response.created"));
+    let end = built.round.next_step().await.expect("the base stream ends");
+    assert!(matches!(end, RoundStep::Finished));
+    assert_eq!(built.round.phase, Phase::Finished);
+    let mut empty = build("{}", Some(stream(Vec::new())), Vec::new(), "[]");
+    let ended = empty.round.next_step().await.expect("an empty stream ends");
+    assert!(matches!(ended, RoundStep::Finished));
+    assert_eq!(empty.round.phase, Phase::Finished);
     let mut missing = build("{}", None, records, "[]");
     missing.provider.script(ProviderAnswer::Fail(StreamError {
         status_code: None,
@@ -524,6 +531,80 @@ async fn round_output_offset() {
     assert_follow_up_frames(&mut built, resumed).await;
     assert_eq!(built.round.output_index_offset, 3_i64);
     assert!(built.round.pending_mcp_call_items.is_empty());
+    assert_eq!(
+        built
+            .round
+            .collected_response
+            .as_ref()
+            .map(|item| item.id.as_str()),
+        Some("resp_follow")
+    );
+    assert!(!built.round.tool_results_for_response);
+    assert!(!built.round.follow_up_pending());
+}
+
+#[tokio::test]
+async fn whole_response_base() {
+    let mut plain = build("{}", None, Vec::new(), "[]");
+    plain.round.base_iterator = Some(BaseIterator::Complete(response("resp_plain", Vec::new())));
+    let ended = plain
+        .round
+        .next_step()
+        .await
+        .expect("a plain whole response ends");
+    assert!(matches!(ended, RoundStep::Finished));
+    assert_eq!(plain.round.phase, Phase::Finished);
+    assert!(plain.round.collected_response.is_none());
+
+    let mut quiet = build("{}", None, Vec::new(), AUTO);
+    quiet.round.base_iterator = Some(BaseIterator::Complete(response("resp_quiet", Vec::new())));
+    let ended = quiet
+        .round
+        .next_step()
+        .await
+        .expect("a quiet whole response ends");
+    assert!(matches!(ended, RoundStep::Finished));
+    assert_eq!(quiet.round.phase, Phase::Finished);
+    assert!(quiet.round.base_iterator.is_none());
+    assert_eq!(
+        quiet
+            .round
+            .collected_response
+            .as_ref()
+            .map(|item| item.id.as_str()),
+        Some("resp_quiet")
+    );
+    assert!(!quiet.round.follow_up_pending());
+
+    let mut working = build("{}", None, Vec::new(), AUTO);
+    working.round.base_iterator = Some(BaseIterator::Complete(response(
+        "resp_working",
+        vec![function_call("call_1")],
+    )));
+    let transition = working
+        .round
+        .next_step()
+        .await
+        .expect("the whole response defers");
+    let RoundStep::ExecuteTools(tool_round) = transition else {
+        panic!("auto-execution hands the whole response to B954");
+    };
+    assert_eq!(tool_round.id, "resp_working");
+    assert_eq!(working.round.phase, Phase::ToolExecution);
+    let supplied = SuppliedToolRound {
+        results: vec![result("call_1")],
+        pending_mcp_call_items: vec![pending()],
+        follow_up: None,
+        failure: None,
+    };
+    let ended = working
+        .round
+        .advance(supplied)
+        .await
+        .expect("the whole response round ends");
+    assert!(matches!(ended, RoundStep::Finished));
+    assert_eq!(working.round.output_index_offset, 2_i64);
+    assert_eq!(working.round.composed_output.len(), 1);
 }
 
 async fn assert_repaired_first_round(built: &mut Built) {

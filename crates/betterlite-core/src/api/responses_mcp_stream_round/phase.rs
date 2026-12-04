@@ -3,11 +3,12 @@ use betterlite_openai::api::responses_event_records::records::ResponsesAPIStream
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 
 use crate::api::responses_handler::streams::AsyncResponsesEventStream;
+use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response;
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_stream_hooks::events::{nested_response, nested_response_mut};
 
 use super::error::{RoundError, StreamError};
-use super::events::is_output_item_added;
+use super::events::has_type;
 use super::input::BaseIterator;
 use super::log::{RoundDiagnostic, RoundLevel};
 use super::provider::{InitialAnswer, ProviderStream};
@@ -35,7 +36,10 @@ impl ResponsesMcpStreamRound {
                 }
                 Phase::ToolExecution => match self.tool_execution_events.pop_front() {
                     Some(event) => return Ok(RoundStep::Emit(RoundEvent::Base(event))),
-                    None => return Ok(RoundStep::Finished),
+                    None => {
+                        self.phase = Phase::Finished;
+                        return Ok(RoundStep::Finished);
+                    }
                 },
                 Phase::Finished => return Ok(RoundStep::Finished),
             }
@@ -55,14 +59,22 @@ impl ResponsesMcpStreamRound {
             self.phase = Phase::McpDiscovery;
             return Ok(None);
         };
+        let mut keep_base = true;
         let outcome = match &mut base {
             BaseIterator::Stream(stream) => self.pull_initial_event(stream.as_mut()).await,
             BaseIterator::Complete(response) => {
                 let response = Box::new(response.as_ref().clone());
-                Ok(Some(self.start_tool_round(response)))
+                let step = self.start_tool_round(response);
+                keep_base = match &step {
+                    RoundStep::Emit(_) | RoundStep::ExecuteTools(_) => true,
+                    RoundStep::Finished => !self.should_auto_execute,
+                };
+                Ok(Some(step))
             }
         };
-        self.base_iterator = Some(base);
+        if keep_base {
+            self.base_iterator = Some(base);
+        }
         outcome
     }
 
@@ -75,7 +87,7 @@ impl ResponsesMcpStreamRound {
         };
         let mut event = event?;
         self.cache_initial_response_id(&event);
-        if !self.initial_events_emitted && is_output_item_added(&event) {
+        if !self.initial_events_emitted && has_type(&event, "response.output_item.added")? {
             self.initial_events_emitted = true;
             self.phase = Phase::McpDiscovery;
         }
@@ -115,24 +127,25 @@ impl ResponsesMcpStreamRound {
         self.compose_step(event)
     }
 
-    // Phase 1 and phase 3 end: auto-execution hands the collected response to B954, else finish.
+    // Phase 1 and phase 3 end: a completed round already moved to tool_execution, so the stream ends here.
     fn finish_stream_round(&mut self) -> RoundStep {
-        if self.should_auto_execute
-            && let Some(response) = self.collected_response.clone()
-        {
-            self.phase = Phase::ToolExecution;
-            return RoundStep::ExecuteTools(response);
-        }
         self.phase = Phase::Finished;
         RoundStep::Finished
     }
 
+    // A whole ResponsesAPIResponse as the base: auto-execution collects it, and a round without
+    // tool calls ends the stream with no follow-up, as the pinned phase 4 does.
     fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep {
         if !self.should_auto_execute {
             self.phase = Phase::Finished;
             return RoundStep::Finished;
         }
         self.collected_response = Some(response.clone());
+        if extract_tool_calls_from_response(&response).is_empty() {
+            self.tool_results_for_response = false;
+            self.phase = Phase::Finished;
+            return RoundStep::Finished;
+        }
         self.phase = Phase::ToolExecution;
         RoundStep::ExecuteTools(response)
     }
@@ -150,7 +163,7 @@ impl ResponsesMcpStreamRound {
                 }
             }
             Some(cached) => {
-                if current == cached {
+                if cached.is_empty() || current == cached {
                     return;
                 }
                 self.log.record(RoundDiagnostic {
@@ -185,15 +198,9 @@ impl ResponsesMcpStreamRound {
             message: format!("Making LLM call with {tools_count} tools"),
         });
         match self.provider.create_initial(&params).await {
-            Ok(answer) => self.install_initial_answer(answer),
+            Ok(InitialAnswer::Stream(stream)) => self.install_initial_stream(stream),
+            Ok(InitialAnswer::Complete(_response)) => self.record_non_streaming(),
             Err(error) => self.record_initial_error(&error),
-        }
-    }
-
-    fn install_initial_answer(&mut self, answer: InitialAnswer) {
-        match answer {
-            InitialAnswer::Stream(stream) => self.install_initial_stream(stream),
-            InitialAnswer::Complete(_response) => self.record_non_streaming(),
         }
     }
 

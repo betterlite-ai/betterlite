@@ -12,7 +12,9 @@ use betterlite_openai::api::responses_event_records::records::{
     KnownResponseEvent, ResponsesAPIStreamingResponse,
 };
 use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
+use serde::de::DeserializeOwned;
 
+use crate::api::response_id_traversal::response_id::transcode;
 use crate::api::responses_mcp_events::event::StreamEvent;
 use crate::api::responses_mcp_followup::records::IdSource;
 use crate::api::responses_mcp_results::McpToolResult;
@@ -71,26 +73,18 @@ pub struct ResponsesMcpStreamRound {
     pub pending_mcp_call_items: Vec<ResponseOutputItem>,
 }
 
-struct ParsedRequest {
-    model: String,
-    custom_llm_provider: Option<String>,
-    litellm_call_id: Option<String>,
-    litellm_trace_id: Option<String>,
-    headers: McpHeaders,
-    should_auto_execute: bool,
-}
-
-impl ParsedRequest {
-    fn read(input: &RoundInput) -> Result<Self, RoundError> {
+impl ResponsesMcpStreamRound {
+    pub fn new(input: RoundInput, deps: RoundDeps) -> Result<Self, RoundError> {
         let params = &input.original_request_params;
-        let model = text_parameter(params, "model")?.unwrap_or_else(|| String::from("unknown"));
-        let custom_llm_provider = text_parameter(params, "custom_llm_provider")?;
-        let litellm_call_id = text_parameter(params, "litellm_call_id")?;
-        let litellm_trace_id = text_parameter(params, "litellm_trace_id")?;
-        let tool_values = json_value_list(params.get("tools"))?;
+        let model = parameter::<String>(params, "model", "a string")?
+            .unwrap_or_else(|| String::from("unknown"));
+        let custom_llm_provider = parameter::<String>(params, "custom_llm_provider", "a string")?;
+        let litellm_call_id = parameter::<String>(params, "litellm_call_id", "a string")?;
+        let litellm_trace_id = parameter::<String>(params, "litellm_trace_id", "a string")?;
+        let tools = parameter::<Vec<JsonValue>>(params, "tools", "an array")?;
         let headers = extract_mcp_headers(
             params.get("secret_fields"),
-            tool_values.as_deref(),
+            tools.as_deref(),
             &input.client_side_auth_header_name,
         )?;
         let references: Vec<Json> = input
@@ -101,24 +95,6 @@ impl ParsedRequest {
             .collect();
         let should_auto_execute = should_auto_execute_tools(&references);
         Ok(Self {
-            model,
-            custom_llm_provider,
-            litellm_call_id,
-            litellm_trace_id,
-            headers,
-            should_auto_execute,
-        })
-    }
-}
-
-impl ResponsesMcpStreamRound {
-    pub fn new(input: RoundInput, deps: RoundDeps) -> Result<Self, RoundError> {
-        let parsed = ParsedRequest::read(&input)?;
-        Ok(Self::assemble(input, deps, parsed))
-    }
-
-    fn assemble(input: RoundInput, deps: RoundDeps, parsed: ParsedRequest) -> Self {
-        Self {
             provider: deps.provider,
             log: deps.log,
             ids: deps.ids,
@@ -126,7 +102,7 @@ impl ResponsesMcpStreamRound {
             user_api_key_auth: input.user_api_key_auth,
             original_request_params: input.original_request_params,
             tool_server_map: input.tool_server_map,
-            should_auto_execute: parsed.should_auto_execute,
+            should_auto_execute,
             phase: Phase::InitialResponse,
             finished: false,
             is_async: true,
@@ -138,12 +114,12 @@ impl ResponsesMcpStreamRound {
             tool_results: Vec::new(),
             tool_results_for_response: false,
             tool_call_round: 0_i64,
-            model: parsed.model,
+            model,
             litellm_metadata: Params::new(),
-            custom_llm_provider: parsed.custom_llm_provider,
-            litellm_call_id: parsed.litellm_call_id,
-            litellm_trace_id: parsed.litellm_trace_id,
-            headers: parsed.headers,
+            custom_llm_provider,
+            litellm_call_id,
+            litellm_trace_id,
+            headers,
             initial_events_emitted: false,
             cached_response_id: None,
             initial_creation_error: None,
@@ -155,7 +131,7 @@ impl ResponsesMcpStreamRound {
             round_max_output_index: -1_i64,
             composed_output: Vec::new(),
             pending_mcp_call_items: Vec::new(),
-        }
+        })
     }
 
     // max(len(response.output), _round_max_output_index + 1)
@@ -200,31 +176,16 @@ impl ResponsesMcpStreamRound {
     }
 }
 
-fn text_parameter(
+// A constructor parameter read as its declared type; absent or null takes the default.
+fn parameter<T: DeserializeOwned>(
     params: &ParameterMap,
     field: &'static str,
-) -> Result<Option<String>, RoundError> {
+    expected: &'static str,
+) -> Result<Option<T>, RoundError> {
     match params.get(field) {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Text(text)) => Ok(Some(text.clone())),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(RoundError::Field {
-            field,
-            expected: "a string",
-        }),
-    }
-}
-
-fn json_value_list(value: Option<&JsonValue>) -> Result<Option<Vec<JsonValue>>, RoundError> {
-    match value {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Array(items)) => Ok(Some(items.clone())),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) | JsonValue::Object(_),
-        ) => Err(RoundError::Field {
-            field: "tools",
-            expected: "an array",
-        }),
+        Some(value) => transcode(value)
+            .map(Some)
+            .map_err(|_| RoundError::Field { field, expected }),
     }
 }

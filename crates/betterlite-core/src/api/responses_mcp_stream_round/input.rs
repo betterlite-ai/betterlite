@@ -20,26 +20,6 @@ pub enum BaseIterator {
     Complete(Box<ResponsesApiResponse>),
 }
 
-impl BaseIterator {
-    #[must_use]
-    pub fn stream_mut(
-        &mut self,
-    ) -> Option<&mut dyn AsyncResponsesEventStream<Error = StreamError>> {
-        let Self::Stream(stream) = self else {
-            return None;
-        };
-        Some(stream.as_mut())
-    }
-
-    #[must_use]
-    pub fn complete(&self) -> Option<&ResponsesApiResponse> {
-        let Self::Complete(response) = self else {
-            return None;
-        };
-        Some(response.as_ref())
-    }
-}
-
 // The constructor's arguments, already decoded by the caller.
 pub struct RoundInput {
     pub base_iterator: Option<BaseIterator>,
