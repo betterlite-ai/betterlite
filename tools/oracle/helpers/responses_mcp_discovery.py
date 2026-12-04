@@ -4,7 +4,7 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 from types import ModuleType
-from typing import Final, TypedDict, cast
+from typing import Final, TypeAlias, TypedDict, cast
 
 import litellm
 from litellm.proxy._experimental.mcp_server import server as gateway_server
@@ -72,6 +72,9 @@ IDENTITY: Final = TypeAdapter(dict[str, JsonValue])
 TEXT: Final = TypeAdapter(str)
 OPTIONAL_TEXT: Final = TypeAdapter(str | None)
 SCHEMA: Final = TypeAdapter(dict[str, JsonValue])
+
+AuthValue: TypeAlias = JsonValue | UserAPIKeyAuth
+Args: TypeAlias = dict[str, AuthValue | dict[str, AuthValue]]
 
 
 class Recorder(logging.Handler):
@@ -155,10 +158,7 @@ def identity_in(bucket: dict[str, JsonValue] | None) -> str | None:
     return TEXT.validate_python(IDENTITY.validate_python(value)["user_id"])
 
 
-def install_auth(
-    kwargs: dict[str, object],  # ast-grep-ignore: no-loose-types
-    request: RequestInput,
-) -> None:
+def install_auth(kwargs: Args, request: RequestInput) -> None:
     top = request.get("user_api_key_auth")
     if top is not None:
         user_id = TEXT.validate_python(IDENTITY.validate_python(top)["user_id"])
@@ -168,7 +168,7 @@ def install_auth(
     for key, bucket in (("litellm_metadata", litellm_metadata), ("metadata", metadata)):
         bucket_user = identity_in(bucket)
         if bucket is not None and bucket_user is not None:
-            installed: dict[str, object] = dict(bucket)  # ast-grep-ignore: no-loose-types
+            installed: dict[str, AuthValue] = dict(bucket)
             installed["user_api_key_auth"] = UserAPIKeyAuth(user_id=bucket_user)
             kwargs[key] = installed
 
@@ -178,8 +178,7 @@ def tools_of(values: list[dict[str, JsonValue]]) -> list[MCPTool]:
     for value in values:
         description = OPTIONAL_TEXT.validate_python(value.get("description"))
         schema = SCHEMA.validate_python(value["inputSchema"])
-        name = TEXT.validate_python(value["name"])
-        tools.append(MCPTool(name=name, description=description, input_schema=schema))
+        tools.append(MCPTool(name=TEXT.validate_python(value["name"]), description=description, input_schema=schema))
     return tools
 
 
@@ -194,38 +193,25 @@ def nested(value: Mapping[str, Mapping[str, str]] | None) -> dict[str, dict[str,
     return {name: dict(entries) for name, entries in value.items()}
 
 
+def plain_mapping(mapping: Mapping[str, object]) -> dict[str, JsonValue]:  # ast-grep-ignore: no-loose-types
+    plain_map: dict[str, JsonValue] = {key: plain(item) for key, item in mapping.items()}
+    return plain_map
+
+
 def plain(value: object) -> JsonValue:  # ast-grep-ignore: no-loose-types  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L93-L142
     if isinstance(value, Mapping):  # ast-grep-ignore: no-isinstance
-        mapping = cast(Mapping[str, object], value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L108-L136
-        return JSON.validate_python({key: plain(item) for key, item in mapping.items()})
+        return JSON.validate_python(plain_mapping(cast(Mapping[str, object], value)))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L108-L136
     if isinstance(value, (list, tuple)):  # ast-grep-ignore: no-isinstance
-        items = cast(Sequence[object], value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L132
-        return JSON.validate_python([plain(item) for item in items])
+        plain_list: list[JsonValue] = [plain(item) for item in cast(Sequence[object], value)]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L132
+        return JSON.validate_python(plain_list)
     return JSON.validate_python(value)
-
-
-def context_view(context: MCPRequestContext) -> JsonValue:
-    guardrail = context.guardrail_context
-    view = {
-        "user_id": None if context.user_api_key_auth is None else context.user_api_key_auth.user_id,
-        "mcp_auth_header": context.mcp_auth_header,
-        "mcp_server_auth_headers": nested(context.mcp_server_auth_headers),
-        "oauth2_headers": None if context.oauth2_headers is None else dict(context.oauth2_headers),
-        "raw_headers": None if context.raw_headers is None else dict(context.raw_headers),
-        "request_tags": [] if context.request_tags is None else list(context.request_tags),
-        "litellm_trace_id": context.litellm_trace_id,
-        "litellm_call_id": context.litellm_call_id,
-        "guardrail_context": None if guardrail is None else plain(guardrail),
-    }
-    return JSON.validate_python(view)
 
 
 def diagnostics(recorder: Recorder) -> list[JsonValue]:
     found: list[JsonValue] = []
     for message in recorder.messages:
         text = message["message"]
-        failed = text.startswith(TOOLSET_FAILED) and " as toolset: " in text
-        if text.startswith(TOOLSET_DENIED) or failed:
+        if text.startswith(TOOLSET_DENIED) or (text.startswith(TOOLSET_FAILED) and " as toolset: " in text):
             found.append(JSON.validate_python(message))
     return found
 
@@ -234,13 +220,24 @@ def answer(
     context: MCPRequestContext, listing: Listing, recorder: Recorder, tools: list[MCPTool],
     mapping: dict[str, str],
 ) -> JsonValue:
+    guardrail = context.guardrail_context
     view = {
-        "context": context_view(context),
+        "context": {
+            "user_id": None if context.user_api_key_auth is None else context.user_api_key_auth.user_id,
+            "mcp_auth_header": context.mcp_auth_header,
+            "mcp_server_auth_headers": nested(context.mcp_server_auth_headers),
+            "oauth2_headers": None if context.oauth2_headers is None else dict(context.oauth2_headers),
+            "raw_headers": None if context.raw_headers is None else dict(context.raw_headers),
+            "request_tags": [] if context.request_tags is None else list(context.request_tags),
+            "litellm_trace_id": context.litellm_trace_id,
+            "litellm_call_id": context.litellm_call_id,
+            "guardrail_context": None if guardrail is None else plain(guardrail),
+        },
         "mcp_tools": [
             {
                 "name": tool.name,
                 "description": tool.description,
-                "inputSchema": JSON.validate_python(tool.input_schema),
+                "inputSchema": SCHEMA.validate_json(tool.model_dump_json())["input_schema"],
             }
             for tool in tools
         ],
@@ -253,7 +250,7 @@ def answer(
 
 async def compute(input_value: DiscoveryInput, recorder: Recorder) -> JsonValue:
     request = input_value["request"]
-    kwargs: dict[str, object] = dict(request)
+    kwargs: Args = cast(Args, dict(request))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L62-L67
     install_auth(kwargs, request)
     context = MCPRequestContext.resolve(kwargs, input_value["tools"])
     listing = Listing(tools_of(input_value["fetched_tools"]))
