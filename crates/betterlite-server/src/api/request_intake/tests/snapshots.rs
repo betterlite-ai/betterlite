@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use betterlite_auth::budget_primitives::carried::{carry_organization, carry_team_and_user};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -54,10 +55,7 @@ async fn http_snapshot_carries_context() {
     assert_eq!(object_field(requester, "headers"), safe);
 }
 
-#[tokio::test]
-async fn authenticated_budget_snapshots() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let fixture = listener_fixture(&listener, "");
+fn key_with_carried_budgets() -> UserAPIKeyAuth {
     let mut authenticated = key(r#"{"api_key":"sk-carried"}"#);
     let team: LiteLLMTeamTable =
         serde_json::from_str(r#"{"team_id":"t","max_budget":20}"#).expect("team row");
@@ -70,10 +68,17 @@ async fn authenticated_budget_snapshots() {
     .expect("organization row");
     carry_team_and_user(&mut authenticated, Some(&team), Some(&user));
     carry_organization(&mut authenticated, &organization);
+    authenticated
+}
+
+#[tokio::test]
+async fn authenticated_budget_snapshots() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let fixture = listener_fixture(&listener, "");
     let (sent, response) = exchange(
         &fixture,
         listener,
-        &auth_for(authenticated),
+        &auth_for(key_with_carried_budgets()),
         post("/v1/chat/completions", &json(CHAT), &[]),
         None,
     )
