@@ -167,9 +167,13 @@ impl ChunkDeploymentHook for Chunk {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Probe {
     type Error = PortFailure;
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, PortFailure> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, PortFailure> {
         self.record(json!(["cost"]));
         Ok(Some(Decimal::ONE))
     }

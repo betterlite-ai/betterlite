@@ -1,0 +1,15 @@
+kind: helper
+name: nonstream-initial-plan
+call:
+  chat_mcp_plans:
+    plan:
+      model: model
+      messages: [{role: user, content: hello}]
+      tools: [{type: mcp, server_url: litellm_proxy, require_approval: never}]
+      stream: false
+      request: {litellm_call_id: call-initial}
+      mock_tool_calls: []
+      parameters: {acompletion: true, max_tokens: 10}
+    fetched_tools: []
+env: {}
+compare: {ignore: []}

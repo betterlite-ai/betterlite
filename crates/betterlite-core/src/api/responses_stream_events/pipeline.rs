@@ -24,8 +24,8 @@ impl<Transform, Tokenization, Calculator>
     ResponsesEventProcessor<'_, '_, Transform, Tokenization, Calculator>
 where
     Transform: ResponsesEventTransform + Sync,
-    Tokenization: UsageTokenization + Sync,
-    Calculator: ResponsesCostCalculator + Sync,
+    Tokenization: UsageTokenization,
+    Calculator: ResponsesCostCalculator,
 {
     pub async fn process(
         &mut self,
@@ -139,7 +139,7 @@ where
                 },
             })
         };
-        terminal::bill(&mut event, estimate.as_ref(), self.calculator);
+        terminal::bill(&mut event, estimate.as_ref(), self.calculator).await;
         state.completed_response = Some(event.clone());
         if failed {
             handle_logging_failed_response(

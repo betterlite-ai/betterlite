@@ -1,0 +1,261 @@
+id: B10251
+title: The Responses usage and cost ports are async
+description: >-
+  Two core ports of the Responses stream are sync, and every production implementation behind them is async.
+  UsageTokenization in crates/betterlite-core/src/api/response_synthetic_events/estimate.rs (L20-L26) answers
+  messages and count right away, but the real counter, betterlite_tokenizer::count::Counter::count
+  (crates/betterlite-tokenizer/src/count.rs L47), is an async fn because it may fetch a tiktoken vocabulary or a hub
+  tokenizer first. ResponsesCostCalculator in response_synthetic_events/stamping.rs (L16-L20) answers response_cost
+  right away, but the proxy's cost service, completion_cost in crates/betterlite-server/src/cost_service.rs L172,
+  awaits core's cost::completion::prepare with a BillingTokenCounter. So no production Responses stream can estimate
+  missing usage or stamp usage.cost without blocking. B080's branch shows it: its
+  crates/betterlite-server/src/api/responses_routes/stream/cost.rs passes None::<&NoEstimate> as the estimate and
+  prices with .now_or_never(). LiteLLM estimates usage with litellm.token_counter when a response.completed or
+  response.incomplete event has no usage (_estimate_usage_safely) and stamps usage.cost through the logging object's
+  calculator (_stamp_responses_usage_cost). B080 builds its production ports on this task.
+
+
+  Make the ports async the way BillingTokenCounter in crates/betterlite-core/src/cost/prepare.rs is: #[async_trait]
+  with Send + Sync supertraits. UsageTokenization gets async fn messages and async fn count, ResponsesCostCalculator
+  gets async fn response_cost, and UsageEstimate in response_synthetic_events/billing.rs gets async fn estimate.
+  Arguments, error types and answers stay as they are. The + Sync that StreamEngine and LiveStream
+  (responses_stream_driver/live.rs), the ResponsesEventProcessor impl in responses_stream_events/pipeline.rs and the
+  blanket FailurePrice impl in responses_stream_hooks/billing.rs put on Tokenization and Calculator now comes from the
+  supertrait, so drop it at those places. Transform: ResponsesEventTransform + Sync stays, since that trait does not
+  change.
+
+
+  Decision on UsageEstimate: estimate goes async too, and terminal::bill keeps taking the estimator.
+  billed_terminal_response and billed_terminal_object await it only after their own usage checks, where they call it
+  today, so the tokenizer still runs only for a completed or incomplete terminal without usage, and the estimate logic
+  exists once. The other option, store_terminal awaiting estimate_usage_safely and passing the result to bill, would
+  run the tokenizer for every completed terminal, including those that carry usage (a tokenizer fetch per event in
+  production, and an extra "estimate" record from the responses-stream-events oracle probe), unless store_terminal
+  copied the usage checks of billed_terminal_response and billed_terminal_object.
+
+
+  Carry the await through every caller with no change in behavior. In estimate.rs, estimate_usage_from_text and
+  estimate_usage_safely become async, and the debug line "Could not estimate usage from stream text, billing $0:
+  {error}" stays. In stamping.rs, stamp_usage_cost and stamp_object_usage_cost become async and await response_cost,
+  with the checks before and after it in the same order. In billing.rs, billed_terminal_response and
+  billed_terminal_object become async. In builder.rs, build_synthetic_response_events becomes async: it awaits
+  stamping::stamp_usage_cost and then calls a new pub fn build_unstamped_events(transformed: &mut
+  ResponsesApiResponse, chunk_size: i64) that holds the rest of today's body unchanged, so stamping still happens
+  before the lifecycle copies. In responses_stream_events/terminal.rs, the UsageEstimate impl of EstimatedUsage awaits
+  estimate_usage_safely and bill becomes async, and store_terminal in pipeline.rs awaits it. In
+  responses_stream_driver/synthetic.rs, SyntheticStream::build becomes async. In responses_stream_hooks/billing.rs,
+  the blanket FailurePrice impl awaits response_cost.
+
+
+  The Responses guardrail block events in
+  crates/betterlite-server-guardrails/src/guardrails/responses_translation/block_events.rs call
+  build_unstamped_events and stay sync. Their NoCost calculator answered Ok(None), so it never changed a frame, and
+  LiteLLM's block events pass no logging object either. NoCost and the imports only it used go, and so does the test
+  standalone_cost_calculator_reports_no_cost in block_events/tests.rs, since the type it tested no longer exists; the
+  frame tests beside it show the frames are unchanged. Drop the ast-grep-ignore line above the call once the long
+  name is gone from it.
+
+
+  Oracle adapters. In tools/oracle/src/helpers/core_ops/response_synthetic_events, Op::run builds a current-thread
+  tokio runtime the way core_ops/responses_stream_events.rs does and blocks on the build, terminal and stamp answers,
+  since those now await the ports; copy and dump stay sync. The port impls in core_ops/responses_stream_events
+  (support.rs, probe.rs), core_ops/responses_stream_hooks/fixtures/ports.rs and
+  sdk_http/responses_stream_driver/assemble.rs become #[async_trait], and synthesize in
+  sdk_http/responses_stream_driver/run.rs becomes async with run awaiting it. No oracle case changes, because
+  LiteLLM's behavior is the same; the existing response-synthetic-events, responses-stream-events and
+  responses-stream-hooks cases run again to show the adapters still answer as LiteLLM does.
+
+
+  Existing tests. Every fake impl of the three ports becomes #[async_trait], and a test that calls one of the async
+  functions becomes #[tokio::test] with an .await. The fakes in response_synthetic_events/tests.rs (FixedTokenization,
+  FixedCost, FixedEstimate), responses_stream_events/tests.rs (Tokenization, Calculator) and
+  responses_stream_hooks/tests/support.rs (Calculator) call tokio::task::yield_now().await before they answer, so
+  every existing test in those modules runs against a port that is still pending on its first poll. The two
+  allocation tests in response_synthetic_events/tests/items.rs pass no calculator; they call build_unstamped_events
+  and stay plain #[test] with their 32 MiB bound.
+
+
+  New tests in response_synthetic_events/tests/pending.rs: estimate_waits_for_the_tokenizer,
+  typed_stamp_waits_for_the_calculator, object_stamp_waits_for_the_calculator, billed_terminal_waits_for_the_estimate
+  and synthetic_events_wait_for_the_calculator. Each polls the call once with futures_util::FutureExt::now_or_never
+  and asserts None, then awaits a fresh call and checks the answer: input_tokens 3, output_tokens 4, total_tokens 7
+  from the estimate; usage.cost 0.25 from either stamp; an Estimated copy carrying the fake's usage from
+  billed_terminal_response, and that usage under "usage" from billed_terminal_object; usage.cost 0.25 on
+  response.created, response.in_progress and response.completed from build_synthetic_response_events.
+
+
+  New tests in responses_stream_driver/tests/pending.rs. live_stream_bills_on_a_second_thread drives a LiveStream
+  whose tokenizer fake yields once and counts 3 for messages and 4 for text, and whose calculator fake yields once and
+  answers 0.25, over the payloads output_text.delta "hi", a response.completed without usage, and [DONE]. The future
+  that drains it is built on the test thread and blocked on in a second thread, so the test compiles only while that
+  future is Send, and the completed event it yields carries input_tokens 3, output_tokens 4, total_tokens 7 and cost
+  0.25. synthetic_stream_stamps_with_a_pending_calculator builds a SyntheticStream over a response with usage 3, 4, 7
+  and no cost, using the same calculator fake, and its last event, response.completed, carries usage.cost 0.25.
+scope:
+  paths:
+  - crates/betterlite-core/src/api/response_synthetic_events/**
+  - crates/betterlite-core/src/api/responses_stream_events/**
+  - crates/betterlite-core/src/api/responses_stream_driver/**
+  - crates/betterlite-core/src/api/responses_stream_hooks/billing.rs
+  - crates/betterlite-core/src/api/responses_stream_hooks/tests/**
+  - crates/betterlite-server-guardrails/src/guardrails/responses_translation/block_events.rs
+  - crates/betterlite-server-guardrails/src/guardrails/responses_translation/block_events/**
+  - tools/oracle/src/helpers/core_ops/response_synthetic_events.rs
+  - tools/oracle/src/helpers/core_ops/response_synthetic_events/**
+  - tools/oracle/src/helpers/core_ops/responses_stream_events/**
+  - tools/oracle/src/helpers/core_ops/responses_stream_hooks/fixtures/**
+  - tools/oracle/src/sdk_http/responses_stream_driver/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1564-L1579
+  why: The estimate runs the token counter and turns any failure into None with the debug line "Could not estimate usage from stream text, billing $0".
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1582-L1598
+  why: The stamp prices only usage that parses and has no numeric cost, swallows a calculator error and keeps only a positive cost.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-core/src/api/response_synthetic_events/estimate.rs#L20-L71
+  why: UsageTokenization and the two estimate functions as they are, all sync.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-core/src/api/response_synthetic_events/stamping.rs#L16-L79
+  why: ResponsesCostCalculator and both stamp functions as they are, all sync.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-core/src/api/response_synthetic_events/billing.rs#L15-L82
+  why: UsageEstimate and the two billed terminal functions; both call the estimate only when usage is missing.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-core/src/api/responses_stream_events/terminal.rs#L17-L96
+  why: EstimatedUsage and bill, the stream's one place that estimates and stamps a terminal.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-core/src/cost/prepare.rs#L116-L121
+  why: BillingTokenCounter, the async port shape to copy, with Send + Sync supertraits.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-tokenizer/src/count.rs#L47-L61
+  why: Counter::count is async, so a production UsageTokenization must await it.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-server/src/cost_service.rs#L171-L185
+  why: The proxy's completion_cost is async, so a production ResponsesCostCalculator must await it.
+- url: https://github.com/betterlite-ai/betterlite/blob/ad84e6b177c2b15919574a64b3630e38c9e39ca8/crates/betterlite-guardrails/src/guardrail_translation.rs#L149-L156
+  why: build_block_sse_chunks is a sync trait method, so the guardrail block events keep a sync builder.
+dod:
+- text: >-
+    UsageTokenization (messages, count), ResponsesCostCalculator (response_cost) and UsageEstimate (estimate) are
+    #[async_trait] traits with Send + Sync supertraits, and their error types and answers are unchanged.
+    estimate_usage_from_text, estimate_usage_safely, stamp_usage_cost, stamp_object_usage_cost,
+    billed_terminal_response, billed_terminal_object, terminal::bill, build_synthetic_response_events and
+    SyntheticStream::build are async and await the port, and no production code in the four core modules polls a port
+    with now_or_never or block_on.
+  proof: [async-ports, pending-ports]
+- text: >-
+    With fakes that call tokio::task::yield_now().await before they answer, each port call is still pending after one
+    poll and gives the right answer once awaited: input_tokens 3, output_tokens 4, total_tokens 7 from the estimate;
+    usage.cost 0.25 from the typed and the object stamp; an Estimated copy carrying the estimate from
+    billed_terminal_response and a usage field holding it from billed_terminal_object; usage.cost 0.25 on
+    response.created, response.in_progress and response.completed from build_synthetic_response_events.
+  proof: [pending-ports]
+- text: >-
+    A LiveStream with a pending tokenizer and calculator, over output_text.delta "hi", a response.completed without
+    usage and [DONE], drains on a second thread, so its future is Send, and yields the completed event with
+    input_tokens 3, output_tokens 4, total_tokens 7 and cost 0.25. SyntheticStream::build with the pending calculator
+    ends with a response.completed whose usage.cost is 0.25.
+  proof: [pending-ports]
+- text: >-
+    Nothing a caller sees changes: the tokenizer still runs only for a completed or incomplete terminal without usage,
+    stamping still happens before the synthetic lifecycle copies, the existing tests of the four core modules and of
+    the guardrail block events pass, the core_ops helper corpus replays, and the existing response-synthetic-events,
+    responses-stream-events and responses-stream-hooks oracle cases still match LiteLLM.
+  proof: [existing-tests, core-ops-replay, oracle]
+- text: >-
+    The Responses guardrail block events build their frames with build_unstamped_events, NoCost is gone, and the
+    frames are the same as before.
+  proof: [async-ports, existing-tests]
+checks:
+  optional: []
+  commands:
+  - id: async-ports
+    why: A port is still sync or lacks its Send + Sync supertraits, a caller polls a port without awaiting it, or the guardrail block events still price through NoCost.
+    run: >-
+      grep -q -E 'pub trait UsageTokenization: Send \+ Sync' crates/betterlite-core/src/api/response_synthetic_events/estimate.rs
+      && grep -q -F 'async fn messages(' crates/betterlite-core/src/api/response_synthetic_events/estimate.rs
+      && grep -q -F 'async fn count(' crates/betterlite-core/src/api/response_synthetic_events/estimate.rs
+      && grep -q -E 'pub trait ResponsesCostCalculator: Send \+ Sync' crates/betterlite-core/src/api/response_synthetic_events/stamping.rs
+      && grep -q -F 'async fn response_cost(' crates/betterlite-core/src/api/response_synthetic_events/stamping.rs
+      && grep -q -E 'pub trait UsageEstimate: Send \+ Sync' crates/betterlite-core/src/api/response_synthetic_events/billing.rs
+      && grep -q -F 'async fn estimate(' crates/betterlite-core/src/api/response_synthetic_events/billing.rs
+      && grep -q -F 'pub fn build_unstamped_events(' crates/betterlite-core/src/api/response_synthetic_events/builder.rs
+      && grep -q -F 'build_unstamped_events(' crates/betterlite-server-guardrails/src/guardrails/responses_translation/block_events.rs
+      && ! git grep -n -E 'NoCost|ResponsesCostCalculator' -- crates/betterlite-server-guardrails/src/guardrails/responses_translation
+      && ! git grep -n -E 'now_or_never|block_on' -- crates/betterlite-core/src/api/response_synthetic_events crates/betterlite-core/src/api/responses_stream_events crates/betterlite-core/src/api/responses_stream_driver crates/betterlite-core/src/api/responses_stream_hooks ':(exclude,glob)**/tests.rs' ':(exclude,glob)**/tests/**'
+  - id: pending-ports
+    why: A port's answer is used without awaiting it, or a stream future stopped being Send.
+    run: >-
+      cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::response_synthetic_events::tests::pending::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_stream_driver::tests::pending::/)'
+  - id: existing-tests
+    why: Making the ports async changed what the synthetic events, the stream events, the driver, the hooks or the guardrail block frames do.
+    run: >-
+      grep -q -F 'async fn response_cost(' crates/betterlite-core/src/api/response_synthetic_events/stamping.rs
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail
+      -E 'test(/^api::(response_synthetic_events|responses_stream_events|responses_stream_driver|responses_stream_hooks)::/)'
+      && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::responses_translation::block_events::/)'
+  - id: core-ops-replay
+    why: A core_ops helper no longer builds or decodes its seeds after the probe and runtime changes.
+    run: >-
+      grep -q -F 'async fn response_cost(' crates/betterlite-core/src/api/response_synthetic_events/stamping.rs
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops
+      --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+oracle_cases:
+- tools/oracle/cases/helpers/response-synthetic-events/billed-response-and-estimate.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/detached-logging-and-safe-dump.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/function-and-reasoning-events.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/refusal-and-unknown-parts.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/safe-dump.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/synthetic-text-sequence.yaml
+- tools/oracle/cases/helpers/response-synthetic-events/usage-cost-stamping.yaml
+- tools/oracle/cases/helpers/responses-stream-events/encrypted-item-affinity.yaml
+- tools/oracle/cases/helpers/responses-stream-events/event-identity-wrapping.yaml
+- tools/oracle/cases/helpers/responses-stream-events/framed-payload-handling.yaml
+- tools/oracle/cases/helpers/responses-stream-events/generated-usage-inputs.yaml
+- tools/oracle/cases/helpers/responses-stream-events/terminal-state-and-logging.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/completed-logging-once.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/deployment-chunk-hooks.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/failed-usage-and-error.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/failure-callback-order.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/logging-header-isolation.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/post-success-metadata.yaml
+- tools/oracle/cases/helpers/responses-stream-hooks/terminal-cache-write.yaml
+deviations: []
+out_of_scope:
+- B080 builds the production ports, a UsageTokenization over betterlite_tokenizer::count::Counter and a ResponsesCostCalculator over the cost service's completion_cost, and drops the now_or_never from its stream cost adapter.
+- ResponsesEventTransform stays sync, since it decodes one parsed event without any I/O.
+- GuardrailTranslation::build_block_sse_chunks and the guardrail block events stay sync, since a block frame is never priced.
+- The sdk-http responses-stream-driver cases don't run again, since they build the whole gateway and run.rs only gains an await; the driver's own tests cover the stream.
+- FailurePrice and NativePrice in responses_stream_hooks/billing.rs are async already; only the blanket impl over ResponsesCostCalculator gains an await.
+pitfalls:
+- >-
+  async_trait boxes each port future as Send and captures &self, so the ports need Send + Sync supertraits like
+  BillingTokenCounter: without them every generic async fn over a port (stamp_usage_cost, bill,
+  estimate_usage_from_text) trips clippy::future_not_send (denied in the workspace), and B080 can't stream a
+  LiveStream through axum.
+- >-
+  Await the estimate inside billed_terminal_response and billed_terminal_object after their usage checks (response.usage
+  is None, or the object's "usage" key is absent or null), never earlier in store_terminal, or the
+  billed-response-and-estimate case's estimate_calls and the responses-stream-events probe's "estimate" records stop
+  matching LiteLLM.
+- >-
+  Keep the tracing capture helper in response_synthetic_events/tests.rs sync and block on the async call inside it
+  with futures_executor::block_on, because an async helper that holds the set_default guard across an .await is not
+  Send and trips clippy::future_not_send.
+- >-
+  In every fake, call tokio::task::yield_now().await before taking a Mutex guard, since a guard held across an .await
+  trips clippy::await_holding_lock.
+- >-
+  CostProbe and FixedEstimate in tools/oracle/src/helpers/core_ops/response_synthetic_events/probes.rs count calls in
+  Cell<usize>, and Cell is not Sync, so count in AtomicUsize and keep the cost_calls and estimate_calls the helper
+  reports.
+- >-
+  GuardrailTranslation::build_block_sse_chunks in crates/betterlite-guardrails/src/guardrail_translation.rs is a sync
+  trait method with many adapters, so the Responses block events call build_unstamped_events instead of awaiting the
+  stamping builder.
+- >-
+  Run live_stream_bills_on_a_second_thread as a plain #[test]: build the draining future on the test thread, move it
+  into std::thread::scope and block on it there with tokio::runtime::Builder::new_current_thread().enable_all(),
+  because a future built on the second thread proves nothing about Send.
+- >-
+  Production code never answers a port with .now_or_never() or futures_executor::block_on, as B080's stream cost
+  adapter does today: the pending fakes return Pending on the first poll, so that shortcut loses the estimate or the
+  cost.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

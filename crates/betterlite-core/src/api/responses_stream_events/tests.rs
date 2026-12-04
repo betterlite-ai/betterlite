@@ -29,6 +29,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
 
 use super::{
@@ -582,10 +583,12 @@ impl Tokenization {
     }
 }
 
+#[async_trait]
 impl UsageTokenization for Tokenization {
     type Error = IoError;
 
-    fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, IoError> {
+    async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, IoError> {
+        yield_now().await;
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -598,7 +601,8 @@ impl UsageTokenization for Tokenization {
         Ok(vec![Json::Text("messages".to_owned())])
     }
 
-    fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, IoError> {
+    async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, IoError> {
+        yield_now().await;
         Ok(if request.count_response_tokens {
             self.output
         } else {
@@ -632,10 +636,12 @@ impl Calculator {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Calculator {
     type Error = IoError;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, IoError> {
+    async fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, IoError> {
+        yield_now().await;
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let next = calls.saturating_add(1);
         *calls = next;

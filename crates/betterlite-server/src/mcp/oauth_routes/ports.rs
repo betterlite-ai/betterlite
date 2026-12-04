@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::fmt;
 use std::future::Future;
 
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -11,9 +12,12 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
+use serde_json::Number;
 use thiserror::Error;
 
+use crate::mcp::dcr_flows::mint::EphemeralDcrClient as DcrClient;
 use crate::mcp::oauth_sessions::SessionError;
 use crate::mcp::oauth_sessions::store::SessionStore;
 
@@ -25,10 +29,8 @@ pub struct RequestParts {
     pub client_ip: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct EphemeralDcrClient {
-    pub client_id: String,
-}
+// A DCR client minted for one authorize round trip; B7531 owns the shape, including its secret.
+pub type EphemeralDcrClient = DcrClient;
 
 #[derive(Clone, Debug)]
 pub struct SealedCode {
@@ -86,17 +88,78 @@ pub struct ResolveArgs<'flow> {
     pub redirect_uri: &'flow str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum FlowBody {
     Json(Json),
+    Token(Box<TokenReplyBody>),
     Redirect,
 }
 
-#[derive(Clone, Debug)]
+// A JSON body or a token reply can carry bearer tokens, so Debug shows the shape and never a value.
+impl fmt::Debug for FlowBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(_body) => f.write_str("Json(<redacted>)"),
+            Self::Token(_body) => f.write_str("Token(<redacted>)"),
+            Self::Redirect => f.write_str("Redirect"),
+        }
+    }
+}
+
+// The RFC 6749 section 5.1 reply; secrets are exposed only through Serde's adapter at the wire edge.
+#[derive(Clone, Debug, Serialize)]
+pub struct TokenReplyBody {
+    #[serde(
+        serialize_with = "serde_with::As::<serde_with::FromIntoRef<ExposedSecret>>::serialize"
+    )]
+    pub(crate) access_token: SecretString,
+    pub(crate) token_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expires_in: Option<ReplyExpiresIn>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serde_with::As::<Option<serde_with::FromIntoRef<ExposedSecret>>>::serialize"
+    )]
+    pub(crate) refresh_token: Option<SecretString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<String>,
+}
+
+// expires_in echoed with the JSON type it arrived in, as LiteLLM copies it from the upstream body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReplyExpiresIn {
+    Flag(bool),
+    Text(String),
+    Number(Number),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+struct ExposedSecret(String);
+
+impl From<&SecretString> for ExposedSecret {
+    fn from(secret: &SecretString) -> Self {
+        Self(secret.expose_secret().to_owned())
+    }
+}
+
+#[derive(Clone)]
 pub struct FlowReply {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: FlowBody,
+}
+
+// A Location or Set-Cookie header can carry a grant, so Debug names the headers and omits their values.
+impl fmt::Debug for FlowReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlowReply")
+            .field("status", &self.status)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]

@@ -1,0 +1,19 @@
+kind: helper
+name: chat-mcp-metadata
+call:
+  chat_mcp_plans:
+    plan:
+      model: model
+      messages: [{role: user, content: hello}]
+      tools: [{type: mcp, server_url: litellm_proxy, require_approval: always}]
+      stream: false
+      request:
+        metadata: {tags: [chat, mcp]}
+        litellm_trace_id: trace-meta
+        litellm_call_id: call-meta
+      mock_tool_calls: null
+      parameters: {acompletion: true, temperature: 0, custom_option: keep}
+    fetched_tools:
+      - {name: lookup, description: lookup a record, inputSchema: {type: object}}
+env: {}
+compare: {ignore: []}
