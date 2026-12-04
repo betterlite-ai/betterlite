@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::mem;
 use std::sync::{Arc, Mutex};
+use tokio::task::yield_now;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::set_default;
 use tracing::{Event, Subscriber};
@@ -297,7 +298,7 @@ impl ResponsesCostCalculator for FixedCost {
     type Error = CostFailure;
 
     async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.calls
             .lock()
             .map_err(|_poison| CostFailure)?
@@ -349,7 +350,7 @@ impl FixedEstimate {
 #[async_trait]
 impl UsageEstimate for FixedEstimate {
     async fn estimate(&self) -> Option<ResponseApiUsage> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         let mut calls = self.calls.lock().unwrap();
         *calls = calls.saturating_add(1);
         drop(calls);
@@ -395,7 +396,7 @@ impl UsageTokenization for FixedTokenization {
     type Error = CostFailure;
 
     async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         if self.fails {
             return Err(CostFailure);
         }
@@ -410,7 +411,7 @@ impl UsageTokenization for FixedTokenization {
     }
 
     async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.counts
             .lock()
             .map_err(|_poison| CostFailure)?

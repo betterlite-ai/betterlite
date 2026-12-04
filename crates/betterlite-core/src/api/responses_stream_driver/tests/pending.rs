@@ -1,8 +1,11 @@
 use std::io;
+use std::thread::scope;
 
 use async_trait::async_trait;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use rust_decimal::Decimal;
+use tokio::runtime::Builder;
+use tokio::task::yield_now;
 
 use crate::api::responses_stream_hooks::ports::Dispatch;
 
@@ -15,12 +18,12 @@ impl UsageTokenization for YieldingTokenization {
     type Error = io::Error;
 
     async fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         Ok(Vec::new())
     }
 
     async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         Ok(if request.messages.is_some() { 3 } else { 4 })
     }
 }
@@ -35,7 +38,7 @@ impl ResponsesCostCalculator for YieldingCalculator {
         &self,
         _target: &CostTarget<'_>,
     ) -> Result<Option<Decimal>, Self::Error> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         Ok(Some(Decimal::new(25, 2)))
     }
 }
@@ -99,10 +102,10 @@ fn live_stream_bills_on_a_second_thread() {
         }
         completed_event.expect("the completed event is yielded")
     };
-    let completed = std::thread::scope(|scope| {
+    let completed = scope(|scope| {
         scope
             .spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
+                Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .expect("the runtime builds")
