@@ -129,6 +129,37 @@ async fn streamed_events_keep_the_provider_omission() {
     upstream.finish().unwrap();
 }
 
+#[tokio::test]
+async fn known_error_events_keep_the_coalesced_code() {
+    let stream = "data: {\"type\":\"error\",\"sequence_number\":0,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"boom\"}}\n\ndata: [DONE]\n\n";
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let events = parse_events(&stream_text(app).await);
+    let Some(Json::Object(event)) = events.first() else {
+        panic!("expected an error event")
+    };
+    let Some(Json::Object(error)) = event.get("error") else {
+        panic!("expected an error object")
+    };
+    assert_eq!(
+        error.get("code"),
+        Some(&Json::Text(String::from("unknown_error")))
+    );
+    upstream.finish().unwrap();
+}
+
 // A provider that omits phase and logprobs must not see betterlite's typed records add them back.
 fn assert_omitted_fields(event: &Json) {
     let Json::Object(event) = event else {

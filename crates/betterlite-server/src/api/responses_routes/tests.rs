@@ -300,7 +300,7 @@ async fn aliased_model_answers_with_the_client_model() {
 
 #[tokio::test]
 async fn undecodable_response_keeps_its_fields_and_takes_the_client_model() {
-    let body = r#"{"id":7,"model":"provider-model","output":[]}"#;
+    let body = r#"{"id":7,"created_at":1741476542,"model":"provider-model","output":[]}"#;
     let (router, upstream) = response_fixture("gpt-4o", Some("sk-provider"), body);
     let response = answer_for(router, "gpt-4o").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -321,7 +321,7 @@ async fn undecodable_response_keeps_its_fields_and_takes_the_client_model() {
 
 #[tokio::test]
 async fn undecodable_response_without_a_model_is_relayed_verbatim() {
-    let body = r#"{"z":7,"id":7,"output":[]}"#;
+    let body = r#"{"z":7,"id":7,"created_at":1741476542,"output":[]}"#;
     let (router, upstream) = response_fixture("gpt-4o", Some("sk-provider"), body);
     let response = answer_for(router, "gpt-4o").await;
     assert_eq!(response.status(), StatusCode::OK);

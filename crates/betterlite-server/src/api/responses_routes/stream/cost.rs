@@ -220,3 +220,5 @@ impl CostBreakdownTarget for NoBreakdown {
         Ok(())
     }
 }
+
+mod tests;
