@@ -103,9 +103,7 @@ fn token_fields(fault: &UpstreamOAuthFault) -> (u16, String, Option<String>, Opt
 pub fn dcr_fault_detail(fault: &UpstreamOAuthFault) -> (u16, String) {
     match fault {
         UpstreamOAuthFault::CallerRejected {
-            code,
-            description,
-            error_uri: _,
+            code, description, ..
         } => {
             let detail = match description.as_deref().filter(|text| !text.is_empty()) {
                 Some(text) => format!("{code}: {text}"),

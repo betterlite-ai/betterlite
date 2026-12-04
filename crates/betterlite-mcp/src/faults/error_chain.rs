@@ -2,7 +2,9 @@ use std::error::Error;
 use std::ptr;
 
 #[must_use]
-pub fn error_chain(err: &(dyn Error + 'static)) -> Vec<&(dyn Error + 'static)> {
+pub fn error_chain<'error>(
+    err: &'error (dyn Error + 'static),
+) -> Vec<&'error (dyn Error + 'static)> {
     let mut chain = Vec::new();
     let mut next = Some(err);
     while let Some(current) = next {
