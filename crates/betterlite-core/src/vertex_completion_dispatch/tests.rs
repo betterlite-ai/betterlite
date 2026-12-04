@@ -8,7 +8,7 @@ use betterlite_models::decisions::{Extra, Json};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::aliases::truthy;
+use super::aliases::keeps;
 use super::routing::PARTNER_PREFIXES;
 use super::{Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select};
 use crate::vertex_embedding_dispatch::{Pinned, pin};
@@ -208,13 +208,13 @@ fn a_zero_alias_is_falsy_before_its_type_is_read() {
 #[case::filled_object(r#"{"a": null}"#, true)]
 fn python_truthiness_decides_the_chains(#[case] source: &str, #[case] expected: bool) {
     let value: Json = serde_json::from_str(source).expect("a JSON value");
-    assert_eq!(truthy(&value), expected);
+    assert_eq!(keeps(&value), expected);
 }
 
 #[test]
 fn the_blank_string_is_truthy() {
     let value: Json = serde_json::from_str(r#"" ""#).expect("a JSON value");
-    assert!(truthy(&value));
+    assert!(keeps(&value));
     let resolution = resolved(r#"{"vertex_project": " ", "vertex_ai_project": "second"}"#);
     assert_eq!(resolution.project.as_deref(), Some(" "));
     assert_eq!(
@@ -259,9 +259,15 @@ fn the_settings_generic_base_follows_the_pin() {
 #[test]
 fn normal_falls_back_to_the_vertex_base() {
     let settings = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
         vertex_api_base: Some("https://vertex-env.example".to_owned()),
         gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        ..VertexDispatchSettings::default()
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
     };
     let case = Case::new("gemini-1.5-pro");
     let resolution = case.resolve(&settings);
@@ -274,9 +280,15 @@ fn normal_falls_back_to_the_vertex_base() {
 #[test]
 fn beta_falls_back_to_the_gemini_base() {
     let settings = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
         vertex_api_base: Some("https://vertex-env.example".to_owned()),
         gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        ..VertexDispatchSettings::default()
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
@@ -290,8 +302,15 @@ fn beta_falls_back_to_the_gemini_base() {
 #[test]
 fn normal_never_reads_the_gemini_base() {
     let settings = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
         gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        ..VertexDispatchSettings::default()
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
     };
     let case = Case::new("gemini-1.5-pro");
     assert!(case.resolve(&settings).api_base.is_none());
@@ -340,9 +359,15 @@ fn beta_reads_the_key_chain_in_order() {
 #[test]
 fn beta_falls_back_to_the_palm_and_then_the_module_key() {
     let palm_only = VertexDispatchSettings {
-        palm_api_key: Some(SecretString::from("palm-key")),
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
+        gemini_api_base: None,
         generic_api_key: Some(SecretString::from("settings-key")),
-        ..VertexDispatchSettings::default()
+        environment_key: None,
+        palm_api_key: Some(SecretString::from("palm-key")),
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
@@ -355,8 +380,15 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
     );
 
     let module_only = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
+        gemini_api_base: None,
         generic_api_key: Some(SecretString::from("settings-key")),
-        ..VertexDispatchSettings::default()
+        environment_key: None,
+        palm_api_key: None,
     };
     assert_eq!(
         case.resolve(&module_only)
@@ -370,9 +402,15 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
 #[test]
 fn beta_skips_an_empty_key_in_the_chain() {
     let settings = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
+        gemini_api_base: None,
+        generic_api_key: None,
         environment_key: Some(SecretString::from("")),
         palm_api_key: Some(SecretString::from("palm-key")),
-        ..VertexDispatchSettings::default()
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
@@ -445,7 +483,7 @@ fn numeric_models_without_a_base_stay_legacy() {
 }
 
 #[test]
-fn every_partner_prefix_routes_to_partner() {
+fn the_partner_prefixes_are_litellms_list() {
     assert_eq!(
         PARTNER_PREFIXES,
         [
@@ -463,10 +501,24 @@ fn every_partner_prefix_routes_to_partner() {
             "google/gemma-",
         ]
     );
-    for prefix in PARTNER_PREFIXES {
-        let case = Case::new(&format!("{prefix}model"));
-        assert_eq!(case.resolve(&configured()).route, Route::Partner);
-    }
+}
+
+#[rstest]
+#[case::meta("meta/")]
+#[case::deepseek("deepseek-ai")]
+#[case::mistral("mistral")]
+#[case::codestral("codestral")]
+#[case::jamba("jamba")]
+#[case::claude("claude")]
+#[case::qwen("qwen")]
+#[case::gpt_oss("openai/gpt-oss-")]
+#[case::minimax("minimaxai/")]
+#[case::moonshot("moonshotai/")]
+#[case::zai("zai-org/")]
+#[case::google_gemma("google/gemma-")]
+fn every_partner_prefix_routes_to_partner(#[case] prefix: &str) {
+    let case = Case::new(&format!("{prefix}model"));
+    assert_eq!(case.resolve(&configured()).route, Route::Partner);
 }
 
 #[test]

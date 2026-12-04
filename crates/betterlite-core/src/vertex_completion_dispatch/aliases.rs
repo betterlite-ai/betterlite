@@ -25,10 +25,14 @@ pub(super) fn inherit(
     settings: &VertexDispatchSettings,
 ) -> Result<Inherited, VertexCompletionDispatchError> {
     let mut optional_params = merged_options(client, &pinned.options);
-    let project =
-        take_text(&mut optional_params, &PROJECT_ALIASES)?.or_else(|| settings.project.clone());
-    let location =
-        take_text(&mut optional_params, &LOCATION_ALIASES)?.or_else(|| settings.location.clone());
+    let project = take_alias(&mut optional_params, &PROJECT_ALIASES)
+        .map(text_option)
+        .transpose()?
+        .or_else(|| settings.project.clone());
+    let location = take_alias(&mut optional_params, &LOCATION_ALIASES)
+        .map(text_option)
+        .transpose()?
+        .or_else(|| settings.location.clone());
     let credentials = take_credentials(&mut optional_params, pinned)?
         .or_else(|| settings.credentials.as_deref().cloned());
     Ok(Inherited {
@@ -48,20 +52,13 @@ fn merged_options(client: &Extra, pinned: &Extra) -> Extra {
     merged
 }
 
-fn take_text(
-    params: &mut Extra,
-    names: &[&'static str],
-) -> Result<Option<String>, VertexCompletionDispatchError> {
-    take_alias(params, names).map(text_option).transpose()
-}
-
 // an absent or falsy alias falls through to the next name; a truthy one stops the chain
 fn take_alias(params: &mut Extra, names: &[&'static str]) -> Option<(&'static str, Json)> {
     for name in names {
         let Some(value) = params.shift_remove(*name) else {
             continue;
         };
-        if !truthy(&value) {
+        if !keeps(&value) {
             continue;
         }
         return Some((*name, value));
@@ -76,7 +73,7 @@ fn take_credentials(
 ) -> Result<Option<ConfiguredCredentials>, VertexCompletionDispatchError> {
     for name in CREDENTIAL_ALIASES {
         if let Some(value) = params.shift_remove(name) {
-            if !truthy(&value) {
+            if !keeps(&value) {
                 continue;
             }
             return credential_option((name, value)).map(Some);
@@ -93,8 +90,8 @@ fn take_credentials(
     Ok(None)
 }
 
-// Python truthiness decides every `a or b` in the two entries
-pub(super) fn truthy(value: &Json) -> bool {
+// the value's Python truth decides every `a or b` in the two entries
+pub(super) fn keeps(value: &Json) -> bool {
     match value {
         Json::Null => false,
         Json::Bool(flag) => *flag,

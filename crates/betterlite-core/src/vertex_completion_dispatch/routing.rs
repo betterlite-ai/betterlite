@@ -1,6 +1,6 @@
 use betterlite_models::decisions::{Extra, Json};
 
-use super::aliases::truthy;
+use super::aliases::keeps;
 use super::{Entry, Route, VertexCompletionDispatchError};
 
 const BASE_MODEL: &str = "base_model";
@@ -38,7 +38,10 @@ fn route(model: &str, litellm_params: &Extra) -> Result<Route, VertexCompletionD
     if overrides_with_gemini(litellm_params)? {
         return Ok(Route::Gemini);
     }
-    let endpoint = is_digits(model) && litellm_params.get(API_BASE).is_some_and(truthy);
+    // a numeric endpoint id reaches the HTTP Gemini path only with a base of its own, as str.isdigit checks
+    let endpoint = !model.is_empty()
+        && model.bytes().all(|byte| byte.is_ascii_digit())
+        && litellm_params.get(API_BASE).is_some_and(keeps);
     Ok(named_route(model, endpoint))
 }
 
@@ -84,9 +87,4 @@ fn overrides_with_gemini(litellm_params: &Extra) -> Result<bool, VertexCompletio
         });
     };
     Ok(base_model.contains("gemini"))
-}
-
-// Python's str.isdigit over ASCII digits; a numeric endpoint id reaches the HTTP Gemini path with its own base
-fn is_digits(model: &str) -> bool {
-    !model.is_empty() && model.bytes().all(|byte| byte.is_ascii_digit())
 }
