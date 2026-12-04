@@ -6,7 +6,7 @@ from typing import Final
 
 import litellm
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import global_mcp_server_manager
-from litellm.responses.mcp.chat_completions_handler import acompletion_with_mcp
+from litellm.responses.mcp.chat_completions_handler import acompletion_with_mcp  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L85-L90
 from litellm.types.utils import ModelResponse
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
@@ -16,6 +16,7 @@ from responses_mcp_discovery import (
     PROXY_MODULE,
     AllowedIds,
     Listing,
+    ListingCall,
     ProxyModule,
     Recorder,
     ScriptedCache,
@@ -52,6 +53,14 @@ class ReplyView(TypedDict):
     choices: list[ChoiceView]
 
 
+class Answer(TypedDict):
+    initial: dict[str, JsonValue]
+    forwarded: dict[str, JsonValue]
+    provider_fields: list[dict[str, JsonValue] | None]
+    listing_calls: list[ListingCall]
+    diagnostics: list[JsonValue]
+
+
 JSON: Final = TypeAdapter(JsonValue)
 REPLY: Final = TypeAdapter(ReplyView)
 
@@ -59,19 +68,20 @@ REPLY: Final = TypeAdapter(ReplyView)
 class Completion:
     def __init__(self) -> None:
         self.arguments: dict[str, JsonValue] = {}
+        choices: list[dict[str, JsonValue]] = [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "ok",
+                    "provider_specific_fields": {"existing": "kept"},
+                },
+            },
+        ]
         self.response = ModelResponse(
             id="chatcmpl-plan",
             created=1,
             model="model",
-            choices=[
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "ok",
-                        "provider_specific_fields": {"existing": "kept"},
-                    },
-                },
-            ],
+            choices=choices,
         )
 
     async def __call__(self, **kwargs: JsonValue) -> ModelResponse:
@@ -91,7 +101,7 @@ async def compute(
     kwargs["stream"] = plan["stream"]
     if plan["mock_tool_calls"] is not None:
         kwargs["mock_tool_calls"] = JSON.validate_python(plan["mock_tool_calls"])
-    await acompletion_with_mcp(  # type: ignore[misc]  # pyright: ignore[reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L85-L90
+    await acompletion_with_mcp(
         plan["model"],
         plan["messages"],
         plan["tools"],
@@ -100,17 +110,16 @@ async def compute(
     reply = REPLY.validate_json(completion.response.model_dump_json())
     arguments = dict(completion.arguments)
     forwarded = {key: arguments.pop(key) for key in plan["request"] if key in arguments}
-    return JSON.validate_python(
-        {
-            "initial": arguments,
-            "forwarded": forwarded,
-            "provider_fields": [
-                choice["message"].get("provider_specific_fields") for choice in reply["choices"]
-            ],
-            "listing_calls": listing.calls,
-            "diagnostics": diagnostics(recorder),
-        },
-    )
+    answer: Answer = {
+        "initial": arguments,
+        "forwarded": forwarded,
+        "provider_fields": [
+            choice["message"].get("provider_specific_fields") for choice in reply["choices"]
+        ],
+        "listing_calls": listing.calls,
+        "diagnostics": diagnostics(recorder),
+    }
+    return JSON.validate_python(answer)
 
 
 def run(input_value: Input) -> JsonValue:

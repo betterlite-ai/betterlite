@@ -10,7 +10,7 @@ use super::metadata::{
     ChunkPhase, McpMetadata, MetadataTarget, ProviderFields, add_chunk_metadata, add_metadata,
 };
 use super::records::{CallMode, ChatMcpPlansInput, InitialAction, InitialReply, PlannedTool};
-use super::tests_support::{input, prepare, service};
+use super::tests_support::{prepare, service};
 use crate::api::api_boundaries::{ApiLimitError, JsonBoundary};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_openai::chat::MessageContent;
@@ -44,9 +44,7 @@ fn chat_mcp_metadata(#[case] populated: bool) {
 
 #[tokio::test]
 async fn mixed_native_and_mcp_tools() {
-    let request = input(
-        r#"[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"always"}]"#,
-    );
+    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"always"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let fetched: McpTool = serde_json::from_str(r#"{"name":"remote","inputSchema":{}}"#).unwrap();
     let result = prepare(request, vec![fetched]).await;
     assert_eq!(result.mode, CallMode::Metadata);
@@ -70,9 +68,7 @@ async fn mixed_native_and_mcp_tools() {
 #[case::approval("always", CallMode::Metadata)]
 #[tokio::test]
 async fn nonstream_initial_plan(#[case] approval: &str, #[case] expected: CallMode) {
-    let mut request = input(&format!(
-        r#"[{{"type":"mcp","server_url":"litellm_proxy","require_approval":"{approval}"}}]"#
-    ));
+    let mut request: ChatMcpPlansInput<String> = serde_json::from_str(&format!(r#"{{"model":"test","messages":[{{"role":"user","content":"hello"}}],"tools":[{{"type":"mcp","server_url":"litellm_proxy","require_approval":"{approval}"}}],"request":{{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{{"tags":["tag"]}}}}}}"#)).unwrap();
     request
         .parameters
         .insert("acompletion".to_owned(), Json::Bool(true));
@@ -86,7 +82,7 @@ async fn nonstream_initial_plan(#[case] approval: &str, #[case] expected: CallMo
 #[tokio::test]
 async fn stream_initial_plan() {
     let mut request: ChatMcpPlansInput<String> =
-        input(r#"[{"type":"mcp","server_url":"litellm_proxy","require_approval":"never"}]"#);
+        serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"mcp","server_url":"litellm_proxy","require_approval":"never"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     request.stream = true;
     request.mock_tool_calls = Some(Vec::new());
     let result = prepare(request, Vec::new()).await;
@@ -107,7 +103,7 @@ async fn stream_initial_plan() {
 #[case::remote(r#"[{"type":"mcp","server_url":"https://remote.test/mcp/external"}]"#)]
 #[tokio::test]
 async fn direct_preserves_arguments(#[case] tools: &str) {
-    let mut request = input(tools);
+    let mut request: ChatMcpPlansInput<String> = serde_json::from_str(&format!(r#"{{"model":"test","messages":[{{"role":"user","content":"hello"}}],"tools":{tools},"request":{{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{{"tags":["tag"]}}}}}}"#)).unwrap();
     request
         .parameters
         .insert("acompletion".to_owned(), Json::Bool(false));
@@ -180,9 +176,7 @@ fn chunk_metadata_uses_its_phase(#[case] phase: ChunkPhase, #[case] first: bool)
 
 #[tokio::test]
 async fn discovery_preserves_context() {
-    let mut request = input(
-        r#"[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"never"}]"#,
-    );
+    let mut request: ChatMcpPlansInput<String> = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"never"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     request.request.user_api_key_auth = Some("principal".to_owned());
     request.request.model = Some("stale".to_owned());
     request.request.secret_fields = Some(
@@ -228,7 +222,7 @@ async fn discovery_preserves_context() {
 async fn request_byte_limit(#[case] cap: usize, #[case] accepted: bool) {
     let mut planner = service(Vec::new());
     planner.discovery.limits.max_json_bytes = cap;
-    let request = input("null");
+    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":null,"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let result = planner
         .prepare(&request, &context(None), JsonBoundary { known_bytes: 4096 })
         .await;
@@ -254,7 +248,7 @@ async fn request_byte_limit(#[case] cap: usize, #[case] accepted: bool) {
 async fn preparation_deadline(#[case] seconds: Option<u64>, #[case] waited: u64) {
     let mut planner = service(Vec::new());
     planner.discovery.listing.1 = Duration::from_secs(30);
-    let request = input(r#"[{"type":"mcp","server_url":"litellm_proxy"}]"#);
+    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let deadline = seconds.map(|value| {
         SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_secs(value))
@@ -287,7 +281,7 @@ async fn item_limits(#[case] limit: usize, #[case] fetched: usize, #[case] accep
         .collect();
     let mut planner = service(tools);
     planner.discovery.limits.max_items = limit;
-    let request = input(r#"[{"type":"mcp","server_url":"litellm_proxy"}]"#);
+    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let result = planner
         .prepare(&request, &context(None), JsonBoundary { known_bytes: 4096 })
         .await;
@@ -316,7 +310,7 @@ fn context(deadline: Option<SystemTime>) -> CallContext<'static> {
 #[case::selective(r#"{"type":"mcp","server_url":"litellm_proxy","require_approval":{"never":{"tool_names":["lookup"]}}}"#)]
 #[tokio::test]
 async fn approval_defaults(#[case] gateway: &str) {
-    let mut request = input(&format!("[{gateway}]"));
+    let mut request: ChatMcpPlansInput<String> = serde_json::from_str(&format!(r#"{{"model":"test","messages":[{{"role":"user","content":"hello"}}],"tools":[{gateway}],"request":{{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{{"tags":["tag"]}}}}}}"#)).unwrap();
     request.mock_tool_calls = Some(Vec::new());
     let result = prepare(request, Vec::new()).await;
     assert_eq!(result.mode, CallMode::Metadata);
@@ -380,7 +374,7 @@ async fn initial_response_transition(
     #[case] reply: InitialReply,
     #[case] expected: InitialAction,
 ) {
-    let mut plan = prepare(input("null"), Vec::new()).await;
+    let mut plan = prepare(serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":null,"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap(), Vec::new()).await;
     plan.mode = mode;
     plan.initial.stream = stream;
     assert_eq!(plan.after_initial(reply), expected);
@@ -388,7 +382,7 @@ async fn initial_response_transition(
 
 #[tokio::test]
 async fn mock_calls_share_the_item_cap() {
-    let mut request = input("null");
+    let mut request: ChatMcpPlansInput<String> = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":null,"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let call = serde_json::from_str(
         r#"{"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}"#,
     )

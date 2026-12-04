@@ -87,10 +87,6 @@ impl McpToolListing for Fixture {
     }
 }
 
-pub(super) fn input(tools: &str) -> ChatMcpPlansInput<String> {
-    serde_json::from_str(&format!(r#"{{"model":"test","messages":[{{"role":"user","content":"hello"}}],"tools":{tools},"request":{{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{{"tags":["tag"]}}}}}}"#)).unwrap()
-}
-
 pub(super) fn service(fetched: Vec<McpTool>) -> ChatMcpPlans<Fixture, Fixture, Fixture, Fixture> {
     ChatMcpPlans {
         discovery: ResponsesMcpDiscovery {
