@@ -12,7 +12,7 @@ use futures_util::StreamExt as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 struct VertexMessagesRequest {
     line: String,
@@ -37,36 +37,14 @@ async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<Vert
         for _ in 0..4 {
             let (stream, _peer) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
-            let mut raw_head = Vec::new();
-            loop {
-                let mut line = Vec::new();
-                reader.read_until(b'\n', &mut line).await.unwrap();
-                let ended = line == b"\r\n";
-                raw_head.extend_from_slice(&line);
-                if ended {
-                    break;
-                }
-            }
-            let head = String::from_utf8(raw_head).unwrap();
-            let length = head
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or_default();
-            let mut body_bytes = vec![0_u8; length];
-            reader.read_exact(&mut body_bytes).await.unwrap();
-            let request_body = String::from_utf8(body_bytes).unwrap();
-            let line = head.lines().next().unwrap_or_default().to_owned();
-            let (status, content_type, body) = if line.contains("/token ") {
+            let captured = read_request(&mut reader).await;
+            let (status, content_type, body) = if captured.line.contains("/token ") {
                 (
                     "200 OK",
                     "application/json",
                     r#"{"access_token":"vertex-access-token","expires_in":3600,"token_type":"Bearer"}"#,
                 )
-            } else if line.contains("streamRawPredict") {
+            } else if captured.line.contains("streamRawPredict") {
                 ("200 OK", "text/event-stream", STREAM)
             } else {
                 ("200 OK", "application/json", MESSAGE)
@@ -80,15 +58,42 @@ async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<Vert
                 .write_all(response.as_bytes())
                 .await
                 .unwrap();
-            requests.push(VertexMessagesRequest {
-                line,
-                head,
-                body: request_body,
-            });
+            requests.push(captured);
         }
         requests
     });
     (format!("http://{address}"), server)
+}
+
+async fn read_request(reader: &mut BufReader<TcpStream>) -> VertexMessagesRequest {
+    let mut raw_head = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).await.unwrap();
+        let ended = line == b"\r\n";
+        raw_head.extend_from_slice(&line);
+        if ended {
+            break;
+        }
+    }
+    let head = String::from_utf8(raw_head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or_default();
+    let mut body_bytes = vec![0_u8; length];
+    reader.read_exact(&mut body_bytes).await.unwrap();
+    let request_body = String::from_utf8(body_bytes).unwrap();
+    let line = head.lines().next().unwrap_or_default().to_owned();
+    VertexMessagesRequest {
+        line,
+        head,
+        body: request_body,
+    }
 }
 
 #[test]

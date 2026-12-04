@@ -5,16 +5,17 @@ use std::sync::Arc;
 use super::super::host::GatewayHost;
 use super::GatewayMessagesConfig;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapabilities;
 use betterlite_core::api::vertex_messages::VertexMessagesOverrides;
 use betterlite_core::api::vertex_partner_bindings::NativeMessagesBinding;
+use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::NoHfConfig;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
@@ -123,7 +124,7 @@ impl VertexMessagesOverrides for VertexBodyOverrides<'_, '_> {
         &'body mut self,
         body: &'body mut PromptObject,
         model: &'body str,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'body {
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'body {
         async move {
             let mut sanitizer = ClaudeSanitizer {
                 environment: self.environment,
@@ -204,19 +205,12 @@ async fn authenticate(
         aws,
         clock: Arc::clone(&host.vertex_credential_clock),
     };
-    validate_environment(request, |credentials, project| async move {
-        let loaded = load_auth(credentials, project, &dependencies)
-            .await
-            .map_err(CredentialCacheError::Load)?;
-        let token = loaded
-            .handle
-            .access_token()
-            .await
-            .map_err(CredentialCacheError::Load)?;
-        Ok(AccessToken {
-            token,
-            project: loaded.project,
-        })
+    validate_environment(request, |credentials, project| {
+        access_token(
+            dependencies,
+            credentials.cloned(),
+            project.map(str::to_owned),
+        )
     })
     .await
     .map_err(|error| {
@@ -226,5 +220,24 @@ async fn authenticate(
             error.to_string(),
         )
         .into_native()
+    })
+}
+
+async fn access_token(
+    dependencies: LoadDeps<'_>,
+    credentials: Option<ConfiguredCredentials>,
+    project: Option<String>,
+) -> Result<AccessToken, CredentialCacheError> {
+    let loaded = load_auth(credentials.as_ref(), project.as_deref(), &dependencies)
+        .await
+        .map_err(CredentialCacheError::Load)?;
+    let token = loaded
+        .handle
+        .access_token()
+        .await
+        .map_err(CredentialCacheError::Load)?;
+    Ok(AccessToken {
+        token,
+        project: loaded.project,
     })
 }

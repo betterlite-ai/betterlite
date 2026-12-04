@@ -89,7 +89,7 @@ pub(super) async fn invoke(
     seed_credentials(&handlers);
     let result = timeout(
         EXCHANGE_TIMEOUT,
-        completion(request, &ModelCatalog::default(), &handlers),
+        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
     )
     .await
     .unwrap();
@@ -155,7 +155,7 @@ async fn openai_error_preserves_status_and_headers() {
     request.api_base = Some(format!("http://{address}"));
     let error = timeout(
         EXCHANGE_TIMEOUT,
-        completion(request, &ModelCatalog::default(), &handlers),
+        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
     )
     .await
     .unwrap()
@@ -184,7 +184,7 @@ async fn claude_remote_media_uses_url_policy() {
     ).unwrap();
     let error = timeout(
         EXCHANGE_TIMEOUT,
-        completion(request, &ModelCatalog::default(), &handlers),
+        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
     )
     .await
     .unwrap()

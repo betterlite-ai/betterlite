@@ -89,6 +89,17 @@ fn verify_wire(request: &str, model: &str) {
             .to_ascii_lowercase()
             .contains("authorization: bearer partner-token")
     );
+    verify_body(request, model);
+    if model.starts_with("mistral")
+        || model.starts_with("jamba")
+        || model.starts_with("codestral")
+        || model.starts_with("openai/")
+    {
+        assert!(!request.contains("x-deployment-only"));
+    }
+}
+
+fn verify_body(request: &str, model: &str) {
     if model.starts_with("gemma/") {
         assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
     } else if model.starts_with("claude-") {
@@ -101,13 +112,6 @@ fn verify_wire(request: &str, model: &str) {
         assert!(request.contains(r#""max_tokens":7""#));
         assert!(!request.contains("max_completion_tokens"));
         assert!(!request.contains("max_retries"));
-    }
-    if model.starts_with("mistral")
-        || model.starts_with("jamba")
-        || model.starts_with("codestral")
-        || model.starts_with("openai/")
-    {
-        assert!(!request.contains("x-deployment-only"));
     }
 }
 
