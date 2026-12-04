@@ -1,5 +1,9 @@
-use super::*;
+use crate::mcp::auth_flows::tests::testing::{
+    FakeForm, FakeTokens, FixtureSetup, World, flow_server, token_args,
+};
+use crate::mcp::dcr_flows::tests::testing::{SERVER, request, store_failure};
 
+use super::{exchange, sealed_code};
 #[tokio::test]
 async fn a_sealed_identity_stores_the_token_for_its_user() {
     let plain = flow_server("");
@@ -163,4 +167,30 @@ async fn a_mismatched_credential_owner_does_not_store() {
         .await
         .expect("a mismatched owner never fails the reply");
     assert!(world.tokens.recorded_stores().is_empty());
+}
+
+#[tokio::test]
+async fn the_binding_proof_reaches_the_stored_row() {
+    let plain = flow_server("");
+    let request = request();
+    let mut world = World::default();
+    world = world.with_setup(|configured| {
+        configured.users.extracted = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.users.credential_user = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.binding.proof = Some("proof-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
+    let args = token_args(&request, &plain);
+    exchange(&world, args)
+        .await
+        .expect("the request user stores its own token");
+    let stores = world.tokens.recorded_stores();
+    assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0].proof.as_deref(), Some("proof-1"));
 }

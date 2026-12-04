@@ -1,5 +1,14 @@
-use super::*;
+use axum::http::StatusCode;
+use betterlite_mcp::gateway_dcr::oauth_error::OauthErrorCode;
+use betterlite_models::decisions::Json;
 
+use crate::mcp::auth_flows::tests::testing::{
+    FakeBridge, FakeForm, FixtureSetup, World, bridge_callback_server, field, header_value,
+    json_body, oauth_error, token_args,
+};
+use crate::mcp::dcr_flows::tests::testing::{json, request};
+
+use super::{exchange, sealed_code};
 #[tokio::test]
 async fn the_bridge_code_returns_the_minted_envelope() {
     let bridge = bridge_callback_server();
@@ -165,110 +174,5 @@ async fn a_non_text_scope_does_not_take_the_refresh_scope() {
     assert_eq!(
         calls[0].form.last(),
         Some(&("scope".to_owned(), "read".to_owned()))
-    );
-}
-
-#[tokio::test]
-async fn expires_in_keeps_the_json_type_the_upstream_sent() {
-    let plain = flow_server("");
-    let request = request();
-    let mut text_world = World::default();
-    text_world = text_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
-    });
-    let text = exchange(&text_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(
-        field(&json_body(&text), "expires_in"),
-        Json::Text("60".to_owned())
-    );
-    let mut flag_world = World::default();
-    flag_world = flag_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
-    });
-    let flag = exchange(&flag_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
-    let mut number_world = World::default();
-    number_world = number_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
-    });
-    let number = exchange(&number_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
-    let mut object_world = World::default();
-    object_world = object_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
-    });
-    let object = exchange(&object_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
-}
-
-#[tokio::test]
-async fn a_non_object_token_response_skips_binding_and_storage() {
-    let plain = flow_server("");
-    let request = request();
-    let args = token_args(&request, &plain);
-    let mut world = World::default();
-    world = world.with_setup(|configured| {
-        configured.form = FakeForm::default().with_body("[1,2]");
-    });
-    let reply = exchange(&world, args)
-        .await
-        .expect("the fault is the reply");
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(world.binding.calls.entries().is_empty());
-    assert!(world.tokens.recorded_stores().is_empty());
-}
-
-#[tokio::test]
-async fn the_binding_proof_reaches_the_stored_row() {
-    let plain = flow_server("");
-    let request = request();
-    let mut world = World::default();
-    world = world.with_setup(|configured| {
-        configured.users.extracted = Some("user-1".to_owned());
-    });
-    world = world.with_setup(|configured| {
-        configured.users.credential_user = Some("user-1".to_owned());
-    });
-    world = world.with_setup(|configured| {
-        configured.binding.proof = Some("proof-1".to_owned());
-    });
-    world = world.with_setup(|configured| {
-        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
-    });
-    let args = token_args(&request, &plain);
-    exchange(&world, args)
-        .await
-        .expect("the request user stores its own token");
-    let stores = world.tokens.recorded_stores();
-    assert_eq!(stores.len(), 1);
-    assert_eq!(stores[0].proof.as_deref(), Some("proof-1"));
-}
-
-#[tokio::test]
-async fn a_null_token_type_gets_bearer() {
-    let plain = flow_server("");
-    let request = request();
-    let args = token_args(&request, &plain);
-    let mut world = World::default();
-    world = world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":null}"#);
-    });
-    let reply = exchange(&world, args).await.expect("the token is relayed");
-    assert_eq!(
-        field(&json_body(&reply), "token_type"),
-        Json::Text("Bearer".to_owned())
     );
 }

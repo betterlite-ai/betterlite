@@ -50,7 +50,7 @@ where
         let is_bridge = context.server.is_oauth_delegate() && context.server.is_dcr_bridge();
         let mint_ready = if is_bridge {
             match prepare_bridge_mint(&self.bridge, context, opened.identity.as_ref()).await {
-                Ok(ready) => ready,
+                Ok(ready) => Some(ready),
                 Err(reply) => return Ok(GrantPrep::Reply(reply)),
             }
         } else {
@@ -71,11 +71,10 @@ async fn prepare_bridge_mint<Bridge: BridgeMint>(
     bridge: &Bridge,
     context: &GrantContext<'_>,
     identity: Option<&BridgeAuthorizationCode>,
-) -> Result<Option<BridgeMintReady>, FlowReply> {
+) -> Result<BridgeMintReady, FlowReply> {
     bridge
         .prepare_mint(context.args.request, context.server, identity)
         .await
-        .map(Some)
         .map_err(|error| oauth_error_reply(&error))
 }
 

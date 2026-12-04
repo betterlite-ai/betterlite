@@ -166,6 +166,23 @@ async fn a_token_without_token_type_gets_bearer() {
 }
 
 #[tokio::test]
+async fn a_null_token_type_gets_bearer() {
+    let plain = flow_server("");
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":null}"#);
+    });
+    let reply = exchange(&world, args).await.expect("the token is relayed");
+    assert_eq!(
+        field(&json_body(&reply), "token_type"),
+        Json::Text("Bearer".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_null_expires_in_is_omitted() {
     let plain = flow_server("");
     let request = request();
@@ -182,6 +199,51 @@ async fn a_null_expires_in_is_omitted() {
         panic!("the reply body is an object");
     };
     assert_eq!(fields.len(), 2);
+}
+
+#[tokio::test]
+async fn expires_in_keeps_the_json_type_the_upstream_sent() {
+    let plain = flow_server("");
+    let request = request();
+    let mut text_world = World::default();
+    text_world = text_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
+    });
+    let text = exchange(&text_world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
+    assert_eq!(
+        field(&json_body(&text), "expires_in"),
+        Json::Text("60".to_owned())
+    );
+    let mut flag_world = World::default();
+    flag_world = flag_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
+    });
+    let flag = exchange(&flag_world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
+    assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
+    let mut number_world = World::default();
+    number_world = number_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
+    });
+    let number = exchange(&number_world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
+    assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
+    let mut object_world = World::default();
+    object_world = object_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
+    });
+    let object = exchange(&object_world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
+    assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
 }
 
 #[tokio::test]
@@ -224,6 +286,23 @@ async fn a_non_json_body_is_a_protocol_fault() {
         world.faults.calls.entries(),
         vec!["protocol_fault the upstream token response is not valid JSON".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn a_non_object_token_response_skips_binding_and_storage() {
+    let plain = flow_server("");
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body("[1,2]");
+    });
+    let reply = exchange(&world, args)
+        .await
+        .expect("the fault is the reply");
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(world.binding.calls.entries().is_empty());
+    assert!(world.tokens.recorded_stores().is_empty());
 }
 
 #[tokio::test]
