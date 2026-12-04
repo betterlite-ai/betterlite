@@ -59,7 +59,10 @@ where
     pub async fn discover(
         &self,
         input: &ResponsesMcpDiscoveryInput<Listing::Auth>,
-    ) -> Result<ResponsesMcpDiscoveryResult<Listing::Auth>, ResponsesMcpDiscoveryError> {
+    ) -> Result<
+        ResponsesMcpDiscoveryResult<Listing::Auth>,
+        ResponsesMcpDiscoveryError<Listing::Error>,
+    > {
         check_input(&self.limits, input)?;
         let context = McpRequestContext::resolve(&input.request, &input.tools, &self.settings)?;
         if input.gateway_tools.is_empty() {
@@ -88,7 +91,7 @@ where
             .listing
             .list_tools(&listing)
             .await
-            .map_err(|error| ResponsesMcpDiscoveryError::Listing(Box::new(error)))?;
+            .map_err(ResponsesMcpDiscoveryError::Listing)?;
         let allowed_request = AllowedServersRequest {
             auth,
             permissions: permissions.as_ref(),
@@ -98,7 +101,7 @@ where
             .listing
             .allowed_servers(&allowed_request)
             .await
-            .map_err(|error| ResponsesMcpDiscoveryError::AllowedServers(Box::new(error)))?;
+            .map_err(ResponsesMcpDiscoveryError::AllowedServers)?;
         let (tools, tool_server_map, server_names) =
             selected_tools(input, &self.settings, fetched, allowed);
         Ok(ResponsesMcpDiscoveryResult {
@@ -141,7 +144,8 @@ where
     pub async fn discover_to_openai(
         &self,
         input: &ResponsesMcpDiscoveryInput<Listing::Auth>,
-    ) -> Result<OpenAiDiscoveryResult<Listing::Auth>, ResponsesMcpDiscoveryError> {
+    ) -> Result<OpenAiDiscoveryResult<Listing::Auth>, ResponsesMcpDiscoveryError<Listing::Error>>
+    {
         let discovery = self.discover(input).await?;
         let openai_tools: Vec<McpOpenAiTool> =
             transform_mcp_tools(&discovery.tools, ToolTargetFormat::Responses);

@@ -8,8 +8,10 @@ use crate::api::responses_mcp_selection::tags::parent_request_tags;
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
 use crate::api::responses_parameters::mcp_headers::extract_mcp_headers;
 
-use super::error::ResponsesMcpDiscoveryError;
-use super::records::{DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext};
+use super::error::ResponsesMcpDiscoveryPreparationError;
+use super::records::{
+    DiscoveryRequest, DiscoverySettings, GuardrailContext, McpRequestContext, SecretFields,
+};
 
 // MCPRequestContext.resolve_guardrail_context reads these keys out of both metadata buckets.
 const GUARDRAIL_METADATA_KEYS: [&str; 7] = [
@@ -31,7 +33,7 @@ where
         request: &DiscoveryRequest<Auth>,
         tools: &[McpToolConfig],
         settings: &DiscoverySettings,
-    ) -> Result<Self, ResponsesMcpDiscoveryError> {
+    ) -> Result<Self, ResponsesMcpDiscoveryPreparationError> {
         let user_api_key_auth = request
             .user_api_key_auth
             .as_ref()
@@ -49,8 +51,9 @@ where
             })
             .cloned();
         let tool_views: Vec<JsonValue> = tools.iter().map(tool_header_view).collect();
+        let secret_fields = request.secret_fields.as_ref().map(SecretFields::view);
         let headers = extract_mcp_headers(
-            request.secret_fields.as_ref(),
+            secret_fields.as_ref(),
             Some(tool_views.as_slice()),
             &settings.header_name,
         )?;
@@ -103,7 +106,7 @@ fn tool_header_view(tool: &McpToolConfig) -> JsonValue {
 
 pub(super) fn resolve_guardrail_context<Auth>(
     request: &DiscoveryRequest<Auth>,
-) -> Result<GuardrailContext, ResponsesMcpDiscoveryError> {
+) -> Result<GuardrailContext, ResponsesMcpDiscoveryPreparationError> {
     let litellm_metadata = request
         .litellm_metadata
         .as_ref()
@@ -118,7 +121,7 @@ pub(super) fn resolve_guardrail_context<Auth>(
             None | Some(Json::Null) => {}
             Some(Json::List(items)) => guardrails.extend(items.iter().cloned()),
             Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-                return Err(ResponsesMcpDiscoveryError::GuardrailsNotList { field });
+                return Err(ResponsesMcpDiscoveryPreparationError::GuardrailsNotList { field });
             }
         }
     }
@@ -134,7 +137,9 @@ pub(super) fn resolve_guardrail_context<Auth>(
             None | Some(Json::Null) => {}
             Some(Json::Object(entries)) => config.extend(entries.clone()),
             Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-                return Err(ResponsesMcpDiscoveryError::GuardrailConfigNotObject { field });
+                return Err(
+                    ResponsesMcpDiscoveryPreparationError::GuardrailConfigNotObject { field },
+                );
             }
         }
     }

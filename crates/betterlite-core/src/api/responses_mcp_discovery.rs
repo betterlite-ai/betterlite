@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
+use std::fmt;
 
 use async_trait::async_trait;
 use betterlite_mcp::server_record::MCPServer;
@@ -44,7 +45,6 @@ pub trait McpToolListing: Send + Sync {
 }
 
 // _get_tools_from_mcp_servers as _get_mcp_tools_from_manager calls it: oauth2 headers are not passed.
-#[derive(Debug)]
 pub struct ToolListingRequest<'request, Auth> {
     pub auth: Option<&'request Auth>,
     pub permissions: Option<&'request McpPermissionContext>,
@@ -56,6 +56,34 @@ pub struct ToolListingRequest<'request, Auth> {
     pub request_tags: &'request [Json],
     pub log_list_tools_to_spendlogs: bool,
     pub list_tools_log_source: &'request str,
+}
+
+// The raw headers are credentials, so Debug redacts them; the SecretString fields redact themselves.
+impl<Auth> fmt::Debug for ToolListingRequest<'_, Auth>
+where
+    Auth: fmt::Debug,
+{
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ToolListingRequest")
+            .field("auth", &self.auth)
+            .field("permissions", &self.permissions)
+            .field("servers", &self.servers)
+            .field("mcp_auth_header", &self.mcp_auth_header)
+            .field("mcp_server_auth_headers", &self.mcp_server_auth_headers)
+            .field(
+                "raw_headers",
+                &self.raw_headers.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("litellm_trace_id", &self.litellm_trace_id)
+            .field("request_tags", &self.request_tags)
+            .field(
+                "log_list_tools_to_spendlogs",
+                &self.log_list_tools_to_spendlogs,
+            )
+            .field("list_tools_log_source", &self.list_tools_log_source)
+            .finish()
+    }
 }
 
 // get_allowed_mcp_servers, get_mcp_servers_from_ids and the name filter as one read.
