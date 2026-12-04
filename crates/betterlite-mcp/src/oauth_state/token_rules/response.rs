@@ -40,7 +40,6 @@ pub struct TokenFields {
 
 pub struct ParsedTokenResponse {
     pub fields: Option<TokenFields>,
-    #[expect(clippy::disallowed_types, reason = "MCP JSON passthrough")]
     pub extensions: BTreeMap<String, JsonValue>,
 }
 
@@ -68,25 +67,39 @@ pub fn parse_token_response(body: &str) -> Result<ParsedTokenResponse, serde_jso
 }
 
 impl ParsedTokenResponse {
+    #[must_use]
     pub fn validation_input(&self) -> TokenValidationInput<'_> {
-        let fields = self.fields.as_ref();
+        let modeled_fields = self.fields.as_ref();
         TokenValidationInput {
-            access_token: fields
-                .and_then(|fields| fields.access_token.as_ref().and_then(TokenText::secret)),
-            refresh_token: fields
-                .and_then(|fields| fields.refresh_token.as_ref().and_then(TokenText::secret)),
-            id_token: fields
-                .and_then(|fields| fields.id_token.as_ref().and_then(TokenText::secret)),
-            token_type: fields.and_then(|fields| {
-                fields
+            access_token: modeled_fields.and_then(|token_fields| {
+                token_fields
+                    .access_token
+                    .as_ref()
+                    .and_then(TokenText::secret)
+            }),
+            refresh_token: modeled_fields.and_then(|token_fields| {
+                token_fields
+                    .refresh_token
+                    .as_ref()
+                    .and_then(TokenText::secret)
+            }),
+            id_token: modeled_fields.and_then(|token_fields| {
+                token_fields.id_token.as_ref().and_then(TokenText::secret)
+            }),
+            token_type: modeled_fields.and_then(|token_fields| {
+                token_fields
                     .token_type
                     .as_ref()
                     .and_then(TextValue::validation_text)
             }),
-            scope: fields
-                .and_then(|fields| fields.scope.as_ref().and_then(TextValue::validation_text)),
-            expires_in: fields.and_then(|fields| {
-                fields
+            scope: modeled_fields.and_then(|token_fields| {
+                token_fields
+                    .scope
+                    .as_ref()
+                    .and_then(TextValue::validation_text)
+            }),
+            expires_in: modeled_fields.and_then(|token_fields| {
+                token_fields
                     .expires_in
                     .as_ref()
                     .and_then(ExpiresIn::validation_value)
@@ -162,13 +175,15 @@ pub enum ExpiresIn {
 }
 
 impl TokenText {
-    pub fn secret(&self) -> Option<&SecretString> {
+    #[must_use]
+    pub const fn secret(&self) -> Option<&SecretString> {
         match self {
             Self::Text(text) => Some(text),
             Self::Other(_) => None,
         }
     }
 
+    #[must_use]
     pub fn secret_non_empty(&self) -> Option<&SecretString> {
         match self {
             Self::Text(text) if !text.expose_secret().is_empty() => Some(text),
@@ -178,6 +193,7 @@ impl TokenText {
 }
 
 impl TextValue {
+    #[must_use]
     pub fn validation_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
@@ -185,6 +201,7 @@ impl TextValue {
         }
     }
 
+    #[must_use]
     pub fn text_non_empty(&self) -> Option<&str> {
         match self {
             Self::Text(text) if !text.is_empty() => Some(text),
@@ -194,6 +211,7 @@ impl TextValue {
 }
 
 impl ExpiresIn {
+    #[must_use]
     pub fn validation_value(&self) -> Option<TokenValidationValue<'_>> {
         match self {
             Self::Flag(flag) => Some(TokenValidationValue::Bool(*flag)),
@@ -204,6 +222,7 @@ impl ExpiresIn {
     }
 
     // int(raw_expires): integer value, numeric text, or None where Python's int() raises.
+    #[must_use]
     pub fn seconds(&self) -> Option<i64> {
         match self {
             Self::Number(number) => number.as_i64(),

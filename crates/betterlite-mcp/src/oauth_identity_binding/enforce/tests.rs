@@ -11,8 +11,7 @@ use crate::oauth_identity_binding::proof::binding_proof;
 use crate::oauth_identity_binding::tests::support::{
     FakeBinder, FakeStore, FakeUsers, PROOF_MAIN, PROOF_OTHER_SERVER, PROOF_OTHER_USER, TOKEN_RSA,
     TOKEN_RSA_EMAIL_UNVERIFIED, TOKEN_RSA_EXPIRED, TOKEN_RSA_UNKNOWN_KID, audit_binding, binder,
-    binding_with_mode, capture, json, jwks_document, main_binding, rsa_keys, server, stored,
-    sub_binding,
+    binding_with_mode, capture, jwks_document, main_binding, rsa_keys, server, stored, sub_binding,
 };
 use crate::oauth_identity_binding::{
     BindingDenied, BindingRequest, BindingValidator as _, EnforceCall, JsonFields,
@@ -245,11 +244,12 @@ async fn a_token_with_an_unknown_kid_is_a_binding_failure() {
 #[tokio::test]
 async fn an_absent_id_token_counts_as_missing() {
     let server = bound_server();
+    let response = id_token_response("");
     let gate = Gate {
         id_token: None,
         grant_type: "client_credentials",
         expected_nonce: None,
-        ..Gate::auth_code(&server, &id_token_response(""))
+        ..Gate::auth_code(&server, &response)
     };
     let rejection = gate.run(&matching_binder()).await.unwrap_err();
     assert_eq!(rejection.description, NO_ID_TOKEN);
@@ -271,11 +271,12 @@ async fn an_empty_secret_id_token_counts_as_missing() {
 #[tokio::test]
 async fn a_grant_without_an_id_token_that_is_not_a_refresh_is_rejected() {
     let server = bound_server();
+    let response = id_token_response("");
     let gate = Gate {
         id_token: None,
         grant_type: "client_credentials",
         expected_nonce: None,
-        ..Gate::auth_code(&server, &id_token_response(""))
+        ..Gate::auth_code(&server, &response)
     };
     let rejection = gate.run(&matching_binder()).await.unwrap_err();
     assert_eq!(rejection.description, NO_ID_TOKEN);
@@ -385,7 +386,7 @@ async fn a_refresh_grant_skips_the_nonce() {
 #[tokio::test]
 async fn a_refresh_grant_without_an_id_token_uses_the_stored_credential() {
     let bound = bound_server();
-    let response = json_fields(&[("refresh_token", JsonValue::String("rt-1".to_owned()))]);
+    let response = id_token_response("");
     let ownership = RefreshOwnership::Presented(SecretString::from("rt-1"));
     let gate = Gate {
         grant_type: "refresh_token",
@@ -402,7 +403,7 @@ async fn a_refresh_grant_without_an_id_token_uses_the_stored_credential() {
 #[tokio::test]
 async fn a_refresh_grant_with_another_token_is_rejected() {
     let bound = bound_server();
-    let response = JsonFields::new();
+    let response = id_token_response("");
     let ownership = RefreshOwnership::Presented(SecretString::from("rt-2"));
     let gate = Gate {
         grant_type: "refresh_token",
@@ -417,7 +418,7 @@ async fn a_refresh_grant_with_another_token_is_rejected() {
 #[tokio::test]
 async fn a_refresh_grant_with_a_proven_envelope_is_rejected() {
     let bound = bound_server();
-    let response = JsonFields::new();
+    let response = id_token_response("");
     let ownership = RefreshOwnership::Proven;
     let gate = Gate {
         grant_type: "refresh_token",
@@ -435,7 +436,7 @@ async fn a_refresh_grant_with_a_proven_envelope_is_rejected() {
 #[tokio::test]
 async fn a_refresh_grant_without_ownership_is_rejected() {
     let bound = bound_server();
-    let response = JsonFields::new();
+    let response = id_token_response("");
     let gate = Gate {
         grant_type: "refresh_token",
         expected_nonce: None,
@@ -451,7 +452,7 @@ async fn a_refresh_grant_without_ownership_is_rejected() {
 #[tokio::test]
 async fn a_refresh_grant_with_a_store_error_reads_as_not_stored() {
     let bound = bound_server();
-    let response = JsonFields::new();
+    let response = id_token_response("");
     let binder = binder(
         vec![],
         FakeUsers {

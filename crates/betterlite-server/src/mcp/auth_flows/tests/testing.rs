@@ -123,11 +123,6 @@ pub(crate) fn stored_client_server(extra: &str) -> MCPServer {
     ))
 }
 
-// A gateway-managed server with a stored client and no per-user token need.
-pub(crate) fn client_credentials_server(extra: &str) -> MCPServer {
-    stored_client_server(&format!(r#","oauth2_flow":"client_credentials"{extra}"#))
-}
-
 pub(crate) fn delegate_server(extra: &str) -> MCPServer {
     server(
         SERVER,
@@ -217,10 +212,6 @@ pub(crate) fn json_body(reply: &FlowReply) -> Json {
         }
         FlowBody::Redirect => panic!("the reply is a redirect, not a JSON body"),
     }
-}
-
-pub(crate) fn json_text(reply: &FlowReply) -> String {
-    serde_json::to_string(&json_body(reply)).expect("the reply body serializes")
 }
 
 pub(crate) fn header_value(reply: &FlowReply, name: &str) -> Option<String> {
@@ -646,12 +637,7 @@ impl UserTokenStore for FakeTokens {
         self.stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall::of(
-                token,
-                server,
-                user_id,
-                identity_binding_proof,
-            ));
+            .push(StoredCall::of(token, user_id, identity_binding_proof));
         match &self.store_error {
             Some(error) => ready(Err(error.clone())),
             None => ready(Ok(())),
@@ -675,12 +661,7 @@ impl UserTokenStore for FakeTokens {
         self.warms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall::of(
-                &token,
-                server,
-                user_id,
-                identity_binding_proof,
-            ));
+            .push(StoredCall::of(&token, user_id, identity_binding_proof));
         if let Some(error) = &self.warm_error {
             return ready(Err(error.clone()));
         }

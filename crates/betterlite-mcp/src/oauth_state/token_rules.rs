@@ -72,6 +72,15 @@ fn validate_rule(
             message,
         });
     };
+    compare_rule(key, actual, expected, server_id)
+}
+
+fn compare_rule(
+    key: &str,
+    actual: RuleValue<'_>,
+    expected: &JsonValue,
+    server_id: &str,
+) -> Result<(), TokenValidationFailure> {
     match actual {
         RuleValue::Secret(secret) => {
             let expected_text = comparison_text(expected);
@@ -92,14 +101,14 @@ fn validate_rule(
             })
         }
         RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_)
-            if actual.text(TextMode::Comparison) == comparison_text(expected) =>
+            if actual.text(&TextMode::Comparison) == comparison_text(expected) =>
         {
             Ok(())
         }
         RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => {
             let message = format!(
                 "OAuth token rejected: '{key}' = '{}', expected '{}'",
-                actual.text(TextMode::Diagnostic),
+                actual.text(&TextMode::Diagnostic),
                 json_value_text(expected)
             );
             Err(TokenValidationFailure {
@@ -176,7 +185,7 @@ enum TextMode {
 }
 
 impl RuleValue<'_> {
-    fn text(&self, mode: TextMode) -> String {
+    fn text(&self, mode: &TextMode) -> String {
         match self {
             Self::Secret(secret) => match mode {
                 TextMode::Diagnostic => "[REDACTED]".to_owned(),

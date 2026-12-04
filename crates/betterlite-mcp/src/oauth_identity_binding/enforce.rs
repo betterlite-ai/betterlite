@@ -244,20 +244,21 @@ where
         &self,
         request: &EnforceRequest<'_, MCPServer, RefreshOwnership>,
     ) -> Result<Option<String>, BindingDenied> {
-        let id_token = request
-            .token_response
-            .get("id_token")
-            .and_then(|value| match value {
-                JsonValue::String(value) if !value.is_empty() => {
-                    Some(SecretString::from(value.as_str()))
-                }
-                JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::String(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_) => None,
-            });
+        let id_token =
+            request
+                .token_response
+                .get("id_token")
+                .and_then(|candidate| match candidate {
+                    JsonValue::String(token_text) if !token_text.is_empty() => {
+                        Some(SecretString::from(token_text.as_str()))
+                    }
+                    JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_)
+                    | JsonValue::String(_)
+                    | JsonValue::Array(_)
+                    | JsonValue::Object(_) => None,
+                });
         let binding_request = BindingRequest {
             server: request.server,
             id_token: id_token.as_ref(),
