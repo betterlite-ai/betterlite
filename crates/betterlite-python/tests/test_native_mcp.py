@@ -1,12 +1,202 @@
 import asyncio
 import json
-from typing import TypedDict
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import TracebackType
+from typing import ClassVar, Self, TypedDict
 
 import pytest
 from mcp_server import INSTRUCTIONS, NORMAL, REFUSE, SLOW, UNAUTHORIZED_MODE, Server
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 from betterlite import _native
+
+HOST = "127.0.0.1"
+OK = 200
+TOOL_CALL_COMPLETION = json.dumps(
+    {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "gpt-4o",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {
+                                "name": "fake-search",
+                                "arguments": json.dumps({"q": "x"}),
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+)
+FINAL_COMPLETION = json.dumps(
+    {
+        "id": "chatcmpl-2",
+        "object": "chat.completion",
+        "created": 1700000001,
+        "model": "gpt-4o",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "done"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+)
+
+
+class ChatMessage(TypedDict, total=False):
+    role: str
+    content: str | None
+
+
+class ChatBody(TypedDict, total=False):
+    messages: list[ChatMessage]
+    stream: bool
+    _skip_mcp_handler: bool
+
+
+class Chapter(TypedDict):
+    message: ChatMessage
+
+
+class Answer(TypedDict):
+    choices: list[Chapter]
+
+
+class FakeOpenAi(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__((HOST, 0), _OpenAiHandler)
+        self.bodies: list[ChatBody] = []
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread.start()
+        _OpenAiHandler.recording = self
+
+    @property
+    def url(self) -> str:
+        return f"http://{HOST}:{self.server_port}/v1"
+
+    @override
+    def __enter__(self) -> Self:
+        return self
+
+    @override
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc_value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        self.shutdown()
+        self.server_close()
+        self.thread.join()
+
+
+class _OpenAiHandler(BaseHTTPRequestHandler):
+    recording: ClassVar[FakeOpenAi | None] = None
+
+    def do_POST(self) -> None:
+        server = self._server()
+        declared = self.headers.get("Content-Length")
+        length = 0 if declared is None else int(declared)
+        body = TypeAdapter(ChatBody).validate_json(self.rfile.read(length))
+        with server.lock:
+            server.bodies.append(body)
+        called = any(message.get("role") == "tool" for message in body.get("messages", []))
+        payload = FINAL_COMPLETION if called else TOOL_CALL_COMPLETION
+        raw = payload.encode()
+        self.send_response(OK)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _server(self) -> FakeOpenAi:
+        server = _OpenAiHandler.recording
+        if server is None:
+            raise RuntimeError("the handler is not on a FakeOpenAi")
+        return server
+
+
+def response_text(result: str | _native.NativeChatStream) -> str:
+    match result:
+        case str():
+            return result
+        case _native.NativeChatStream():
+            raise AssertionError("a plain call answered with a stream")
+
+
+def mcp_session(server: Server, openai: FakeOpenAi) -> _native.NativeSession:
+    mcp_servers: dict[str, JsonValue] = {
+        "fake": {
+            "url": server.url,
+            "transport": "http",
+            "auth_type": "none",
+        }
+    }
+    environment: dict[str, JsonValue] = {
+        "OPENAI_API_BASE": openai.url,
+        "OPENAI_API_KEY": "sk-test",
+    }
+    settings: dict[str, JsonValue] = {
+        "environment": environment,
+        "mcp_servers": mcp_servers,
+    }
+    return _native.NativeSession(json.dumps(settings))
+
+
+def mcp_request() -> str:
+    arguments: dict[str, JsonValue] = {
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [
+            {
+                "type": "mcp",
+                "server_url": "litellm_proxy/mcp/fake",
+                "require_approval": "never",
+            }
+        ],
+    }
+    wire: dict[str, JsonValue] = {"arguments": arguments, "settings": {}}
+    return json.dumps(wire)
+
+
+def answer_text(text: str) -> str:
+    answer = TypeAdapter(Answer).validate_json(text)
+    content = answer["choices"][0]["message"].get("content")
+    if content is None:
+        raise AssertionError("the answer carries no content")
+    return content
+
+
+async def async_mcp_call(
+    session: _native.NativeSession, request: str
+) -> str | _native.NativeChatStream:
+    answer: str | _native.NativeChatStream = await session.acompletion(request)
+    return answer
+
+
+def tool_loop(server: Server, openai: FakeOpenAi) -> tuple[str, list[ChatBody], list[str]]:
+    session = mcp_session(server, openai)
+    text = response_text(session.completion(mcp_request()))
+    return answer_text(text), openai.bodies, server.record.methods
 
 BEARER = "tok-1"
 DEFAULT_TIMEOUT = 5.0
@@ -382,3 +572,25 @@ def test_errors_bad_request() -> None:
         client = client_for(server)
         text = asyncio.run(call_failure(client, "{"))
     assert error_of(text)["type"] == "ValueError"
+
+
+def test_completion_runs_the_mcp_loop() -> None:
+    with Server() as server, FakeOpenAi() as openai:
+        content, bodies, methods = tool_loop(server, openai)
+    assert content == "done"
+    assert len(bodies) == 2
+    follow_up = bodies[1].get("messages", [])
+    assert any(message.get("role") == "tool" for message in follow_up)
+    assert methods.count("tools/list") >= 1
+    assert methods.count("tools/call") == 1
+
+
+def test_acompletion_runs_the_mcp_loop() -> None:
+    with Server() as server, FakeOpenAi() as openai:
+        session = mcp_session(server, openai)
+        text = asyncio.run(async_mcp_call(session, mcp_request()))
+        bodies = openai.bodies
+        methods = server.record.methods
+    assert response_text(text) == "done"
+    assert len(bodies) == 2
+    assert methods.count("tools/call") == 1

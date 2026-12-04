@@ -6,12 +6,13 @@ use super::error::SessionError;
 use super::facts::{CatalogFacts, SessionMetadata};
 use super::ports::{IdentityStream, LocalCounter, SystemClock, SystemIds, TokioSleeper};
 use super::setup::{
-    DEFAULT_MEDIUM_THINKING_BUDGET, global_credentials, openai_defaults, outbound_client, redactor,
-    runtime_config,
+    DEFAULT_MEDIUM_THINKING_BUDGET, global_credentials, mcp_transports, openai_defaults,
+    outbound_client, redactor, runtime_config,
 };
 use super::targets::{self, CallScope, TargetSpec};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_context::agentic_callback::AgenticCallback;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::environment_validation::probe::{check_valid_key, valid_model};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
@@ -37,12 +38,20 @@ use betterlite_sdk::completion_call::tokens::{
 };
 use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
+use betterlite_sdk::mcp_loop::runner::ChatMcpRunner;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(600);
+// The MCP loop stamps tool logs and loop metadata from the session clock.
+fn now_seconds() -> i64 {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+}
 // One probe, two questions: litellm.utils.valid_model and utils.check_valid_key differ only in what they ask.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProbeCheck {
@@ -70,12 +79,14 @@ pub(crate) struct SessionCore {
     clock: Arc<dyn WrapperClock>,
     sleeper: TokioSleeper,
     medium_thinking_budget: u32,
+    mcp: ChatMcpRunner,
 }
 impl SessionCore {
     pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
         let wire: SessionWire = parse(text)?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
+        let transports = mcp_transports(&environment)?;
         let catalog = BundledCatalog::default().get();
         let completion = CompletionCatalog::new(&catalog);
         let mut model_sets = ProviderModelSets::default();
@@ -84,6 +95,12 @@ impl SessionCore {
             .map_err(|source| SessionError::Tokenizer { source })?;
         Ok(Self {
             defaults: openai_defaults(&environment),
+            mcp: ChatMcpRunner::new(
+                wire.mcp_servers,
+                &transports,
+                now_seconds,
+                ApiLimits::default(),
+            )?,
             environment,
             facts: CatalogFacts { catalog },
             known_model_names: BTreeSet::new(),
@@ -139,6 +156,7 @@ impl SessionCore {
                 globals,
             },
             bridge: targets::bridge(&self.facts),
+            mcp: &self.mcp,
             sleeper: &self.sleeper,
         }
     }

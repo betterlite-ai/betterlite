@@ -1,9 +1,11 @@
 use super::convert::{ConvertError, NativeErrorPayload};
+use betterlite_config::tls::TlsPolicyError;
 use betterlite_env::EnvError;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::error::HttpError;
 use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::mcp_loop::error::McpLoopSetupError;
 use betterlite_tokenizer::count::error::CountError;
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -28,6 +30,13 @@ pub(crate) enum SessionError {
         #[source]
         source: CountError,
     },
+    #[error("the MCP TLS policy could not be read: {source}")]
+    Tls {
+        #[source]
+        source: TlsPolicyError,
+    },
+    #[error(transparent)]
+    Mcp(#[from] McpLoopSetupError),
 }
 pub(crate) fn call_error(error: &CallError) -> PyErr {
     let payload = NativeErrorPayload::from_call_error(error);
@@ -50,7 +59,9 @@ impl From<SessionError> for PyErr {
             SessionError::Json(_) => PyValueError::new_err(error.to_string()),
             SessionError::Proxy { .. }
             | SessionError::Client { .. }
-            | SessionError::Tokenizer { .. } => PyRuntimeError::new_err(error.to_string()),
+            | SessionError::Tokenizer { .. }
+            | SessionError::Tls { .. }
+            | SessionError::Mcp(_) => PyRuntimeError::new_err(error.to_string()),
         }
     }
 }
