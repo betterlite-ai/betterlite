@@ -37,7 +37,7 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
-use crate::server::chat_setup::provider_call::{CallError, chat_error};
+use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
 
 use self::chunks::chat_stream_answer;
 use self::pump::{FrameSource, Pump, next_frame};
@@ -81,11 +81,14 @@ pub(crate) async fn provider_stream(
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
-    let operation = OperationRequest::Stream(Box::new(ChatOperation {
-        model: inputs.model.clone(),
-        request: chat,
-        control,
-    }));
+    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+        Some(vertex) => vertex,
+        None => OperationRequest::Stream(Box::new(ChatOperation {
+            model: inputs.model.clone(),
+            request: chat,
+            control,
+        })),
+    };
     let mut prepared = provider
         .prepare(&operation, &inputs, &executor.catalog)
         .map_err(chat_error)?;

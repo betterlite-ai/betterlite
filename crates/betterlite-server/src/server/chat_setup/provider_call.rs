@@ -5,8 +5,10 @@ use betterlite_models::controls::control_options::{
 };
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -17,6 +19,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,11 +92,14 @@ async fn provider_chat(
     inputs.anthropic = runtimes.anthropic.cloned();
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: inputs.model.clone(),
-        request: request.clone(),
-        control,
-    }));
+    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+        Some(vertex) => vertex,
+        None => OperationRequest::Chat(Box::new(ChatOperation {
+            model: inputs.model.clone(),
+            request: request.clone(),
+            control,
+        })),
+    };
     let prepared = provider
         .prepare(&operation, &inputs, &executor.catalog)
         .map_err(chat_error)?;
@@ -110,7 +116,61 @@ async fn provider_chat(
     let upstream_time = started.elapsed();
     let upstream_headers = upstream.headers().clone();
     let result = provider.decode(&prepared, upstream).map_err(chat_error)?;
-    Ok((result, upstream_headers, upstream_time))
+    Ok((completed_vertex(result)?, upstream_headers, upstream_time))
+}
+
+// The vertex composition answers its complete body as bytes; the chat route reads the typed completion.
+fn completed_vertex(result: OperationResult) -> Result<OperationResult, CallError<ChatError>> {
+    let OperationResult::VertexAi(VertexAiResult::Complete { body, .. }) = result else {
+        return Ok(result);
+    };
+    let response: ChatResponse = serde_json::from_slice(&body)
+        .map_err(|source| CallError::Route(ChatError::Decode { source }))?;
+    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
+        response,
+    ))))
+}
+
+// The provider slug and the model LiteLLM's get_llm_provider splits off a model_list entry's model.
+fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
+    let DeploymentProvider::Unsupported { model } = &deployment.provider else {
+        return None;
+    };
+    model.split_once('/').map(|(slug, _model)| slug)
+}
+
+pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
+    match vertex_slug(deployment)? {
+        "vertex_ai" => Some(VertexEntry::Normal),
+        "vertex_ai_beta" => Some(VertexEntry::Beta),
+        _ => None,
+    }
+}
+
+// The vertex_ai operation both chat routes build from the deployment and the executor's startup state.
+pub(crate) fn vertex_operation(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    request: &ChatRequest,
+    model: String,
+) -> Option<OperationRequest> {
+    let entry = vertex_entry(deployment)?;
+    let call = VertexChatRequest {
+        entry,
+        model,
+        request: request.clone(),
+        project: deployment.vertex_project.clone(),
+        location: deployment.vertex_location.clone(),
+        credentials: deployment.vertex_credentials.clone(),
+        api_base: (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone()),
+        api_key: deployment.api_key.clone(),
+        timeout: deployment.timeout,
+    };
+    Some(OperationRequest::VertexAi(VertexAiRequest {
+        call,
+        settings: executor.vertex_dispatch_settings.clone(),
+        runtime: executor.vertex_chat.clone(),
+    }))
 }
 
 // The route's own error where it names the failure; otherwise the provider's error, or the wrong operation, kept as it is

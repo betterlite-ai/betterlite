@@ -37,7 +37,9 @@ use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use chat_setup::provider_call::Runtimes;
-use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use chat_setup::vertex_embedding::{
+    VertexEmbeddingSetupError, vertex_chat_runtime, vertex_embedding_calls,
+};
 use error::ChatCallsError;
 use logging_start::{SuccessInputsError, start_logging};
 use std::io;
@@ -187,10 +189,13 @@ pub(crate) fn application(
     shutting_down: Arc<AtomicBool>,
     tasks: &TaskTracker,
 ) -> Result<Router, ServerError> {
-    let executor = Arc::new(chat);
-    let shared = shared_state::shared_from_process(&executor)
+    let shared = shared_state::shared_from_process(&chat)
         .map_err(|source| ServerError::AwsCredentials { source })?;
-    let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
+    let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
+    let vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
+    let mut chat = chat;
+    chat.vertex_chat = vertex_chat;
+    let executor = Arc::new(chat);
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);

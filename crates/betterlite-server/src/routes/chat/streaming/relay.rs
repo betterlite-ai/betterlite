@@ -25,6 +25,7 @@ use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
+use betterlite_provider::vertex_dispatch::VertexAiResult;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -229,6 +230,9 @@ pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
     if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
+        return Ok(frames);
+    }
+    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
         return Ok(frames);
     }
     let OperationResult::Stream(stream) = result else {
