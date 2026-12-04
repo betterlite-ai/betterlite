@@ -143,10 +143,10 @@ fn wire_and_status(
 ) {
     let fault = ServerListFault { tag, status_code };
     assert_eq!(list_fault_http_status(&fault), http);
-    let expected = match status_code {
-        Some(status) => format!(r#"{{"status":"{name}","http_status":{status}}}"#),
-        None => format!(r#"{{"status":"{name}"}}"#),
-    };
+    let expected = status_code.map_or_else(
+        || format!(r#"{{"status":"{name}"}}"#),
+        |status| format!(r#"{{"status":"{name}","http_status":{status}}}"#),
+    );
     assert_eq!(
         serde_json::to_string(&outcome_wire_value(&ServerOutcome::Fault(fault))).unwrap(),
         expected

@@ -105,10 +105,10 @@ pub fn dcr_fault_detail(fault: &UpstreamOAuthFault) -> (u16, String) {
         UpstreamOAuthFault::CallerRejected {
             code, description, ..
         } => {
-            let detail = match description.as_deref().filter(|text| !text.is_empty()) {
-                Some(text) => format!("{code}: {text}"),
-                None => code.clone(),
-            };
+            let detail = description
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .map_or_else(|| code.clone(), |text| format!("{code}: {text}"));
             (400, detail)
         }
         UpstreamOAuthFault::GatewayRejected { code } => (502, gateway_rejected_description(code)),

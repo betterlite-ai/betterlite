@@ -2,6 +2,7 @@
 
 use super::error_chain;
 use derive_more::Display;
+use std::error::Error as StdError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -41,8 +42,8 @@ fn outermost_first() {
 #[display("cycle")]
 struct Cycle;
 
-impl std::error::Error for Cycle {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl StdError for Cycle {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self)
     }
 }

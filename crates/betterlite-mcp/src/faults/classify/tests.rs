@@ -3,8 +3,11 @@
 use super::{RejectedReply, classify_dcr_rejection, classify_token_rejection};
 use crate::faults::types::{CredentialSource, RefusalStatus, ReportedCode, UpstreamOAuthFault};
 use rstest::rstest;
+use std::fs;
 use std::io;
+use std::str;
 use std::sync::{Arc, Mutex};
+use tracing::subscriber::set_default;
 
 #[rstest]
 #[case::invalid("not json")]
@@ -105,10 +108,10 @@ fn upstream_blame(#[case] code: &str, #[case] reported: ReportedCode) {
 #[case::at(500)]
 #[case::above(501)]
 fn unicode_fields(#[case] length: usize) {
-    let value = "é".repeat(length);
+    let value = "\u{e9}".repeat(length);
     let body =
         format!(r#"{{"error":"{value}","error_description":"{value}","error_uri":"{value}"}}"#);
-    let bounded = "é".repeat(length.min(500));
+    let bounded = "\u{e9}".repeat(length.min(500));
     assert_eq!(
         classify_token_rejection(
             RejectedReply {
@@ -168,9 +171,9 @@ fn dcr_discards_uri() {
 fn replay_corpus() -> Vec<(UpstreamOAuthFault, UpstreamOAuthFault)> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/oauth_fault_body");
     let mut faults = Vec::new();
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        if let Ok(body) = std::str::from_utf8(&bytes) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let bytes = fs::read(entry.unwrap().path()).unwrap();
+        if let Ok(body) = str::from_utf8(&bytes) {
             let reply = RejectedReply { status: 401, body };
             faults.push((
                 classify_token_rejection(reply, CredentialSource::GatewayStored, "corpus"),
@@ -191,9 +194,12 @@ fn replays_fault_corpus() {
 struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -224,7 +230,7 @@ fn warns_for_gateway(#[case] body: &str, #[case] expected: &str) {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = set_default(subscriber);
     let _fault = classify_token_rejection(
         RejectedReply { status: 400, body },
         CredentialSource::GatewayStored,
@@ -248,15 +254,15 @@ fn warns_with_bounded_body() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let body = "語".repeat(501);
+    let _guard = set_default(subscriber);
+    let body = "\u{8a9e}".repeat(501);
     let reply = RejectedReply {
         status: 418,
         body: &body,
     };
     let _token = classify_token_rejection(reply, CredentialSource::CallerSupplied, "server");
     let _dcr = classify_dcr_rejection(reply, "server");
-    let excerpt = "語".repeat(500);
+    let excerpt = "\u{8a9e}".repeat(500);
     assert_eq!(
         String::from_utf8(captured.0.lock().unwrap().clone()).unwrap(),
         format!(
@@ -272,7 +278,7 @@ fn expected_rejections_are_quiet() {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = set_default(subscriber);
     let _refused = classify_dcr_rejection(
         RejectedReply {
             status: 403,
@@ -301,7 +307,7 @@ fn whitespace_and_escaped_fields() {
         classify_token_rejection(reply, CredentialSource::CallerSupplied, "test"),
         UpstreamOAuthFault::CallerRejected {
             code: "invalid_grant".to_owned(),
-            description: Some("é".to_owned()),
+            description: Some("\u{e9}".to_owned()),
             error_uri: Some(" ".to_owned())
         }
     );
