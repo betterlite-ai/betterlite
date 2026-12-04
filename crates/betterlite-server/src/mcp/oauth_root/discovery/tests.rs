@@ -22,6 +22,8 @@ const OPENID_SCOPED: &str = r#"{"issuer":"https://proxy.example.test","authoriza
 
 const OPENID_JWKS: &str = r#"{"issuer":"https://proxy.example.test","authorization_endpoint":"https://proxy.example.test/test-oauth-1/authorize","token_endpoint":"https://proxy.example.test/test-oauth-1/token","response_types_supported":["code"],"scopes_supported":[],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["client_secret_post"],"registration_endpoint":"https://proxy.example.test/test-oauth-1/register","jwks_uri":"https://proxy.example.test/.well-known/jwks.json","id_token_signing_alg_values_supported":["RS256"]}"#;
 
+const OPENID_DISPLAY: &str = r#"{"issuer":"https://proxy.example.test","authorization_endpoint":"https://proxy.example.test/display-name/authorize","token_endpoint":"https://proxy.example.test/display-name/token","response_types_supported":["code"],"scopes_supported":[],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["client_secret_post"],"registration_endpoint":"https://proxy.example.test/display-name/register"}"#;
+
 fn named_path(suffix: &str) -> String {
     format!("{AUTHORIZATION_SERVER_PATH}{suffix}")
 }
@@ -133,6 +135,17 @@ async fn openid_configuration_with_a_signer_appends_the_jwks_fields() {
     let reply = call(&app.router, get("/.well-known/openid-configuration")).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, OPENID_JWKS);
+}
+
+#[tokio::test]
+async fn openid_configuration_uses_the_servers_display_name() {
+    let app = fixture(
+        vec![oauth_server(r#","server_name":"display-name""#)],
+        no_signer(),
+    );
+    let reply = call(&app.router, get("/.well-known/openid-configuration")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, OPENID_DISPLAY);
 }
 
 #[tokio::test]

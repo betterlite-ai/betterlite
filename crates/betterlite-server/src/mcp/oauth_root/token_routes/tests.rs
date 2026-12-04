@@ -6,7 +6,7 @@ use betterlite_models::decisions::Json;
 
 use crate::mcp::dcr_flows::tests::testing::{SERVER, oauth_server, server_named};
 use crate::mcp::oauth_root::tests::support::{
-    FakeFlows, call, denying, empty_post, fixture, form_post, no_signer, with_flows,
+    FakeFlows, call, denying, empty_post, fixture, form_post, no_signer, signed, with_flows,
 };
 use crate::mcp::oauth_root::token_routes::{INTROSPECT_PATH, REVOKE_PATH, TOKEN_PATH};
 use crate::mcp::oauth_routes::ports::FlowError;
@@ -32,6 +32,8 @@ const FULL_EXCHANGE: &str = "exchange server=test-oauth-1 grant=authorization_co
 const REFRESH_EXCHANGE: &str = "exchange server=test-oauth-1 grant=refresh_token code=None redirect=None client=client-1 secret=None verifier=None refresh=Some(\"r1\") scope=None auth_method=None";
 
 const ID_EXCHANGE: &str = "exchange server=server-id-2 grant=authorization_code code=None redirect=None client=server-id-2 secret=None verifier=None refresh=None scope=None auth_method=None";
+
+const GATEWAY_CLIENT_EXCHANGE: &str = "exchange server=test-oauth-1 grant=authorization_code code=None redirect=None client=llm_dcrc_abc secret=None verifier=None refresh=None scope=None auth_method=None";
 
 fn named_token_uri() -> String {
     format!("/{SERVER}/token")
@@ -87,8 +89,28 @@ async fn a_named_token_route_never_takes_the_gateway_branch() {
         ),
     )
     .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, "\"exchange\"");
+    assert_eq!(
+        app.calls.entries(),
+        vec![GATEWAY_CLIENT_EXCHANGE.to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_named_token_route_does_not_fall_back_to_the_root_server() {
+    let app = fixture(vec![oauth_server("")], no_signer());
+    let reply = call(
+        &app.router,
+        form_post(
+            "/missing/token",
+            "grant_type=authorization_code&client_id=client-1",
+        ),
+    )
+    .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(reply.body, SERVER_NOT_FOUND);
+    assert!(app.calls.entries().is_empty());
 }
 
 #[tokio::test]
@@ -225,6 +247,17 @@ async fn introspect_reports_the_missing_master_key() {
     assert_eq!(reply.body, NO_MASTER_KEY);
     assert_eq!(reply.header("cache-control"), Some("no-store"));
     assert_eq!(reply.header("pragma"), Some("no-cache"));
+}
+
+#[tokio::test]
+async fn introspect_answers_an_inactive_body_for_a_token_it_cannot_vouch_for() {
+    let app = signed(vec![], no_signer(), "sk-test-master");
+    let reply = call(&app.router, form_post(INTROSPECT_PATH, "token=abc")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.header("content-type"), Some("application/json"));
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(reply.header("pragma"), Some("no-cache"));
+    assert_eq!(reply.body, r#"{"active":false}"#);
 }
 
 #[tokio::test]

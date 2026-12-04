@@ -28,7 +28,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 
@@ -349,12 +349,22 @@ pub(crate) fn root(
     auth: FakeAuth,
     servers: Vec<MCPServer>,
 ) -> TestRoot {
+    root_with_key(flows, signer, auth, servers, None)
+}
+
+fn root_with_key(
+    flows: FakeFlows,
+    signer: FakeSigner,
+    auth: FakeAuth,
+    servers: Vec<MCPServer>,
+    master_key: Option<SecretString>,
+) -> TestRoot {
     let seal_cipher: Arc<dyn SealCipher + Send + Sync> = Arc::new(FakeSealCipher);
     let entropy: Arc<dyn SessionEntropy> = Arc::new(FakeEntropy);
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(fixed_now()));
     OauthRoot {
         registry: registry(servers),
-        master_key: None,
+        master_key,
         signing: SigningConfig::Absent,
         seal_cipher,
         cipher: test_cipher(),
@@ -378,9 +388,19 @@ pub(crate) struct Fixture {
 }
 
 fn build(flows: FakeFlows, signer: FakeSigner, auth: FakeAuth, servers: Vec<MCPServer>) -> Fixture {
+    build_with_key(flows, signer, auth, servers, None)
+}
+
+fn build_with_key(
+    flows: FakeFlows,
+    signer: FakeSigner,
+    auth: FakeAuth,
+    servers: Vec<MCPServer>,
+    master_key: Option<SecretString>,
+) -> Fixture {
     let calls = flows.recorder();
     Fixture {
-        router: root(flows, signer, auth, servers).router(),
+        router: root_with_key(flows, signer, auth, servers, master_key).router(),
         calls,
     }
 }
@@ -395,6 +415,16 @@ pub(crate) fn denying(servers: Vec<MCPServer>, signer: FakeSigner) -> Fixture {
 
 pub(crate) fn with_flows(servers: Vec<MCPServer>, signer: FakeSigner, flows: FakeFlows) -> Fixture {
     build(flows, signer, FakeAuth::allowing(), servers)
+}
+
+pub(crate) fn signed(servers: Vec<MCPServer>, signer: FakeSigner, master_key: &str) -> Fixture {
+    build_with_key(
+        FakeFlows::new(),
+        signer,
+        FakeAuth::allowing(),
+        servers,
+        Some(SecretString::from(master_key.to_owned())),
+    )
 }
 
 pub(crate) struct Reply {
