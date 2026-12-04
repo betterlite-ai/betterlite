@@ -455,12 +455,13 @@ fn runner_drop_waits_on_current_thread_runtime() {
 #[tokio::test]
 async fn runner_plain_rejects_an_unrepresentable_clock() {
     let servers = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
+    let runtime = support::test_runtime();
     let runner = ChatMcpRunner::new(
         servers,
         &transports(),
         || i64::MAX,
         ApiLimits::default(),
-        support::runtime_handle(),
+        runtime.handle().clone(),
     )
     .expect("the runner builds");
     let target = ScriptedTarget::new(vec![]);
@@ -473,4 +474,44 @@ async fn runner_plain_rejects_an_unrepresentable_clock() {
         error,
         CompletionCallError::Clock { value } if value == i64::MAX
     ));
+}
+
+#[test]
+fn runner_rejects_current_thread_runtime() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let servers = BTreeMap::new();
+    let result = ChatMcpRunner::new(
+        servers,
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        runtime.handle().clone(),
+    );
+    assert!(matches!(result, Err(McpLoopSetupError::RuntimeFlavor)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runner_drop_waits_for_real_cleanup_after_call_cancellation() {
+    let server = RawMcpServer::delayed_cleanup().await;
+    let runner = runner(settings(&server.url(), None));
+    let target = ScriptedTarget::new(vec![Ok(CallOutcome::Response(tool_call("fake-search")))]);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![]),
+    );
+    let mut operation = Box::pin(runner.run(&call, &target, true));
+    tokio::select! {
+        () = server.tool_call_started() => {}
+        result = &mut operation => panic!("the delayed MCP tool call is still pending: {result:?}"),
+    }
+    drop(operation);
+    let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    caller_runtime.block_on(async move { drop(runner) });
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.http_method == "DELETE")
+    );
 }

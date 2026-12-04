@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::block_in_place;
+use tokio_util::sync::CancellationToken;
 
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSettings;
@@ -49,6 +51,8 @@ use super::service::{McpService, McpServiceError, McpTransports};
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
+type TargetResponse = Result<CallOutcome, crate::call_wrapper::error::CallError>;
+type TargetRequest = (RequestMap, oneshot::Sender<TargetResponse>);
 
 pub struct ChatMcpRunner {
     pub(crate) service: McpService,
@@ -58,6 +62,7 @@ pub struct ChatMcpRunner {
     clock: fn() -> i64,
     plan_timeout: Duration,
     loop_timeout: Duration,
+    owns_shutdown: bool,
 }
 
 impl ChatMcpRunner {
@@ -68,6 +73,9 @@ impl ChatMcpRunner {
         limits: ApiLimits,
         runtime: Handle,
     ) -> Result<Self, McpLoopSetupError> {
+        if runtime.runtime_flavor() != RuntimeFlavor::MultiThread {
+            return Err(McpLoopSetupError::RuntimeFlavor);
+        }
         let servers = resolve_servers(settings)?;
         let counter = CollectedCounter::bundled().ok_or(McpLoopSetupError::Counter)?;
         Ok(Self {
@@ -78,6 +86,7 @@ impl ChatMcpRunner {
             clock,
             plan_timeout: PLAN_TIMEOUT,
             loop_timeout: LOOP_TIMEOUT,
+            owns_shutdown: true,
         })
     }
 
@@ -192,9 +201,12 @@ fn plan_calls(
     Ok((follow_up, discovery))
 }
 
-// Its owner is the last SessionCore reference, so no call can register cleanup after this drain closes.
+// Every call task is tracked until its sessions have registered and finished their cleanup.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
+        if !self.owns_shutdown {
+            return;
+        }
         self.service.cancelled.cancel();
         self.service.tracker.close();
         match Handle::try_current() {
@@ -202,10 +214,7 @@ impl Drop for ChatMcpRunner {
                 block_in_place(|| self.runtime.block_on(self.service.tracker.wait()));
             }
             Ok(_) | Err(_) => std::thread::scope(|scope| {
-                scope
-                    .spawn(|| self.runtime.block_on(self.service.tracker.wait()))
-                    .join()
-                    .expect("the MCP cleanup waiter thread completes");
+                scope.spawn(|| self.runtime.block_on(self.service.tracker.wait()));
             }),
         }
     }
@@ -218,6 +227,36 @@ impl McpLoopRunner for ChatMcpRunner {
         call: &PreparedCall,
         target: &dyn CallTarget,
         _acompletion: bool,
+    ) -> Result<CallOutcome, CompletionCallError> {
+        let cancellation = self.service.cancelled.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let service = self.service.for_call(cancellation);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let proxy = TargetProxy::new(sender);
+        let worker = Self {
+            service,
+            runtime: self.runtime.clone(),
+            counter: self.counter.clone(),
+            limits: self.limits,
+            clock: self.clock,
+            plan_timeout: self.plan_timeout,
+            loop_timeout: self.loop_timeout,
+            owns_shutdown: false,
+        };
+        let call = call.clone();
+        let task = self.service.tracker.spawn_on(
+            async move { worker.execute(&call, &proxy).await },
+            &self.runtime,
+        );
+        drive_target_task(task, receiver, target).await
+    }
+}
+
+impl ChatMcpRunner {
+    async fn execute(
+        &self,
+        call: &PreparedCall,
+        target: &dyn CallTarget,
     ) -> Result<CallOutcome, CompletionCallError> {
         let plan = self.plan(call).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
@@ -248,6 +287,75 @@ impl McpLoopRunner for ChatMcpRunner {
                 failure.map_or(result, Err)
             }
         }
+    }
+}
+
+struct TargetProxy {
+    requests: mpsc::UnboundedSender<TargetRequest>,
+}
+
+impl TargetProxy {
+    fn new(requests: mpsc::UnboundedSender<TargetRequest>) -> Self {
+        Self { requests }
+    }
+}
+
+async fn drive_target_task(
+    task: tokio::task::JoinHandle<Result<CallOutcome, CompletionCallError>>,
+    mut receiver: mpsc::UnboundedReceiver<TargetRequest>,
+    target: &dyn CallTarget,
+) -> Result<CallOutcome, CompletionCallError> {
+    tokio::pin!(task);
+    loop {
+        tokio::select! {
+            result = &mut task => {
+                return result.map_err(|error| CompletionCallError::McpTask {
+                    message: error.to_string(),
+                })?;
+            }
+            request = receiver.recv() => {
+                let Some((request, response)) = request else {
+                    return task.await.map_err(|error| CompletionCallError::McpTask {
+                        message: error.to_string(),
+                    })?;
+                };
+                let result = target.call(request, None).await;
+                let _send_error = response.send(result);
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl CallTarget for TargetProxy {
+    fn name(&self) -> &'static str {
+        "mcp-loop-proxy"
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        _logging: Option<&crate::call_wrapper::state::LoggingHandle>,
+    ) -> TargetResponse {
+        let (response, receive) = oneshot::channel();
+        self.requests.send((request, response)).map_err(|error| {
+            crate::call_wrapper::error::CallError::from(crate::call_wrapper::error::plain_error(
+                &error.to_string(),
+            ))
+        })?;
+        receive.await.map_err(|error| {
+            crate::call_wrapper::error::CallError::from(crate::call_wrapper::error::plain_error(
+                &error.to_string(),
+            ))
+        })?
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&crate::call_wrapper::state::LoggingHandle>,
+    ) -> TargetResponse {
+        self.call(request, logging).await
     }
 }
 

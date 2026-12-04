@@ -57,6 +57,12 @@ pub(crate) struct McpService {
 }
 
 impl McpService {
+    pub(crate) fn for_call(&self, cancelled: CancellationToken) -> Self {
+        let mut service = self.clone();
+        service.cancelled = cancelled;
+        service
+    }
+
     pub(crate) fn new(
         transports: &McpTransports,
         servers: Vec<ConfiguredServer>,

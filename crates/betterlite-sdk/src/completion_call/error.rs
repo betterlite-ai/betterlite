@@ -42,6 +42,8 @@ pub enum CompletionCallError {
     McpLoop(Box<ChatMcpError>),
     #[error("the clock value {value} is not a representable timestamp")]
     Clock { value: i64 },
+    #[error("the MCP loop task failed: {message}")]
+    McpTask { message: String },
     #[error(
         "Palm was decommi\u{73}ioned on October 2024. Please use the `gemini/` route for Gemini Google AI Studio Models. Announcement: https://ai.google.dev/palm_docs/palm?hl=en"
     )]
@@ -154,6 +156,7 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         | CompletionCallError::Body(_)
         | CompletionCallError::Conversion { .. }
         | CompletionCallError::Clock { .. }
+        | CompletionCallError::McpTask { .. }
         | CompletionCallError::Agentic(_)
         | CompletionCallError::Resolution(_)
         | CompletionCallError::Call(_)

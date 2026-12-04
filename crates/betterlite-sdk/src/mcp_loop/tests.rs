@@ -41,7 +41,6 @@ use crate::mcp_loop::convert::{AuthType, McpServerSettings, resolve_servers};
 use crate::mcp_loop::enrich_prepared;
 use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::outcome::outcome_of_loop;
-use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpService;
 
 use support::{
@@ -90,21 +89,15 @@ fn object(text: &str) -> Json {
     serde_json::from_str(text).expect("the object parses")
 }
 
-fn attempt(text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
+fn attempt(text: &str) -> Result<support::RunnerFixture, McpLoopSetupError> {
     let entry: McpServerSettings =
         serde_json::from_str(text).map_err(|error| McpLoopSetupError::Invalid {
             server: "fake".to_owned(),
             feature: "server settings",
             value: error.to_string(),
         })?;
-    let servers = BTreeMap::from([("fake".to_owned(), entry)]);
-    ChatMcpRunner::new(
-        servers,
-        &transports(),
-        fixed_clock,
-        ApiLimits::default(),
-        support::runtime_handle(),
-    )
+    let runtime = support::test_runtime();
+    support::runner_with_runtime(entry, runtime)
 }
 
 include!("tests/runner_calls.rs");

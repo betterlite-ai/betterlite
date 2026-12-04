@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -29,8 +31,10 @@ use http::header::{CONTENT_TYPE, HeaderValue};
 use indexmap::IndexMap;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::runtime::{Handle, Runtime};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
@@ -40,6 +44,7 @@ use crate::call_wrapper::target::CallTarget;
 use crate::completion_request::args::JsonObject;
 use crate::completion_request::call::{PreparedCall, PreparedOptionalParams};
 use crate::mcp_loop::convert::McpServerSettings;
+use crate::mcp_loop::error::McpLoopSetupError;
 use crate::mcp_loop::runner::ChatMcpRunner;
 use crate::mcp_loop::service::McpTransports;
 
@@ -74,32 +79,47 @@ pub(crate) fn settings(url: &str, auth_value: Option<&str>) -> McpServerSettings
     serde_json::from_value(encoded).expect("the server settings parse")
 }
 
-pub(crate) fn runner(settings: McpServerSettings) -> ChatMcpRunner {
+pub(crate) struct RunnerFixture {
+    pub(crate) runner: ChatMcpRunner,
+    _runtime: Runtime,
+}
+
+impl Deref for RunnerFixture {
+    type Target = ChatMcpRunner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.runner
+    }
+}
+
+pub(crate) fn runner(settings: McpServerSettings) -> RunnerFixture {
+    runner_with_runtime(settings, test_runtime()).expect("the runner builds")
+}
+
+pub(crate) fn runner_with_runtime(
+    settings: McpServerSettings,
+    runtime: Runtime,
+) -> Result<RunnerFixture, McpLoopSetupError> {
     let servers = BTreeMap::from([("fake".to_owned(), settings)]);
-    ChatMcpRunner::new(
+    let runner = ChatMcpRunner::new(
         servers,
         &transports(),
         fixed_clock,
         ApiLimits::default(),
-        runtime_handle(),
-    )
-    .expect("the runner builds")
+        runtime.handle().clone(),
+    )?;
+    Ok(RunnerFixture {
+        runner,
+        _runtime: runtime,
+    })
 }
 
-pub(crate) fn runtime_handle() -> Handle {
-    if let Ok(handle) = Handle::try_current() {
-        return handle;
-    }
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("the test runtime builds")
-        })
-        .handle()
-        .clone()
+pub(crate) fn test_runtime() -> Runtime {
+    Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the test runtime builds")
 }
 
 pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
@@ -272,6 +292,7 @@ impl CallTarget for ScriptedTarget {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Recorded {
+    pub(crate) http_method: String,
     pub(crate) method: Option<String>,
     pub(crate) authorization: Option<String>,
     pub(crate) headers: BTreeMap<String, String>,
@@ -286,11 +307,14 @@ const BODY_LIMIT: usize = 0x0010_0000;
 struct ServerState {
     requests: Arc<Mutex<Vec<Recorded>>>,
     refusing: bool,
+    delayed_cleanup: bool,
+    tool_call_started: Arc<Notify>,
 }
 
 pub(crate) struct RawMcpServer {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<Recorded>>>,
+    tool_call_started: Arc<Notify>,
     _acceptor: JoinSet<()>,
 }
 
@@ -303,7 +327,19 @@ impl RawMcpServer {
         Self::start_with(true).await
     }
 
+    pub(crate) async fn delayed_cleanup() -> Self {
+        Self::start_with_options(false, true).await
+    }
+
+    pub(crate) async fn tool_call_started(&self) {
+        self.tool_call_started.notified().await;
+    }
+
     async fn start_with(refusing: bool) -> Self {
+        Self::start_with_options(refusing, false).await
+    }
+
+    async fn start_with_options(refusing: bool, delayed_cleanup: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the test server binds");
@@ -311,9 +347,12 @@ impl RawMcpServer {
             .local_addr()
             .expect("the test server has an address");
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let tool_call_started = Arc::new(Notify::new());
         let state = ServerState {
             requests: Arc::clone(&requests),
             refusing,
+            delayed_cleanup,
+            tool_call_started: Arc::clone(&tool_call_started),
         };
         let app = Router::new().fallback(record).with_state(state);
         let mut acceptor = JoinSet::new();
@@ -325,6 +364,7 @@ impl RawMcpServer {
         Self {
             address,
             requests,
+            tool_call_started,
             _acceptor: acceptor,
         }
     }
@@ -362,15 +402,38 @@ async fn record(State(state): State<ServerState>, request: IncomingRequest) -> R
                 .map(|text| (name.as_str().to_owned(), text.to_owned()))
         })
         .collect();
+    remember_request(&state, &parts.method, &headers, &message);
+    if parts.method == http::Method::DELETE {
+        return delete_response(&state).await;
+    }
+    if text_field(&message, "method") == Some("tools/call") {
+        delay_tool_call(&state).await;
+    }
+    let (status, body_text) = respond(&message, state.refusing);
+    let mut response = Response::new(Body::from(body_text));
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
+fn remember_request(
+    state: &ServerState,
+    http_method: &http::Method,
+    headers: &BTreeMap<String, String>,
+    message: &Json,
+) {
     let recorded = Recorded {
-        method: text_field(&message, "method").map(str::to_owned),
+        http_method: http_method.to_string(),
+        method: text_field(message, "method").map(str::to_owned),
         authorization: headers.get("authorization").cloned(),
-        headers,
-        tool: field(&message, "params")
+        headers: headers.clone(),
+        tool: field(message, "params")
             .and_then(|params| field(params, "name"))
             .and_then(as_text)
             .map(str::to_owned),
-        arguments: field(&message, "params")
+        arguments: field(message, "params")
             .and_then(|params| field(params, "arguments"))
             .cloned()
             .unwrap_or(Json::Null),
@@ -380,13 +443,23 @@ async fn record(State(state): State<ServerState>, request: IncomingRequest) -> R
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(recorded);
-    let (status, body_text) = respond(&message, state.refusing);
-    let mut response = Response::new(Body::from(body_text));
-    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    response
+}
+
+async fn delete_response(state: &ServerState) -> Response {
+    if state.delayed_cleanup {
+        sleep(Duration::from_millis(100)).await;
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .body(Body::empty())
+        .expect("the DELETE response builds")
+}
+
+async fn delay_tool_call(state: &ServerState) {
+    state.tool_call_started.notify_one();
+    if state.delayed_cleanup {
+        sleep(Duration::from_secs(5)).await;
+    }
 }
 
 fn respond(message: &Json, refusing: bool) -> (u16, String) {
