@@ -213,7 +213,8 @@ async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
             source: live.source,
         }),
         model: Some(live.setup.model),
-        litellm_metadata: live.setup.litellm_metadata,
+        litellm_metadata: transcode(&live.setup.litellm_metadata)
+            .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
         custom_llm_provider: Some(live.setup.custom_llm_provider),
         label: String::from("ResponsesAPIStreamingIterator"),
     }))));
@@ -235,7 +236,6 @@ async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
     drive_round(&mut round).await
 }
-
 async fn drive_round(round: &mut ResponsesMcpStreamRound) -> Result<Json, SdkHttpError> {
     let mut events: Vec<Json> = Vec::new();
     loop {
