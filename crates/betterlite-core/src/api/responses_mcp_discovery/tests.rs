@@ -719,9 +719,10 @@ async fn forwarded_mcp_headers() {
     assert_eq!(context.request_tags, json_tags(&["team-a"]));
     let rendered = format!("{context:?}");
     assert!(rendered.contains("[REDACTED]"), "{rendered}");
-    for secret in ["auth-secret", "Bearer raw", "Bearer oauth", "Bearer tool"] {
-        assert!(!rendered.contains(secret), "{rendered}");
-    }
+    assert!(!rendered.contains("auth-secret"), "{rendered}");
+    assert!(!rendered.contains("Bearer raw"), "{rendered}");
+    assert!(!rendered.contains("Bearer oauth"), "{rendered}");
+    assert!(!rendered.contains("Bearer tool"), "{rendered}");
     let calls = listing_calls(&service.listing);
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
@@ -768,9 +769,8 @@ fn listing_request_debug_redacts_raw_headers() {
     };
     let rendered = format!("{request:?}");
     assert!(rendered.contains("[REDACTED]"), "{rendered}");
-    for secret in ["auth-secret", "Bearer oauth"] {
-        assert!(!rendered.contains(secret), "{rendered}");
-    }
+    assert!(!rendered.contains("auth-secret"), "{rendered}");
+    assert!(!rendered.contains("Bearer oauth"), "{rendered}");
 }
 
 #[derive(Clone, Copy)]

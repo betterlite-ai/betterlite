@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::super::context::resolve_guardrail_context;
-use super::super::error::ResponsesMcpDiscoveryPreparationError;
+use super::super::error::DiscoveryPreparationError;
 use super::super::records::MetadataBucket;
 use super::request_json;
 
@@ -86,8 +86,8 @@ async fn guardrail_context_refuses_the_wrong_shape(
     let request = request_json(source);
     let error = resolve_guardrail_context(&request).unwrap_err();
     let named = match error {
-        ResponsesMcpDiscoveryPreparationError::GuardrailsNotList { field } => field,
-        ResponsesMcpDiscoveryPreparationError::GuardrailConfigNotObject { field } => field,
+        DiscoveryPreparationError::GuardrailsNotList { field } => field,
+        DiscoveryPreparationError::GuardrailConfigNotObject { field } => field,
         other => panic!("unexpected error: {other}"),
     };
     assert_eq!(named, field);

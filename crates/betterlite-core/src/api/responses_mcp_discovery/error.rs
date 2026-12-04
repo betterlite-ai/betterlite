@@ -9,7 +9,7 @@ use crate::api::responses_parameters::error::ResponsesParametersError;
 
 // The discovery failures that happen before any gateway port is called.
 #[derive(Debug, Error)]
-pub enum ResponsesMcpDiscoveryPreparationError {
+pub enum DiscoveryPreparationError {
     #[error(transparent)]
     Parameters(#[from] ResponsesParametersError),
     #[error(transparent)]
@@ -31,7 +31,7 @@ where
     PortFailure: StdError + Send + Sync + 'static,
 {
     #[error(transparent)]
-    Preparation(#[from] ResponsesMcpDiscoveryPreparationError),
+    Preparation(#[from] DiscoveryPreparationError),
     #[error("the mcp tool listing failed")]
     Listing(#[source] PortFailure),
     #[error("the allowed mcp server read failed")]
