@@ -1,6 +1,6 @@
 {
   "name": "openai-provider-operation",
-  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: \"{{redis}}\"\n",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n",
   "env": {},
   "steps": [
     {
