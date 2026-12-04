@@ -64,6 +64,7 @@ impl McpServerRegistry for FakeRegistry {
 
 pub(super) struct FakeListing {
     database: bool,
+    servers: Vec<MCPServer>,
     fetched: Vec<McpTool>,
     allowed: Vec<MCPServer>,
     toolset_errors: BTreeMap<String, String>,
@@ -80,6 +81,7 @@ impl FakeListing {
             .collect();
         Self {
             database: input.database,
+            servers: input.servers.clone(),
             fetched: input.fetched_tools.clone(),
             allowed,
             toolset_errors: input.toolset_errors.clone(),
@@ -136,18 +138,43 @@ impl McpToolListing for FakeListing {
         };
         let mut filtered: Vec<MCPServer> = Vec::new();
         for name in requested {
-            let Some(server) = self
+            if let Some(server) = self
                 .allowed
                 .iter()
                 .find(|server| server_answers_to(server, name))
-            else {
+            {
+                let already_kept = filtered
+                    .iter()
+                    .any(|kept| kept.fields.server_id == server.fields.server_id);
+                if !already_kept {
+                    filtered.push(server.clone());
+                }
                 continue;
-            };
-            let already_kept = filtered
+            }
+
+            let group_server_ids: Vec<&str> = self
+                .servers
                 .iter()
-                .any(|kept| kept.fields.server_id == server.fields.server_id);
-            if !already_kept {
-                filtered.push(server.clone());
+                .filter(|server| {
+                    server
+                        .fields
+                        .access_groups
+                        .as_ref()
+                        .is_some_and(|groups| groups.iter().any(|group| group == name))
+                })
+                .map(|server| server.fields.server_id.as_str())
+                .collect();
+            for server in self
+                .allowed
+                .iter()
+                .filter(|server| group_server_ids.contains(&server.fields.server_id.as_str()))
+            {
+                let already_kept = filtered
+                    .iter()
+                    .any(|kept| kept.fields.server_id == server.fields.server_id);
+                if !already_kept {
+                    filtered.push(server.clone());
+                }
             }
         }
         // an explicit scope that resolves nothing allows nothing, so a name filter cannot widen it
