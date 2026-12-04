@@ -93,8 +93,18 @@ async fn mcp_server_name_selects_the_single_server() {
 #[tokio::test]
 async fn allowed_but_missing_server_returns_the_200_error_dict() {
     let ports = allow(deps(), &["ghost"]);
-    let state = state(ports, Vec::new(), ServeAll);
-    let reply = respond(&state, &plain_auth(), request(Some("server_id=ghost"))).await;
+    let mut state = state(ports, Vec::new(), ServeAll);
+    // An untrusted forwarded chain with no direct peer resolves the client IP to None, which is
+    // the state where LiteLLM's IP filter keeps an allowed id the registry no longer holds.
+    state.network.use_x_forwarded_for = true;
+    state.network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    let headers: [(&[u8], &[u8]); 1] = [(b"x-forwarded-for", b"203.0.113.7")];
+    let reply = respond(
+        &state,
+        &plain_auth(),
+        request_with(Some("server_id=ghost"), &headers, None),
+    )
+    .await;
     assert_eq!(reply.status, 200);
     let body: ListView = decode(&reply);
     assert_eq!(body.error.as_deref(), Some("server_not_found"));
