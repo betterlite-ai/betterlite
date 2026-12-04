@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_mcp::client::tools::result::CallToolResult;
@@ -79,6 +81,6 @@ pub(super) fn executor() -> ResponsesMcpExecute<'static> {
         settings: Settings::default(),
         limits: ApiLimits::default(),
         prefixes: PrefixPolicy::default(),
-        timeout: std::time::Duration::from_secs(30),
+        timeout: Duration::from_secs(30),
     }
 }

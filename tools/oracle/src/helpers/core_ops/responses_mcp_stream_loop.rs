@@ -24,6 +24,15 @@ use tokio::runtime::Builder;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+const EVENT_FIELDS: [&str; 6] = [
+    "type",
+    "sequence_number",
+    "output_index",
+    "error",
+    "delta",
+    "arguments",
+];
+
 mod script;
 use script::{Events, Input, Script};
 
@@ -129,7 +138,7 @@ async fn collect(
     let mut events = Vec::new();
     while let Some(result) = service.next().await.or_value_error()? {
         let wire = serde_json::to_value(result.event).or_value_error()?;
-        let mut event = project(&wire, &["type", "sequence_number", "output_index", "error"]);
+        let mut event = project(&wire, &EVENT_FIELDS);
         if let Some(item) = wire.get("item") {
             event["item"] = item_view(item);
         }

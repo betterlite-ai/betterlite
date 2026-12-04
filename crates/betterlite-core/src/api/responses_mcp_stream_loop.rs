@@ -10,6 +10,8 @@ use crate::api::responses_mcp_stream_round::step::{Phase, RoundStep};
 use crate::api::responses_tool_namespaces::values::Fields;
 
 use self::error::LoopError;
+use self::execution::run_tools;
+use self::followup::followup;
 use self::records::{ResponsesMcpStreamLoopInput, ResponsesMcpStreamLoopResult};
 
 pub mod error;
@@ -59,10 +61,12 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
         }
         let cancellation = self.input.cancellation.clone();
         let duration = self.input.timeout;
-        let result = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(LoopError::Cancelled),
-            outcome = timeout(duration, self.next_inner()) => outcome.map_err(LoopError::from).and_then(|value| value),
+        let result = match cancellation
+            .run_until_cancelled(timeout(duration, self.next_inner()))
+            .await
+        {
+            None => Err(LoopError::Cancelled),
+            Some(outcome) => outcome.map_err(LoopError::from).and_then(|value| value),
         };
         if result.is_err() {
             self.done = true;
@@ -75,44 +79,41 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
     async fn next_inner(&mut self) -> Result<Option<ResponsesMcpStreamLoopResult>, LoopError> {
         loop {
             if let Some(event) = self.events.pop_front() {
-                return self.emit(event).map(Some);
+                return self.emit(&event).map(Some);
             }
             let step = if self.followup_pending {
                 self.followup_pending = false;
-                self.followup().await?
+                followup(self).await?
             } else {
                 self.input.round.next_step().await?
             };
             match step {
-                RoundStep::Emit(event) => return self.emit(transcode(&event)?).map(Some),
+                RoundStep::Emit(event) => return self.emit(&transcode(&event)?).map(Some),
                 RoundStep::ExecuteTools(response) => {
                     self.check_bytes(serde_json::to_vec(&response)?.len())?;
-                    self.run_tools(&response).await?;
+                    run_tools(self, &response).await?;
                     self.followup_pending = true;
                 }
-                RoundStep::Finished => {
-                    self.done = true;
-                    self.input.round.phase = Phase::Finished;
-                    self.input.round.base_iterator = None;
-                    if self.input.round.stream_error.is_some()
-                        && !self.input.round.error_event_emitted
-                    {
-                        self.input.round.error_event_emitted = true;
-                        return self
-                            .emit(self.input.round.make_stream_error_event())
-                            .map(Some);
-                    }
-                    return Ok(None);
-                }
+                RoundStep::Finished => break,
             }
         }
+        self.done = true;
+        self.input.round.phase = Phase::Finished;
+        self.input.round.base_iterator = None;
+        if self.input.round.stream_error.is_some() && !self.input.round.error_event_emitted {
+            self.input.round.error_event_emitted = true;
+            return self
+                .emit(&self.input.round.make_stream_error_event())
+                .map(Some);
+        }
+        Ok(None)
     }
 
     fn emit(
         &mut self,
-        event: ResponsesAPIStreamingResponse,
+        event: &ResponsesAPIStreamingResponse,
     ) -> Result<ResponsesMcpStreamLoopResult, LoopError> {
-        let mut wire: SequencedEvent = transcode(&event)?;
+        let mut wire: SequencedEvent = transcode(event)?;
         if let Some(sequence) = wire.sequence_number {
             let last = &mut self.input.round.last_sequence_number;
             if sequence <= *last && *last > 0 {

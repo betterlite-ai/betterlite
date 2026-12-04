@@ -1,4 +1,5 @@
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 
 use crate::api::api_boundaries::ApiLimitError;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
@@ -13,7 +14,7 @@ pub enum LoopError {
     #[error("the client cancelled the MCP stream")]
     Cancelled,
     #[error(transparent)]
-    Timeout(#[from] tokio::time::error::Elapsed),
+    Timeout(#[from] Elapsed),
     #[error(transparent)]
     Round(#[from] RoundError),
     #[error(transparent)]

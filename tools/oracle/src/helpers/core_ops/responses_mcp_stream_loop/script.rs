@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -66,7 +67,7 @@ impl AsyncResponsesEventStream for Events {
 
 #[async_trait]
 impl ToolExecutor for Script {
-    async fn execute(
+    async fn execute_tools(
         &self,
         _input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError> {
@@ -78,7 +79,7 @@ impl ToolExecutor for Script {
         let _active = Active(&self.active);
         self.started.notify_one();
         if self.spec.cancel {
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         }
         if self.spec.failures.tool_failure {
             return Err(ExecuteError::Logging);

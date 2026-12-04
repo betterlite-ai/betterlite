@@ -60,6 +60,8 @@ class EventView(TypedDict):
     type: str
     sequence_number: NotRequired[int]
     output_index: NotRequired[int]
+    delta: NotRequired[str]
+    arguments: NotRequired[str]
     item: NotRequired[ItemView]
     response: NotRequired[ResponseView]
     error: NotRequired[ErrorView]

@@ -1,17 +1,20 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::api::api_boundaries::ApiLimitError;
 use rstest::rstest;
-use tokio_util::sync::CancellationToken;
+use serde::Deserialize;
 
 use super::error::LoopError;
-use super::records::ResponsesMcpStreamLoopInput;
-use super::{ResponsesMcpStreamLoop, SequencedEvent};
+use super::execution::run_tools;
+use super::followup::followup;
+use super::{ResponsesMcpStreamLoop as StreamLoop, SequencedEvent};
 use crate::api::response_id_traversal::response_id::transcode;
+use crate::api::responses_mcp_events::event::{EventField, McpEventKind, StreamEvent};
 use crate::api::responses_mcp_results::McpToolResult;
-use crate::api::responses_mcp_stream_round::error::StreamError;
-use crate::api::responses_mcp_stream_round::step::{Phase, RoundStep};
+use crate::api::responses_mcp_stream_round::step::RoundStep;
 use crate::api::responses_stream_hooks::events::nested_response;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponseOutputItem;
@@ -20,52 +23,31 @@ use betterlite_openai::api::responses_objects::ResponseOutputItem;
 mod executor;
 #[path = "fixtures/script.rs"]
 mod fixtures;
-use fixtures::{Script, collect, input};
+use fixtures::{Script, collect};
 
 #[tokio::test]
 async fn tool_round_followup() {
     let script = Arc::new(Script::default());
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 2)).unwrap();
+    let mut service = fixtures::service(Arc::clone(&script), 2);
     let events = collect(&mut service).await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == "response.completed")
-            .count(),
-        1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == "response.output_item.done")
-            .count(),
-        2
-    );
+    assert_composed_stream(&events);
     assert_eq!(script.executed.lock().unwrap().len(), 2);
-    let requests = script.requests.lock().unwrap();
+    let requests = script.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
     assert!(
-        serde_json::to_string(&*requests)
+        serde_json::to_string(&requests)
             .unwrap()
             .contains("reasoning")
     );
     assert!(
         requests
             .iter()
-            .all(|request| !request.contains_key("tool_choice"))
+            .all(|request| !request.contains_key("tool_choice") && request.contains_key("tools"))
     );
-    assert!(requests.iter().all(|request| request.contains_key("tools")));
     let final_event = events.last().unwrap();
     assert_eq!(
         final_event.output_types,
         ["reasoning", "mcp_call", "reasoning", "mcp_call"]
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter_map(|event| event.sequence)
-            .collect::<Vec<_>>(),
-        (1_i64..=13).collect::<Vec<_>>()
     );
 }
 
@@ -79,13 +61,11 @@ async fn streamed_tool_error(
     #[case] errors: usize,
 ) {
     let script = Arc::new(Script::default());
-    script
-        .tool_failure
-        .store(tool_failure, std::sync::atomic::Ordering::SeqCst);
+    script.tool_failure.store(tool_failure, Ordering::SeqCst);
     script
         .followup_failure
-        .store(followup_failure, std::sync::atomic::Ordering::SeqCst);
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 1)).unwrap();
+        .store(followup_failure, Ordering::SeqCst);
+    let mut service = fixtures::service(Arc::clone(&script), 1);
     let events = collect(&mut service).await;
     assert_eq!(
         events.iter().filter(|event| event.kind == "error").count(),
@@ -93,14 +73,8 @@ async fn streamed_tool_error(
     );
     assert_eq!(script.requests.lock().unwrap().len(), 1);
     assert!(service.next().await.unwrap().is_none());
-    assert!(
-        script
-            .logs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.message.starts_with("Error"))
-    );
+    let logs = script.logs.lock().unwrap().clone();
+    assert!(logs.iter().any(|entry| entry.message.starts_with("Error")));
 }
 
 #[rstest]
@@ -110,39 +84,30 @@ async fn streamed_tool_error(
 #[tokio::test]
 async fn iteration_limit(#[case] rounds: usize, #[case] capped: bool) {
     let script = Arc::new(Script::default());
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), rounds)).unwrap();
+    let mut service = fixtures::service(Arc::clone(&script), rounds);
     let events = collect(&mut service).await;
     assert_eq!(events.last().unwrap().kind, "response.completed");
-    let requests = script.requests.lock().unwrap();
+    let requests = script.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), rounds);
     assert_eq!(!requests.last().unwrap().contains_key("tools"), capped);
-    assert_eq!(
-        script
-            .logs
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry
+    let logs = script.logs.lock().unwrap().clone();
+    let warnings = logs
+        .iter()
+        .filter(|entry| {
+            entry
                 .message
-                .starts_with("MCP auto-execute hit MAX_MCP_TOOL_CALL_ROUNDS=5;"))
-            .count(),
-        rounds.saturating_sub(4)
-    );
+                .starts_with("MCP auto-execute hit MAX_MCP_TOOL_CALL_ROUNDS=5;")
+        })
+        .count();
+    assert_eq!(warnings, rounds.saturating_sub(4));
 }
 
 #[tokio::test]
 async fn client_cancel_tool_round() {
     let script = Arc::new(Script::default());
-    script
-        .block
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let cancellation = CancellationToken::new();
-    let configured = input(Arc::clone(&script), 1);
-    let mut service = ResponsesMcpStreamLoop::new(ResponsesMcpStreamLoopInput {
-        cancellation: cancellation.clone(),
-        ..configured
-    })
-    .unwrap();
+    script.block.store(true, Ordering::SeqCst);
+    let mut service = fixtures::service(Arc::clone(&script), 1);
+    let cancellation = service.input.cancellation.clone();
     let pending = service.next();
     let cancel = async {
         script.started.notified().await;
@@ -150,7 +115,7 @@ async fn client_cancel_tool_round() {
     };
     let (result, ()) = tokio::join!(pending, cancel);
     assert!(matches!(result, Err(LoopError::Cancelled)));
-    assert_eq!(script.active.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(script.active.load(Ordering::SeqCst), 0);
     assert!(script.requests.lock().unwrap().is_empty());
     assert!(service.next().await.unwrap().is_none());
 }
@@ -162,18 +127,18 @@ async fn client_cancel_tool_round() {
 #[case::zero(0, 0, 0)]
 #[case::negative(0, -1, -1)]
 fn sequence_repair(#[case] last: i64, #[case] sequence: i64, #[case] expected: i64) {
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::new(Script::default()), 1)).unwrap();
+    let mut service = fixtures::service(Arc::new(Script::default()), 1);
     service.input.round.last_sequence_number = last;
     let event = serde_json::from_str(&format!(
         r#"{{"type":"extension","sequence_number":{sequence}}}"#
     ))
     .unwrap();
-    let result = service.emit(event).unwrap();
+    let result = service.emit(&event).unwrap();
     let wire: SequencedEvent = transcode(&result.event).unwrap();
     assert_eq!(wire.sequence_number, Some(expected));
     assert_eq!(service.input.round.last_sequence_number, expected.max(0));
     let unnumbered = serde_json::from_str(r#"{"type":"extension"}"#).unwrap();
-    let unnumbered_result = service.emit(unnumbered).unwrap();
+    let unnumbered_result = service.emit(&unnumbered).unwrap();
     let unchanged: SequencedEvent = transcode(&unnumbered_result.event).unwrap();
     assert_eq!(unchanged.sequence_number, None);
 }
@@ -181,10 +146,8 @@ fn sequence_repair(#[case] last: i64, #[case] sequence: i64, #[case] expected: i
 #[tokio::test]
 async fn nonstreaming_followup_ends() {
     let script = Arc::new(Script::default());
-    script
-        .complete
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 1)).unwrap();
+    script.complete.store(true, Ordering::SeqCst);
+    let mut service = fixtures::service(Arc::clone(&script), 1);
     let events = collect(&mut service).await;
     assert_eq!(events.last().unwrap().kind, "error");
     assert_eq!(script.requests.lock().unwrap().len(), 1);
@@ -197,13 +160,13 @@ async fn nonstreaming_followup_ends() {
 #[tokio::test]
 async fn no_followup_for_stale_results(#[case] collected: bool) {
     let script = Arc::new(Script::default());
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 1)).unwrap();
+    let mut service = fixtures::service(Arc::clone(&script), 1);
     if collected {
         service.input.round.next_step().await.unwrap();
     }
     service.input.round.tool_results_for_response = false;
     assert!(matches!(
-        service.followup().await.unwrap(),
+        followup(&mut service).await.unwrap(),
         RoundStep::Finished
     ));
     assert!(script.requests.lock().unwrap().is_empty());
@@ -212,48 +175,62 @@ async fn no_followup_for_stale_results(#[case] collected: bool) {
 
 #[tokio::test]
 async fn initial_failure_is_emitted_once() {
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::new(Script::default()), 1)).unwrap();
-    service.input.round.phase = Phase::Finished;
-    service.input.round.stream_error = Some(StreamError {
-        status_code: Some(503),
-        message: String::from("failed"),
-    });
-    let events = collect(&mut service).await;
-    assert_eq!(events.len(), 1);
-    assert_eq!(events.first().unwrap().kind, "error");
-    assert_eq!(events.first().unwrap().sequence, Some(1));
+    let script = Arc::new(Script::default());
+    script.followup_failure.store(true, Ordering::SeqCst);
+    let mut service = fixtures::service(Arc::clone(&script), 1);
+    service.input.round.base_iterator = None;
+    let mut discovery_event = StreamEvent::new(McpEventKind::ListToolsInProgress, 1, 0);
+    discovery_event
+        .fields
+        .insert(String::from("item_id"), EventField::from("discovery"));
+    service
+        .input
+        .round
+        .mcp_discovery_events
+        .push_back(discovery_event);
+    let discovery = service.next().await.unwrap().unwrap();
+    let first: SequencedEvent = transcode(&discovery.event).unwrap();
+    assert_eq!(
+        first.payload.get("type"),
+        Some(&Json::Text(String::from(
+            "response.mcp_list_tools.in_progress"
+        )))
+    );
+    let result = service.next().await.unwrap().unwrap();
+    let wire: SequencedEvent = transcode(&result.event).unwrap();
+    let expected: Json = serde_json::from_str(r#"{"type":"mcp_gateway_error","code":"503","param":null,"message":"provider unavailable"}"#).unwrap();
+    assert_eq!(wire.payload.get("error"), Some(&expected));
+    assert_eq!(wire.sequence_number, Some(2));
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
+    assert!(service.next().await.unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
 async fn timeout_drops_inflight_tool() {
     let script = Arc::new(Script::default());
-    script
-        .block
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 1)).unwrap();
+    script.block.store(true, Ordering::SeqCst);
+    let mut service = fixtures::service(Arc::clone(&script), 1);
     assert!(matches!(service.next().await, Err(LoopError::Timeout(_))));
-    assert_eq!(script.active.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(script.active.load(Ordering::SeqCst), 0);
     assert!(service.next().await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn limits_bound_queues_and_events() {
-    let configured = input(Arc::new(Script::default()), 1);
-    let mut service = ResponsesMcpStreamLoop::new(configured).unwrap();
+    let mut service = fixtures::service(Arc::new(Script::default()), 1);
     service.input.limits.max_json_bytes = 2;
     service.check_bytes(2).unwrap();
     assert!(matches!(service.check_bytes(1), Err(LoopError::Limit(_))));
     service.input.limits.max_json_bytes = usize::MAX;
     service.input.limits.max_items = 5;
     assert!(matches!(service.next().await, Err(LoopError::Limit(_))));
-    let bounded_input = input(Arc::new(Script::default()), 1);
-    let mut bounded = ResponsesMcpStreamLoop::new(bounded_input).unwrap();
+    let mut bounded = fixtures::service(Arc::new(Script::default()), 1);
     bounded.input.limits.max_event_bytes = 0;
     assert!(matches!(bounded.next().await, Err(LoopError::Limit(_))));
-    let mut rejected = input(Arc::new(Script::default()), 1);
+    let mut rejected = fixtures::service(Arc::new(Script::default()), 1).input;
     rejected.limits.max_json_bytes = 0;
     assert!(matches!(
-        ResponsesMcpStreamLoop::new(rejected),
+        StreamLoop::new(rejected),
         Err(LoopError::Limit(_))
     ));
 }
@@ -269,54 +246,35 @@ async fn limits_bound_queues_and_events() {
 #[case::empty_name(r#"{"type":"function_call","name":"","call_id":"call"}"#, 2)]
 #[case::empty_id(r#"{"type":"function_call","name":"weather","call_id":""}"#, 2)]
 #[tokio::test]
-async fn tool_event_shapes(#[case] fields: &str, #[case] count: usize) {
+async fn orphan_event_shapes(#[case] fields: &str, #[case] count: usize) {
     let script = Arc::new(Script::default());
     *script.results.lock().unwrap() = Some(vec![McpToolResult {
         tool_call_id: Some(String::from("other")),
         name: None,
         result: String::from("orphan"),
     }]);
-    let mut service = ResponsesMcpStreamLoop::new(input(script, 1)).unwrap();
+    let mut service = fixtures::service(script, 1);
     let mut response = nested_response(&fixtures::completion(true))
         .unwrap()
         .clone();
     response.output = vec![ResponseOutputItem::Unknown(
         serde_json::from_str(fields).unwrap(),
     )];
-    service.run_tools(&response).await.unwrap();
+    run_tools(&mut service, &response).await.unwrap();
     assert_eq!(service.events.len(), count);
     if count == 6 {
-        let progress: SequencedEvent = transcode(service.events.get(1).unwrap()).unwrap();
+        let progress: SequencedEvent = transcode(&service.events[1]).unwrap();
         assert_eq!(progress.sequence_number, Some(2));
     }
     let done: SequencedEvent = transcode(service.events.back().unwrap()).unwrap();
-    let Some(Json::Object(item)) = done.payload.get("item") else {
-        panic!("a completion item")
-    };
-    assert_eq!(item.get("name"), Some(&Json::Text(String::from("unknown"))));
-    assert_eq!(item.get("arguments"), Some(&Json::Text(String::from("{}"))));
-    assert_eq!(
-        item.get("id"),
-        Some(&Json::Text(String::from("mcp_12345678")))
-    );
-    assert_eq!(
-        item.get("approval_request_id"),
-        Some(&Json::Text(String::from("mcpr_12345678")))
-    );
-    assert_eq!(
-        item.get("output"),
-        Some(&Json::Text(String::from("orphan")))
-    );
-    assert_eq!(
-        item.get("status"),
-        Some(&Json::Text(String::from("completed")))
-    );
+    let expected: Json = serde_json::from_str(r#"{"type":"mcp_call","id":"mcp_12345678","name":"unknown","arguments":"{}","approval_request_id":"mcpr_12345678","output":"orphan","status":"completed","server_label":"litellm","error":null}"#).unwrap();
+    assert_eq!(done.payload.get("item"), Some(&expected));
 }
 
 #[tokio::test]
 async fn generation_failure_keeps_followup() {
     let script = Arc::new(Script::default());
-    let mut service = ResponsesMcpStreamLoop::new(input(Arc::clone(&script), 1)).unwrap();
+    let mut service = fixtures::service(Arc::clone(&script), 1);
     let mut response = nested_response(&fixtures::completion(true))
         .unwrap()
         .clone();
@@ -326,7 +284,7 @@ async fn generation_failure_keeps_followup() {
         )
         .unwrap(),
     )];
-    service.run_tools(&response).await.unwrap();
+    run_tools(&mut service, &response).await.unwrap();
     assert!(service.input.round.tool_results.is_empty());
     assert!(service.input.round.tool_results_for_response);
     assert!(script.requests.lock().unwrap().is_empty());
@@ -335,15 +293,104 @@ async fn generation_failure_keeps_followup() {
 
 #[tokio::test]
 async fn native_executor() {
-    let configured = input(Arc::new(Script::default()), 1);
-    let mut service = ResponsesMcpStreamLoop::new(ResponsesMcpStreamLoopInput {
-        executor: Arc::new(executor::executor()),
-        ..configured
-    })
-    .unwrap();
+    let mut service = fixtures::service(Arc::new(Script::default()), 1);
+    service.input.executor = Arc::new(executor::executor());
     service.next().await.unwrap().unwrap();
     assert_eq!(
         service.input.round.tool_results.first().unwrap().result,
         "native"
+    );
+}
+
+#[derive(Deserialize)]
+struct CallIdentity {
+    item_id: Option<String>,
+    item: Option<CallItemId>,
+}
+#[derive(Deserialize)]
+struct CallItemId {
+    id: String,
+}
+
+#[tokio::test]
+async fn tool_event_shapes() {
+    let mut service = fixtures::service(Arc::new(Script::default()), 1);
+    let counter = AtomicUsize::new(0);
+    service.input.round.ids =
+        Arc::new(move || format!("{:08}", counter.fetch_add(1, Ordering::SeqCst)));
+    let event = fixtures::completion(true);
+    run_tools(&mut service, nested_response(&event).unwrap())
+        .await
+        .unwrap();
+    let identities = service
+        .events
+        .iter()
+        .map(|event| transcode::<_, CallIdentity>(event).unwrap())
+        .map(|wire| {
+            wire.item_id
+                .or_else(|| wire.item.map(|item| item.id))
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(identities, vec![String::from("mcp_00000000"); 6]);
+}
+
+#[rstest]
+#[case::emitted_items(6, None, 7)]
+#[case::returned_results(0, Some(7), 0)]
+#[tokio::test]
+async fn item_limits_are_independent(
+    #[case] emitted: usize,
+    #[case] results: Option<usize>,
+    #[case] observed: usize,
+) {
+    let script = Arc::new(Script::default());
+    *script.results.lock().unwrap() = results.map(|count| {
+        vec![
+            McpToolResult {
+                tool_call_id: Some(String::from("call")),
+                name: Some(String::from("weather")),
+                result: String::from("sunny"),
+            };
+            count
+        ]
+    });
+    let mut service = fixtures::service(script, 2);
+    service.input.limits.max_items = 6;
+    for _ in 0..emitted {
+        service.next().await.unwrap().unwrap();
+    }
+    assert!(matches!(
+        service.next().await,
+        Err(LoopError::Limit(ApiLimitError::TooManyItems {
+            observed: 7,
+            limit: 6
+        }))
+    ));
+    assert_eq!(service.observed, observed);
+}
+
+fn assert_composed_stream(events: &[fixtures::View]) {
+    let mut kinds = [
+        "response.output_item.added",
+        "response.mcp_call.in_progress",
+        "response.mcp_call_arguments.delta",
+        "response.mcp_call_arguments.done",
+        "response.mcp_call.completed",
+        "response.output_item.done",
+    ]
+    .repeat(2);
+    kinds.push("response.completed");
+    let actual = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, kinds);
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        (1_i64..=13).collect::<Vec<_>>()
     );
 }

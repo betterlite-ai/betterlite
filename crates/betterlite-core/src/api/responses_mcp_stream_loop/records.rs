@@ -14,7 +14,7 @@ use crate::api::responses_mcp_stream_round::round::ResponsesMcpStreamRound;
 
 #[async_trait]
 pub trait ToolExecutor: Send + Sync {
-    async fn execute(
+    async fn execute_tools(
         &self,
         input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError>;
@@ -22,7 +22,7 @@ pub trait ToolExecutor: Send + Sync {
 
 #[async_trait]
 impl ToolExecutor for ResponsesMcpExecute<'_> {
-    async fn execute(
+    async fn execute_tools(
         &self,
         input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError> {
