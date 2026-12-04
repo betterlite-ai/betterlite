@@ -9,7 +9,7 @@ use betterlite_mcp::faults::list_outcomes::{
 use betterlite_mcp::faults::render::{dcr_fault_detail, render_token_fault};
 use betterlite_mcp::faults::types::CredentialSource;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -40,6 +40,12 @@ pub(crate) struct TokenInput {
 pub(crate) struct DcrInput {
     status: u16,
     body: String,
+}
+
+#[derive(Serialize)]
+struct OutcomeReply {
+    wire: OutcomeWireValue,
+    http: Option<u16>,
 }
 
 pub(crate) struct Op;
@@ -74,8 +80,7 @@ impl Helper for Op {
                 }));
             }
             Input::Outcome { fault, tool_count } => {
-                let (wire, http) = outcome_fields(*fault, *tool_count);
-                return Ok(json!({"wire": wire, "http": http}));
+                return outcome_reply(*fault, *tool_count);
             }
         };
         let reply = render_token_fault(&fault);
@@ -85,18 +90,15 @@ impl Helper for Op {
     }
 }
 
-fn outcome_fields(
-    fault: Option<ServerListFault>,
-    tool_count: usize,
-) -> (OutcomeWireValue, Option<u16>) {
+fn outcome_reply(fault: Option<ServerListFault>, tool_count: usize) -> HelperResult {
     let outcome = fault.map_or(
         ServerOutcome::Ok(ServerListOk { tool_count }),
         ServerOutcome::Fault,
     );
-    (
-        outcome_wire_value(&outcome),
-        fault.as_ref().map(list_fault_http_status),
-    )
+    Ok(serde_json::to_value(OutcomeReply {
+        wire: outcome_wire_value(&outcome),
+        http: fault.as_ref().map(list_fault_http_status),
+    })?)
 }
 
 mod tests;
