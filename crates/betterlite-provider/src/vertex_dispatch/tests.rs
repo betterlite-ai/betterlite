@@ -13,6 +13,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
@@ -26,6 +27,8 @@ use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_http::call::VertexLlm;
 use betterlite_vertex::gemini_request::error::{BodyError, RequestError};
+use betterlite_vertex::model_policy::capabilities::{CapabilityKind, ModelCapabilityLookup as _};
+use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -46,6 +49,7 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::gemini;
+use crate::vertex_dispatch::runtime::CatalogLookup;
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 enum Reply {
@@ -514,4 +518,243 @@ fn request_status(failure: VertexChatFailure) -> u16 {
         VertexChatFailure::Request { status, .. } => status,
         other => panic!("the failure is a request error, not {other:?}"),
     }
+}
+
+fn call() -> VertexChatRequest {
+    VertexChatRequest {
+        entry: VertexEntry::Normal,
+        model: String::from("gemini-2.5-flash"),
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
+            .expect("the request parses"),
+        project: Some(String::from("oracle-project")),
+        location: Some(String::from("us-central1")),
+        credentials: Some(SecretString::from(String::from(
+            r#"{"type": "authorized_user"}"#,
+        ))),
+        api_base: Some(String::from("https://vertex.example")),
+        api_key: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
+// LiteLLM pops these kwargs before the handler reads the request, and every other caller field stays
+#[test]
+fn options_drop_the_keys_the_handler_reads_and_keep_the_rest() {
+    let parsed = ChatRequest::parse(
+        br#"{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hi"}],"temperature":0.5,"stream":false}"#,
+    )
+    .expect("the request parses");
+    let options = convert::options(&parsed).expect("the options encode");
+    assert_eq!(options.get("messages"), None);
+    assert_eq!(options.get("model"), None);
+    assert_eq!(options.get("stream"), None);
+    assert!(options.contains_key("temperature"));
+}
+
+// _update_litellm_params reads the deployment's own fields, which the caller's options never replace
+#[test]
+fn litellm_params_carry_the_deployments_fields() {
+    let params = convert::litellm_params(&call());
+    assert_eq!(
+        params.get("model"),
+        Some(&Json::Text(String::from("gemini-2.5-flash")))
+    );
+    assert_eq!(
+        params.get("api_base"),
+        Some(&Json::Text(String::from("https://vertex.example")))
+    );
+    assert_eq!(
+        params.get("vertex_project"),
+        Some(&Json::Text(String::from("oracle-project")))
+    );
+    assert_eq!(
+        params.get("vertex_location"),
+        Some(&Json::Text(String::from("us-central1")))
+    );
+    assert_eq!(
+        params.get("vertex_credentials"),
+        Some(&Json::Text(String::from(r#"{"type": "authorized_user"}"#)))
+    );
+}
+
+#[test]
+fn litellm_params_leave_out_the_fields_the_call_does_not_have() {
+    let mut missing = call();
+    missing.api_base = Some(String::new());
+    missing.project = None;
+    missing.location = None;
+    missing.credentials = None;
+    let params = convert::litellm_params(&missing);
+    assert_eq!(params.get("api_base"), None);
+    assert_eq!(params.get("vertex_project"), None);
+    assert_eq!(params.get("vertex_location"), None);
+    assert_eq!(params.get("vertex_credentials"), None);
+    assert_eq!(
+        params.get("model"),
+        Some(&Json::Text(String::from("gemini-2.5-flash")))
+    );
+}
+
+// the pinned values are the fallback after the caller's own options, so an empty api_base pins nothing
+#[test]
+fn pinned_keeps_the_values_the_caller_can_override() {
+    let pinned = convert::pinned(&call());
+    assert_eq!(
+        pinned.options.get("vertex_project"),
+        Some(&Json::Text(String::from("oracle-project")))
+    );
+    assert_eq!(
+        pinned.options.get("vertex_location"),
+        Some(&Json::Text(String::from("us-central1")))
+    );
+    assert_eq!(
+        pinned.options.get("vertex_credentials"),
+        Some(&Json::Text(String::from(r#"{"type": "authorized_user"}"#)))
+    );
+    assert_eq!(pinned.api_base.as_deref(), Some("https://vertex.example"));
+    assert!(pinned.credentials.is_empty());
+}
+
+#[test]
+fn pinned_leaves_out_the_fields_the_call_does_not_have() {
+    let mut empty = call();
+    empty.api_base = Some(String::new());
+    empty.project = None;
+    empty.location = None;
+    empty.credentials = None;
+    let pinned = convert::pinned(&empty);
+    assert_eq!(pinned.options.get("vertex_project"), None);
+    assert_eq!(pinned.options.get("vertex_location"), None);
+    assert_eq!(pinned.options.get("vertex_credentials"), None);
+    assert_eq!(pinned.api_base, None);
+}
+
+// a credential source reaches the partner as the same document text the SDK reads
+#[test]
+fn a_credential_source_is_written_as_its_document() {
+    let source = ConfiguredCredentials::from_text(String::from(
+        r#"{"type": "service_account", "project_id": "oracle-project", "private_key": "oracle-key", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "universe_domain": "oracle.example"}"#,
+    ))
+    .expect("the service account decodes");
+    let Json::Text(document) = convert::credential_json(&source) else {
+        panic!("the credential document is text");
+    };
+    let parsed: BTreeMap<String, Json> =
+        serde_json::from_str(&document).expect("the document is JSON");
+    assert_eq!(
+        parsed.get("client_email"),
+        Some(&Json::Text(String::from(
+            "oracle@oracle-project.iam.gserviceaccount.com"
+        )))
+    );
+    assert_eq!(
+        parsed.get("project_id"),
+        Some(&Json::Text(String::from("oracle-project")))
+    );
+}
+
+#[test]
+fn a_credential_text_passes_through_unchanged() {
+    let text = ConfiguredCredentials::Text(SecretString::from(String::from("{not json")));
+    assert_eq!(
+        convert::credential_json(&text),
+        Json::Text(String::from("{not json"))
+    );
+}
+
+// LiteLLM raises VertexAIError and the proxy sends its headers with the error response
+#[test]
+fn a_provider_failure_carries_the_provider_headers() {
+    let vertex = VertexAiError {
+        status_code: 429,
+        message: String::from("slow down"),
+        headers: Some(BTreeMap::from([
+            (String::from("retry-after"), String::from("3")),
+            (String::from("bad header"), String::from("1")),
+            (String::from("x-rate-limit"), String::from("not a\nvalue")),
+        ])),
+    };
+    let failure = gemini::provider_failure(&vertex);
+    let VertexChatFailure::Provider {
+        status,
+        headers,
+        body,
+    } = failure
+    else {
+        panic!("a provider failure keeps the provider shape");
+    };
+    assert_eq!(status, 429);
+    assert_eq!(
+        headers.get(RETRY_AFTER).expect("the retry header stays"),
+        "3"
+    );
+    assert_eq!(headers.len(), 1);
+    let text = std::str::from_utf8(&body).expect("the body is text");
+    assert!(text.contains("\"type\":\"rate_limit_error\""));
+}
+
+fn model_catalog(source: &str) -> Arc<ModelCatalog> {
+    Arc::new(
+        ModelCatalog::parse(source.as_bytes(), UnknownFields::Reject).expect("the catalog parses"),
+    )
+}
+
+// the catalog is read under vertex_ai/<model> first, the key LiteLLM asks the model list for
+#[test]
+fn the_catalog_lookup_asks_the_qualified_name_first() {
+    let lookup = CatalogLookup {
+        catalog: model_catalog(
+            r#"{
+                "vertex_ai/gemini-2.5-flash": {"supports_system_messages": true, "supports_response_schema": false},
+                "gemini-2.5-flash": {"supports_system_messages": false, "supports_response_schema": true}
+            }"#,
+        ),
+    };
+    let system = lookup
+        .supports(
+            CapabilityKind::SystemMessages,
+            "gemini-2.5-flash",
+            "vertex_ai",
+        )
+        .expect("the qualified entry answers");
+    let schema = lookup
+        .supports(
+            CapabilityKind::ResponseSchema,
+            "gemini-2.5-flash",
+            "vertex_ai",
+        )
+        .expect("the qualified entry answers");
+    assert!(system);
+    assert!(!schema);
+}
+
+#[test]
+fn the_catalog_lookup_falls_back_to_the_bare_model_name() {
+    let lookup = CatalogLookup {
+        catalog: model_catalog(
+            r#"{"gemini-2.5-pro": {"supports_system_messages": true, "supports_response_schema": true}}"#,
+        ),
+    };
+    let system = lookup
+        .supports(
+            CapabilityKind::SystemMessages,
+            "gemini-2.5-pro",
+            "vertex_ai",
+        )
+        .expect("the bare entry answers");
+    assert!(system);
+}
+
+#[test]
+fn the_catalog_lookup_reports_a_missing_model_by_its_qualified_name() {
+    let lookup = CatalogLookup {
+        catalog: model_catalog("{}"),
+    };
+    let error = lookup
+        .supports(CapabilityKind::SystemMessages, "missing-model", "vertex_ai")
+        .expect_err("no entry answers");
+    assert_eq!(
+        error.message,
+        "the model catalog has no entry for vertex_ai/missing-model"
+    );
 }

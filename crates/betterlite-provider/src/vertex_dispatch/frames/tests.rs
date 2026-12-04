@@ -434,6 +434,7 @@ struct TypedFrames {
     items: std::vec::IntoIter<Result<Json, BridgeStreamError>>,
 }
 
+#[async_trait::async_trait]
 impl TypedChunkStream for TypedFrames {
     async fn next_chunk(&mut self) -> Result<Option<Json>, BridgeStreamError> {
         match self.items.next() {

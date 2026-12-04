@@ -257,6 +257,20 @@ fn the_settings_generic_base_follows_the_pin() {
 }
 
 #[test]
+fn an_empty_configured_fallback_base_reads_as_unset() {
+    let settings = VertexDispatchSettings {
+        vertex_api_base: Some(String::new()),
+        gemini_api_base: Some(String::new()),
+        ..VertexDispatchSettings::default()
+    };
+    let case = Case::new("gemini-1.5-pro");
+    assert!(case.resolve(&settings).api_base.is_none());
+    let mut beta = Case::new("gemini-1.5-pro");
+    beta.entry = Entry::Beta;
+    assert!(beta.resolve(&settings).api_base.is_none());
+}
+
+#[test]
 fn normal_falls_back_to_the_vertex_base() {
     let settings = VertexDispatchSettings {
         project: None,
@@ -534,6 +548,13 @@ fn bge_names_route_to_the_legacy_handler() {
     let path = Case::new("bge/multilingual-e5");
     assert_eq!(path.resolve(&configured()).route, Route::Legacy);
     let mixed = Case::new("BGE-large");
+    assert_eq!(mixed.resolve(&configured()).route, Route::Legacy);
+}
+
+// the case-insensitive match alone sends a gemini-named model to the legacy handler
+#[test]
+fn a_case_insensitive_bge_name_alone_routes_to_the_legacy_handler() {
+    let mixed = Case::new("gemini-bge");
     assert_eq!(mixed.resolve(&configured()).route, Route::Legacy);
 }
 
