@@ -24,6 +24,7 @@ use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
+use tokio::task::block_in_place;
 use url::Url;
 
 use crate::state::shared::Shared;
@@ -94,7 +95,7 @@ impl ProviderEndpointListing {
             api_base: credentials.api_base,
             api_key: credentials.api_key,
         };
-        tokio::task::block_in_place(|| {
+        block_in_place(|| {
             Handle::current().block_on(lemonade::get_models(
                 &transport,
                 &self.lemonade,
@@ -180,9 +181,8 @@ impl TagsTransport for ServerHttp<'_> {
         let headers = header_map(&request.headers)?;
         let url = request.url.clone();
         let deadline = request.timeout;
-        let response = tokio::task::block_in_place(|| {
-            Handle::current().block_on(self.fetch(&url, headers, deadline))
-        })?;
+        let response =
+            block_in_place(|| Handle::current().block_on(self.fetch(&url, headers, deadline)))?;
         Ok(TagsResponse {
             status: response.status,
             body: response.body,
@@ -197,11 +197,11 @@ impl ModelInfoClient for ServerHttp<'_> {
         &self,
         request: &ModelInfoRequest,
     ) -> impl Future<Output = Result<FetchResponse, TransportFailure>> + Send {
-        let headers = header_map(&request.headers);
+        let parsed_headers = header_map(&request.headers);
         let url = request.url.clone();
         let deadline = request.timeout;
         async move {
-            let headers = headers?;
+            let headers = parsed_headers?;
             self.fetch(&url, headers, deadline).await
         }
     }

@@ -227,22 +227,14 @@ pub(super) fn self_hosted_answer(
     upstream_headers: HeaderMap,
     upstream_time: Duration,
 ) -> Result<ChatStreamAnswer, ChatFailure> {
-    self_hosted_frames(result)
-        .ok_or(ChatFailure::Mismatched)
-        .map(|frames| ChatStreamAnswer {
-            body: frames,
-            upstream_headers,
-            upstream_time,
-        })
-}
-
-fn self_hosted_frames(
-    result: OperationResult,
-) -> Option<BoxStream<'static, Result<Vec<u8>, HttpError>>> {
-    match result {
-        OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) => Some(frames),
-        _ => None,
-    }
+    let OperationResult::SelfHosted(SelfHostedResult::Stream(body)) = result else {
+        return Err(ChatFailure::Mismatched);
+    };
+    Ok(ChatStreamAnswer {
+        body,
+        upstream_headers,
+        upstream_time,
+    })
 }
 
 pub(super) fn relayed_stream(

@@ -90,7 +90,6 @@ fn mark_text_stream_absent(
     }
 }
 
-// the chat endpoint reached for a chat-catalog deployment, with the one Anthropic runtime the application built
 pub(super) async fn chat_bridge(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
@@ -134,7 +133,6 @@ pub(super) async fn chat_bridge(
     Ok(ChatCallAnswer::Buffered(text_result(answer)))
 }
 
-// Only the Anthropic and regional adapters read a runtime, so every other deployment keeps the route's stream.
 async fn streamed_answer(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
@@ -166,31 +164,34 @@ async fn streamed_answer(
     let model = call.request.model.as_deref();
     let options = call.request.stream_options.as_ref();
     let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
-    let took = started.elapsed();
-    // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
+    stream_result(result, headers, model, usage, started.elapsed())
+}
+
+fn stream_result(
+    result: OperationResult,
+    headers: HeaderMap,
+    model: Option<&str>,
+    usage: bool,
+    took: Duration,
+) -> Result<TextStreamAnswer, TextCompletionFailure> {
     if let OperationResult::Stream(stream) = result {
         return Ok(chat_stream_answer(*stream, model, usage, took));
     }
-    // the self-hosted gateway already wrote OpenAI chat frames, read like any provider's chat stream
-    if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
-        let chunks = ChatChunks {
-            bytes: frames,
-            parser: SseParser::default(),
-            model: model.unwrap_or_default().to_owned(),
-            usage: ChunkUsage::Chat(usage),
+    let (frames, chunk_usage) =
+        if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
+            (frames, ChunkUsage::Chat(usage))
+        } else if let OperationResult::Anthropic(AnthropicResult::Stream(frames))
+        | OperationResult::Regional(RegionalResult::Stream(frames)) = result
+        {
+            (frames, ChunkUsage::Anthropic)
+        } else {
+            return Err(TextCompletionFailure::internal(MISMATCHED));
         };
-        return Ok(frames_answer(chunks, headers, took));
-    }
-    let (OperationResult::Anthropic(AnthropicResult::Stream(frames))
-    | OperationResult::Regional(RegionalResult::Stream(frames))) = result
-    else {
-        return Err(TextCompletionFailure::internal(MISMATCHED));
-    };
     let chunks = ChatChunks {
         bytes: frames,
         parser: SseParser::default(),
         model: model.unwrap_or_default().to_owned(),
-        usage: ChunkUsage::Anthropic,
+        usage: chunk_usage,
     };
     Ok(frames_answer(chunks, headers, took))
 }
