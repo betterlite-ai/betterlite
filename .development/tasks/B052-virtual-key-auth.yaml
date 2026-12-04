@@ -157,6 +157,7 @@ dod:
     proof: [slot-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/virtual_key_auth/) | test(/^auth::/) | test(/^auth_key_validation::/) | test(/^master_database_auth::/) | test(/^api::batch_list_route::tests::/) | test(/^admission_control::tests::boundaries::/)'
   commands:
     - id: behavior-tests
       why: Auth ordering, identity isolation or public errors differ from source.
