@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 pub(crate) use super::admission::create;
-use super::answer::answer;
+use super::answer::{AnswerRequest, answer};
 use super::{blocked, dispatch, processing};
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
@@ -53,6 +53,7 @@ pub(super) async fn execute(
     state: &CreateState,
     mut prepared: PreCallOutput,
     context: Option<AuthContext>,
+    client_model: Option<String>,
 ) -> ProducedResponse {
     let source_key = context
         .as_ref()
@@ -79,7 +80,13 @@ pub(super) async fn execute(
     };
     let background = call.background == Some(true);
     let created = dispatch::execute(provider, call, prepared.logging).await;
-    let mut response = complete(state, created, context.as_ref(), background, &mut headers).await;
+    let request = AnswerRequest {
+        context: context.as_ref(),
+        background,
+        request_data: &prepared.data,
+        client_model: client_model.as_deref(),
+    };
+    let mut response = complete(state, created, &mut headers, &request).await;
     let target = match &mut response {
         ProducedResponse::Plain(plain) => plain.headers_mut(),
         ProducedResponse::Streaming(streamed) => &mut streamed.headers,
@@ -91,9 +98,8 @@ pub(super) async fn execute(
 async fn complete(
     state: &CreateState,
     result: Result<ResponsesResult, DispatchError>,
-    context: Option<&AuthContext>,
-    background: bool,
     headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
     match result {
         Ok(created) => {
@@ -103,7 +109,7 @@ async fn complete(
                     Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
                 };
             }
-            answer(state, created, context, background).await
+            answer(state, created, request, &headers.hidden_params).await
         }
         Err(error) => ProducedResponse::Plain(dispatch_failure(
             error,

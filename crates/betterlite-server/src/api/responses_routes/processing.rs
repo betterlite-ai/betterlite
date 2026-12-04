@@ -67,11 +67,14 @@ pub(super) async fn respond(
     state: Arc<CreateState>,
     prepared: PreCallOutput,
     context: Option<AuthContext>,
+    client_model: Option<String>,
 ) -> Response {
     let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
     let produced = async move {
-        Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, context)).await)
+        Ok::<ProducedResponse, SseFailure>(
+            Box::pin(execute(&state, prepared, context, client_model)).await,
+        )
     };
     let mut response =
         match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)

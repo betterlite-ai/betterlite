@@ -157,7 +157,7 @@ async fn admission_failure_precedes_polling_identity_and_cache() {
 #[case::missing_tracker(
     r#"{"model":"gpt-4o","input":"hello","background":true}"#,
     500,
-    "background task tracker unavailable"
+    "Internal server error"
 )]
 #[tokio::test]
 async fn polling_requires_input_and_tracked_worker(

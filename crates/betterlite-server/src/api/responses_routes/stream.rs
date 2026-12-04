@@ -7,6 +7,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::response_synthetic_events::{
@@ -29,6 +30,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
     GenericEvent, ResponsesAPIStreamingResponse,
 };
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, ResponseEventDecodeError, decode_response_event,
 };
@@ -49,6 +51,8 @@ use crate::sse_data_generator::types::{
     StreamErrorState, StreamFailure, StreamSource,
 };
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+
+const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 
 pub(crate) struct StreamState;
 
@@ -99,8 +103,21 @@ pub(super) async fn answer(
     live: CreateLive,
     state: &CreateState,
     context: Option<AuthContext>,
+    data: &Object,
+    client_model: Option<&str>,
 ) -> ProducedResponse {
     let items = events(live, Arc::clone(&state.server), context);
+    let mut request_data: BTreeMap<String, JsonValue> = data
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    // the streaming iterator's model restamp reads the pre-alias client model from here
+    if let Some(model) = client_model.filter(|model| !model.is_empty()) {
+        request_data.insert(
+            CLIENT_MODEL_KEY.to_owned(),
+            JsonValue::String(model.to_owned()),
+        );
+    }
     let emitted = state
         .generator
         .generate(GeneratorInput {
@@ -110,7 +127,7 @@ pub(super) async fn answer(
                 snapshot: None,
             },
             key: (),
-            request_data: BTreeMap::new(),
+            request_data,
             request: None,
             responses_stream_errors: true,
         })

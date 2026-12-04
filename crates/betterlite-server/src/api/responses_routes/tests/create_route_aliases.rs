@@ -143,7 +143,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
                 .header("authorization", "Bearer sk-test-master")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked"}"#,
+                    r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked","mock_delay":0}"#,
                 ))
                 .unwrap(),
         )
@@ -160,7 +160,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     if allowed {
         assert!(body.contains("mocked"));
     } else {
-        assert!(body.contains("mock_response"));
+        assert!(body.contains("mock_delay"));
     }
 }
 

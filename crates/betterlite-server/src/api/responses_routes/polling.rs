@@ -76,6 +76,7 @@ pub(super) async fn admit(
     prepared: PreCallOutput,
     context: Option<AuthContext>,
     parts: &Parts,
+    client_model: Option<String>,
 ) -> Response {
     let Some(tasks) = parts.extensions.get::<TaskTracker>().cloned() else {
         return internal("background task tracker unavailable");
@@ -106,6 +107,7 @@ pub(super) async fn admit(
         state,
         context,
         logging: Mutex::new(Some(prepared.logging)),
+        client_model,
     };
     tasks.spawn(worker(processor, polling_id, data, scope));
     Json(queued).into_response()
@@ -183,6 +185,7 @@ struct BackgroundProcessor {
     state: Arc<CreateState>,
     context: Option<AuthContext>,
     logging: Mutex<Option<LoggingState>>,
+    client_model: Option<String>,
 }
 #[async_trait]
 impl PollRequestProcessor for BackgroundProcessor {
@@ -207,6 +210,7 @@ impl PollRequestProcessor for BackgroundProcessor {
             Arc::clone(&self.state),
             PreCallOutput { data, logging },
             self.context.clone(),
+            self.client_model.clone(),
         )
         .await;
         response_source(response)

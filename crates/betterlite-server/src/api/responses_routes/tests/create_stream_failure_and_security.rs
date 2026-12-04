@@ -65,6 +65,51 @@ pub(super) async fn stream_exchange(terminal: Terminal, pace: Pace) {
     );
 }
 
+#[tokio::test]
+async fn aliased_stream_keeps_the_client_model_on_every_event() {
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
+    let stream = format!("data: {created}\n\ndata: [DONE]\n\n");
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  model_alias_map:\n    client-model: gpt-4o\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"client-model","input":"hello","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let events = parse_events(&text);
+    let Some(Json::Object(first)) = events.first() else {
+        panic!("expected a created event")
+    };
+    assert_eq!(
+        first.get("model"),
+        Some(&Json::Text(String::from("client-model")))
+    );
+    upstream.finish().unwrap();
+}
+
 #[rstest]
 #[case::ordinary("", false, 403)]
 #[case::disabled("  disable_responses_id_security: true\n", false, 200)]
@@ -269,6 +314,10 @@ fn assert_stream_events(text: &str, terminal: bool) {
     assert_eq!(
         first.get("type"),
         Some(&Json::Text(String::from("response.created")))
+    );
+    assert_eq!(
+        first.get("model"),
+        Some(&Json::Text(String::from("gpt-4o")))
     );
     if terminal {
         assert_output_usage(last_response);
