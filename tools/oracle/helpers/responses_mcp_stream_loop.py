@@ -3,18 +3,20 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 from types import ModuleType
-from typing import ClassVar, Final, TypeVar, cast
+from typing import ClassVar, Final, NotRequired, TypeVar, cast
 
 import litellm
 from litellm.responses.mcp.litellm_proxy_mcp_handler import (
     LiteLLM_Proxy_MCP_Handler as Proxy,
+)
+from litellm.responses.mcp.litellm_proxy_mcp_handler import (
     MCPToolResult,
 )
 from litellm.responses.mcp.mcp_streaming_iterator import MCPEnhancedStreamingIterator
 from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator as StreamBase
 from litellm.types.llms.openai import ResponseCompletedEvent, ResponsesAPIStreamingResponse
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import NotRequired, TypedDict, override
+from typing_extensions import TypedDict, override
 
 from responses_mcp_discovery import Recorder
 
@@ -61,6 +63,14 @@ class EventView(TypedDict):
     item: NotRequired[ItemView]
     response: NotRequired[ResponseView]
     error: NotRequired[ErrorView]
+
+
+class Output(TypedDict):
+    events: list[EventView]
+    requests: list[dict[str, JsonValue]]
+    effects: list[str]
+    diagnostics: list[dict[str, str]]
+    active: int
 
 
 class ScriptError(Exception):
@@ -139,9 +149,12 @@ class HandlerModule(ModuleType):
 
 async def drive(iterator: MCPEnhancedStreamingIterator) -> list[EventView]:
     events: list[EventView] = []
-    async for event in iterator:
+    while True:
+        try:
+            event = await iterator.__anext__()
+        except StopAsyncIteration:
+            return events
         events.append(TypeAdapter(EventView).validate_json(event.model_dump_json()))
-    return events
 
 
 async def compute(spec: Input, script: Script) -> list[EventView]:
@@ -183,7 +196,8 @@ def run(spec: Input) -> JsonValue:
             "Error in tool execution", "Error creating follow-up iterator", "MCP auto-execute hit",
         ))
     ]
-    return JSON.validate_python({
+    output: Output = {
         "events": events, "requests": script.requests, "effects": script.effects,
         "diagnostics": diagnostics, "active": script.active,
-    })
+    }
+    return JSON.validate_python(output)

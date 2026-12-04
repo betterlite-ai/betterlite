@@ -9,11 +9,8 @@ use crate::api::response_id_traversal::response_id::transcode;
 use crate::api::responses_mcp_events::call::{McpCallRequest, create_mcp_call_events};
 use crate::api::responses_mcp_events::event::{EventField, McpEventKind, StreamEvent};
 use crate::api::responses_mcp_execute::ResponsesMcpExecuteInput;
-use crate::api::responses_mcp_execute::error::ExecuteError;
 use crate::api::responses_mcp_results::McpToolResult;
-use crate::api::responses_mcp_tool_selection::{
-    McpToolCall, McpToolCallDetails, extract_tool_call_details,
-};
+use crate::api::responses_mcp_tool_selection::{McpToolCallDetails, extract_tool_call_details};
 // ast-grep-ignore: no-long-names
 use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response as extract_calls;
 
@@ -58,7 +55,12 @@ impl ResponsesMcpStreamLoop<'_> {
         &mut self,
         response: &ResponsesApiResponse,
     ) -> Result<(), LoopError> {
-        match self.execute(response).await {
+        let outcome = async {
+            let (mut batch, results) = self.execute(response).await?;
+            self.store_results(&mut batch, results)
+        }
+        .await;
+        match outcome {
             Ok(()) => Ok(()),
             Err(failure @ (LoopError::Limit(_) | LoopError::Cancelled | LoopError::Timeout(_))) => {
                 Err(failure)
@@ -70,7 +72,8 @@ impl ResponsesMcpStreamLoop<'_> {
                 | LoopError::Selection(_)
                 | LoopError::Followup(_)
                 | LoopError::Json(_)
-                | LoopError::Arguments),
+                | LoopError::Arguments
+                | LoopError::Execute(_)),
             ) => {
                 self.diagnostic_failure("Error in tool execution", &failure.to_string());
                 self.input.round.tool_results.clear();
@@ -80,37 +83,17 @@ impl ResponsesMcpStreamLoop<'_> {
         }
     }
 
-    async fn execute(&mut self, response: &ResponsesApiResponse) -> Result<(), LoopError> {
+    async fn execute(
+        &mut self,
+        response: &ResponsesApiResponse,
+    ) -> Result<(ToolEvents, Vec<McpToolResult>), LoopError> {
         let calls = extract_calls(response);
         self.input
             .limits
             .check(ApiBoundariesInput::Items(ItemsBoundary {
                 known_count: calls.len().saturating_mul(6),
             }))?;
-        let mut batch = self.prepare_batch(response, &calls)?;
-        self.input.round.tool_call_round = self.input.round.tool_call_round.saturating_add(1);
-        self.begin_calls(&mut batch)?;
-        let result = self
-            .input
-            .executor
-            .execute(&ResponsesMcpExecuteInput {
-                tool_server_map: &self.input.round.tool_server_map,
-                tool_calls: &calls,
-                headers: &self.input.round.headers,
-                context: &self.input.context,
-            })
-            .await;
-        self.store_results(&mut batch, result)?;
-        self.input.round.tool_results_for_response = true;
-        Ok(())
-    }
-
-    fn prepare_batch(
-        &self,
-        response: &ResponsesApiResponse,
-        calls: &[McpToolCall],
-    ) -> Result<ToolEvents, LoopError> {
-        Ok(ToolEvents {
+        let mut batch = ToolEvents {
             details: calls
                 .iter()
                 .map(extract_tool_call_details)
@@ -121,30 +104,35 @@ impl ResponsesMcpStreamLoop<'_> {
                     .unwrap_or(i64::MAX)
                     .max(self.input.round.round_max_output_index.saturating_add(1)),
             ),
-        })
+        };
+        self.input.round.tool_call_round = self.input.round.tool_call_round.saturating_add(1);
+        self.begin_calls(&mut batch)?;
+        let request = ResponsesMcpExecuteInput {
+            tool_server_map: &self.input.round.tool_server_map,
+            tool_calls: &calls,
+            headers: &self.input.round.headers,
+            context: &self.input.context,
+        };
+        let results = self.input.executor.execute(&request).await?;
+        Ok((batch, results))
     }
 
     fn store_results(
         &mut self,
         batch: &mut ToolEvents,
-        result: Result<Vec<McpToolResult>, ExecuteError>,
+        results: Vec<McpToolResult>,
     ) -> Result<(), LoopError> {
-        self.input.round.tool_results = match result {
-            Ok(results) => {
-                self.input
-                    .limits
-                    .check(ApiBoundariesInput::Items(ItemsBoundary {
-                        known_count: results.len(),
-                    }))?;
-                self.check_bytes(serde_json::to_vec(&results)?.len())?;
-                self.complete_calls(batch, &results)?;
-                results
-            }
-            Err(failure) => {
-                self.diagnostic_failure("Error in tool execution", &failure.to_string());
-                Vec::new()
-            }
-        };
+        self.input
+            .limits
+            .check(ApiBoundariesInput::Items(ItemsBoundary {
+                known_count: results.len(),
+            }))?;
+        self.check_bytes(serde_json::to_vec(&results)?.len())?;
+        for result in &results {
+            self.complete_call(batch, result)?;
+        }
+        self.input.round.tool_results = results;
+        self.input.round.tool_results_for_response = true;
         Ok(())
     }
 
@@ -183,41 +171,38 @@ impl ResponsesMcpStreamLoop<'_> {
         Ok(())
     }
 
-    fn complete_calls(
+    fn complete_call(
         &mut self,
         batch: &mut ToolEvents,
-        results: &[McpToolResult],
+        result: &McpToolResult,
     ) -> Result<(), LoopError> {
-        for result in results {
-            let location = result
-                .tool_call_id
-                .as_ref()
-                .and_then(|id| batch.locations.get(id))
-                .cloned()
-                .unwrap_or_else(|| {
-                    let index = batch.next_index;
-                    batch.next_index = batch.next_index.saturating_add(1);
-                    (self.new_id("mcp"), index)
-                });
-            let fallback = McpToolCallDetails {
-                name: None,
-                arguments: None,
-                call_id: None,
-            };
-            let details = batch
-                .details
-                .iter()
-                .find(|details| details.call_id == result.tool_call_id)
-                .unwrap_or(&fallback);
-            let item = CompletedItem {
-                call: call_item(details, location.0.clone(), "completed")?,
-                approval_request_id: self.new_id("mcpr"),
-                error: None,
-                output: result.result.clone(),
-            };
-            self.completed_event(item, location.1)?;
-        }
-        Ok(())
+        let location = result
+            .tool_call_id
+            .as_ref()
+            .and_then(|id| batch.locations.get(id))
+            .cloned()
+            .unwrap_or_else(|| {
+                let index = batch.next_index;
+                batch.next_index = batch.next_index.saturating_add(1);
+                (self.new_id("mcp"), index)
+            });
+        let fallback = McpToolCallDetails {
+            name: None,
+            arguments: None,
+            call_id: None,
+        };
+        let details = batch
+            .details
+            .iter()
+            .find(|details| details.call_id == result.tool_call_id)
+            .unwrap_or(&fallback);
+        let item = CompletedItem {
+            call: call_item(details, location.0.clone(), "completed")?,
+            approval_request_id: self.new_id("mcpr"),
+            error: None,
+            output: result.result.clone(),
+        };
+        self.completed_event(item, location.1)
     }
 
     fn completed_event(&mut self, item: CompletedItem, output_index: i64) -> Result<(), LoopError> {

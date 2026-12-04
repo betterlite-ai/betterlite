@@ -27,9 +27,15 @@ pub(crate) struct Input {
     pub initial: ResponsesAPIStreamingResponse,
     pub followups: Vec<ResponsesAPIStreamingResponse>,
     pub results: Vec<McpToolResult>,
+    #[serde(flatten)]
+    pub failures: Failures,
+    pub cancel: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Failures {
     pub tool_failure: bool,
     pub followup_failure: bool,
-    pub cancel: bool,
 }
 
 pub(super) struct Script {
@@ -74,7 +80,7 @@ impl ToolExecutor for Script {
         if self.spec.cancel {
             std::future::pending::<()>().await;
         }
-        if self.spec.tool_failure {
+        if self.spec.failures.tool_failure {
             return Err(ExecuteError::Logging);
         }
         Ok(self.spec.results.clone())
@@ -92,7 +98,7 @@ impl InitialProvider for Script {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(params.clone());
-        if self.spec.followup_failure {
+        if self.spec.failures.followup_failure {
             return Err(StreamError {
                 status_code: Some(503),
                 message: String::from("followup failure"),

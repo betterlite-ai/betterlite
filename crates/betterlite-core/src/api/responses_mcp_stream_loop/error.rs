@@ -3,6 +3,7 @@ use thiserror::Error;
 use crate::api::api_boundaries::ApiLimitError;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_mcp_events::error::McpEventError;
+use crate::api::responses_mcp_execute::error::ExecuteError;
 use crate::api::responses_mcp_input::FollowUpInputError;
 use crate::api::responses_mcp_stream_round::error::RoundError;
 use crate::api::responses_mcp_tool_selection::ToolSelectionError;
@@ -27,6 +28,8 @@ pub enum LoopError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Limit(#[from] ApiLimitError),
+    #[error(transparent)]
+    Execute(#[from] ExecuteError),
     #[error("tool arguments must be a string")]
     Arguments,
 }

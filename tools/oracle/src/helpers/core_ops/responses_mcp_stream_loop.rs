@@ -50,20 +50,20 @@ async fn run(input: &Input) -> HelperResult {
         started: Notify::new(),
     });
     let cancellation = CancellationToken::new();
-    let mut service = build(Arc::clone(&script), cancellation.clone())?;
-    let events = if input.cancel {
-        let cancel = async {
-            script.started.notified().await;
-            cancellation.cancel();
-        };
-        let (result, ()) = tokio::join!(service.next(), cancel);
-        if !matches!(result, Err(LoopError::Cancelled)) {
-            return Err(String::from("the tool was not cancelled")).or_value_error();
-        }
-        Vec::new()
-    } else {
-        collect(&mut service).await?
+    let context = CallContext {
+        auth: None,
+        principal: PrincipalFacts::default(),
+        call_id: None,
+        trace_id: None,
+        tags: Vec::new(),
+        guardrail_context: BTreeMap::new(),
+        proxy_logging: false,
+        key_header_name: None,
+        upstream_header_names: Vec::new(),
     };
+    let mut service = build(Arc::clone(&script), cancellation.clone(), context)?;
+    let events = collect(&mut service, &script, cancellation).await?;
+
     Ok(
         json!({"events": events, "requests": *script.requests.lock().unwrap_or_else(PoisonError::into_inner),
         "effects": *script.effects.lock().unwrap_or_else(PoisonError::into_inner),
@@ -74,34 +74,11 @@ async fn run(input: &Input) -> HelperResult {
 fn build(
     script: Arc<Script>,
     cancellation: CancellationToken,
+    context: CallContext,
 ) -> Result<ResponsesMcpStreamLoop<'static>, Box<HelperError>> {
-    let round = build_round(&script)?;
-    let executor: Arc<dyn ToolExecutor> = script;
-    ResponsesMcpStreamLoop::new(ResponsesMcpStreamLoopInput {
-        round,
-        executor,
-        context: CallContext {
-            auth: None,
-            principal: PrincipalFacts::default(),
-            call_id: None,
-            trace_id: None,
-            tags: Vec::new(),
-            guardrail_context: BTreeMap::new(),
-            proxy_logging: false,
-            key_header_name: None,
-            upstream_header_names: Vec::new(),
-        },
-        limits: ApiLimits::default(),
-        timeout: Duration::from_secs(30),
-        cancellation,
-    })
-    .or_value_error()
-}
-
-fn build_round(script: &Arc<Script>) -> Result<ResponsesMcpStreamRound, Box<HelperError>> {
-    let provider: Arc<dyn InitialProvider> = Arc::<Script>::clone(script);
-    let log: Arc<dyn RoundLog> = Arc::<Script>::clone(script);
-    ResponsesMcpStreamRound::new(
+    let provider: Arc<dyn InitialProvider> = Arc::<Script>::clone(&script);
+    let log: Arc<dyn RoundLog> = Arc::<Script>::clone(&script);
+    let round = ResponsesMcpStreamRound::new(
         RoundInput {
             base_iterator: Some(BaseIterator::Stream(Box::new(Events(VecDeque::from([
                 script.spec.initial.clone(),
@@ -120,10 +97,35 @@ fn build_round(script: &Arc<Script>) -> Result<ResponsesMcpStreamRound, Box<Help
             ids: Arc::new(|| String::from("1234567890")),
         },
     )
+    .or_value_error()?;
+    let executor: Arc<dyn ToolExecutor> = script;
+    ResponsesMcpStreamLoop::new(ResponsesMcpStreamLoopInput {
+        round,
+        executor,
+        context,
+        limits: ApiLimits::default(),
+        timeout: Duration::from_secs(30),
+        cancellation,
+    })
     .or_value_error()
 }
 
-async fn collect(service: &mut ResponsesMcpStreamLoop<'_>) -> Result<Vec<Value>, Box<HelperError>> {
+async fn collect(
+    service: &mut ResponsesMcpStreamLoop<'_>,
+    script: &Script,
+    cancellation: CancellationToken,
+) -> Result<Vec<Value>, Box<HelperError>> {
+    if script.spec.cancel {
+        let cancel = async {
+            script.started.notified().await;
+            cancellation.cancel();
+        };
+        let (result, ()) = tokio::join!(service.next(), cancel);
+        if matches!(result, Err(LoopError::Cancelled)) {
+            return Ok(Vec::new());
+        }
+        return Err(String::from("the tool was not cancelled")).or_value_error();
+    }
     let mut events = Vec::new();
     while let Some(result) = service.next().await.or_value_error()? {
         let wire = serde_json::to_value(result.event).or_value_error()?;

@@ -90,22 +90,22 @@ impl<'call> ResponsesMcpStreamLoop<'call> {
                     self.run_tools(&response).await?;
                     self.followup_pending = true;
                 }
-                RoundStep::Finished => return self.finish(),
+                RoundStep::Finished => {
+                    self.done = true;
+                    self.input.round.phase = Phase::Finished;
+                    self.input.round.base_iterator = None;
+                    if self.input.round.stream_error.is_some()
+                        && !self.input.round.error_event_emitted
+                    {
+                        self.input.round.error_event_emitted = true;
+                        return self
+                            .emit(self.input.round.make_stream_error_event())
+                            .map(Some);
+                    }
+                    return Ok(None);
+                }
             }
         }
-    }
-
-    fn finish(&mut self) -> Result<Option<ResponsesMcpStreamLoopResult>, LoopError> {
-        self.done = true;
-        self.input.round.phase = Phase::Finished;
-        self.input.round.base_iterator = None;
-        if self.input.round.stream_error.is_some() && !self.input.round.error_event_emitted {
-            self.input.round.error_event_emitted = true;
-            return self
-                .emit(self.input.round.make_stream_error_event())
-                .map(Some);
-        }
-        Ok(None)
     }
 
     fn emit(
