@@ -564,12 +564,59 @@ fn call_context_carries_the_request_facts() {
     assert_eq!(call.principal.key_alias.as_deref(), Some("alias"));
     assert!(call.auth.is_none());
     assert_eq!(
-        call.guardrail_context.get("guardrail"),
-        Some(&Json::Text("checked".to_owned()))
+        call.guardrail_context,
+        BTreeMap::from([
+            ("model".to_owned(), Json::Text("claude-test".to_owned())),
+            ("metadata".to_owned(), json(r#"{"guardrail":"checked"}"#)),
+        ])
     );
     assert!(call.proxy_logging);
     assert_eq!(call.key_header_name.as_deref(), Some("x-litellm-key"));
     assert_eq!(call.upstream_header_names, vec!["x-upstream".to_owned()]);
+}
+
+#[tokio::test]
+async fn guardrail_context_reaches_the_executor_across_rounds() {
+    let harness = Harness::new(
+        vec![weather_server()],
+        sunny_result(),
+        vec![
+            tool_use_reply("toolu_1"),
+            tool_use_reply("toolu_2"),
+            final_reply("done"),
+        ],
+    );
+    let mut input = messages_input(forward(Some(vec![gateway_tool()]), false), None);
+    input.discovery.guardrails = Some(vec![Json::Text("pii".to_owned())]);
+    input.discovery.guardrail_config = Some(IndexMap::from([(
+        "pii".to_owned(),
+        Json::Text("block".to_owned()),
+    )]));
+    let result = run(
+        &input,
+        &harness,
+        TestListing::new(vec![weather_tool()], vec![weather_server()]),
+    )
+    .await
+    .expect("two tool rounds end on the final reply");
+
+    let MessagesMcpBody::Response(response) = result.body else {
+        panic!("a non-streaming request returns the response");
+    };
+    assert_eq!(response, final_reply("done"));
+
+    let expected = BTreeMap::from([
+        ("model".to_owned(), Json::Text("claude-test".to_owned())),
+        (
+            "metadata".to_owned(),
+            json(r#"{"guardrails":["pii"],"guardrail_config":{"pii":"block"}}"#),
+        ),
+    ]);
+    let effects = harness.effects();
+    assert_eq!(effects.len(), 2);
+    for effect in effects {
+        assert_eq!(effect.guardrail_context, expected);
+    }
 }
 
 #[test]

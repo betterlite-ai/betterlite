@@ -89,8 +89,9 @@ where
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
         let call = &input.call.call;
         let tools = call.tools.clone().filter(|tools| !tools.is_empty());
+        let messages = conversation::MessageList::new(call.messages.clone());
         let body = self
-            .call_entry(&input.call, call.messages.clone(), tools, call.stream)
+            .call_entry(&input.call, &messages, tools, call.stream)
             .await?;
         Ok(MessagesMcpResult {
             body,
@@ -117,8 +118,9 @@ where
             .collect::<Result<Vec<Json>, MessagesMcpError<Listing::Error>>>()?;
         if !should_auto_execute_tools(&references) {
             let call = &input.call;
+            let messages = conversation::MessageList::new(call.call.messages.clone());
             let body = self
-                .call_entry(call, call.call.messages.clone(), tools, call.call.stream)
+                .call_entry(call, &messages, tools, call.call.stream)
                 .await?;
             return Ok(MessagesMcpResult { body, diagnostics });
         }
@@ -154,11 +156,12 @@ where
     async fn tool_loop(
         &self,
         expansion: Expansion<'_>,
-        messages: Vec<Json>,
+        caller_messages: Vec<Json>,
         mut diagnostics: Vec<SelectionDiagnostic>,
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
+        let messages = conversation::MessageList::new(caller_messages);
         let first = self
-            .call_response(expansion.call, messages.clone(), expansion.tools.clone())
+            .call_response(expansion.call, &messages, expansion.tools.clone())
             .await?;
         let (response, rounds) = self.run_rounds(&expansion, messages, first).await?;
         if rounds == MAX_MCP_TOOL_USE_ITERATIONS {
@@ -176,7 +179,7 @@ where
     async fn run_rounds(
         &self,
         expansion: &Expansion<'_>,
-        mut messages: Vec<Json>,
+        mut messages: conversation::MessageList,
         mut response: Json,
     ) -> Result<(Json, usize), MessagesMcpError<Listing::Error>> {
         let mut rounds: usize = 0;
@@ -195,7 +198,7 @@ where
             messages.push(conversation::assistant_message(&response));
             messages.push(conversation::tool_result_message(&results));
             response = self
-                .call_response(expansion.call, messages.clone(), expansion.tools.clone())
+                .call_response(expansion.call, &messages, expansion.tools.clone())
                 .await?;
             rounds = rounds.saturating_add(1);
         }
@@ -222,19 +225,20 @@ where
     async fn call_entry(
         &self,
         expansion: &McpExpansionCall,
-        messages: Vec<Json>,
+        messages: &conversation::MessageList,
         tools: Option<Vec<Json>>,
         stream: bool,
     ) -> Result<MessagesMcpBody, MessagesMcpError<Listing::Error>> {
+        let encoded = messages.encode()?;
         self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
-            known_count: messages.len(),
+            known_count: encoded.len(),
         }))?;
         if let Some(tools) = &tools {
             self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
                 known_count: tools.len(),
             }))?;
         }
-        let request = entry_request(expansion, messages, tools, stream)?;
+        let request = entry_request(expansion, encoded, tools, stream)?;
         match self.calls.call(request).await? {
             MessagesEntryResult::Response(response) => Ok(MessagesMcpBody::Response(response)),
             MessagesEntryResult::Stream(stream) => Ok(MessagesMcpBody::Stream(stream)),
@@ -246,7 +250,7 @@ where
     async fn call_response(
         &self,
         expansion: &McpExpansionCall,
-        messages: Vec<Json>,
+        messages: &conversation::MessageList,
         tools: Option<Vec<Json>>,
     ) -> Result<Json, MessagesMcpError<Listing::Error>> {
         let entry = self.call_entry(expansion, messages, tools, false).await?;

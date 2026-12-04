@@ -4,7 +4,8 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use crate::api::messages_mcp::conversation::{
-    assistant_message, response_content, stop_reason, tool_result_message, tool_use_calls,
+    GeneratedMessage, MessageList, assistant_message, response_content, stop_reason,
+    tool_result_message, tool_use_calls,
 };
 use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_mcp_tool_selection::McpToolCall;
@@ -66,10 +67,10 @@ fn assistant_message_keeps_the_content_list_as_emitted() {
         r#"{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"toolu_1"}],"stop_reason":"tool_use"}"#,
     );
     assert_eq!(
-        assistant_message(&response),
-        json(
+        encoded(vec![assistant_message(&response)]),
+        vec![json(
             r#"{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"toolu_1"}]}"#
-        )
+        )]
     );
 }
 
@@ -88,9 +89,17 @@ fn tool_result_message_writes_one_block_per_result() {
         },
     ];
     assert_eq!(
-        tool_result_message(&results),
-        json(
+        encoded(vec![tool_result_message(&results)]),
+        vec![json(
             r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"sunny"},{"type":"tool_result","tool_use_id":"","content":""}]}"#
-        )
+        )]
     );
+}
+
+fn encoded(messages: Vec<GeneratedMessage>) -> Vec<Json> {
+    let mut list = MessageList::new(Vec::new());
+    for message in messages {
+        list.push(message);
+    }
+    list.encode().expect("the generated turns encode")
 }

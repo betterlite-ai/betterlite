@@ -1,13 +1,11 @@
 use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
+use serde::Serialize;
 
 use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_mcp_tool_selection::McpToolCall;
 
 // the Anthropic block type the loop executes and the message keys it rebuilds
 pub(super) const TOOL_USE: &str = "tool_use";
-const TOOL_RESULT: &str = "tool_result";
-const ROLE: &str = "role";
 const CONTENT: &str = "content";
 const TYPE: &str = "type";
 
@@ -60,35 +58,69 @@ fn as_tool_call(block: Json) -> Option<McpToolCall> {
     Some(McpToolCall::Fields(entries.into_iter().collect()))
 }
 
+// The messages one provider call sends: the caller's turns as sent, plus the generated turns, which become JSON only at the entry boundary.
+pub(super) struct MessageList {
+    caller: Vec<Json>,
+    generated: Vec<GeneratedMessage>,
+}
+
+impl MessageList {
+    #[must_use]
+    pub(super) const fn new(caller: Vec<Json>) -> Self {
+        Self {
+            caller,
+            generated: Vec::new(),
+        }
+    }
+
+    pub(super) fn push(&mut self, message: GeneratedMessage) {
+        self.generated.push(message);
+    }
+
+    pub(super) fn encode(&self) -> Result<Vec<Json>, serde_json::Error> {
+        let mut messages = self.caller.clone();
+        for message in &self.generated {
+            messages.push(serde_json::from_value(serde_json::to_value(message)?)?);
+        }
+        Ok(messages)
+    }
+}
+
+// The turns the loop generates, in AnthropicMessagesUserMessageParam's and AnthropicMessagesToolResultParam's shapes.
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+pub(super) enum GeneratedMessage {
+    Assistant { content: Vec<Json> },
+    User { content: Vec<ToolResultBlock> },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum ToolResultBlock {
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+    },
+}
+
 // the assistant turn the loop appends: the whole content list as the model emitted it
 #[must_use]
-pub(super) fn assistant_message(response: &Json) -> Json {
-    let mut fields = IndexMap::new();
-    fields.insert(ROLE.to_owned(), Json::Text("assistant".to_owned()));
-    fields.insert(CONTENT.to_owned(), Json::List(response_content(response)));
-    Json::Object(fields)
+pub(super) fn assistant_message(response: &Json) -> GeneratedMessage {
+    GeneratedMessage::Assistant {
+        content: response_content(response),
+    }
 }
 
 // _build_tool_result_message: one tool_result block per executed call, with its text result
 #[must_use]
-pub(super) fn tool_result_message(results: &[McpToolResult]) -> Json {
-    let mut blocks = Vec::with_capacity(results.len());
-    for result in results {
-        blocks.push(tool_result_block(result));
+pub(super) fn tool_result_message(results: &[McpToolResult]) -> GeneratedMessage {
+    GeneratedMessage::User {
+        content: results
+            .iter()
+            .map(|result| ToolResultBlock::ToolResult {
+                tool_use_id: result.tool_call_id.clone().unwrap_or_default(),
+                content: result.result.clone(),
+            })
+            .collect(),
     }
-    let mut fields = IndexMap::new();
-    fields.insert(ROLE.to_owned(), Json::Text("user".to_owned()));
-    fields.insert(CONTENT.to_owned(), Json::List(blocks));
-    Json::Object(fields)
-}
-
-fn tool_result_block(result: &McpToolResult) -> Json {
-    let mut fields = IndexMap::new();
-    fields.insert(TYPE.to_owned(), Json::Text(TOOL_RESULT.to_owned()));
-    fields.insert(
-        "tool_use_id".to_owned(),
-        Json::Text(result.tool_call_id.clone().unwrap_or_default()),
-    );
-    fields.insert(CONTENT.to_owned(), Json::Text(result.result.clone()));
-    Json::Object(fields)
 }

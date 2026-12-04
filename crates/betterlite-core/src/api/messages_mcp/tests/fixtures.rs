@@ -49,6 +49,7 @@ pub(super) struct Effect {
     pub(super) server_name: String,
     pub(super) name: String,
     pub(super) arguments: BTreeMap<String, Json>,
+    pub(super) guardrail_context: BTreeMap<String, Json>,
 }
 
 pub(super) struct Harness {
@@ -150,6 +151,7 @@ impl McpToolExecution for Harness {
             server_name: call.server_name.to_owned(),
             name: call.name.to_owned(),
             arguments: call.arguments.clone(),
+            guardrail_context: call.context.guardrail_context.clone(),
         });
         match self.status {
             Some(status) => Err(ExecuteError::Http { status }),
