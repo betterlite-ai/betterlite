@@ -1,7 +1,17 @@
-use super::*;
+use super::{
+    GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector, MESSAGE, STREAM, answer_of,
+    clock, failure_of, load, no_interceptors, object, text_of,
+};
+use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::routes::tests::state_for;
+use crate::stream_chunks::StreamItem;
+use betterlite_core::api::messages_native_call::MessagesConfigSelector as _;
+use betterlite_models::decisions::Json;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth, HttpPolicy};
+use futures_util::StreamExt as _;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 
 struct VertexMessagesRequest {
@@ -20,7 +30,7 @@ impl CredentialClock for FixedCredentialClock {
 
 async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<VertexMessagesRequest>>)
 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let mut requests = Vec::new();
@@ -46,9 +56,9 @@ async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<Vert
                         .then(|| value.trim().parse::<usize>().ok())?
                 })
                 .unwrap_or_default();
-            let mut request_body = vec![0_u8; length];
-            reader.read_exact(&mut request_body).await.unwrap();
-            let request_body = String::from_utf8(request_body).unwrap();
+            let mut body_bytes = vec![0_u8; length];
+            reader.read_exact(&mut body_bytes).await.unwrap();
+            let request_body = String::from_utf8(body_bytes).unwrap();
             let line = head.lines().next().unwrap_or_default().to_owned();
             let (status, content_type, body) = if line.contains("/token ") {
                 (
