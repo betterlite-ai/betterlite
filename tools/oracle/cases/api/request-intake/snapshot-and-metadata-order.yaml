@@ -1,0 +1,69 @@
+{
+  "kind": "helper",
+  "name": "snapshot-and-metadata-order",
+  "call": {
+    "b1137": {
+      "calls": [
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "api_key": "secret",
+            "headers": {
+              "x-internal": "secret"
+            },
+            "provider_specific_header": "secret",
+            "metadata": {
+              "tenant": "body",
+              "user_api_key_forged": "bad",
+              "tags": [
+                "body"
+              ]
+            },
+            "litellm_metadata": {
+              "tenant": "secondary",
+              "trace_id": "body-trace",
+              "tags": [
+                "secondary"
+              ]
+            }
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {}
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/value/calls/0/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      }
+    ]
+  }
+}
