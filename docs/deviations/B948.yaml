@@ -1,0 +1,21 @@
+task: B948
+deviations:
+  - what: The registry, cached toolset lookup and toolset permission source are injected typed ports, and served names are resolved once per selection instead of once per split or routes helper call.
+    why: betterlite has no proxy globals; one resolution keeps the registry read and the toolset lookups to a single pass with the same served set.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L124-L128
+  - what: Served names, permission server lists and permission tool-name unions are sorted instead of Python set iteration order.
+    why: list(set(...)) ordering is arbitrary; sorted output keeps the result deterministic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L207-L213
+  - what: The toolset permission stage reads and returns a typed McpPermissionContext instead of a UserAPIKeyAuth and reports whether it applied, instead of returning the same auth object on failure.
+    why: betterlite's auth record belongs to B137; the selection slice carries only the two fields this stage reads and writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L191-L232
+  - what: The tool-server map is a sorted BTreeMap where LiteLLM's dict keeps first-insertion order.
+    why: Routing reads the map by tool name, so key order carries no behavior; sorted output is deterministic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L355-L386
+  - what: The separator and short-prefix mode come from injected settings, with candidate prefixes from B4731's PrefixPolicy, instead of call-time environment reads.
+    why: betterlite resolves configuration once at load; the separator and short-prefix values behave the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L46
+  - what: Selection rejects inputs above ApiLimits max_items or max_json_bytes with a typed ApiLimitError before it clones the tools, allowed names, permission context or parent metadata and header maps, and it measures payloads with a counting writer that stops at the cap instead of buffering them; LiteLLM copies all of these without any cap.
+    why: betterlite bounds every decoded request at its API boundary; the default limits leave ordinary selections unchanged, and the limit fires before any work is done on the oversized input.
+    link: ""
+kept_bugs: []

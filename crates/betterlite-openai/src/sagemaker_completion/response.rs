@@ -49,6 +49,7 @@ pub fn transform_response(
             provider_specific_fields: BTreeMap::new(),
         }],
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),

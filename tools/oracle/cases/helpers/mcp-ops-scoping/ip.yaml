@@ -1,0 +1,13 @@
+kind: helper
+name: mcp-ops-scoping-ip-filter
+call:
+  b8195:
+    calls:
+      - function: scope
+        servers: &servers [{server_id: first, name: first, transport: http, available_on_public_internet: false}]
+        allowed_ids: [first, missing]
+        requested: [first]
+        client_ip: 8.8.8.8
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [first], client_ip: 127.0.0.1}
+env: {}
+compare: {ignore: []}
