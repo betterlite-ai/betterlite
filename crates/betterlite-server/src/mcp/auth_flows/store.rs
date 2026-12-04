@@ -2,7 +2,9 @@ use betterlite_mcp::server_record::MCPServer;
 use tracing::{info, warn};
 
 use super::exchange::json::{ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken};
-use super::{AuthFlows, GrantContext, PreparedGrant, StoredToken, UserAccess, UserTokenStore};
+use super::{
+    AuthFlows, GrantContext, PreparedGrant, StoredToken, TokenWrite, UserAccess, UserTokenStore,
+};
 
 // _store_per_user_token_server_side's field extraction (L637-L648); no usable access_token gives None.
 #[must_use]
@@ -42,10 +44,13 @@ pub(crate) async fn store_user_token<Tokens>(
     let Some(token) = fields.and_then(stored_token_fields) else {
         return;
     };
-    if let Err(failure) = tokens
-        .store(server, user_id, &token, identity_binding_proof)
-        .await
-    {
+    let write = TokenWrite {
+        server,
+        user_id,
+        token: &token,
+        identity_binding_proof,
+    };
+    if let Err(failure) = tokens.store(&write).await {
         warn!(
             "_store_per_user_token_server_side: DB storage failed for user={} server={}: {}",
             user_id, server.fields.server_id, failure.message
@@ -56,10 +61,7 @@ pub(crate) async fn store_user_token<Tokens>(
         "_store_per_user_token_server_side: stored token for user={} server={}",
         user_id, server.fields.server_id
     );
-    if let Err(failure) = tokens
-        .warm_cache(server, user_id, &token, identity_binding_proof)
-        .await
-    {
+    if let Err(failure) = tokens.warm_cache(&write).await {
         warn!(
             "_store_per_user_token_server_side: token cache warm failed for user={} server={}: {}",
             user_id, server.fields.server_id, failure.message

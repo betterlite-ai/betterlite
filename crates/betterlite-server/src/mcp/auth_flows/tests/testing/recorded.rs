@@ -1,7 +1,6 @@
-use betterlite_mcp::server_record::MCPServer;
 use secrecy::ExposeSecret as _;
 
-use crate::mcp::auth_flows::StoredToken;
+use crate::mcp::auth_flows::TokenWrite;
 
 #[derive(Clone, Default)]
 pub(crate) struct StoredCall {
@@ -15,22 +14,18 @@ pub(crate) struct StoredCall {
 }
 
 impl StoredCall {
-    pub(crate) fn of(
-        server: &MCPServer,
-        token: &StoredToken<'_>,
-        user_id: &str,
-        proof: Option<&str>,
-    ) -> Self {
+    pub(crate) fn of(write: &TokenWrite<'_>) -> Self {
+        let token = write.token;
         Self {
-            server_id: server.fields.server_id.clone(),
-            user_id: user_id.to_owned(),
+            server_id: write.server.fields.server_id.clone(),
+            user_id: write.user_id.to_owned(),
             access_token: token.access_token.expose_secret().to_owned(),
             refresh_token: token
                 .refresh_token
                 .map(|secret| secret.expose_secret().to_owned()),
             expires_in: token.expires_in,
             scopes: token.scopes.clone(),
-            proof: proof.map(str::to_owned),
+            proof: write.identity_binding_proof.map(str::to_owned),
         }
     }
 }

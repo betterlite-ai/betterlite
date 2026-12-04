@@ -116,22 +116,24 @@ pub struct StoredToken<'token> {
     pub scopes: Option<Vec<String>>,
 }
 
+// One user's token for one server, as both the credential row and the cache warm take it.
+pub struct TokenWrite<'write> {
+    pub server: &'write MCPServer,
+    pub user_id: &'write str,
+    pub token: &'write StoredToken<'write>,
+    pub identity_binding_proof: Option<&'write str>,
+}
+
 // B4713's per-user credential row and B4715's token cache.
 pub trait UserTokenStore: Send + Sync {
     fn store(
         &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
+        write: &TokenWrite<'_>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send;
 
     fn warm_cache(
         &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
+        write: &TokenWrite<'_>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send;
 }
 

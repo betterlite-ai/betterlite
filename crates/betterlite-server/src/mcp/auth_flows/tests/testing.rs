@@ -25,7 +25,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use self::recorded::StoredCall;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::auth_flows::{
-    AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, StoredToken, UpstreamForm,
+    AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, TokenWrite, UpstreamForm,
     UserAccess, UserTokenStore,
 };
 use crate::mcp::dcr_flows::mint::EphemeralDcrClient;
@@ -359,14 +359,15 @@ impl FakeBridge {
         &self,
         operation: &str,
         server: &MCPServer,
-        result: Result<Output, OauthError>,
+        failure: Option<OauthError>,
+        prepared: Output,
     ) -> impl Future<Output = Result<Output, OauthError>> + Send
     where
         Output: Send,
     {
         self.calls
             .push(format!("{operation} {}", server.fields.server_id));
-        ready(result)
+        ready(failure.map_or(Ok(prepared), Err))
     }
 
     pub(crate) fn finish_failing(mut self, error: OauthError) -> Self {
@@ -424,11 +425,8 @@ impl BridgeMint for FakeBridge {
         identity: Option<&BridgeAuthorizationCode>,
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
         let subject = identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
-        let result = self
-            .mint_error
-            .clone()
-            .map_or(Ok(mint_ready(server, subject)), Err);
-        self.preparation("prepare_mint", server, result)
+        let prepared = mint_ready(server, subject);
+        self.preparation("prepare_mint", server, self.mint_error.clone(), prepared)
     }
 
     fn prepare_refresh(
@@ -445,8 +443,12 @@ impl BridgeMint for FakeBridge {
             upstream_refresh_token: SecretString::from(upstream_refresh_token),
             upstream_scope: self.upstream_scope.clone(),
         };
-        let result = self.refresh_error.clone().map_or(Ok(prepared), Err);
-        self.preparation("prepare_refresh", server, result)
+        self.preparation(
+            "prepare_refresh",
+            server,
+            self.refresh_error.clone(),
+            prepared,
+        )
     }
 
     fn finish_mint(
@@ -665,24 +667,20 @@ fn record_call(
 impl UserTokenStore for FakeTokens {
     fn store(
         &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
+        write: &TokenWrite<'_>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let call = StoredCall::of(server, token, user_id, identity_binding_proof);
-        record_call(&self.stores, self.store_error.as_ref(), call)
+        record_call(
+            &self.stores,
+            self.store_error.as_ref(),
+            StoredCall::of(write),
+        )
     }
 
     fn warm_cache(
         &self,
-        server: &MCPServer,
-        user_id: &str,
-        token: &StoredToken<'_>,
-        identity_binding_proof: Option<&str>,
+        write: &TokenWrite<'_>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let call = StoredCall::of(server, token, user_id, identity_binding_proof);
-        record_call(&self.warms, self.warm_error.as_ref(), call)
+        record_call(&self.warms, self.warm_error.as_ref(), StoredCall::of(write))
     }
 }
 
