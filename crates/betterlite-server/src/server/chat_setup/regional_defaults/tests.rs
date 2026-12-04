@@ -15,6 +15,9 @@ use super::apply_regional_defaults;
 
 fn resolved() -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
         model_group: String::from("g"),
         litellm_model: String::from("minimax/MiniMax-M2"),
         provider: Provider::Unsupported {

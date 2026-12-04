@@ -74,6 +74,9 @@ pub struct ChatDeployment {
     pub model_group: String,
     pub litellm_model: String,
     pub provider: Provider,
+    pub vertex_project: Option<String>,
+    pub vertex_location: Option<String>,
+    pub vertex_credentials: Option<SecretString>,
     pub api_base: String,
     pub endpoint: Url,
     // the Basic header HTTPX would build from userinfo in api_base, which is stripped from every stored URL
@@ -131,6 +134,9 @@ impl ChatDeployment {
         let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
         Ok(Self {
             timeout: wait,
+            vertex_project: None,
+            vertex_location: None,
+            vertex_credentials: None,
             model_group: model_name.clone(),
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),

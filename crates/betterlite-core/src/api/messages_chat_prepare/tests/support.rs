@@ -436,6 +436,9 @@ pub(crate) fn executor() -> ChatExecutor {
 
 pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
         model_group: String::from("main-model"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {

@@ -78,6 +78,9 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
 
 fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
         model_group: String::from("sum"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {

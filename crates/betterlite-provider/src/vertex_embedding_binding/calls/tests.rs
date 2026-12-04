@@ -208,6 +208,9 @@ fn params(source: &str) -> Extra {
 
 fn deployment(litellm_model: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
         model_group: "embed".to_owned(),
         litellm_model: litellm_model.to_owned(),
         provider: Provider::Unsupported {

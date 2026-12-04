@@ -63,6 +63,9 @@ pub(super) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError>
     let endpoint = Url::parse(&format!("{api_base}/chat/completions"))
         .map_err(|error| SdkHttpError::Url(Box::new(error)))?;
     Ok(ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
         model_group: String::from("sum"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {
