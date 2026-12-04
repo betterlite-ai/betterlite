@@ -28,6 +28,7 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use indexmap::IndexMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use crate::routes::router;
@@ -379,11 +380,11 @@ async fn stream_usage_estimate() {
     for terminal in ["response.completed", "response.incomplete"] {
         let (events, _counter) =
             estimate_exchange(terminal, Some(TEXT_DELTA), None, BARE_RESPONSE).await;
-        assert_terminal_usage(&events, 7, 1, "0.0000275");
+        assert_terminal_usage(&events, 8, 1, "0.00003");
     }
     let (events, _counter) =
         estimate_exchange("response.completed", Some(ARGS_DELTA), None, BARE_RESPONSE).await;
-    assert_terminal_usage(&events, 7, 1, "0.0000275");
+    assert_terminal_usage(&events, 8, 1, "0.00003");
     let (events, _counter) = estimate_exchange(
         "response.completed",
         Some(TEXT_DELTA),
@@ -391,7 +392,7 @@ async fn stream_usage_estimate() {
         BARE_RESPONSE,
     )
     .await;
-    assert_terminal_usage(&events, 11, 1, "0.0000375");
+    assert_terminal_usage(&events, 13, 1, "0.0000425");
     let (events, _counter) = estimate_exchange(
         "response.completed",
         Some(TEXT_DELTA),
@@ -501,9 +502,17 @@ fn assert_terminal_usage(events: &[Json], input_tokens: i64, output_tokens: i64,
             input_tokens + output_tokens
         )))
     );
+    assert_cost(usage, cost);
+}
+
+// The cost's decimal scale follows the rate scales, so its value is compared as a decimal number.
+fn assert_cost(usage: &IndexMap<String, Json>, cost: &str) {
+    let Some(Json::Number(number)) = usage.get("cost") else {
+        panic!("expected a cost")
+    };
     assert_eq!(
-        usage.get("cost"),
-        Some(&Json::Number(serde_json::Number::from_str(cost).unwrap()))
+        Decimal::from_str(&number.to_string()).unwrap(),
+        Decimal::from_str(cost).unwrap()
     );
 }
 
@@ -523,12 +532,7 @@ fn assert_carried_usage(events: &[Json]) {
         usage.get("total_tokens"),
         Some(&Json::Number(serde_json::Number::from(5_i64)))
     );
-    assert_eq!(
-        usage.get("cost"),
-        Some(&Json::Number(
-            serde_json::Number::from_str("0.000035").unwrap()
-        ))
-    );
+    assert_cost(usage, "0.000035");
 }
 
 fn assert_no_terminal_usage(events: &[Json]) {
