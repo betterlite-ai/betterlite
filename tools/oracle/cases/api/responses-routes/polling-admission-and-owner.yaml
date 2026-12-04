@@ -9,8 +9,6 @@ config: |-
         api_key: sk-provider
   general_settings:
     master_key: sk-test-master
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
     coordination_redis: {url: "{{redis}}"}
   router_settings:
     redis_url: "{{redis}}"
@@ -18,24 +16,22 @@ config: |-
     responses:
       background_mode: {polling_via_cache: all, ttl: 17}
 env: {}
-setup:
-  users:
-    - {user_id: owner-a}
-  keys:
-    - {token: sk-owner-a, user_id: owner-a}
 steps:
   - name: missing-input-is-rejected-before-polling-allocation
     request:
       method: POST
       path: /v1/responses
-      headers: {authorization: Bearer sk-owner-a, content-type: application/json}
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
       body: {model: gpt-4o, background: true}
   - name: admitted-background-preserves-client-metadata
     request:
       method: POST
       path: /v1/responses
-      headers: {authorization: Bearer sk-owner-a, content-type: application/json}
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
       body: {model: gpt-4o, input: hello, background: true, metadata: {trace: a, owner: forged}}
+    capture:
+      - name: polling_id
+        pointer: /body/id
     upstream:
       - status: 200
         headers: {content-type: text/event-stream}
@@ -50,3 +46,8 @@ steps:
       ignore:
         - {pointer: /id, why: The polling response ID is generated per request.}
         - {pointer: /created_at, why: The polling creation timestamp is generated per request.}
+  - name: admitted-background-is-polled-by-id
+    request:
+      method: GET
+      path: /v1/responses/${capture.polling_id}
+      headers: {authorization: Bearer sk-test-master}

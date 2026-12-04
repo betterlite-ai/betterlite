@@ -41,40 +41,6 @@ deviations:
       and B936 own the implementations and the architect keeps the names at their defining module paths (decision
       2026-12-03).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_polling/__init__.py#L1-L17
-  - what: >-
-      A POST to any of the three responses create paths with no API key, or with an Authorization value that is not
-      a bearer token, while a master key is configured, is answered 500 Internal Server Error by the shared auth
-      stage instead of LiteLLM's 401 auth_error envelope. The stage maps AuthenticationFailure::Missing to a bare
-      500 unless the path is on its dependency-failure list
-      (crates/betterlite-server/src/auth/auth_route_patterns.rs::failure_response_for and
-      crates/betterlite-server-base/src/error_body.rs::authentication_error), and the three paths are not on it.
-    why: >-
-      That list belongs to auth_route_patterns.rs, outside this task's scope. The route adapter answers both
-      envelopes itself through missing_key_response and malformed_key_response, and the
-      api::responses_routes::tests::create_auth_and_required_input nextest proves them wherever the adapter is
-      reached; the create-auth-and-required-input oracle case covers the admitted-request path only, since the 401
-      envelopes belong to the shared auth owners. A follow-up task has to add these paths to
-      dependency_failure_response so the assembled proxy reaches it (precedent: the B939 and B1654 deviation
-      files).
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L48-L80
-  - what: >-
-      A streamed response.created or response.completed event repeats the response through betterlite's typed
-      Responses objects, so an output item or output_text content part whose provider payload omitted phase or
-      logprobs gains "phase":null or "logprobs":null, where LiteLLM relays the parsed provider event unchanged.
-    why: >-
-      The create route decodes every event through B1113/B1138's typed records so B929 can rewrite response and
-      item ids, and the shared chunk serializer (B5652) keeps dictionary entries inside output. Relaying raw bytes
-      would drop the id security. The create-stream-failure-and-security oracle case ignores exactly these four
-      pointers.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L363-L532
-  - what: >-
-      A streamed response.completed event carries usage without the cost field LiteLLM stamps onto it, because
-      this route relays provider events without the billing logging object.
-    why: >-
-      The terminal cost stamp is B925's _process_chunk branch over B928's usage helpers, and B080 wires no
-      logging/billing object into the data generator (B8801/B8399 own logging effects). The
-      create-stream-failure-and-security oracle case ignores the completed usage.cost pointer.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L508-L513
 kept_bugs:
   - what: Native queued or in-progress background creation fails with the missing enterprise module error.
     why: This is the observable result of the pinned open-source proxy without its managed-files hook.
