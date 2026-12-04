@@ -97,11 +97,11 @@ pub(crate) fn resolve_servers(
 
 impl ConfiguredServer {
     fn build(name: String, entry: McpServerSettings) -> Result<Self, McpLoopSetupError> {
-        let url = entry.url.filter(|url| !url.is_empty()).ok_or_else(|| {
-            McpLoopSetupError::MissingUrl {
+        let Some(url) = entry.url.clone().filter(|url| !url.is_empty()) else {
+            return Err(McpLoopSetupError::MissingUrl {
                 server: name.clone(),
-            }
-        })?;
+            });
+        };
         let transport = entry.transport.unwrap_or_default();
         if transport == TransportType::Stdio {
             return Err(McpLoopSetupError::Unsupported {

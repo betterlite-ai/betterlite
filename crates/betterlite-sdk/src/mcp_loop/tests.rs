@@ -20,11 +20,13 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::json;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -680,7 +682,7 @@ async fn runner_loop_forwards_declared_extra_headers() {
         Ok(CallOutcome::Response(tool_call("fake-search"))),
         Ok(CallOutcome::Response(completion("done"))),
     ]);
-    let secret_fields = json!({"raw_headers": {"x-tenant": "acme", "x-other": "private"}});
+    let secret_fields = object(r#"{"raw_headers": {"x-tenant": "acme", "x-other": "private"}}"#);
     let call = prepared(
         Some(vec![tool("fake", Some("never"))]),
         false,
@@ -696,6 +698,106 @@ async fn runner_loop_forwards_declared_extra_headers() {
     assert!(recorded.iter().all(|request| {
         request.headers.get("x-tenant").map(String::as_str) == Some("acme")
             && !request.headers.contains_key("x-other")
+    }));
+}
+
+fn caller_headers_settings(url: &str, auth_type: &str) -> McpServerSettings {
+    serde_json::from_value(json!({
+        "url": url,
+        "transport": "http",
+        "auth_type": auth_type,
+        "extra_headers": ["Authorization", "X-Tenant"],
+    }))
+    .expect("the server settings parse")
+}
+
+#[tokio::test]
+async fn runner_loop_strips_the_caller_bearer_for_token_exchange() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(caller_headers_settings(
+        &server.url(),
+        "oauth2_token_exchange",
+    ));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let secret_fields =
+        object(r#"{"raw_headers": {"authorization": "Bearer subject", "x-tenant": "acme"}}"#);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![("secret_fields", secret_fields)]),
+    );
+    drop(
+        runner
+            .run(&call, &target, true)
+            .await
+            .expect("the loop answers"),
+    );
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(|request| {
+        !request.headers.contains_key("authorization")
+            && request.headers.get("x-tenant").map(String::as_str) == Some("acme")
+    }));
+}
+
+#[tokio::test]
+async fn runner_loop_strips_the_caller_bearer_for_oauth2() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(caller_headers_settings(&server.url(), "oauth2"));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let secret_fields =
+        object(r#"{"raw_headers": {"authorization": "Bearer subject", "x-tenant": "acme"}}"#);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![("secret_fields", secret_fields)]),
+    );
+    drop(
+        runner
+            .run(&call, &target, true)
+            .await
+            .expect("the loop answers"),
+    );
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(|request| {
+        !request.headers.contains_key("authorization")
+            && request.headers.get("x-tenant").map(String::as_str) == Some("acme")
+    }));
+}
+
+#[tokio::test]
+async fn runner_loop_forwards_the_caller_bearer_for_a_bearer_server() {
+    let server = RawMcpServer::start().await;
+    let runner = runner(caller_headers_settings(&server.url(), "bearer_token"));
+    let target = ScriptedTarget::new(vec![
+        Ok(CallOutcome::Response(tool_call("fake-search"))),
+        Ok(CallOutcome::Response(completion("done"))),
+    ]);
+    let secret_fields =
+        object(r#"{"raw_headers": {"authorization": "Bearer subject", "x-tenant": "acme"}}"#);
+    let call = prepared(
+        Some(vec![tool("fake", Some("never"))]),
+        false,
+        kwargs(vec![("secret_fields", secret_fields)]),
+    );
+    drop(
+        runner
+            .run(&call, &target, true)
+            .await
+            .expect("the loop answers"),
+    );
+    let recorded = server.requests();
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(|request| {
+        request.authorization.as_deref() == Some("Bearer subject")
+            && request.headers.get("x-tenant").map(String::as_str) == Some("acme")
     }));
 }
 
@@ -756,4 +858,39 @@ fn runner_plain_closes_its_sessions_when_it_drops() {
     drop(runner);
     assert!(client.caller_cancelled.is_cancelled());
     assert!(client.tracker.is_closed());
+}
+
+#[tokio::test]
+async fn runner_plain_shutdown_awaits_tracked_cleanup() {
+    let runner = runner(settings("http://127.0.0.1:1/mcp", None));
+    let service = runner.service.clone();
+    let client = service.session(&service.servers[0], None, None);
+    let (release, held) = oneshot::channel::<()>();
+    let cleanup = client.tracker.spawn(async move {
+        held.await.expect("the release arrives");
+    });
+    let mut shutdown = Box::pin(runner.shutdown());
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    release.send(()).expect("the cleanup task is listening");
+    shutdown.await;
+    cleanup.await.expect("the cleanup task finishes");
+    assert!(client.caller_cancelled.is_cancelled());
+    assert!(client.tracker.is_closed());
+}
+
+#[tokio::test]
+async fn runner_plain_rejects_an_unrepresentable_clock() {
+    let servers = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
+    let runner = ChatMcpRunner::new(servers, &transports(), || i64::MAX, ApiLimits::default())
+        .expect("the runner builds");
+    let target = ScriptedTarget::new(vec![]);
+    let call = prepared(None, false, kwargs(vec![]));
+    let error = runner
+        .run(&call, &target, true)
+        .await
+        .expect_err("the clock value is refused");
+    assert!(matches!(
+        error,
+        CompletionCallError::Clock { value } if value == i64::MAX
+    ));
 }

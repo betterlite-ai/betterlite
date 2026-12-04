@@ -78,13 +78,14 @@ pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
 }
 
 pub(crate) fn completion(content: &str) -> Json {
-    let message = json!({"role": "assistant", "content": content});
+    let message: Json = serde_json::from_value(json!({"role": "assistant", "content": content}))
+        .expect("the message parses");
     reply(&message, "stop")
 }
 
 pub(crate) fn tool_call(name: &str) -> Json {
     let arguments = json!({"q": "x"}).to_string();
-    let message = json!({
+    let message: Json = serde_json::from_value(json!({
         "role": "assistant",
         "content": null,
         "tool_calls": [{
@@ -92,7 +93,8 @@ pub(crate) fn tool_call(name: &str) -> Json {
             "type": "function",
             "function": {"name": name, "arguments": arguments},
         }],
-    });
+    }))
+    .expect("the message parses");
     reply(&message, "tool_calls")
 }
 
@@ -241,7 +243,7 @@ pub(crate) struct Recorded {
 }
 
 // axum serves the same framing the real MCP server does; the handler scripts the JSON-RPC answers.
-const BODY_LIMIT: usize = 1_048_576;
+const BODY_LIMIT: usize = 0x0010_0000;
 
 #[derive(Clone)]
 struct ServerState {

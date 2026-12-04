@@ -17,7 +17,7 @@ use betterlite_mcp::client::sessions::client::{SessionClient, SessionSettings};
 use betterlite_mcp::client::sessions::negotiate::Callbacks;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
 use betterlite_mcp::client::tools::listing;
-use betterlite_mcp::credentials::{AuthValue, McpClient};
+use betterlite_mcp::credentials::{AuthValue, McpAuthType, McpClient};
 use betterlite_mcp::rest_access::headers::{ServerAuthHeader, server_auth_header};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
@@ -53,8 +53,8 @@ pub(crate) struct McpService {
     pub(crate) servers: Vec<ConfiguredServer>,
     tls: TlsPolicy,
     policy: PrefixPolicy,
-    clock: fn() -> i64,
-    tracker: TaskTracker,
+    pub(crate) clock: fn() -> i64,
+    pub(crate) tracker: TaskTracker,
     cancelled: CancellationToken,
 }
 
@@ -97,7 +97,9 @@ impl McpService {
         auth: Option<ServerAuthHeader>,
         raw: Option<&BTreeMap<String, String>>,
     ) -> SessionClient<SdkRuntime> {
-        // _prepare_mcp_server_headers: forward only listed extra_headers, then apply static_headers.
+        // _prepare_mcp_server_headers: listed extra_headers only, and no caller bearer when the server resolves its own token.
+        let strip_bearer = server.auth_type == McpAuthType::Oauth2
+            || server.auth_type == McpAuthType::Oauth2TokenExchange;
         let mut headers = BTreeMap::new();
         for name in server
             .record
@@ -106,6 +108,9 @@ impl McpService {
             .as_deref()
             .unwrap_or_default()
         {
+            if strip_bearer && name.eq_ignore_ascii_case("authorization") {
+                continue;
+            }
             if let Some(raw) = raw
                 && let Some((_, value)) = raw.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
             {
@@ -165,7 +170,7 @@ impl McpService {
         let Some(names) = names else {
             return Ok(self.servers.iter().collect());
         };
-        let mut selected = Vec::new();
+        let mut selected: Vec<&ConfiguredServer> = Vec::new();
         for name in names {
             if let Some(found) = self.find(name)
                 && !selected.iter().any(|server| eq(*server, found))
@@ -222,9 +227,7 @@ pub(crate) fn auth_override(
     server: &ConfiguredServer,
     request: &ToolListingRequest<'_, Json>,
 ) -> Option<ServerAuthHeader> {
-    let shared = request
-        .mcp_auth_header
-        .map(|value| value.expose_secret().as_str());
+    let shared = request.mcp_auth_header.map(|value| value.expose_secret());
     server_auth_header(&server.record, request.mcp_server_auth_headers, shared)
 }
 

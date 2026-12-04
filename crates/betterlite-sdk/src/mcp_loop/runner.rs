@@ -29,6 +29,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -76,6 +77,12 @@ impl ChatMcpRunner {
         })
     }
 
+    // Cancels every session's MCP traffic and waits until the tracked cleanup tasks finish.
+    pub async fn shutdown(&self) {
+        self.service.close();
+        self.service.tracker.wait().await;
+    }
+
     async fn plan(
         &self,
         call: &PreparedCall,
@@ -84,11 +91,11 @@ impl ChatMcpRunner {
         let known_bytes = serde_json::to_vec(&(&input.messages, &input.tools, &input.parameters))
             .map_err(CompletionCallError::from)?
             .len();
-        // The injected clock owns the plan's start time; a value it cannot map falls back to the epoch.
-        let seconds = u64::try_from((self.clock)()).unwrap_or_default();
-        let planned_at = SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(seconds))
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        // The injected clock owns the plan's start time; a value no timestamp can hold is a typed failure.
+        let seconds = (self.clock)();
+        let planned_at = DateTime::<Utc>::from_timestamp(seconds, 0)
+            .map(SystemTime::from)
+            .ok_or(CompletionCallError::Clock { value: seconds })?;
         let context = CallContext::start(CallInputs {
             now: || planned_at,
             id: Uuid::new_v4,
@@ -219,9 +226,8 @@ impl McpLoopRunner for ChatMcpRunner {
                     target,
                     failure: Mutex::new(None),
                 };
-                let result = self
-                    .run_loop(&plan, convert_outcome(outcome)?, &transport)
-                    .await;
+                let initial = convert_outcome::<CompletionCallError>(outcome)?;
+                let result = self.run_loop(&plan, initial, &transport).await;
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
                 let failure = transport
                     .failure
@@ -263,12 +269,10 @@ impl CompletionTransport for TargetTransport<'_> {
 
 fn plan_error(error: ChatMcpPlanError<McpServiceError>) -> CompletionCallError {
     match error {
-        ChatMcpPlanError::Discovery(ResponsesMcpDiscoveryError::Listing(
-            McpServiceError::Denied(names),
-        ))
-        | ChatMcpPlanError::Discovery(ResponsesMcpDiscoveryError::AllowedServers(
-            McpServiceError::Denied(names),
-        )) => denied(&names),
+        ChatMcpPlanError::Discovery(
+            ResponsesMcpDiscoveryError::Listing(McpServiceError::Denied(names))
+            | ResponsesMcpDiscoveryError::AllowedServers(McpServiceError::Denied(names)),
+        ) => denied(&names),
         other => CompletionCallError::McpPlan(Box::new(other)),
     }
 }

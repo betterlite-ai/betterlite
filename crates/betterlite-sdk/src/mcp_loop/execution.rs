@@ -68,7 +68,7 @@ impl McpToolExecution for McpService {
             .headers
             .auth_header
             .as_ref()
-            .map(|value| value.expose_secret().as_str());
+            .map(|value| value.expose_secret());
         let auth = server_auth_header(
             &server.record,
             call.headers.server_auth_headers.as_ref(),
