@@ -161,7 +161,7 @@ pub(super) fn build_round(
     };
     let deps = RoundDeps {
         provider: Arc::new(NeverProvider),
-        log: Arc::clone(log),
+        log: Arc::<RecordingLog>::clone(log),
         ids: Arc::new(|| String::from("fixed")),
     };
     ResponsesMcpStreamRound::new(input, deps).or_config_error()

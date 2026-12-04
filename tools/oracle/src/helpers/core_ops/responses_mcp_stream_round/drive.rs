@@ -26,7 +26,8 @@ pub(super) fn run_scenario(
             message: failure.message.clone(),
         });
         events.push(serde_json::to_value(round.make_stream_error_event()).or_value_error()?);
-    } else if operation != Operation::ConstructorDefaultsAndHeaders {
+    }
+    if !scenario.emit_error_frame && operation != Operation::ConstructorDefaultsAndHeaders {
         drive(
             runtime,
             &mut round,

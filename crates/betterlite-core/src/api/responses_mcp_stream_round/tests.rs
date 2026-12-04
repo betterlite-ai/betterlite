@@ -9,7 +9,6 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::{ResponseOutputItem, ResponsesApiResponse};
-use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use crate::api::response_id_traversal::response_id::transcode;
