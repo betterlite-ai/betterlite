@@ -1,3 +1,5 @@
+pub(crate) mod openid;
+
 mod tests;
 
 use axum::Json;
@@ -11,8 +13,7 @@ use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 use betterlite_mcp::server_record::MCPServer;
 use serde::Serialize;
 
-use super::jwks_route::JWKS_PATH;
-use super::{JwtSigner, SharedRoot, server_by_name_or_id, single_oauth2_server};
+use super::{JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server};
 use crate::mcp::oauth_routes::Detail;
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 use crate::mcp::oauth_routes::wire::request_snapshot;
@@ -134,6 +135,27 @@ fn endpoint(request_base_url: &str, server_name: Option<&str>, tail: &str) -> St
     }
 }
 
+// The server lookup and the RFC 8414 document; openid_configuration also reads the base URL.
+#[rustfmt::skip]
+async fn resolve_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
+    root: &OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
+    snapshot: &RequestParts,
+    name: Option<&str>,
+    issuer_path: Option<&str>,
+) -> Result<(String, AsMetadata), DiscoveryError>
+where
+    Flows: OauthFlows,
+{
+    let base_url = root.flows.request_base_url(snapshot);
+    let client_ip = snapshot.client_ip.as_deref();
+    let server = match name {
+        Some(name) => server_by_name_or_id(&root.registry, name, client_ip).await,
+        None => single_oauth2_server(&root.registry, client_ip).await,
+    };
+    let metadata = authorization_server_response(&base_url, name, issuer_path, server.as_ref())?;
+    Ok((base_url, metadata))
+}
+
 #[rustfmt::skip]
 pub(crate) async fn authorization_server_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
     State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
@@ -153,47 +175,13 @@ where
 {
     let (parts, _body) = request.into_parts();
     let snapshot = request_snapshot(&parts);
-    let base_url = root.flows.request_base_url(&snapshot);
-    let server = server_by_name_or_id(&root.registry, &name, snapshot.client_ip.as_deref()).await;
     let issuer_path = match kind {
         DocumentKind::Named => None,
         DocumentKind::Standard => Some(format!("mcp/{name}")),
         DocumentKind::Legacy => Some(format!("{name}/mcp")),
     };
-    let response = authorization_server_response(&base_url, Some(&name), issuer_path.as_deref(), server.as_ref());
-    match response {
-        Ok(metadata) => Json(metadata).into_response(),
+    match resolve_document(&root, &snapshot, Some(&name), issuer_path.as_deref()).await {
+        Ok((_base_url, metadata)) => Json(metadata).into_response(),
         Err(failure) => failure.into_response(),
     }
-}
-
-// The root document, with the signer's two fields appended after the document keys.
-#[rustfmt::skip]
-pub(crate) async fn openid_configuration<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
-    request: Request,
-) -> Response
-where
-    Flows: OauthFlows + 'static,
-    Signer: JwtSigner + 'static,
-    Guard: ClaimBackend + 'static,
-    Reload: ReloadUser + 'static,
-    Mint: MintProxyCredential + 'static,
-    Subject: ExchangeSubjectToken<Context> + Send + Sync + 'static,
-    Context: Send + Sync + 'static,
-    Auth: RouteAuth + 'static,
-{
-    let (parts, _body) = request.into_parts();
-    let snapshot = request_snapshot(&parts);
-    let base_url = root.flows.request_base_url(&snapshot);
-    let server = single_oauth2_server(&root.registry, snapshot.client_ip.as_deref()).await;
-    let mut metadata = match authorization_server_response(&base_url, None, None, server.as_ref()) {
-        Ok(metadata) => metadata,
-        Err(failure) => return failure.into_response(),
-    };
-    if root.signer.jwks().is_some() {
-        metadata.jwks_uri = Some(format!("{base_url}{JWKS_PATH}"));
-        metadata.id_token_algorithms = Some(SIGNING_ALGORITHMS.to_vec());
-    }
-    Json(metadata).into_response()
 }

@@ -5,6 +5,10 @@ pub mod token_routes;
 
 pub(crate) mod tests;
 
+use self::discovery::openid::openid_configuration;
+use self::token_routes::introspect::introspect_endpoint;
+use self::token_routes::revoke::revoke_endpoint;
+use self::token_routes::token::token_endpoint;
 use std::sync::Arc;
 
 use axum::Router;
@@ -77,14 +81,14 @@ where
         let standard = format!("{AUTHORIZATION_SERVER_PATH}{suffix}/mcp/{{mcp_server_name}}");
         let legacy = format!("{AUTHORIZATION_SERVER_PATH}{suffix}/{{mcp_server_name}}/mcp");
         Router::new()
-            .route(token_routes::TOKEN_PATH, post(token_routes::token_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
-            .route(token_routes::NAMED_TOKEN_PATH, post(token_routes::token_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
-            .route(token_routes::REVOKE_PATH, post(token_routes::revoke_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
-            .route(token_routes::INTROSPECT_PATH, post(token_routes::introspect_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
+            .route(token_routes::TOKEN_PATH, post(token_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
+            .route(token_routes::NAMED_TOKEN_PATH, post(token_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
+            .route(token_routes::REVOKE_PATH, post(revoke_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
+            .route(token_routes::INTROSPECT_PATH, post(introspect_endpoint::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
             .route(&named, get(discovery::authorization_server_document::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>).layer(Extension(discovery::DocumentKind::Named)))
             .route(&standard, get(discovery::authorization_server_document::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>).layer(Extension(discovery::DocumentKind::Standard)))
             .route(&legacy, get(discovery::authorization_server_document::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>).layer(Extension(discovery::DocumentKind::Legacy)))
-            .route(discovery::OPENID_CONFIGURATION_PATH, get(discovery::openid_configuration::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
+            .route(discovery::OPENID_CONFIGURATION_PATH, get(openid_configuration::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
             .route(jwks_route::JWKS_PATH, get(jwks_route::jwks_json::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
             .with_state(Arc::new(self))
     }

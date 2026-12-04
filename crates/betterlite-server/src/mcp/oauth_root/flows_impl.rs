@@ -58,10 +58,8 @@ where
         &self,
         args: ResolveArgs<'_>,
     ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send {
-        async move {
-            let base_url = self.base_url.request_base_url(args.request);
-            resolve_ephemeral_client(&self.dcr, args, &base_url).await
-        }
+        let base_url = self.base_url.request_base_url(args.request);
+        async move { resolve_ephemeral_client(&self.dcr, args, &base_url).await }
     }
 
     fn authorize_with_server(
@@ -82,10 +80,8 @@ where
         &self,
         args: RegisterArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        async move {
-            let base_url = self.base_url.request_base_url(args.request);
-            register_client_with_server(&self.dcr, args, &base_url).await
-        }
+        let base_url = self.base_url.request_base_url(args.request);
+        async move { register_client_with_server(&self.dcr, args, &base_url).await }
     }
 
     fn redeem_passthrough_code(
