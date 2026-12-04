@@ -12,15 +12,11 @@ use crate::triton::embedding::TextTokenCounter;
 
 // LiteLLM's token_counter over the runtime's Counter, for every native member that hands a reply or a request a text.
 pub(super) struct RuntimeCount<'runtime> {
-    counter: &'runtime Counter,
-    model: &'runtime str,
+    pub(super) counter: &'runtime Counter,
+    pub(super) model: &'runtime str,
 }
 
-impl<'runtime> RuntimeCount<'runtime> {
-    pub(super) const fn new(counter: &'runtime Counter, model: &'runtime str) -> Self {
-        Self { counter, model }
-    }
-
+impl RuntimeCount<'_> {
     async fn counted(&self, text: &str) -> Option<usize> {
         let input = TextInput::One(text.to_owned());
         self.count_request(Some(&input), None).await

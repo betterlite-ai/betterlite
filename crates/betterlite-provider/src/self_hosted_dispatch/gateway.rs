@@ -16,11 +16,11 @@ use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
 use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedKind, PreparedRequest, Upstream};
-use crate::self_hosted_dispatch::native;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::self_hosted_dispatch::call::EmbeddingCall;
 use crate::self_hosted_dispatch::error::DispatchError;
+use crate::self_hosted_dispatch::native;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 pub(super) mod chat;
@@ -46,48 +46,41 @@ pub(super) fn prepare(
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(member, deployment)?;
+    let native = member.is_native();
     match request.kind() {
-        RequestKind::Chat(operation) => {
-            if member.is_native() {
-                native::prepare_chat(member, operation, deployment, catalog, runtime, false)
-            } else {
-                chat::prepare(
-                    &chat::ChatPrepare {
-                        member,
-                        deployment,
-                        catalog,
-                        runtime,
-                        stream: false,
-                    },
-                    operation,
-                )
-            }
-        }
+        RequestKind::Chat(operation) => chat::prepare(
+            &chat::ChatPrepare {
+                member,
+                deployment,
+                catalog,
+                runtime,
+                stream: false,
+                native,
+            },
+            operation,
+        ),
         RequestKind::Stream(operation) => {
-            if member.is_native() {
-                native::prepare_chat(member, operation, deployment, catalog, runtime, true)
+            let prepared = chat::prepare(
+                &chat::ChatPrepare {
+                    member,
+                    deployment,
+                    catalog,
+                    runtime,
+                    stream: true,
+                    native,
+                },
+                operation,
+            )?;
+            // the Oobabooga stream keeps B10233's request and has its raw lines read as native frames
+            if member == SelfHosted::Oobabooga {
+                native::oobabooga_stream(prepared, operation, deployment)
             } else {
-                let prepared = chat::prepare(
-                    &chat::ChatPrepare {
-                        member,
-                        deployment,
-                        catalog,
-                        runtime,
-                        stream: true,
-                    },
-                    operation,
-                )?;
-                // the Oobabooga stream keeps B10233's request and has its raw lines read as native frames
-                if member == SelfHosted::Oobabooga {
-                    native::oobabooga_stream(prepared, operation, deployment)
-                } else {
-                    Ok(prepared)
-                }
+                Ok(prepared)
             }
         }
         RequestKind::Embedding(operation) => {
             if matches!(member, SelfHosted::Ollama | SelfHosted::Triton) {
-                native::prepare_embedding(member, operation, deployment, runtime)
+                native::embedding::prepare(member, operation, deployment, runtime)
             } else {
                 embedding::prepare(member, operation, deployment, runtime)
             }
@@ -118,9 +111,7 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     if let PreparedRequest::SelfHosted(inner) = prepared {
         return match inner {
-            SelfHostedPrepared::Shared(call) => {
-                embedding::execute(call, client, deployment).await
-            }
+            SelfHostedPrepared::Shared(call) => embedding::execute(call, client, deployment).await,
             SelfHostedPrepared::Native(call) => native::execute(call, client, deployment).await,
         };
     }

@@ -5,9 +5,9 @@ use std::time::Duration;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use http::header::{AUTHORIZATION, HeaderName};
@@ -15,19 +15,18 @@ use http::{HeaderMap, HeaderValue, Method};
 use serde_json::Error as JsonError;
 use url::Url;
 
-use crate::operation::{ChatOperation, EmbeddingOperation, OperationError, OperationResult};
+use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
-use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use crate::self_hosted_dispatch::gateway::runtime_for;
 use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared, SelfHostedResult};
 use crate::stream_frames;
 
 mod chat;
 mod counter;
-mod embedding;
+pub(crate) mod embedding;
 mod streams;
-#[cfg(test)]
 mod tests;
 
 // The values execute sends for one native member, resolved at prepare from B8157's arm.
@@ -83,7 +82,7 @@ pub(super) struct OllamaEmbedding {
 pub(super) struct TritonEmbedding {
     pub(super) api_base: String,
     pub(super) model: String,
-    pub(super) input: betterlite_openai::embedding::EmbeddingInput,
+    pub(super) input: EmbeddingInput,
     pub(super) timeout: Duration,
 }
 
@@ -95,17 +94,7 @@ pub struct RelayCall {
     pub(super) model: String,
 }
 
-pub(crate) fn prepare_chat(
-    member: SelfHosted,
-    operation: &ChatOperation,
-    deployment: &Deployment,
-    catalog: &CatalogCapabilities,
-    runtime: &SelfHostedRuntime,
-    stream: bool,
-) -> Result<PreparedRequest, OperationError> {
-    chat::prepare(member, operation, deployment, catalog, runtime, stream)
-}
-
+// The Oobabooga stream keeps B10233's request and has its raw lines read as native frames.
 pub(crate) fn oobabooga_stream(
     prepared: PreparedRequest,
     operation: &ChatOperation,
@@ -125,22 +114,16 @@ pub(crate) fn oobabooga_stream(
     )))
 }
 
-pub(crate) fn prepare_embedding(
-    member: SelfHosted,
-    operation: &EmbeddingOperation,
-    deployment: &Deployment,
-    runtime: &SelfHostedRuntime,
-) -> Result<PreparedRequest, OperationError> {
-    embedding::prepare(member, operation, deployment, runtime)
-}
-
 pub(crate) async fn execute(
     call: &NativeCall,
     client: &ProxiedClient,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     match call {
-        NativeCall::Chat(chat) => chat::execute(chat, client, deployment).await,
+        NativeCall::Chat(chat) => {
+            let runtime = runtime_for(chat.member, deployment)?;
+            chat::requests::execute(chat, runtime, client).await
+        }
         NativeCall::Embedding(embedding) => embedding::execute(embedding, client, deployment).await,
         NativeCall::Relay(relay) => relay.chat.send(client, true).await,
     }
@@ -164,7 +147,7 @@ fn relay_decode(relay: &RelayCall, upstream: Upstream) -> Result<OperationResult
             "the Oobabooga stream answered as a whole body",
         )));
     };
-    let chunks = streams::oobabooga_chunks(response.body_stream());
+    let chunks = streams::chunks(SelfHosted::Oobabooga, response.body_stream());
     let frames = stream_frames::frames(
         chunks,
         SelfHosted::Oobabooga.slug(),
@@ -212,13 +195,69 @@ pub(super) fn header_map(
     Ok(map)
 }
 
-pub(super) async fn post_json(
+// The body a native request sends: the Ollama buffered posts travel as raw content with no Content-Type and no redirects.
+pub(super) enum Body {
+    Raw(Vec<u8>),
+    Followed(RequestBody),
+}
+
+pub(super) async fn post(
     client: &ProxiedClient,
     url: &str,
     headers: HeaderMap,
-    body: &[u8],
+    body: Body,
     deadline: Duration,
-) -> Result<StreamResponse, OperationError> {
+) -> Result<UpstreamResponse, OperationError> {
+    let target =
+        Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
+    match body {
+        Body::Raw(data) => {
+            let mut built = client
+                .client
+                .post(target)
+                .timeout(deadline)
+                .headers(headers)
+                .body(data)
+                .build()
+                .map_err(|source| http_failure(HttpError::Request(source)))?;
+            for (_name, value) in built
+                .headers_mut()
+                .iter_mut()
+                .filter(|(name, _value)| SECRET_HEADERS.contains(&name.as_str()))
+            {
+                value.set_sensitive(true);
+            }
+            client
+                .execute_buffered(built, client.limits.body_bytes)
+                .await
+                .map_err(http_failure)
+        }
+        Body::Followed(body) => {
+            let request = OutboundRequest {
+                method: Method::POST,
+                url: target,
+                query: Vec::new(),
+                headers,
+                body,
+                deadline,
+            };
+            let response = client.send_following(request).await?;
+            response
+                .buffered(client.limits.body_bytes)
+                .await
+                .map_err(OperationError::from)
+        }
+    }
+}
+
+// A stream only hands its frames on when the provider accepted it; a failed stream buffers its body so decode reports the provider's own error.
+pub(super) async fn stream_request(
+    client: &ProxiedClient,
+    url: &str,
+    headers: HeaderMap,
+    encoded: &[u8],
+    deadline: Duration,
+) -> Result<Upstream, OperationError> {
     let target =
         Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
     let request = OutboundRequest {
@@ -226,24 +265,18 @@ pub(super) async fn post_json(
         url: target,
         query: Vec::new(),
         headers,
-        body: RequestBody::Json(body.to_vec()),
+        body: RequestBody::Json(encoded.to_vec()),
         deadline,
     };
-    client
-        .send_following(request)
-        .await
-        .map_err(OperationError::from)
-}
-
-// The whole body of a reply, bounded by the client's limit.
-pub(super) async fn buffered(
-    response: StreamResponse,
-    client: &ProxiedClient,
-) -> Result<UpstreamResponse, OperationError> {
-    response
+    let response = client.send_following(request).await?;
+    if response.response.status().is_success() {
+        return Ok(Upstream::Streaming(response));
+    }
+    let buffered = response
         .buffered(client.limits.body_bytes)
         .await
-        .map_err(OperationError::from)
+        .map_err(OperationError::from)?;
+    Ok(Upstream::Buffered(buffered))
 }
 
 // The same headers betterlite-http marks sensitive when it builds its own outbound request
@@ -253,64 +286,6 @@ const SECRET_HEADERS: [&str; 4] = [
     "x-api-key",
     "api-key",
 ];
-
-// LiteLLM posts these bodies through httpx's content=, which adds no Content-Type at all.
-pub(super) async fn post_raw(
-    client: &ProxiedClient,
-    url: &str,
-    headers: HeaderMap,
-    body: Vec<u8>,
-    deadline: Duration,
-) -> Result<UpstreamResponse, OperationError> {
-    let target =
-        Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
-    let mut built = client
-        .client
-        .post(target)
-        .timeout(deadline)
-        .headers(headers)
-        .body(body)
-        .build()
-        .map_err(|source| http_failure(HttpError::Request(source)))?;
-    for (_name, value) in built
-        .headers_mut()
-        .iter_mut()
-        .filter(|(name, _value)| SECRET_HEADERS.contains(&name.as_str()))
-    {
-        value.set_sensitive(true);
-    }
-    client
-        .execute_buffered(built, client.limits.body_bytes)
-        .await
-        .map_err(http_failure)
-}
-
-// The petals handler posts a form the way httpx encodes a dict: urlencoded with a space as +.
-pub(super) async fn post_form(
-    client: &ProxiedClient,
-    url: &str,
-    headers: HeaderMap,
-    body: String,
-    deadline: Duration,
-) -> Result<StreamResponse, OperationError> {
-    let target =
-        Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
-    let request = OutboundRequest {
-        method: Method::POST,
-        url: target,
-        query: Vec::new(),
-        headers,
-        body: RequestBody::Bytes {
-            content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
-            data: body.into_bytes(),
-        },
-        deadline,
-    };
-    client
-        .send_following(request)
-        .await
-        .map_err(OperationError::from)
-}
 
 fn http_failure(source: HttpError) -> OperationError {
     if matches!(source, HttpError::Timeout) {

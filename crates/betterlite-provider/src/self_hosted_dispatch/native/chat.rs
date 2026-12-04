@@ -1,78 +1,23 @@
 use std::convert::Infallible;
 
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::stream;
 use futures_util::stream::BoxStream;
 
-use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult, success};
-use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedRequest, Upstream};
-use crate::self_hosted_dispatch::gateway;
-use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared, SelfHostedResult};
+use crate::operation::{ChatCompletion, OperationError, OperationResult, success};
+use crate::prepared::Upstream;
+use crate::self_hosted_dispatch::{SelfHosted, SelfHostedResult};
 use crate::stream_frames;
 
-use super::{ChatCall, NativeCall};
+use super::ChatCall;
 
 mod replies;
-mod requests;
+pub(super) mod requests;
 
-// A stream answers OperationResult::SelfHosted(SelfHostedResult::Stream(frames)): LiteLLM wraps these members' chunks in CustomStreamWrapper, and B10230's frames writer runs that loop with the member's slug as the provider.
-pub(super) fn prepare(
-    member: SelfHosted,
-    operation: &ChatOperation,
-    deployment: &Deployment,
-    catalog: &CatalogCapabilities,
-    runtime: &SelfHostedRuntime,
-    stream: bool,
-) -> Result<PreparedRequest, OperationError> {
-    let call = gateway::chat::native_call(member, operation, deployment, catalog, runtime, stream)?;
-    let text_completion = operation
-        .request
-        .passthrough
-        .contains_key(gateway::TEXT_COMPLETION_ROUTE);
-    let prepared = ChatCall {
-        member,
-        model: call.model,
-        client_model: operation.request.model.clone(),
-        stream,
-        api_base: call.api_base,
-        headers: call.headers,
-        optional_params: call.optional_params,
-        messages: call.messages,
-        timeout: call.timeout.unwrap_or(deployment.timeout),
-        text_completion,
-        request: operation.request.clone(),
-    };
-    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
-        NativeCall::Chat(Box::new(prepared)),
-    )))
-}
-
-// Every transform of these members is async, so the send and the reply transform run here and decode reads the OpenAI wire it produced.
-pub(super) async fn execute(
-    call: &ChatCall,
-    client: &ProxiedClient,
-    deployment: &Deployment,
-) -> Result<Upstream, OperationError> {
-    let runtime = gateway::runtime_for(call.member, deployment)?;
-    if call.member == SelfHosted::Ollama {
-        return requests::ollama(call, runtime, client).await;
-    }
-    if call.member == SelfHosted::OllamaChat {
-        return requests::ollama_chat(call, runtime, client).await;
-    }
-    if call.member == SelfHosted::Triton {
-        return requests::triton(call, runtime, client).await;
-    }
-    requests::petals(call, runtime, client).await
-}
-
+// Every transform of these members is async, so the send and the reply transform run where execute reaches them, and decode reads the OpenAI wire they produced.
 pub(super) fn decode(
     call: &ChatCall,
     upstream: Upstream,

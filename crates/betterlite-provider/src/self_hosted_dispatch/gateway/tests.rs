@@ -896,7 +896,8 @@ fn embedding_drop_controls_follow_the_request(#[case] raw: &[u8]) {
     let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
         .prepare(&operation, &built, &catalog())
         .expect("the dropped dimensions still prepare");
-    let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(SharedCall { call, .. })) = &prepared
+    let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(SharedCall { call, .. })) =
+        &prepared
     else {
         panic!("lm_studio prepares the shared embedding call");
     };

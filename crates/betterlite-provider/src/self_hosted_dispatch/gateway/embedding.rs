@@ -44,16 +44,7 @@ pub(super) fn prepare(
     if member == SelfHosted::Llamafile || member == SelfHosted::LmStudio {
         return shared_prepared(member, operation, deployment);
     }
-    let call = embedding_call(member, operation, deployment)?;
-    let context = EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    };
-    let request = dispatch_arm(provider_id(member), &call, &context)
-        .ok_or_else(|| unsupported(member))?
-        .map_err(dispatch_error)?;
+    let (_, request) = resolved_values(member, operation, deployment, runtime)?;
     compatible_request(member, operation, deployment, request, runtime)
 }
 
@@ -90,8 +81,8 @@ fn compatible_request(
     }
 }
 
-// The Ollama and Triton arms' own resolved values, which B10234's native module sends and transforms.
-pub(crate) fn native_values(
+// The arm's resolved call and request: the compatible path builds its wire from them, and the native path sends them itself.
+pub(crate) fn resolved_values(
     member: SelfHosted,
     operation: &EmbeddingOperation,
     deployment: &Deployment,
@@ -239,7 +230,7 @@ fn embedding_call(
     Ok(EmbeddingCall {
         model: deployment.model.clone(),
         input: operation.request.input.clone(),
-        optional_params: params::embedding_options(member, operation, deployment)?,
+        optional_params: params::embedding::embedding_options(member, operation, deployment)?,
         litellm_params: Object::new(),
         api_key: deployment.api_key.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),

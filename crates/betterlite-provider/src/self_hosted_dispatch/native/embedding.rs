@@ -1,5 +1,6 @@
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::embedding::EmbeddingResponse;
 use http::HeaderMap;
 
@@ -22,19 +23,19 @@ use crate::triton::embedding::{
 
 use super::counter::RuntimeCount;
 use super::{
-    EmbeddingCall, EmbeddingValues, NativeCall, OllamaEmbedding, TritonEmbedding, buffered,
-    failure, post_json, raised,
+    Body, EmbeddingCall, EmbeddingValues, NativeCall, OllamaEmbedding, TritonEmbedding, failure,
+    post, raised,
 };
 
 // The Ollama and Triton embedding arms resolve their own values at prepare; every transform is async, so execute sends and transforms.
-pub(super) fn prepare(
+pub(crate) fn prepare(
     member: SelfHosted,
     operation: &EmbeddingOperation,
     deployment: &Deployment,
     runtime: &SelfHostedRuntime,
 ) -> Result<PreparedRequest, OperationError> {
     let (call, request) =
-        gateway::embedding::native_values(member, operation, deployment, runtime)?;
+        gateway::embedding::resolved_values(member, operation, deployment, runtime)?;
     let client_model = Some(operation.request.model.clone()).filter(|model| !model.is_empty());
     let values = match request {
         EmbeddingRequest::Ollama(OllamaRequest {
@@ -86,69 +87,71 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     let runtime = gateway::runtime_for(call.member, deployment)?;
     match &call.values {
-        EmbeddingValues::Ollama(value) => ollama(value, runtime, client).await,
-        EmbeddingValues::Triton(value) => triton(value, runtime, client).await,
+        EmbeddingValues::Ollama(value) => {
+            let request =
+                ollama_embed_request(&value.model, &value.prompts, &value.optional_params)
+                    .map_err(|error| raised(error.status(), error.to_string()))?;
+            let encoded =
+                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?;
+            let url = embed_url(&value.api_base);
+            let response = post(
+                client,
+                &url,
+                HeaderMap::new(),
+                Body::Followed(RequestBody::Json(encoded)),
+                value.timeout,
+            )
+            .await?;
+            let counter = RuntimeCount {
+                counter: runtime.counter.as_ref(),
+                model: &value.model,
+            };
+            let decoded = ollama_embed_reply(
+                response.status,
+                &response.body,
+                &value.model,
+                &value.prompts,
+                Some(&counter),
+            )
+            .await
+            .map_err(|error| raised(error.status(), error.to_string()))?;
+            embedding_body(&decoded)
+        }
+        EmbeddingValues::Triton(value) => {
+            let request = triton_embed_request(value.input.clone());
+            let encoded =
+                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?;
+            let checked = success(
+                post(
+                    client,
+                    &value.api_base,
+                    HeaderMap::new(),
+                    Body::Followed(RequestBody::Json(encoded)),
+                    value.timeout,
+                )
+                .await?,
+            )?;
+            let counter = RuntimeCount {
+                counter: runtime.counter.as_ref(),
+                model: &value.model,
+            };
+            let reply = triton_embed_reply(
+                checked.status,
+                &checked.body,
+                &value.model,
+                &request,
+                &counter,
+            )
+            .map_err(|error| raised(error.status(), error.to_string()))?;
+            let decoded = EmbeddingResponse {
+                object: String::from("list"),
+                data: reply.data,
+                model: reply.model,
+                usage: reply.usage,
+            };
+            embedding_body(&decoded)
+        }
     }
-}
-
-async fn ollama(
-    value: &OllamaEmbedding,
-    runtime: &SelfHostedRuntime,
-    client: &ProxiedClient,
-) -> Result<Upstream, OperationError> {
-    let request = ollama_embed_request(&value.model, &value.prompts, &value.optional_params)
-        .map_err(|error| raised(error.status(), error.to_string()))?;
-    let encoded =
-        serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?;
-    let url = embed_url(&value.api_base);
-    let response = post_json(client, &url, HeaderMap::new(), &encoded, value.timeout).await?;
-    let response = buffered(response, client).await?;
-    let counter = RuntimeCount::new(runtime.counter.as_ref(), &value.model);
-    let decoded = ollama_embed_reply(
-        response.status,
-        &response.body,
-        &value.model,
-        &value.prompts,
-        Some(&counter),
-    )
-    .await
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    embedding_body(&decoded)
-}
-
-async fn triton(
-    value: &TritonEmbedding,
-    runtime: &SelfHostedRuntime,
-    client: &ProxiedClient,
-) -> Result<Upstream, OperationError> {
-    let request = triton_embed_request(value.input.clone());
-    let encoded =
-        serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?;
-    let response = post_json(
-        client,
-        &value.api_base,
-        HeaderMap::new(),
-        &encoded,
-        value.timeout,
-    )
-    .await?;
-    let checked = success(buffered(response, client).await?)?;
-    let counter = RuntimeCount::new(runtime.counter.as_ref(), &value.model);
-    let reply = triton_embed_reply(
-        checked.status,
-        &checked.body,
-        &value.model,
-        &request,
-        &counter,
-    )
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    let decoded = EmbeddingResponse {
-        object: String::from("list"),
-        data: reply.data,
-        model: reply.model,
-        usage: reply.usage,
-    };
-    embedding_body(&decoded)
 }
 
 pub(super) fn decode(
