@@ -40,6 +40,7 @@ use super::logging::PartnerLogging;
 use super::{HandlerCall, VertexPartnerResult};
 
 mod request;
+mod tests;
 
 pub(super) async fn execute(
     client: &ProxiedClient,

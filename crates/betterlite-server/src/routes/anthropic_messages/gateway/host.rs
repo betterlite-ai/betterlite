@@ -69,7 +69,7 @@ pub(super) fn build(
     let hosts = config.sections.native_messages_hosts_settings.clone();
     let vertex = config.sections.vertex_credential_sources.clone();
     let vertex_embedding = config.sections.vertex_embedding_dispatch.clone();
-    let (vertex_pinned, vertex_models) = pinned_models(config)?;
+    let bindings = pinned_models(config)?;
     let eden = EdenAiEnv {
         api_key: environment
             .get("EDENAI_API_KEY")
@@ -86,8 +86,8 @@ pub(super) fn build(
         vertex_google,
         vertex_credential_clock,
         vertex_embedding,
-        vertex_pinned,
-        vertex_models,
+        vertex_pinned: bindings.pinned,
+        vertex_models: bindings.models,
         aws: Arc::new(state.shared.aws_credentials.clone()),
     })
 }
@@ -204,9 +204,7 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
     })
 }
 
-fn pinned_models(
-    config: &Config,
-) -> Result<(BTreeMap<String, Pinned>, BTreeMap<String, String>), GatewaySetupError> {
+fn pinned_models(config: &Config) -> Result<ModelBindings, GatewaySetupError> {
     let vertex_embedding = &config.sections.vertex_embedding_dispatch;
     let mut vertex_pinned = BTreeMap::new();
     let mut vertex_models = BTreeMap::new();
@@ -223,5 +221,13 @@ fn pinned_models(
         vertex_pinned.insert(model.to_owned(), pinned);
         vertex_models.insert(deployment.model_name.clone(), model.to_owned());
     }
-    Ok((vertex_pinned, vertex_models))
+    Ok(ModelBindings {
+        pinned: vertex_pinned,
+        models: vertex_models,
+    })
+}
+
+struct ModelBindings {
+    pinned: BTreeMap<String, Pinned>,
+    models: BTreeMap<String, String>,
 }
