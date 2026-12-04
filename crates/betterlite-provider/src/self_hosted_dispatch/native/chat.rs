@@ -18,7 +18,7 @@ mod replies;
 pub(super) mod requests;
 
 // Every transform of these members is async, so the send and the reply transform run where execute reaches them, and decode reads the OpenAI wire they produced.
-pub(super) fn decode(
+pub(crate) fn decode(
     call: &ChatCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {

@@ -1,5 +1,6 @@
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject, JsonValue, StreamChoice, StreamChunk, StreamDelta, Usage,
+    GenericChunk, JsonObject, JsonValue, StreamChoice, StreamChunk, StreamDelta, Usage,
 };
 use serde_json::Number;
 
@@ -7,7 +8,8 @@ use crate::ollama_chat::stream::chunk::{
     DeltaToolCall, OllamaStreamChunk, StreamChoice as OllamaChoice, StreamDelta as ChatDelta,
 };
 use crate::ollama_chat::usage::Usage as ChatUsage;
-use crate::ollama_generate::stream::GenerateStreamChunk;
+use crate::ollama_generate::stream::{GenerateDoneChunk, GenerateStreamChunk};
+use crate::triton::stream::StreamChunk as TritonStreamChunk;
 
 use super::StreamError;
 
@@ -124,6 +126,42 @@ pub(super) fn usage(value: ChatUsage) -> Usage {
         completion_tokens_details: None,
         extra: JsonObject::new(),
     }
+}
+
+// NDJSON terminal counts and Triton metadata share the generic chunk representation.
+pub(super) enum NativeChunk {
+    Wire(WireChunk),
+    Done(GenerateDoneChunk),
+    Triton(TritonStreamChunk),
+}
+
+pub(super) fn provider_chunk(chunk: NativeChunk) -> Result<ProviderChunk, StreamError> {
+    let (text, is_finished, finish_reason, usage, index) = match chunk {
+        NativeChunk::Wire(wire) => return Ok(ProviderChunk::Json(Box::new(chunk_json(wire)?))),
+        NativeChunk::Done(done) => (
+            done.text,
+            done.is_finished,
+            done.finish_reason,
+            done.usage.map(usage),
+            None,
+        ),
+        NativeChunk::Triton(triton) => (
+            triton.text,
+            triton.is_finished,
+            triton.finish_reason,
+            None,
+            Some(triton.index),
+        ),
+    };
+    Ok(ProviderChunk::Generic(Box::new(GenericChunk {
+        text,
+        tool_use: None,
+        is_finished,
+        finish_reason,
+        usage,
+        index,
+        provider_specific_fields: None,
+    })))
 }
 
 mod tests;

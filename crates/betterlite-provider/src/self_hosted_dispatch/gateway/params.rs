@@ -174,31 +174,34 @@ fn native_params(
     standard: &OpenAiObject,
     model: &str,
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
-    if matches!(member, SelfHosted::Ollama) {
-        let requested: Object = body::convert(standard.clone())?;
-        let mut mapped = Object::new();
-        generate_config::map_openai_params(&requested, &mut mapped, model)
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-        return body::convert(mapped);
-    } else if matches!(member, SelfHosted::OllamaChat) {
-        let requested: Object = body::convert(standard.clone())?;
-        let mut mapped = Object::new();
-        chat_config::map_openai_params(&requested, &mut mapped, model)
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-        return body::convert(mapped);
-    } else if matches!(member, SelfHosted::Triton) {
+    if member == SelfHosted::Triton {
         let requested: IndexMap<String, Field> = body::convert(standard.clone())?;
         let mut mapped: IndexMap<String, Field> = IndexMap::new();
         triton_config::map_openai_params(&requested, &mut mapped);
         return body::convert(mapped);
-    } else if matches!(member, SelfHosted::Petals) {
-        let requested: Object = body::convert(standard.clone())?;
-        let mut mapped = Object::new();
-        petals_config::map_openai_params(&requested, &mut mapped);
-        return body::convert(mapped);
     }
-    Err(raised(
-        None,
-        String::from("unexpected native parameter provider"),
-    ))
+    let requested: Object = body::convert(standard.clone())?;
+    let mut mapped = Object::new();
+    match member {
+        SelfHosted::Ollama => generate_config::map_openai_params(&requested, &mut mapped, model)
+            .map_err(|error| raised(error.status(), error.to_string()))?,
+        SelfHosted::OllamaChat => chat_config::map_openai_params(&requested, &mut mapped, model)
+            .map_err(|error| raised(error.status(), error.to_string()))?,
+        SelfHosted::Petals => petals_config::map_openai_params(&requested, &mut mapped),
+        SelfHosted::Triton
+        | SelfHosted::HostedVllm
+        | SelfHosted::Vllm
+        | SelfHosted::Oobabooga
+        | SelfHosted::Lemonade
+        | SelfHosted::DockerModelRunner
+        | SelfHosted::Llamafile
+        | SelfHosted::LmStudio
+        | SelfHosted::Xinference => {
+            return Err(raised(
+                None,
+                String::from("unexpected native parameter provider"),
+            ));
+        }
+    }
+    body::convert(mapped)
 }

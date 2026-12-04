@@ -112,18 +112,12 @@ async fn reply(
         model: &call.model,
     };
     let chat = match stage {
-        Reply::Generate(request_data) => {
-            response::generate_reply(call, &counter, &request_data, &checked.body).await?
-        }
-        Reply::Chat(request_data, litellm_params) => {
-            response::chat_reply(
-                call,
-                &counter,
-                &request_data,
-                &litellm_params,
-                &checked.body,
+        Reply::Generate(_) | Reply::Chat(_, _) => {
+            let native = response::ollama_reply(call, &counter, &stage, &checked.body).await?;
+            replies::chat_response(
+                replies::ChatReply::Ollama(native),
+                call.client_model.as_deref(),
             )
-            .await?
         }
         Reply::Triton { base } => {
             let reply = triton_reply(&base, checked.status, &checked.body)

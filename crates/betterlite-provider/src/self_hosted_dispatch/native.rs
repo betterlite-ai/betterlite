@@ -23,7 +23,7 @@ use crate::self_hosted_dispatch::gateway::runtime_for;
 use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared, SelfHostedResult};
 use crate::stream_frames;
 
-mod chat;
+pub(crate) mod chat;
 mod counter;
 mod post;
 
@@ -133,19 +133,11 @@ pub(crate) async fn execute(
     }
 }
 
-pub(crate) fn decode(
-    call: &NativeCall,
+// The Oobabooga lines are read as OpenAI frames, where LiteLLM's wrapper reads them as generic strings.
+pub(crate) fn relay_decode(
+    relay: &RelayCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    match call {
-        NativeCall::Relay(relay) => relay_decode(relay, upstream),
-        NativeCall::Embedding(embedding) => embedding::decode(embedding, upstream),
-        NativeCall::Chat(chat) => chat::decode(chat, upstream),
-    }
-}
-
-// The Oobabooga lines are read as OpenAI frames, where LiteLLM's wrapper reads them as generic strings.
-fn relay_decode(relay: &RelayCall, upstream: Upstream) -> Result<OperationResult, OperationError> {
     let Upstream::Streaming(response) = upstream else {
         return Err(failure(String::from(
             "the Oobabooga stream answered as a whole body",

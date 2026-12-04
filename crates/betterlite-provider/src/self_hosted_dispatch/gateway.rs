@@ -21,6 +21,7 @@ use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::self_hosted_dispatch::call::EmbeddingCall;
 use crate::self_hosted_dispatch::error::DispatchError;
 use crate::self_hosted_dispatch::native;
+use crate::self_hosted_dispatch::native::NativeCall;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 pub(super) mod chat;
@@ -123,7 +124,11 @@ pub(super) fn decode(
     if let PreparedRequest::SelfHosted(inner) = prepared {
         return match inner {
             SelfHostedPrepared::Shared(call) => embedding::decode_shared(call, upstream),
-            SelfHostedPrepared::Native(call) => native::decode(call, upstream),
+            SelfHostedPrepared::Native(call) => match call {
+                NativeCall::Chat(chat) => native::chat::decode(chat, upstream),
+                NativeCall::Embedding(embedding) => native::embedding::decode(embedding, upstream),
+                NativeCall::Relay(relay) => native::relay_decode(relay, upstream),
+            },
         };
     }
     match prepared.kind() {

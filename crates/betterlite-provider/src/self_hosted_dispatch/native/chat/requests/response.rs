@@ -3,14 +3,14 @@ use std::collections::BTreeMap;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire::system_clock;
-use betterlite_prompts::arguments::json::Json;
 use http::HeaderMap;
-use indexmap::IndexMap;
 
+use super::Reply;
 use crate::ollama_chat::ids::RandomIds;
 use crate::ollama_chat::reply::{
-    ReplyInput as OllamaChatReplyInput, transform_response as ollama_chat_reply,
+    OllamaChatResponse, ReplyInput as OllamaChatReplyInput, transform_response as ollama_chat_reply,
 };
+use crate::ollama_generate::error::OllamaGenerateError;
 use crate::ollama_generate::reply::{
     ReplyInput as GenerateReplyInput, transform_response as ollama_generate_reply,
 };
@@ -19,61 +19,51 @@ use crate::petals::error::PetalsError;
 use crate::petals::reply::{ReplyInput as PetalsReplyInput, transform_response as petals_reply};
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::self_hosted_dispatch::native::counter::RuntimeCount;
-use crate::self_hosted_dispatch::native::{ChatCall, header_map, raised};
+use crate::self_hosted_dispatch::native::{ChatCall, failure, header_map, raised};
 
 use super::super::replies;
 
-pub(super) async fn generate_reply(
+pub(super) async fn ollama_reply(
     call: &ChatCall,
     counter: &RuntimeCount<'_>,
-    request_data: &IndexMap<String, Json>,
+    stage: &Reply,
     body: &[u8],
-) -> Result<ChatResponse, OperationError> {
+) -> Result<OllamaChatResponse, OperationError> {
     let ids = RandomIds;
-    let reply = ollama_generate_reply(
-        &GenerateReplyInput {
-            model: &call.model,
-            body,
-            request_data,
-            created: system_clock(),
-        },
-        counter,
-        &ids,
-    )
-    .await
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    Ok(replies::chat_response(
-        replies::ChatReply::Ollama(reply),
-        call.client_model.as_deref(),
-    ))
-}
-
-pub(super) async fn chat_reply(
-    call: &ChatCall,
-    counter: &RuntimeCount<'_>,
-    request_data: &IndexMap<String, Json>,
-    litellm_params: &IndexMap<String, Json>,
-    body: &[u8],
-) -> Result<ChatResponse, OperationError> {
-    let ids = RandomIds;
-    let reply = ollama_chat_reply(
-        &OllamaChatReplyInput {
-            model: &call.model,
-            body,
-            request_data,
-            litellm_params,
-            messages: &call.messages,
-            created: system_clock(),
-        },
-        counter,
-        &ids,
-    )
-    .await
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    Ok(replies::chat_response(
-        replies::ChatReply::Ollama(reply),
-        call.client_model.as_deref(),
-    ))
+    let created = system_clock();
+    let result = match stage {
+        Reply::Generate(request_data) => {
+            ollama_generate_reply(
+                &GenerateReplyInput {
+                    model: &call.model,
+                    body,
+                    request_data,
+                    created,
+                },
+                counter,
+                &ids,
+            )
+            .await
+        }
+        Reply::Chat(request_data, litellm_params) => ollama_chat_reply(
+            &OllamaChatReplyInput {
+                model: &call.model,
+                body,
+                request_data,
+                litellm_params,
+                messages: &call.messages,
+                created,
+            },
+            counter,
+            &ids,
+        )
+        .await
+        .map_err(OllamaGenerateError::from),
+        Reply::Triton { .. } | Reply::Petals(_) => {
+            return Err(failure(String::from("expected an Ollama reply")));
+        }
+    };
+    result.map_err(|error| raised(error.status(), error.to_string()))
 }
 
 pub(super) async fn petal_reply(

@@ -13,9 +13,9 @@ use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::ollama_chat::reply::{OllamaChatResponse, ToolCall};
+use crate::ollama_chat::reply::{ChatChoice as OllamaChoice, OllamaChatResponse, ToolCall};
 use crate::operation::OperationError;
-use crate::petals::reply::PetalsResponse;
+use crate::petals::reply::{PetalsChoice, PetalsResponse};
 
 const ASSISTANT_ROLE: &str = "assistant";
 const CHAT_OBJECT: &str = "chat.completion";
@@ -30,63 +30,62 @@ pub(super) enum ChatReply {
 
 // LiteLLM's ModelResponse over the shared Ollama reply shape; the reply's reasoning_content has no field here (docs/deviations/B10234.yaml).
 pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> ChatResponse {
-    match reply {
-        ChatReply::Ollama(ollama) => ollama_response(ollama, client_model),
-        ChatReply::Petals(petals) => petals_response(petals, client_model),
-    }
+    let (model, created, counts, choices) = match reply {
+        ChatReply::Ollama(ollama) => {
+            let counts = [
+                ollama.usage.prompt_tokens,
+                ollama.usage.completion_tokens,
+                ollama.usage.total_tokens,
+            ];
+            let choices = ollama
+                .choices
+                .into_iter()
+                .map(Choice::Ollama)
+                .map(rendered)
+                .collect();
+            (ollama.model, ollama.created, counts, choices)
+        }
+        ChatReply::Petals(petals) => {
+            let counts = [
+                petals.usage.prompt_tokens,
+                petals.usage.completion_tokens,
+                petals.usage.total_tokens,
+            ]
+            .map(|count| u64::try_from(count).unwrap_or(0));
+            let choices = petals
+                .choices
+                .into_iter()
+                .map(Choice::Petals)
+                .map(rendered)
+                .collect();
+            (petals.model, petals.created, counts, choices)
+        }
+    };
+    response(model, created, choices, counts, client_model)
 }
 
-fn ollama_response(reply: OllamaChatResponse, client_model: Option<&str>) -> ChatResponse {
-    let usage = ChatUsage {
-        prompt_tokens: reply.usage.prompt_tokens,
-        completion_tokens: reply.usage.completion_tokens,
-        total_tokens: reply.usage.total_tokens,
-        prompt_tokens_details: None,
-        completion_tokens_details: None,
-        passthrough: BTreeMap::new(),
-    };
-    let mut choices = Vec::with_capacity(reply.choices.len());
-    for choice in reply.choices {
-        choices.push(rendered(
-            choice.index,
-            choice.message.role,
-            choice.message.content,
-            choice.message.tool_calls.map(openai_tool_calls),
-            Some(choice.finish_reason),
-        ));
-    }
-    response(reply.model, reply.created, choices, usage, client_model)
+enum Choice {
+    Ollama(OllamaChoice),
+    Petals(PetalsChoice),
 }
 
-fn petals_response(reply: PetalsResponse, client_model: Option<&str>) -> ChatResponse {
-    let usage = ChatUsage {
-        prompt_tokens: u64::try_from(reply.usage.prompt_tokens).unwrap_or(0),
-        completion_tokens: u64::try_from(reply.usage.completion_tokens).unwrap_or(0),
-        total_tokens: u64::try_from(reply.usage.total_tokens).unwrap_or(0),
-        prompt_tokens_details: None,
-        completion_tokens_details: None,
-        passthrough: BTreeMap::new(),
-    };
-    let mut choices = Vec::with_capacity(reply.choices.len());
-    for choice in reply.choices {
-        choices.push(rendered(
-            u32::try_from(choice.index).unwrap_or(u32::MAX),
+fn rendered(choice: Choice) -> ChatChoice {
+    let (index, role, content, tool_calls, finish_reason) = match choice {
+        Choice::Ollama(ollama) => (
+            ollama.index,
+            ollama.message.role,
+            ollama.message.content,
+            ollama.message.tool_calls.map(openai_tool_calls),
+            ollama.finish_reason,
+        ),
+        Choice::Petals(petals) => (
+            u32::try_from(petals.index).unwrap_or(u32::MAX),
             String::from(ASSISTANT_ROLE),
-            Some(choice.content),
+            Some(petals.content),
             None,
-            Some(choice.finish_reason),
-        ));
-    }
-    response(reply.model, reply.created, choices, usage, client_model)
-}
-
-fn rendered(
-    index: u32,
-    role: String,
-    content: Option<String>,
-    tool_calls: Option<Vec<OpenAiToolCall>>,
-    finish_reason: Option<String>,
-) -> ChatChoice {
+            petals.finish_reason,
+        ),
+    };
     ChatChoice {
         index,
         message: AssistantMessage {
@@ -98,7 +97,7 @@ fn rendered(
             refusal: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
-        finish_reason,
+        finish_reason: Some(finish_reason),
         logprobs: None,
         provider_specific_fields: BTreeMap::new(),
     }
@@ -129,7 +128,7 @@ pub(super) fn triton_response(
         model.to_owned(),
         system_clock(),
         choices,
-        ChatUsage::default(),
+        [0; 3],
         client_model,
     )
 }
@@ -138,7 +137,7 @@ fn response(
     model: String,
     created: i64,
     choices: Vec<ChatChoice>,
-    usage: ChatUsage,
+    counts: [u64; 3],
     client_model: Option<&str>,
 ) -> ChatResponse {
     let chat = ChatResponse {
@@ -147,7 +146,14 @@ fn response(
         created: u64::try_from(created).unwrap_or(0),
         model,
         choices,
-        usage,
+        usage: ChatUsage {
+            prompt_tokens: counts[0],
+            completion_tokens: counts[1],
+            total_tokens: counts[2],
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
+            passthrough: BTreeMap::new(),
+        },
         system_fingerprint: None,
         service_tier: None,
         extra: IndexMap::new(),

@@ -1,41 +1,75 @@
-use std::collections::BTreeMap;
-
 use betterlite_prompts::arguments::json::Json;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use url::form_urlencoded;
 
-use crate::ollama_chat::config::{OllamaChatConfig, complete_url as ollama_chat_url};
-use crate::ollama_chat::request::{
-    RequestInput as OllamaChatRequestInput, transform_request as ollama_chat_request,
-};
+use crate::ollama_chat::config::complete_url as ollama_chat_url;
 use crate::ollama_generate::config::complete_url as ollama_generate_url;
-use crate::ollama_generate::request::{
-    RequestInput as GenerateRequestInput, RequestParams, async_transform_request,
-};
 use crate::operation::OperationError;
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::prepared::body;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::triton::config::{complete_url as triton_url, validate_environment as triton_headers};
-use crate::triton::router::TritonRequest;
 
+use self::render::RenderedRequest;
 use super::super::super::{ChatCall, header_map, raised};
 use super::{Prepared, Reply, Style};
 
 mod render;
 
-// Each native member builds its own wire request; shared reply sending happens in the parent module.
 pub(super) async fn prepare(
     call: &ChatCall,
     runtime: &SelfHostedRuntime,
 ) -> Result<Prepared, OperationError> {
+    let request = render::request(call, runtime).await?;
+    let encoded = match &request {
+        RenderedRequest::Petals(petals) => form_body(petals).into_bytes(),
+        RenderedRequest::Generate(_) | RenderedRequest::Chat(_) | RenderedRequest::Triton(_) => {
+            serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?
+        }
+    };
+    let (url, headers, buffered) = connection(call)?;
+    let style = if call.stream && call.member != SelfHosted::Petals {
+        Style::Stream
+    } else {
+        buffered
+    };
+    let reply = reply_state(request, call)?;
+    Ok(Prepared {
+        url,
+        headers,
+        encoded,
+        style,
+        reply,
+    })
+}
+
+fn connection(call: &ChatCall) -> Result<(String, HeaderMap, Style), OperationError> {
+    let base = call.api_base.as_deref();
     match call.member {
-        SelfHosted::Ollama => generate(call, runtime).await,
-        SelfHosted::OllamaChat => chat(call),
-        SelfHosted::Triton => triton(call, runtime).await,
-        SelfHosted::Petals => petals(call, runtime).await,
+        SelfHosted::Ollama | SelfHosted::OllamaChat => {
+            let url = if call.member == SelfHosted::Ollama {
+                ollama_generate_url(base)
+            } else {
+                ollama_chat_url(base)
+            };
+            Ok((url, header_map(call.headers.as_ref())?, Style::Raw))
+        }
+        SelfHosted::Triton => {
+            let url = triton_url(base, call.stream)
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            Ok((url, triton_headers(), Style::Json))
+        }
+        SelfHosted::Petals => {
+            let url = base.ok_or_else(|| {
+                raised(
+                    None,
+                    String::from("api_base is required for a petals request"),
+                )
+            })?;
+            Ok((url.to_owned(), HeaderMap::new(), Style::Form))
+        }
         SelfHosted::HostedVllm
         | SelfHosted::Vllm
         | SelfHosted::Oobabooga
@@ -50,126 +84,21 @@ pub(super) async fn prepare(
     }
 }
 
-async fn generate(
-    call: &ChatCall,
-    runtime: &SelfHostedRuntime,
-) -> Result<Prepared, OperationError> {
-    let headers = header_map(call.headers.as_ref())?;
-    let params = RequestParams {
-        custom_prompt_dict: None,
-        text_completion: call.text_completion,
-    };
-    let custom_prompts = BTreeMap::new();
-    let input = GenerateRequestInput {
-        model: &call.model,
-        messages: &call.messages,
-        optional_params: &call.optional_params,
-        params: &params,
-        custom_prompts: &custom_prompts,
-    };
-    let generated = async_transform_request(&input, &runtime.fetcher)
-        .await
-        .map_err(|error| raised(error.status(), error.to_string()))?;
-    let request_data = body::convert(&generated)?;
-    Ok(Prepared {
-        url: ollama_generate_url(call.api_base.as_deref()),
-        headers,
-        encoded: serde_json::to_vec(&generated)
-            .map_err(|source| OperationError::Encode { source })?,
-        style: if call.stream {
-            Style::Stream
-        } else {
-            Style::Raw
-        },
-        reply: Reply::Generate(request_data),
-    })
-}
-
-fn chat(call: &ChatCall) -> Result<Prepared, OperationError> {
-    let headers = header_map(call.headers.as_ref())?;
-    let config = OllamaChatConfig::default();
-    let request = ollama_chat_request(
-        &OllamaChatRequestInput {
-            model: &call.model,
-            messages: &call.messages,
-            optional_params: &call.optional_params,
-        },
-        &config,
-    )
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    let mut litellm_params: IndexMap<String, Json> = IndexMap::new();
-    if let Some(name) = request.function_name.clone() {
-        litellm_params.insert(String::from("function_name"), name);
-    }
-    let request_data = body::convert(&request)?;
-    Ok(Prepared {
-        url: ollama_chat_url(call.api_base.as_deref()),
-        headers,
-        encoded: serde_json::to_vec(&request)
-            .map_err(|source| OperationError::Encode { source })?,
-        style: if call.stream {
-            Style::Stream
-        } else {
-            Style::Raw
-        },
-        reply: Reply::Chat(request_data, litellm_params),
-    })
-}
-
-async fn triton(call: &ChatCall, runtime: &SelfHostedRuntime) -> Result<Prepared, OperationError> {
-    let base = call.api_base.as_deref().ok_or_else(|| {
-        raised(
-            None,
-            String::from("api_base is required for a Triton request"),
-        )
-    })?;
-    let request = render::triton_body(call, runtime, base).await?;
-    let streaming = streaming_flag(request, call.stream);
-    Ok(Prepared {
-        url: triton_url(Some(base), call.stream)
-            .map_err(|error| raised(error.status(), error.to_string()))?,
-        headers: triton_headers(),
-        encoded: serde_json::to_vec(&streaming)
-            .map_err(|source| OperationError::Encode { source })?,
-        style: if call.stream {
-            Style::Stream
-        } else {
-            Style::Json
-        },
-        reply: Reply::Triton {
-            base: base.to_owned(),
-        },
-    })
-}
-
-async fn petals(call: &ChatCall, runtime: &SelfHostedRuntime) -> Result<Prepared, OperationError> {
-    let request = render::petals_body(call, runtime).await?;
-    let url = call.api_base.as_deref().ok_or_else(|| {
-        raised(
-            None,
-            String::from("api_base is required for a petals request"),
-        )
-    })?;
-    Ok(Prepared {
-        url: url.to_owned(),
-        headers: HeaderMap::new(),
-        encoded: form_body(&request).into_bytes(),
-        style: Style::Form,
-        reply: Reply::Petals(request),
-    })
-}
-
-// LiteLLM's _add_stream_param_to_request_body writes stream=true after the transform; the Triton generate request keeps it as a field.
-fn streaming_flag(request: TritonRequest, stream: bool) -> TritonRequest {
-    match request {
-        TritonRequest::Generate(mut generate) => {
-            if stream {
-                generate.stream = true;
+fn reply_state(request: RenderedRequest, call: &ChatCall) -> Result<Reply, OperationError> {
+    Ok(match request {
+        RenderedRequest::Generate(generated) => Reply::Generate(body::convert(&generated)?),
+        RenderedRequest::Chat(chat) => {
+            let mut litellm_params: IndexMap<String, Json> = IndexMap::new();
+            if let Some(name) = chat.function_name.clone() {
+                litellm_params.insert(String::from("function_name"), name);
             }
-            TritonRequest::Generate(generate)
+            Reply::Chat(body::convert(&chat)?, litellm_params)
         }
-        TritonRequest::Infer(infer) => TritonRequest::Infer(infer),
-    }
+        RenderedRequest::Triton(_) => Reply::Triton {
+            base: call.api_base.clone().unwrap_or_default(),
+        },
+        RenderedRequest::Petals(petals) => Reply::Petals(*petals),
+    })
 }
 
 // The petals handler posts a dict the way httpx encodes a form: every value as its Python text, a list repeated once per item.
