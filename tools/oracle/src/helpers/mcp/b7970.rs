@@ -2,8 +2,9 @@ use betterlite_mcp::faults::classify::{
     RejectedReply, classify_dcr_rejection, classify_token_rejection,
 };
 use betterlite_mcp::faults::list_outcomes::{
-    ListFailure, ServerListFault, ServerListOk, ServerOutcome, classify_list_exception,
-    list_failure_carrier, list_fault_http_status, outcome_wire_value, upstream_auth_challenge,
+    ListFailure, OutcomeWireValue, ServerListFault, ServerListOk, ServerOutcome,
+    classify_list_exception, list_failure_carrier, list_fault_http_status, outcome_wire_value,
+    upstream_auth_challenge,
 };
 use betterlite_mcp::faults::render::{dcr_fault_detail, render_token_fault};
 use betterlite_mcp::faults::types::CredentialSource;
@@ -73,15 +74,8 @@ impl Helper for Op {
                 }));
             }
             Input::Outcome { fault, tool_count } => {
-                let outcome = fault.map_or(
-                    ServerOutcome::Ok(ServerListOk {
-                        tool_count: *tool_count,
-                    }),
-                    ServerOutcome::Fault,
-                );
-                return Ok(
-                    json!({"wire": outcome_wire_value(&outcome), "http": fault.as_ref().map(list_fault_http_status)}),
-                );
+                let (wire, http) = outcome_fields(*fault, *tool_count);
+                return Ok(json!({"wire": wire, "http": http}));
             }
         };
         let reply = render_token_fault(&fault);
@@ -89,6 +83,20 @@ impl Helper for Op {
             json!({"status": reply.status, "body": reply.body, "headers": reply.headers, "dcr": dcr_fault_detail(&fault)}),
         )
     }
+}
+
+fn outcome_fields(
+    fault: Option<ServerListFault>,
+    tool_count: usize,
+) -> (OutcomeWireValue, Option<u16>) {
+    let outcome = fault.map_or(
+        ServerOutcome::Ok(ServerListOk { tool_count }),
+        ServerOutcome::Fault,
+    );
+    (
+        outcome_wire_value(&outcome),
+        fault.as_ref().map(list_fault_http_status),
+    )
 }
 
 mod tests;
