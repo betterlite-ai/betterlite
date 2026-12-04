@@ -62,23 +62,14 @@ pub(super) async fn llama3_response(
     call: &HandlerCall,
     options: &Object,
 ) -> Result<VertexPartnerResult, VertexAiError> {
-    let messages_value = serde_json::to_value(&call.messages).map_err(internal_error)?;
-    let mut body = Object::from_iter([
-        (String::from("model"), serde_json::json!(call.model)),
-        (String::from("messages"), messages_value),
-    ]);
-    body.extend(
-        options
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
+    let body = chat_body(call, options)?;
     let response = send_raw(client, call, &body).await?;
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
     let messages: Vec<Json> = convert(&call.messages)?;
     let request_data: IndexMap<String, Json> = convert(&body)?;
     let optional_params: IndexMap<String, Json> = convert(options)?;
-    let litellm_params = IndexMap::new();
+    let litellm_params = convert(&call.litellm_params)?;
     let reply = llama3_transform_response::<Infallible>(PartnerResponseInput {
         model: &call.model,
         starting_id: "vertex-partner",
@@ -125,4 +116,18 @@ where
     serde_json::to_string(source)
         .and_then(|encoded| serde_json::from_str(&encoded))
         .map_err(internal_error)
+}
+
+fn chat_body(call: &HandlerCall, options: &Object) -> Result<Object, VertexAiError> {
+    let messages_value = serde_json::to_value(&call.messages).map_err(internal_error)?;
+    let mut body = Object::from_iter([
+        (String::from("model"), serde_json::json!(call.model)),
+        (String::from("messages"), messages_value),
+    ]);
+    body.extend(
+        options
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    Ok(body)
 }

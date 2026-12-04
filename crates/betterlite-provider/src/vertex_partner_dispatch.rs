@@ -114,6 +114,7 @@ pub enum VertexPartnerPrepared {
 // the arguments the four partner handlers receive after selection, URL formation and the per-arm writes
 #[derive(Clone)]
 pub struct HandlerCall {
+    pub litellm_params: Object,
     pub model: String,
     pub messages: Vec<ChatMessage>,
     pub optional_params: Object,
@@ -124,9 +125,8 @@ pub struct HandlerCall {
 }
 
 impl fmt::Debug for HandlerCall {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("HandlerCall")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HandlerCall")
             .field("model", &self.model)
             .field("messages", &self.messages)
             .field("optional_params", &self.optional_params)
@@ -134,7 +134,7 @@ impl fmt::Debug for HandlerCall {
             .field("access_token", &"[REDACTED]")
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("timeout", &self.timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -212,11 +212,7 @@ fn partner(
     let model = strip_version(input.model.as_str()).to_owned();
     // litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
     let fim = model.contains("codestral")
-        && input
-            .litellm_params
-            .get(TEXT_COMPLETION)
-            .and_then(|value| value.as_bool())
-            == Some(true);
+        && input.litellm_params.get(TEXT_COMPLETION) == Some(&serde_json::json!(true));
     let claude = partner == Partner::Claude;
     let openai_like = partner == Partner::Llama;
     write_flags(&mut input.optional_params, &model, partner, fim);
@@ -226,6 +222,7 @@ fn partner(
         input.extra_headers
     };
     let call = Box::new(HandlerCall {
+        litellm_params: input.litellm_params,
         model,
         messages: input.messages,
         optional_params: input.optional_params,

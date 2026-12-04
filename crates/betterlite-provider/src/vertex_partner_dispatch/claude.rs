@@ -6,6 +6,7 @@ use betterlite_anthropic::chat_call::config::TransformOutcome;
 use betterlite_anthropic::chat_call::error::ConfigError;
 use betterlite_anthropic::stream_decode::DecodedChunk;
 use betterlite_anthropic::stream_state::state::UuidV4;
+use betterlite_anthropic::tool_names::REVERSE_MAP_KEY;
 use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::compatible_wire::system_clock;
@@ -15,7 +16,6 @@ use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use betterlite_vertex::vertex_claude_chat::response::TransformCall;
 use betterlite_vertex::vertex_claude_chat::response::transform_response as vertex_response;
 use std::future::{Future, ready};
-use std::time::Duration;
 
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
 use betterlite_anthropic::chat_call::config::{ChatConfig, TransformRequest, TransformResponse};
@@ -24,6 +24,7 @@ use betterlite_anthropic::chat_call::{
 };
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::headers::AnthropicHeaders;
+use betterlite_anthropic::request::PreparedRequest;
 use betterlite_anthropic::response::error::ResponseError;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
 use betterlite_anthropic::usage::ReasoningTokenCounter;
@@ -49,13 +50,13 @@ pub(super) async fn execute(
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
     let prepared = request::prepare(client, call).await?;
+    let settings = AnthropicSettings::default();
+    let chat = chat_request(call, &settings, client, &prepared)?;
     let config = VertexClaudeConfig {
         model: &call.model,
         body: prepared.body,
         headers: prepared.headers,
     };
-    let settings = AnthropicSettings::default();
-    let chat = chat_request(call, &settings, client.limits.read_timeout)?;
     let stream_logger = NoStreamLog;
     let counter = reasoning_counter()?;
     let ids = UuidV4;
@@ -220,8 +221,16 @@ impl AsyncChunkStream for AnthropicStream {
 fn chat_request<'call>(
     call: &'call HandlerCall,
     settings: &'call AnthropicSettings,
-    timeout: Duration,
+    client: &ProxiedClient,
+    prepared: &PreparedRequest,
 ) -> Result<ChatCall<'call>, VertexAiError> {
+    let mut litellm_params = convert::<_, IndexMap<String, Json>>(&call.litellm_params)?;
+    if !prepared.tool_name_reverse.is_empty() {
+        litellm_params.insert(
+            REVERSE_MAP_KEY.to_owned(),
+            convert(&prepared.tool_name_reverse)?,
+        );
+    }
     Ok(ChatCall {
         model: &call.model,
         custom_llm_provider: "vertex_ai",
@@ -229,12 +238,12 @@ fn chat_request<'call>(
             .and_then(serde_json::from_value)
             .map_err(internal_error)?,
         optional_params: convert(&call.optional_params)?,
-        litellm_params: IndexMap::new(),
+        litellm_params,
         caller_headers: call.headers.clone().into_iter().collect(),
         api_base: &call.url,
         api_key: Some(&call.access_token),
         settings,
-        timeout: call.timeout.unwrap_or(timeout),
+        timeout: call.timeout.unwrap_or(client.limits.read_timeout),
         style: CallStyle::Async,
         effort_used: false,
         now: system_clock(),

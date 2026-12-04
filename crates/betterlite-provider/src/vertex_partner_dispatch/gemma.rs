@@ -1,3 +1,4 @@
+use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_core::api::vertex_partner_bindings::GemmaStreamError;
 use betterlite_core::api::vertex_partner_bindings::gemma_stream_factory;
@@ -98,7 +99,7 @@ impl SingleResponseStreamFactory for GemmaFactory {
     type Stream = Result<BridgeStream, GemmaStreamError>;
 
     fn wrap_single_response(&self, response: &ChatResponse) -> Self::Stream {
-        gemma_stream_factory(response, PROVIDER, &response.model, Default::default())
+        gemma_stream_factory(response, PROVIDER, &response.model, StreamStamps::default())
     }
 }
 

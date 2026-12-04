@@ -60,13 +60,11 @@ pub(super) async fn compatible_chat(
         CompatibleChatOutcome::Reply(reply) => {
             Ok(VertexPartnerResult::Chat(Box::new(reply.response)))
         }
-        CompatibleChatOutcome::Stream(stream) => Ok(VertexPartnerResult::Stream(
-            BridgeStream::Wire(Box::new(if llama_stream {
-                CompatibleStreamBridge::new(*stream, Some(call.model.clone()))
-            } else {
-                CompatibleStreamBridge::new(*stream, None)
-            })),
-        )),
+        CompatibleChatOutcome::Stream(stream) => {
+            Ok(VertexPartnerResult::Stream(BridgeStream::Wire(Box::new(
+                CompatibleStreamBridge::new(*stream, llama_stream.then(|| call.model.clone())),
+            ))))
+        }
     }
 }
 
@@ -164,7 +162,20 @@ async fn read_chunk(source: &mut CompatibleChatStream) -> Result<Option<Json>, S
     }
 }
 
-fn llama_reply(chunk: GenericChunk, model: Option<String>) -> Result<StreamReply, StreamFailure> {
+pub(super) fn llama_reply(
+    chunk: GenericChunk,
+    model: Option<String>,
+) -> Result<StreamReply, StreamFailure> {
+    let mut delta: StreamDelta =
+        convert(&chunk.provider_specific_fields.unwrap_or_default()).map_err(stream_failure)?;
+    delta.content = (!chunk.text.is_empty()).then_some(chunk.text);
+    delta.tool_calls = chunk
+        .tool_use
+        .as_ref()
+        .map(convert)
+        .transpose()
+        .map_err(stream_failure)?
+        .map(|tool| vec![tool]);
     Ok(StreamReply {
         id: String::from("vertex-partner"),
         object: CHUNK_OBJECT,
@@ -173,16 +184,7 @@ fn llama_reply(chunk: GenericChunk, model: Option<String>) -> Result<StreamReply
         choices: vec![StreamChoice {
             index: chunk.index.unwrap_or(0),
             finish_reason: chunk.is_finished.then_some(chunk.finish_reason),
-            delta: StreamDelta {
-                role: None,
-                content: (!chunk.text.is_empty()).then_some(chunk.text),
-                function_call: None,
-                tool_calls: None,
-                audio: None,
-                reasoning_content: None,
-                reasoning: Default::default(),
-                passthrough: Default::default(),
-            },
+            delta,
             logprobs: None,
         }],
         usage: chunk

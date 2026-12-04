@@ -38,7 +38,6 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_vertex::model_policy::error::VertexAiError;
-use indexmap::IndexMap;
 use uuid::Uuid;
 
 use super::super::HandlerCall;
@@ -58,10 +57,10 @@ pub(super) async fn prepare(
     };
     let fetcher = fetcher(client)?;
     let messages: Vec<Json> = convert(&call.messages)?;
-    let fetched = prefetch(&fetcher, &messages).await;
+    let downloads = prefetch(&fetcher, &messages).await;
     let media = Files {
         fetcher: &fetcher,
-        fetched: &fetched,
+        fetched: &downloads,
     };
     let blocks = RemoteFileBlocks { fetcher: &media };
     let new_id = || Uuid::new_v4().to_string();
@@ -162,7 +161,7 @@ fn request<'call>(
         custom_llm_provider: Some("vertex_ai"),
         messages,
         optional_params,
-        litellm_params: IndexMap::new(),
+        litellm_params: convert(&call.litellm_params)?,
         headers: AnthropicHeaders {
             values: call.headers.clone().into_iter().collect(),
         },

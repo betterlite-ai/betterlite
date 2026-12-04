@@ -1,13 +1,23 @@
 #![cfg(test)]
 
+mod capture;
+mod parity;
 mod success;
 
+use capture::capture_endpoint;
+
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_core::api::messages_stream_split::errors::StreamFailure;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::response::ChatResponse;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::pin::Pin;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::PoisonError;
+use std::time::{Duration, SystemTime};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -25,9 +35,6 @@ use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::SecretString;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
 
 use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerInput,
@@ -57,8 +64,8 @@ fn production_handlers() -> ProductionHandlers {
 struct TestClock;
 
 impl CredentialClock for TestClock {
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
     }
 }
 
@@ -67,7 +74,7 @@ struct TestExecutor;
 impl CredentialExecutor for TestExecutor {
     fn load<'borrow>(
         &'borrow self,
-        _credentials: Option<&'borrow betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials>,
+        _credentials: Option<&'borrow ConfiguredCredentials>,
         _project: Option<&'borrow str>,
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
@@ -161,7 +168,10 @@ struct Recorder {
 
 impl Recorder {
     fn recorded(&self, arm: &'static str) -> Result<VertexPartnerResult, VertexAiError> {
-        self.calls.lock().expect("the recorder lock").push(arm);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(arm);
         Err(VertexAiError {
             status_code: 429,
             message: arm.to_owned(),
@@ -421,165 +431,8 @@ async fn each_route_is_a_distinct_operation_arm(
     assert_eq!(status, 429_u16);
 }
 
-async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind local upstream");
-    let address = listener.local_addr().expect("local upstream address");
-    let endpoint = format!("http://{address}/vertex/{model}");
-    let streaming = params.contains(r#""stream":true"#);
-    let successful = model.starts_with("claude-")
-        || model.starts_with("meta/")
-        || model.starts_with("openai/gpt-oss");
-    let response_body = match (model.starts_with("claude-"), streaming, successful) {
-        (true, true, _) => {
-            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-6\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-        }
-        (true, false, _) => {
-            r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hello"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#
-        }
-        (false, true, _) => {
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
-        }
-        (false, false, true) => {
-            r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"meta/llama-3.3-70b-instruct-maas","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#
-        }
-        (false, false, false) => "denied",
-    };
-    let response_status = if successful || streaming { 200 } else { 429 };
-    let mut tasks = tokio::task::JoinSet::new();
-    let upstream_model = model.to_owned();
-    tasks.spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("accept upstream request");
-        let mut received = Vec::new();
-        let mut chunk = [0_u8; 2048];
-        while !request_complete(&received) {
-            let count = stream.read(&mut chunk).await.expect("read received");
-            received.extend_from_slice(&chunk[..count]);
-        }
-        let request = String::from_utf8(received).expect("request is UTF-8");
-        assert!(request.starts_with("POST "));
-        assert!(request.contains("HTTP/1.1"));
-        assert!(request.contains(&format!("POST /vertex/{upstream_model}")));
-        if upstream_model.starts_with("mistral") || upstream_model.starts_with("jamba") {
-            assert!(request.starts_with(&format!("POST /vertex/{upstream_model} HTTP/1.1")));
-        }
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer partner-token")
-        );
-        if upstream_model.starts_with("gemma/") {
-            assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
-        } else if upstream_model.starts_with("claude-") {
-            assert!(request.contains(r#""anthropic_version":"vertex-2023-10-16""#));
-            assert!(!request.contains(r#""is_vertex_request""#));
-        } else {
-            assert!(request.contains(&format!(r#""model":"{upstream_model}""#)));
-        }
-        if upstream_model.starts_with("meta/") && !request.contains(r#""stream":true""#) {
-            assert!(request.contains(r#""max_tokens":7""#));
-            assert!(!request.contains("max_completion_tokens"));
-            assert!(!request.contains("max_retries"));
-        }
-        if upstream_model.starts_with("mistral")
-            || upstream_model.starts_with("jamba")
-            || upstream_model.starts_with("codestral")
-            || upstream_model.starts_with("openai/")
-        {
-            assert!(!request.contains("x-deployment-only"));
-        }
-        let response = format!(
-            "HTTP/1.1 {response_status} Fixture\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
-            response_body.len(),
-        );
-        stream
-            .write_all(response.as_bytes())
-            .await
-            .expect("write failure response");
-    });
-    let mut request = VertexPartnerInput {
-        optional_params: object(params),
-        ..routed(route, model)
-    };
-    if model.starts_with("mistral")
-        || model.starts_with("jamba")
-        || model.starts_with("codestral")
-        || model.starts_with("openai/")
-    {
-        request.extra_headers.insert(
-            String::from("x-deployment-only"),
-            String::from("not-forwarded"),
-        );
-    }
-    if model.contains("codestral") {
-        request
-            .litellm_params
-            .insert(String::from("text_completion"), serde_json::json!(true));
-    }
-    request.api_base = Some(endpoint);
-    let handlers = production_handlers();
-    seed_credentials(&handlers);
-    let catalog = ModelCatalog::default();
-    let result = timeout(EXCHANGE_TIMEOUT, completion(request, &catalog, &handlers))
-        .await
-        .expect("upstream request completes");
-    if streaming {
-        let VertexPartnerResult::Stream(mut stream) = result.expect("the stream is returned")
-        else {
-            panic!("the compatible partner returns a stream");
-        };
-        let chunk = timeout(EXCHANGE_TIMEOUT, stream.next())
-            .await
-            .expect("the stream yields a chunk")
-            .expect("the stream chunk is valid");
-        assert!(matches!(
-            chunk,
-            Some(betterlite_models::decisions::Json::Object(_))
-        ));
-        let encoded_chunk = serde_json::to_string(&chunk).expect("the stream chunk serializes");
-        assert!(encoded_chunk.contains("hello"));
-        if model.starts_with("meta/") || model.starts_with("openai/gpt-oss") {
-            assert!(encoded_chunk.contains(r#""role":"assistant""#));
-        }
-    } else if successful {
-        let VertexPartnerResult::Chat(reply) = result.expect("the upstream reply is transformed")
-        else {
-            panic!("a buffered partner returns a chat reply");
-        };
-        let encoded_reply = serde_json::to_string(&reply).expect("the reply serializes");
-        assert!(encoded_reply.contains("hello"));
-    } else {
-        let error = result.err().expect("the upstream failure is returned");
-        assert_eq!(
-            error.status_code,
-            if route == VertexPartnerRoute::ModelGarden {
-                500_u16
-            } else {
-                429_u16
-            }
-        );
-        match route {
-            VertexPartnerRoute::Gemma => assert_eq!(error.message, "Request failed: denied"),
-            VertexPartnerRoute::CountTokens => assert_eq!(
-                error.message,
-                "Token counting request failed with status 429: denied"
-            ),
-            VertexPartnerRoute::ModelGarden => assert!(error.message.contains("denied")),
-            VertexPartnerRoute::Partner => {
-                assert_eq!(error.message, "denied");
-            }
-        }
-    }
-    tasks
-        .join_next()
-        .await
-        .expect("upstream task exists")
-        .expect("upstream fixture completes");
-}
-
 fn request_complete(request: &[u8]) -> bool {
-    let text = std::str::from_utf8(request).expect("the fixture request is UTF-8");
+    let text = from_utf8(request).expect("the fixture request is UTF-8");
     let Some((head, body)) = text.split_once("\r\n\r\n") else {
         return false;
     };
@@ -681,7 +534,7 @@ fn stream_failures_keep_the_upstream_error_text() {
     let failure = super::compatible::stream_failure("upstream disconnected");
     assert!(matches!(
         failure,
-        betterlite_core::api::messages_stream_split::errors::StreamFailure::Unclassified { text }
+        StreamFailure::Unclassified { text }
             if text == "upstream disconnected"
     ));
 }
@@ -741,7 +594,7 @@ fn environment_uses_the_partner_clock() {
     assert!(environment.now <= after);
 }
 
-fn gemma_response() -> betterlite_openai::chat::response::ChatResponse {
+fn gemma_response() -> ChatResponse {
     serde_json::from_str(
         r#"{"id":"chatcmpl-gemma","object":"chat.completion","created":1,"model":"gemma-3-12b-it","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#,
     )
@@ -760,10 +613,7 @@ async fn gemma_factory_turns_a_reply_into_a_stream() {
         .await
         .expect("the stream reads")
         .expect("the reply makes a chunk");
-    assert!(matches!(
-        chunk,
-        betterlite_models::decisions::Json::Object(_)
-    ));
+    assert!(matches!(chunk, Json::Object(_)));
 }
 
 #[test]

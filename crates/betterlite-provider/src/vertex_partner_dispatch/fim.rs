@@ -38,15 +38,10 @@ pub(super) async fn execute(
     let executor = CodestralCall {
         client: client.clone(),
     };
-    if call
-        .optional_params
-        .get("stream")
-        .and_then(|value| value.as_bool())
-        == Some(true)
-    {
+    if call.optional_params.get("stream") == Some(&serde_json::json!(true)) {
         let chunks = executor
             .stream(plan, source, Box::new(Discard))
-            .map_err(failure)?;
+            .map_err(|error| failure(&error))?;
         return Ok(VertexPartnerResult::Stream(BridgeStream::Wire(Box::new(
             FimStream(chunks),
         ))));
@@ -54,7 +49,7 @@ pub(super) async fn execute(
     let reply = executor
         .complete(&plan, source, &mut Discard)
         .await
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     Ok(VertexPartnerResult::Text(Box::new(reply)))
 }
 
@@ -80,10 +75,10 @@ async fn plan(client: &ProxiedClient, call: &HandlerCall) -> Result<Plan, Vertex
     };
     prepare(&request, &prompts, chrono::Utc::now(), &mut Discard)
         .await
-        .map_err(failure)
+        .map_err(|error| failure(&error))
 }
 
-fn failure(error: CodestralCallError) -> VertexAiError {
+fn failure(error: &CodestralCallError) -> VertexAiError {
     VertexAiError {
         status_code: error.status_code().unwrap_or(500),
         message: error.to_string(),

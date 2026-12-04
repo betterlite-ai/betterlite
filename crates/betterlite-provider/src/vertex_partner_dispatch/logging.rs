@@ -9,10 +9,12 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_vertex::model_policy::error::VertexAiError;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use std::time::Duration;
 use uuid::Uuid;
 
-use super::http::internal_error;
+use super::http::{convert, internal_error};
 
 pub(super) struct PartnerLogging {
     pub(super) state: LoggingState,
@@ -24,18 +26,27 @@ pub(super) struct LogResources {
     sink: DiscardLog,
 }
 
+#[derive(Serialize)]
+struct LogInput<'model> {
+    model: &'model str,
+    call_type: &'static str,
+    start_time: DateTime<Utc>,
+    litellm_call_id: String,
+    function_id: &'static str,
+    litellm_trace_id: String,
+}
+
 impl PartnerLogging {
     pub(super) fn new(model: &str) -> Result<Self, VertexAiError> {
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(internal_error)?;
-        let init = serde_json::from_value::<LoggingInit>(serde_json::json!({
-            "model": model,
-            "call_type": "completion",
-            "start_time": Utc::now(),
-            "litellm_call_id": Uuid::new_v4().to_string(),
-            "function_id": "vertex-partner",
-            "litellm_trace_id": Uuid::new_v4().to_string()
-        }))
-        .map_err(internal_error)?;
+        let init: LoggingInit = convert(&LogInput {
+            model,
+            call_type: "completion",
+            start_time: Utc::now(),
+            litellm_call_id: Uuid::new_v4().to_string(),
+            function_id: "vertex-partner",
+            litellm_trace_id: Uuid::new_v4().to_string(),
+        })?;
         let mut correlation = CorrelationContext::default();
         let state = LoggingState::new(
             init,
@@ -45,7 +56,7 @@ impl PartnerLogging {
             },
             &redactor,
             || String::from("vertex-partner"),
-            std::time::Duration::default,
+            Duration::default,
         )
         .map_err(internal_error)?;
         Ok(Self {

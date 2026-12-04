@@ -2,6 +2,7 @@
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatMessage;
+use betterlite_vertex::model_policy::error::VertexAiError;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -9,7 +10,9 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{EXCHANGE_TIMEOUT, input, production_handlers, request_complete, seed_credentials};
-use crate::vertex_partner_dispatch::{VertexPartnerResult, VertexPartnerRoute, completion};
+use crate::vertex_partner_dispatch::{
+    VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
+};
 
 const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
 const SSE: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -56,14 +59,9 @@ async fn call_upstream(
     model: &str,
     stream: bool,
 ) -> (&'static str, String, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
     let body = reply_body(route, stream);
-    tasks.spawn(exchange(listener, body, 200));
     let mut request = input(model, "{}");
     request.route = route;
-    request.api_base = Some(format!("http://{address}/vertex/{model}"));
     request
         .optional_params
         .insert("stream".to_owned(), serde_json::json!(stream));
@@ -72,6 +70,21 @@ async fn call_upstream(
         .insert("text_completion".to_owned(), serde_json::json!(true));
     request.messages =
         serde_json::from_str::<Vec<ChatMessage>>(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let (result, captured) = invoke(request, body, 200).await;
+    let (kind, encoded) = encode_reply(result.unwrap()).await;
+    (kind, encoded, captured)
+}
+
+pub(super) async fn invoke(
+    mut request: VertexPartnerInput,
+    response: String,
+    status: u16,
+) -> (Result<VertexPartnerResult, VertexAiError>, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(exchange(listener, response, status));
+    request.api_base = Some(format!("http://{address}/vertex/{}", request.model));
     let handlers = production_handlers();
     seed_credentials(&handlers);
     let result = timeout(
@@ -80,11 +93,10 @@ async fn call_upstream(
     )
     .await
     .unwrap();
-    let (kind, encoded) = encode_reply(result.unwrap()).await;
-    (kind, encoded, tasks.join_next().await.unwrap().unwrap())
+    (result, tasks.join_next().await.unwrap().unwrap())
 }
 
-async fn encode_reply(reply: VertexPartnerResult) -> (&'static str, String) {
+pub(super) async fn encode_reply(reply: VertexPartnerResult) -> (&'static str, String) {
     match reply {
         VertexPartnerResult::Chat(value) => ("chat", serde_json::to_string(&value).unwrap()),
         VertexPartnerResult::Text(value) => ("text", serde_json::to_string(&value).unwrap()),
@@ -114,7 +126,7 @@ fn reply_body(route: VertexPartnerRoute, stream: bool) -> String {
     }
 }
 
-async fn exchange(listener: TcpListener, body: String, status: u16) -> String {
+pub(super) async fn exchange(listener: TcpListener, body: String, status: u16) -> String {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     let mut buffer = [0_u8; 2048];

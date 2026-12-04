@@ -13,6 +13,7 @@ use betterlite_openai::compatible_wire::system_clock;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::partner_openai::gpt_oss::GptOssConfig;
 use betterlite_vertex::partner_openai::llama::Llama3Config;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 impl VertexPartnerHandlers for ProductionHandlers {
@@ -32,8 +33,8 @@ impl VertexPartnerHandlers for ProductionHandlers {
 
         let requested = &call.optional_params;
         let capabilities = CatalogCapabilities {
-            chat_models: Default::default(),
-            text_models: Default::default(),
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
         };
         let mut options = Object::new();
         if call.model.contains("gpt-oss") {
@@ -41,7 +42,7 @@ impl VertexPartnerHandlers for ProductionHandlers {
         } else {
             Llama3Config::map_params(&call.model, requested, &mut options, &capabilities);
         }
-        if options.get("stream").and_then(|value| value.as_bool()) == Some(true) {
+        if options.get("stream") == Some(&serde_json::json!(true)) {
             return compatible_chat(&self.client, call, &options, true).await;
         }
         llama3_response(&self.client, call, &options).await

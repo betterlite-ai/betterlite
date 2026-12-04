@@ -68,7 +68,7 @@ pub(super) fn vertex_url(
             model: input.model.as_str(),
         },
     )
-    .map_err(url_failure)
+    .map_err(|error| url_failure(&error))
 }
 
 // Python's split("@")[0], applied only to the Mistral and Codestral publishers
@@ -93,7 +93,7 @@ pub(super) fn bearer_headers(
 }
 
 // a URL failure carries no status of its own, so the partner boundary reports it as the source's Vertex 500
-fn url_failure(source: EndpointTargetError) -> VertexAiError {
+fn url_failure(source: &EndpointTargetError) -> VertexAiError {
     VertexAiError {
         status_code: 500,
         message: source.to_string(),
