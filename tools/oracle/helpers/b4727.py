@@ -72,7 +72,7 @@ class StubManager(MCPServerManager):
         return list(self.registry)
 
     @override
-    async def _get_tools_from_server(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4426-L4437
+    async def _get_tools_from_server(
         self, server: MCPServer, mcp_auth_header: str | dict[str, str] | None = None,
         extra_headers: dict[str, str] | None = None, add_prefix: bool = True,
         raw_headers: dict[str, str] | None = None,
