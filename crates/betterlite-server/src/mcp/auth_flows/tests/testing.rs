@@ -355,7 +355,10 @@ pub(crate) struct FakeBridge {
 }
 
 impl FakeBridge {
-    fn prepare_result<Output, Build>(
+    fn preparation<Output, Build>(
+        &self,
+        operation: &str,
+        server: &MCPServer,
         error: Option<&OauthError>,
         build: Build,
     ) -> impl Future<Output = Result<Output, OauthError>> + Send
@@ -363,6 +366,8 @@ impl FakeBridge {
         Output: Send,
         Build: FnOnce() -> Output,
     {
+        self.calls
+            .push(format!("{operation} {}", server.fields.server_id));
         error.map_or_else(|| ready(Ok(build())), |failure| ready(Err(failure.clone())))
     }
 
@@ -398,29 +403,32 @@ impl FakeBridge {
         server: &MCPServer,
         identity: Option<&BridgeAuthorizationCode>,
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
-        self.calls
-            .push(format!("prepare_mint {}", server.fields.server_id));
         let subject = identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
-        Self::prepare_result(self.mint_error.as_ref(), || mint_ready(server, subject))
+        self.preparation("prepare_mint", server, self.mint_error.as_ref(), || {
+            mint_ready(server, subject)
+        })
     }
 
     fn refresh_preparation(
         &self,
         server: &MCPServer,
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
-        self.calls
-            .push(format!("prepare_refresh {}", server.fields.server_id));
-        Self::prepare_result(self.refresh_error.as_ref(), || {
-            let upstream_refresh_token = self
-                .upstream_refresh_token
-                .clone()
-                .unwrap_or_else(|| "upstream-refresh".to_owned());
-            BridgeRefreshReady {
-                ready: mint_ready(server, "sealed-user"),
-                upstream_refresh_token: SecretString::from(upstream_refresh_token),
-                upstream_scope: self.upstream_scope.clone(),
-            }
-        })
+        self.preparation(
+            "prepare_refresh",
+            server,
+            self.refresh_error.as_ref(),
+            || {
+                let upstream_refresh_token = self
+                    .upstream_refresh_token
+                    .clone()
+                    .unwrap_or_else(|| "upstream-refresh".to_owned());
+                BridgeRefreshReady {
+                    ready: mint_ready(server, "sealed-user"),
+                    upstream_refresh_token: SecretString::from(upstream_refresh_token),
+                    upstream_scope: self.upstream_scope.clone(),
+                }
+            },
+        )
     }
 }
 

@@ -63,15 +63,14 @@ fn client_secret(
     args: &TokenArgs<'_>,
     has_stored_client: bool,
 ) -> Option<secrecy::SecretString> {
-    has_stored_client
-        .then(|| {
-            server
-                .fields
-                .client_secret
-                .as_ref()
-                .map(|credential| credential.0.0.clone())
-        })
-        .unwrap_or_else(|| args.client_secret.cloned())
+    match has_stored_client {
+        true => server
+            .fields
+            .client_secret
+            .as_ref()
+            .map(|credential| credential.0.0.clone()),
+        false => args.client_secret.cloned(),
+    }
 }
 
 fn client_auth_method(
@@ -80,19 +79,18 @@ fn client_auth_method(
     has_stored_client: bool,
 ) -> Option<&'static str> {
     if has_stored_client {
+        return server
+            .fields
+            .token_endpoint_auth_method
+            .map(auth_method_text);
+    }
+    // ast-grep-ignore: no-long-names - the token argument struct carries LiteLLM's keyword name
+    args.client_token_endpoint_auth_method.or_else(|| {
         server
             .fields
             .token_endpoint_auth_method
             .map(auth_method_text)
-    } else {
-        // ast-grep-ignore: no-long-names - the token argument struct carries LiteLLM's keyword name
-        args.client_token_endpoint_auth_method.or_else(|| {
-            server
-                .fields
-                .token_endpoint_auth_method
-                .map(auth_method_text)
-        })
-    }
+    })
 }
 
 const fn auth_method_text(method: MCPTokenEndpointAuthMethod) -> &'static str {
