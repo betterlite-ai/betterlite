@@ -95,23 +95,45 @@ impl McpService {
         auth: Option<ServerAuthHeader>,
         raw: Option<&BTreeMap<String, String>>,
     ) -> SessionClient<SdkRuntime> {
+        let mut credential = McpClient::new(
+            server.url.clone(),
+            server.auth_type,
+            None,
+            server.auth_header_name.clone(),
+            server_headers(server, raw),
+            server.timeout,
+            None,
+            None,
+        );
+        let chosen = match auth {
+            Some(ServerAuthHeader::PerServer(per_server)) => Some(AuthValue::Headers(per_server)),
+            Some(ServerAuthHeader::Shared(shared)) => Some(AuthValue::Text(shared)),
+            None => server.auth_value.clone(),
+        };
+        if let Some(value) = chosen {
+            credential.update_auth_value(value);
+        }
         SessionClient {
             runtime: Arc::clone(&self.runtime),
-            auth: credential(server, auth, raw),
-            settings: SessionSettings {
-                transport_type: server.transport,
-                stdio: None,
-                environment: BTreeMap::new(),
-                npm_cache_dir: String::new(),
-                tls: self.tls.clone(),
-                protocol_version: server.protocol_version,
-                client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                callbacks: Callbacks::default(),
-                handlers: ServerRequestHandlers::default(),
-            },
+            auth: credential,
+            settings: self.session_settings(server),
             tracker: self.tracker.clone(),
             caller_cancelled: self.cancelled.clone(),
             last_initialize_instructions: None,
+        }
+    }
+
+    fn session_settings(&self, server: &ConfiguredServer) -> SessionSettings {
+        SessionSettings {
+            transport_type: server.transport,
+            stdio: None,
+            environment: BTreeMap::new(),
+            npm_cache_dir: String::new(),
+            tls: self.tls.clone(),
+            protocol_version: server.protocol_version,
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            callbacks: Callbacks::default(),
+            handlers: ServerRequestHandlers::default(),
         }
     }
 
@@ -204,32 +226,6 @@ fn server_headers(
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned())),
     );
     headers
-}
-
-fn credential(
-    server: &ConfiguredServer,
-    auth: Option<ServerAuthHeader>,
-    raw: Option<&BTreeMap<String, String>>,
-) -> McpClient {
-    let mut credential = McpClient::new(
-        server.url.clone(),
-        server.auth_type,
-        None,
-        server.auth_header_name.clone(),
-        server_headers(server, raw),
-        server.timeout,
-        None,
-        None,
-    );
-    let chosen = match auth {
-        Some(ServerAuthHeader::PerServer(per_server)) => Some(AuthValue::Headers(per_server)),
-        Some(ServerAuthHeader::Shared(shared)) => Some(AuthValue::Text(shared)),
-        None => server.auth_value.clone(),
-    };
-    if let Some(value) = chosen {
-        credential.update_auth_value(value);
-    }
-    credential
 }
 
 fn answers_to(server: &MCPServer, name: &str, policy: &PrefixPolicy) -> bool {
