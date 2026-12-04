@@ -39,7 +39,8 @@ pub async fn completion(
     catalog: &ModelCatalog,
     handlers: &ProductionHandlers,
 ) -> Result<VertexPartnerResult, VertexAiError> {
-    entry::completion(input, catalog, handlers).await
+    let prepared = entry::prepare(input, catalog, handlers).await?;
+    execute(&prepared, handlers).await
 }
 
 const PROVIDER: &str = "vertex_ai";
