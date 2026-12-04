@@ -121,10 +121,7 @@ impl McpToolListing for FakeListing {
         &self,
         request: &AllowedServersRequest<'_, CaseAuth>,
     ) -> Result<Vec<MCPServer>, ScriptError> {
-        Ok(request.servers.map_or_else(
-            || self.allowed.clone(),
-            |requested| resolve_requested_servers(requested, &self.servers, &self.allowed),
-        ))
+        self.allowed_servers_for(request)
     }
 
     async fn lookup_toolset(
@@ -138,6 +135,24 @@ impl McpToolListing for FakeListing {
                     message: message.clone(),
                 })
             })
+    }
+}
+
+impl FakeListing {
+    fn allowed_servers_for(
+        &self,
+        request: &AllowedServersRequest<'_, CaseAuth>,
+    ) -> Result<Vec<MCPServer>, ScriptError> {
+        request.servers.map_or_else(
+            || Ok(self.allowed.clone()),
+            |requested| {
+                Ok(resolve_requested_servers(
+                    requested,
+                    &self.servers,
+                    &self.allowed,
+                ))
+            },
+        )
     }
 }
 
