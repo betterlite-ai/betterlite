@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::chat_mcp_loop::records::{ChatMcpLoopResult, Completion};
 use betterlite_core::api::chat_mcp_plans::metadata::McpMetadata;
-use betterlite_core::api::chat_mcp_plans::records::{ChatMcpPlansResult, InitialReply};
+use betterlite_core::api::chat_mcp_plans::records::ChatMcpPlansResult;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_core::api::responses_mcp_execute::records::CallContext as ExecuteCallContext;
 use betterlite_mcp::tools::schemas::OpenAiTool;
@@ -15,14 +15,6 @@ use indexmap::IndexMap;
 
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::completion_call::error::CompletionCallError;
-
-pub(crate) fn reply_of(initial: &ChatMcpLoopResult<'_>) -> InitialReply {
-    match initial {
-        ChatMcpLoopResult::Completion(_) => InitialReply::Completion,
-        ChatMcpLoopResult::Stream(_) => InitialReply::Stream,
-        ChatMcpLoopResult::Other(_) => InitialReply::Other,
-    }
-}
 
 pub(crate) fn loop_result_of(
     outcome: CallOutcome,
@@ -137,7 +129,7 @@ pub(crate) fn execute_context(plan: &ChatMcpPlansResult<Json>) -> ExecuteCallCon
     }
 }
 
-fn as_text(json: &Json) -> Option<&str> {
+pub(crate) fn as_text(json: &Json) -> Option<&str> {
     match json {
         Json::Text(text) => Some(text),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,

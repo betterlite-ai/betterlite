@@ -44,7 +44,7 @@ use super::convert::{McpServerSettings, resolve_servers};
 use super::error::McpLoopSetupError;
 use super::outcome::{
     attach_metadata, completion_of, execute_context, follow_up_result, loop_error, loop_result_of,
-    outcome_of_loop, reply_of,
+    outcome_of_loop,
 };
 use super::service::{McpService, McpServiceError, McpTransports};
 
