@@ -91,7 +91,7 @@ impl fmt::Debug for Redacted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut map = f.debug_map();
         for (name, value) in self.0 {
-            map.entry(name, Masked(name, value));
+            map.entry(name, &Masked(name, value));
         }
         map.finish()
     }

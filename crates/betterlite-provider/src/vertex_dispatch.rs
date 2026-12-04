@@ -15,6 +15,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
 
+mod body;
 mod convert;
 mod error;
 mod frames;

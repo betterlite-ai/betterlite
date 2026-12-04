@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
