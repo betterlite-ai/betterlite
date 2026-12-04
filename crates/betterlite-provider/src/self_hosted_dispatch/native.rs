@@ -120,30 +120,29 @@ pub(crate) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     match call {
+        NativeCall::Chat(chat) => {
+            let runtime = runtime_for(chat.member, deployment)?;
+            chat::requests::execute(chat, runtime, client).await
+        }
         NativeCall::Relay(relay) => relay.chat.send(client, true).await,
-        NativeCall::Chat(chat) => execute_chat(chat, client, deployment).await,
         NativeCall::Embedding(embedding) => embedding::execute(embedding, client, deployment).await,
     }
-}
-
-async fn execute_chat(
-    chat: &ChatCall,
-    client: &ProxiedClient,
-    deployment: &Deployment,
-) -> Result<Upstream, OperationError> {
-    let runtime = runtime_for(chat.member, deployment)?;
-    chat::requests::execute(chat, runtime, client).await
 }
 
 pub(crate) fn decode(
     call: &NativeCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    match call {
-        NativeCall::Chat(chat) => chat::decode(chat, upstream),
-        NativeCall::Embedding(embedding) => embedding::decode(embedding, upstream),
-        NativeCall::Relay(relay) => relay_decode(relay, upstream),
+    if let NativeCall::Relay(relay) = call {
+        return relay_decode(relay, upstream);
     }
+    if let NativeCall::Embedding(embedding) = call {
+        return embedding::decode(embedding, upstream);
+    }
+    let NativeCall::Chat(chat) = call else {
+        unreachable!("relay and embedding variants returned above");
+    };
+    chat::decode(chat, upstream)
 }
 
 // The Oobabooga lines are read as OpenAI frames, where LiteLLM's wrapper reads them as generic strings.

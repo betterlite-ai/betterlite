@@ -73,7 +73,6 @@ impl FrameSource<io::Error> for RelaySource {
     }
 }
 
-// The text provider's chunks rebuilt as chat chunks; B5366's text wrapper is the reverse direction.
 pub(super) struct TextSource {
     pub(super) stream: CompletionStream,
     pub(super) model: String,
@@ -98,7 +97,6 @@ async fn text_frame(
         return Ok(true);
     };
     let chunk = item.map_err(|error| {
-        // the client reads a broken event stream as a truncated answer, the way LiteLLM's closes
         tracing::warn!(message = %error, "the text provider stream failed");
         HttpError::Timeout
     })?;
@@ -194,7 +192,6 @@ pub(super) fn streamed_result(
     ))
 }
 
-// the adapter's answer in the shape the call asked for; the call rejects the other shape
 pub(super) enum AnthropicAnswer {
     Reply(ChatCompletionAnswer),
     Stream(ChatStreamAnswer),
@@ -225,7 +222,6 @@ pub(super) fn anthropic_answer(
     }
 }
 
-// The self-hosted gateway's OpenAI frames as the chat call's stream; the route adds data: [DONE] as for every stream.
 pub(super) fn self_hosted_answer(
     result: OperationResult,
     upstream_headers: HeaderMap,
@@ -257,7 +253,6 @@ fn stream_answer(
     }
 }
 
-// The stream a chat call relays: the regional gateway's OpenAI frames or the provider's own body.
 pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
@@ -270,7 +265,6 @@ pub(super) fn relayed_stream(
     Ok(stream.body_stream())
 }
 
-// LiteLLM's chat route dumps the ModelResponse with exclude_none and restores the nulls OpenAI still requires
 fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {
     let original: JsonObject = serde_json::to_value(reply)
         .and_then(serde_json::from_value::<JsonObject>)
@@ -280,7 +274,6 @@ fn reply_body(reply: &AnthropicReply) -> Result<Vec<u8>, ChatFailure> {
     serde_json::to_vec(&body).map_err(|source| ChatFailure::Route(ChatError::Encode { source }))
 }
 
-// the model's own null fields go, a null inside a dictionary entry stays
 fn model_dump(body: &JsonObject) -> Result<JsonObject, ChatFailure> {
     let chunk = StreamChunk {
         body: body.clone(),
@@ -291,7 +284,6 @@ fn model_dump(body: &JsonObject) -> Result<JsonObject, ChatFailure> {
         .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))
 }
 
-// the original choices line up by index, so a choice that is not an object still leaves an empty slot
 fn choice_objects(body: &JsonObject) -> Vec<JsonObject> {
     let Some(Json::List(choices)) = body.get("choices") else {
         return Vec::new();
