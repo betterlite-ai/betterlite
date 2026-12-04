@@ -184,29 +184,28 @@ impl SessionCore {
         wire: CallWire,
         acompletion: bool,
     ) -> Result<OutcomeParts, CallError> {
-        let result = async {
-            let settings = wire.settings.into_settings(self.medium_thinking_budget);
-            let globals = global_credentials(&settings);
-            let deployments = deployments::all(self, &wire.arguments, &settings, &globals);
-            let scope = self.scope(globals);
-            let target = self.target(&scope, settings, deployments)?;
-            let outcome = if acompletion {
-                let callbacks: Vec<Arc<dyn AgenticCallback>> = Vec::new();
-                let awaitable = AsyncCompletionTarget {
-                    inner: target,
-                    callbacks: &callbacks,
-                    fake_stream: &IdentityStream,
-                };
-                awaitable.call(wire.arguments, None).await
-            } else {
-                target.call(wire.arguments, None).await
-            };
-            outcome_parts(outcome?)
-                .map_err(|error| CallError::from(plain_error(&error.to_string())))
-        }
-        .await;
+        let result = self.complete(wire, acompletion).await;
         self.mcp.shutdown().await;
         result
+    }
+    async fn complete(&self, wire: CallWire, acompletion: bool) -> Result<OutcomeParts, CallError> {
+        let settings = wire.settings.into_settings(self.medium_thinking_budget);
+        let globals = global_credentials(&settings);
+        let deployments = deployments::all(self, &wire.arguments, &settings, &globals);
+        let scope = self.scope(globals);
+        let target = self.target(&scope, settings, deployments)?;
+        let outcome = if acompletion {
+            let callbacks: Vec<Arc<dyn AgenticCallback>> = Vec::new();
+            let awaitable = AsyncCompletionTarget {
+                inner: target,
+                callbacks: &callbacks,
+                fake_stream: &IdentityStream,
+            };
+            awaitable.call(wire.arguments, None).await
+        } else {
+            target.call(wire.arguments, None).await
+        };
+        outcome_parts(outcome?).map_err(|error| CallError::from(plain_error(&error.to_string())))
     }
     pub(crate) async fn count(&self, call: TokenCall) -> Result<TokenCountResponse, CallError> {
         let metadata = SessionMetadata {

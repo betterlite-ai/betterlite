@@ -216,17 +216,32 @@ pub(crate) fn empty_delta() -> Json {
     serde_json::from_value(json!({})).expect("the empty delta parses")
 }
 
+enum ScriptReply {
+    Ready(Result<CallOutcome, CallError>),
+    Pending {
+        started: CancellationToken,
+        dropped: CancellationToken,
+    },
+}
+
 pub(crate) struct ScriptedTarget {
-    replies: Mutex<VecDeque<Result<CallOutcome, CallError>>>,
+    replies: Mutex<VecDeque<ScriptReply>>,
     calls: Mutex<Vec<RequestMap>>,
 }
 
 impl ScriptedTarget {
     pub(crate) fn new(replies: Vec<Result<CallOutcome, CallError>>) -> Self {
         Self {
-            replies: Mutex::new(VecDeque::from(replies)),
+            replies: Mutex::new(replies.into_iter().map(ScriptReply::Ready).collect()),
             calls: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn queue_pending(&self, started: CancellationToken, dropped: CancellationToken) {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(ScriptReply::Pending { started, dropped });
     }
 
     pub(crate) fn calls(&self) -> Vec<RequestMap> {
@@ -252,11 +267,20 @@ impl CallTarget for ScriptedTarget {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request);
-        self.replies
+        let reply = self
+            .replies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
-            .expect("the script has a reply for every call")
+            .expect("the script has a reply for every call");
+        match reply {
+            ScriptReply::Ready(outcome) => outcome,
+            ScriptReply::Pending { started, dropped } => {
+                let _dropped = dropped.drop_guard();
+                started.cancel();
+                pending().await
+            }
+        }
     }
 
     async fn retry(
@@ -526,35 +550,5 @@ fn as_text(json: &Json) -> Option<&str> {
     match json {
         Json::Text(text) => Some(text),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    }
-}
-
-pub(crate) struct PendingTarget {
-    pub(crate) started: CancellationToken,
-    pub(crate) dropped: CancellationToken,
-}
-
-#[async_trait]
-impl CallTarget for PendingTarget {
-    fn name(&self) -> &'static str {
-        "pending-model"
-    }
-
-    async fn call(
-        &self,
-        _request: RequestMap,
-        _logging: Option<&LoggingHandle>,
-    ) -> Result<CallOutcome, CallError> {
-        let _dropped = self.dropped.clone().drop_guard();
-        self.started.cancel();
-        pending().await
-    }
-
-    async fn retry(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-    ) -> Result<CallOutcome, CallError> {
-        self.call(request, logging).await
     }
 }

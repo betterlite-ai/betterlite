@@ -767,7 +767,7 @@ async def await_call_cleanup(
 
 @pytest.mark.parametrize("entry", ["completion", "acompletion"])
 @pytest.mark.parametrize("fails", [False, True])
-def test_call_awaits_delayed_delete(entry: str, *, fails: bool) -> None:
+def test_call_waits_for_delete(entry: str, *, fails: bool) -> None:
     with DelayedMcp() as server, FakeOpenAi() as openai:
         session = mcp_session(server, openai)
         arguments: dict[str, JsonValue] = {
@@ -775,7 +775,8 @@ def test_call_awaits_delayed_delete(entry: str, *, fails: bool) -> None:
             "messages": [{"role": "user", "content": "hi"}],
             "mock_response": "done",
         }
-        request = json.dumps({"arguments": arguments})
+        wire: dict[str, JsonValue] = {"arguments": arguments}
+        request = json.dumps(wire)
         if fails:
             with pytest.raises(_native.NativeError):
                 asyncio.run(await_call_cleanup(server, session, "{}", entry))

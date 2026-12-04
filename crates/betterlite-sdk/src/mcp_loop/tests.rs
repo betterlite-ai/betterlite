@@ -140,11 +140,10 @@ async fn runner_loop_proxy_routes_retry_to_target() {
 
 #[tokio::test]
 async fn runner_failure_worker_ends_pending_model_call() {
-    let target = support::PendingTarget {
-        started: CancellationToken::new(),
-        dropped: CancellationToken::new(),
-    };
-    let started = target.started.clone();
+    let target = ScriptedTarget::new(vec![]);
+    let started = CancellationToken::new();
+    let dropped = CancellationToken::new();
+    target.queue_pending(started.clone(), dropped.clone());
     let (sender, receiver) = mpsc::channel(1);
     let proxy = TargetProxy { requests: sender };
     let tracker = TaskTracker::new();
@@ -163,7 +162,7 @@ async fn runner_failure_worker_ends_pending_model_call() {
     .expect("worker completion cancels the stalled model call")
     .unwrap_err();
     assert!(matches!(error, CompletionCallError::McpLoop(_)));
-    assert!(target.dropped.is_cancelled());
+    assert!(dropped.is_cancelled());
     tracker.close();
     tracker.wait().await;
 }
