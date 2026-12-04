@@ -24,6 +24,7 @@ use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
+use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
@@ -146,7 +147,8 @@ async fn streamed_answer(
         Ok(Provider::Anthropic(_)
             | Provider::Regional(_)
             | Provider::EmbeddingRerank(_)
-            | Provider::HostedPlatform(_))
+            | Provider::HostedPlatform(_)
+            | Provider::SelfHosted(_))
     ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
@@ -167,6 +169,21 @@ async fn streamed_answer(
         let options = call.request.stream_options.as_ref();
         let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
         return Ok(chat_stream_answer(*stream, model, usage, started.elapsed()));
+    }
+    // the self-hosted gateway already wrote OpenAI chat frames, read like any provider's chat stream
+    if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
+        let include_usage = call
+            .request
+            .stream_options
+            .as_ref()
+            .is_some_and(|flag| flag.include_usage == Some(true));
+        let chunks = ChatChunks {
+            bytes: frames,
+            parser: SseParser::default(),
+            model: model.unwrap_or_default().to_owned(),
+            usage: ChunkUsage::Chat(include_usage),
+        };
+        return Ok(frames_answer(chunks, headers, started.elapsed()));
     }
     let (OperationResult::Anthropic(AnthropicResult::Stream(frames))
     | OperationResult::Regional(RegionalResult::Stream(frames))) = result
