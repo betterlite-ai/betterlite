@@ -66,15 +66,15 @@ impl MessagesMcpCalls for Script<'_> {
             container: request.kwargs.get(CONTAINER_KEY).cloned(),
             skip_mcp_handler: request.kwargs.get(SKIP_MCP_KEY).cloned(),
         });
-        let reply = self
+        let scripted = self
             .replies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
-        match reply {
-            Some(reply) => Ok(MessagesEntryResult::Response(reply)),
-            None => Err(unscripted()),
-        }
+        scripted.map_or_else(
+            || Err(unscripted()),
+            |reply| Ok(MessagesEntryResult::Response(reply)),
+        )
     }
 }
 
