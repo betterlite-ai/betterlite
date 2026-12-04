@@ -529,7 +529,7 @@ async fn tool_call_without_a_name_returns_the_response() {
 fn call_context_carries_the_request_facts() {
     let mut metadata = IndexMap::new();
     metadata.insert("guardrail".to_owned(), Json::Text("checked".to_owned()));
-    let context = McpRequestContext {
+    let mut context = McpRequestContext {
         user_api_key_auth: None,
         headers: McpHeaders {
             auth_header: None,
@@ -573,6 +573,14 @@ fn call_context_carries_the_request_facts() {
     assert!(call.proxy_logging);
     assert_eq!(call.key_header_name.as_deref(), Some("x-litellm-key"));
     assert_eq!(call.upstream_header_names, vec!["x-upstream".to_owned()]);
+
+    // resolve_guardrail_context leaves model out when kwargs never named one
+    context.guardrail_context.model = None;
+    let without_model = call_context(&context, &input);
+    assert_eq!(
+        without_model.guardrail_context,
+        BTreeMap::from([("metadata".to_owned(), json(r#"{"guardrail":"checked"}"#))])
+    );
 }
 
 #[tokio::test]
