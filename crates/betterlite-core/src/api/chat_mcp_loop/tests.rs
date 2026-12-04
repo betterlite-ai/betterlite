@@ -7,6 +7,7 @@ use rstest::rstest;
 
 use super::records::ChatMcpLoopResult;
 mod diagnostics;
+mod extensions;
 mod ports;
 mod support;
 

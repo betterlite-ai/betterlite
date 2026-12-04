@@ -1,14 +1,10 @@
 use std::time::Duration;
 
-use betterlite_models::decisions::Json;
-use betterlite_openai::chat::response::ChatResponse;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use futures_util::StreamExt as _;
 use tokio::time::timeout;
 
 use crate::api::api_boundaries::{ApiBoundariesInput, ItemsBoundary, JsonBoundary};
-// ast-grep-ignore: no-long-names
-use crate::api::chat_mcp_followup::create_follow_up_messages_for_chat as followup_messages;
 use crate::api::chat_mcp_plans::metadata::McpMetadata;
 use crate::api::chat_mcp_plans::records::InitialCall;
 use crate::api::responses_mcp_execute::chat::ChatToolResponse;
@@ -18,6 +14,7 @@ use crate::api::responses_mcp_execute::{ResponsesMcpExecute, ResponsesMcpExecute
 use crate::api::responses_mcp_results::McpToolResult;
 
 use self::error::ChatMcpError;
+use self::followup::followup_messages;
 use self::metadata::{chunk_metadata, completion_metadata};
 use self::records::{
     ChatMcpLoopInput, ChatMcpLoopResult, Completion, CompletionTransport, ExecutionContext,
@@ -25,6 +22,7 @@ use self::records::{
 use self::stream::LoopStream;
 
 pub mod error;
+mod followup;
 mod metadata;
 pub mod records;
 mod stream;
@@ -126,9 +124,7 @@ impl<'service> ChatMcpLoop<'service> {
         response: &Completion,
         results: &[McpToolResult],
     ) -> Result<InitialCall, ChatMcpError> {
-        let original: Vec<Json> = serde_json::from_value(serde_json::to_value(&base.messages)?)?;
-        let assistant: ChatResponse = serde_json::from_value(serde_json::to_value(response)?)?;
-        let messages = followup_messages(&original, &assistant, results)?;
+        let messages = followup_messages(base, response, results)?;
         self.executor
             .limits
             .check(ApiBoundariesInput::Items(ItemsBoundary {
