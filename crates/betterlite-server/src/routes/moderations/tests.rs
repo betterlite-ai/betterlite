@@ -840,8 +840,11 @@ async fn auth_required() {
         ready(Vec::new()),
     )
     .await;
-    assert_eq!(unauthorized.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body_text(&unauthorized), "Internal Server Error");
+    assert_eq!(unauthorized.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body_text(&unauthorized),
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
+    );
     let (authorized_app, deployments) = application_for(&source, &environment);
     let mut authorized = exchange(
         authorized_app,
