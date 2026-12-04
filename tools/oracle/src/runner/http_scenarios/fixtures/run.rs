@@ -95,9 +95,19 @@ pub(crate) fn run_fixture_case(
         upstream: &environment.provider.base_url,
         artifact_root: root,
     })?;
-    ensure_supported(&environment.redis)?;
+    let unsupported = environment.redis.unsupported();
+    let tolerated = unsupported
+        .as_deref()
+        .is_some_and(|command| TOLERATED_CACHE_COMMANDS.contains(&command));
+    if !tolerated {
+        ensure_supported(&environment.redis)?;
+    }
     Ok(outcome)
 }
+
+// the peers' cache machinery sends these, and both peers handle the fixture's refusal
+const TOLERATED_CACHE_COMMANDS: [&str; 6] =
+    ["INFO", "MGET", "EVALSHA", "INCRBYFLOAT", "EXPIRE", "TTL"];
 
 fn ensure_supported(redis: &RedisServer) -> Result<(), ScenarioError> {
     redis.unsupported().map_or_else(
