@@ -36,9 +36,10 @@ impl UsageTokenization for StreamTokenization {
     type Error = EstimateError;
 
     async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
-        let input = match request.request_input {
-            Json::Null => None,
-            input => Some(input.clone()),
+        let input = if matches!(request.request_input, Json::Null) {
+            None
+        } else {
+            Some(request.request_input.clone())
         };
         let instructions = match request.responses_api_request {
             Json::Object(fields) => match fields.get("instructions") {
@@ -67,7 +68,7 @@ impl UsageTokenization for StreamTokenization {
             .map(|messages| {
                 messages
                     .iter()
-                    .map(|message| transcode(message))
+                    .map(transcode)
                     .collect::<Result<Vec<Message>, _>>()
             })
             .transpose()?;

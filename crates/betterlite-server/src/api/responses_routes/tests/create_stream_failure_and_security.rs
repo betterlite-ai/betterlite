@@ -89,7 +89,7 @@ async fn aliased_stream_keeps_the_client_model_on_every_event() {
     let response = post_stream(app, "client-model").await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let events = parse_events(&String::from_utf8(bytes.to_vec()).unwrap());
+    let events = parse_events(core::str::from_utf8(&bytes).unwrap());
     let Some(Json::Object(first)) = events.first() else {
         panic!("expected a created event")
     };
@@ -162,10 +162,10 @@ async fn known_error_events_keep_the_coalesced_code() {
 
 // A provider that omits phase and logprobs must not see betterlite's typed records add them back.
 fn assert_omitted_fields(event: &Json) {
-    let Json::Object(event) = event else {
+    let Json::Object(fields) = event else {
         panic!("expected event")
     };
-    let Some(Json::Object(response)) = event.get("response") else {
+    let Some(Json::Object(response)) = fields.get("response") else {
         panic!("expected response")
     };
     let Some(Json::List(output)) = response.get("output") else {

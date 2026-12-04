@@ -478,7 +478,7 @@ async fn estimate_request(app: Router, instructions: Option<&str>) -> Vec<Json> 
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    parse_events(&String::from_utf8(bytes.to_vec()).unwrap())
+    parse_events(core::str::from_utf8(&bytes).unwrap())
 }
 
 fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {
@@ -508,7 +508,7 @@ fn assert_terminal_usage(events: &[Json], input_tokens: i64, output_tokens: i64,
     assert_eq!(
         usage.get("total_tokens"),
         Some(&Json::Number(serde_json::Number::from(
-            input_tokens + output_tokens
+            input_tokens.saturating_add(output_tokens)
         )))
     );
     assert_cost(usage, cost);

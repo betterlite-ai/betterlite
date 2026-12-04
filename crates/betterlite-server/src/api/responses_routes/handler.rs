@@ -67,9 +67,8 @@ pub(super) async fn execute(
     let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
         Ok(call) => call,
         Err(mut response) => {
-            response
-                .headers_mut()
-                .extend(custom_headers(&headers, state.read.detailed_timing));
+            let target = response.headers_mut();
+            target.extend(custom_headers(&headers, state.read.detailed_timing));
             return ProducedResponse::Plain(*response);
         }
     };
@@ -80,15 +79,14 @@ pub(super) async fn execute(
         server: Arc::clone(&state.server),
         deployment,
     };
-    let background = call.background == Some(true);
-    let created = dispatch::execute(provider, call, prepared.logging).await;
     let request = AnswerRequest {
         context: context.as_ref(),
-        background,
+        background: call.background == Some(true),
         request_data: &prepared.data,
         client_model: client_model.as_deref(),
         counter: counter.as_ref(),
     };
+    let created = dispatch::execute(provider, call, prepared.logging).await;
     let mut response = complete(state, created, &mut headers, &request).await;
     let target = match &mut response {
         ProducedResponse::Plain(plain) => plain.headers_mut(),

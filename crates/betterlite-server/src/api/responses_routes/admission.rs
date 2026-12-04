@@ -70,7 +70,7 @@ async fn admitted(
     let client_model = requested_client_model(&parts, &data);
     let mut prepared = match run_pre_call(&state, data, &parts, &auth).await {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     prepared.data.remove("enable_tag_filtering");
     if let Some(response) = validate(&state, &prepared) {
@@ -98,7 +98,7 @@ async fn run_pre_call(
     data: Object,
     parts: &Parts,
     auth: &UserAPIKeyAuth,
-) -> Result<PreCallOutput, Response> {
+) -> Result<PreCallOutput, Box<Response>> {
     let input = PreCallInput {
         data,
         request: parts,
@@ -112,7 +112,7 @@ async fn run_pre_call(
         .pre_call
         .pre_call(input)
         .await
-        .map_err(processing::admission_failure)
+        .map_err(|error| Box::new(processing::admission_failure(error)))
 }
 
 fn requested_client_model(parts: &Parts, data: &Object) -> Option<String> {

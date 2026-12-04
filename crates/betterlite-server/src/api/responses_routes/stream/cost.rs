@@ -144,7 +144,7 @@ impl ResponsesCostCalculator for StreamCost {
 }
 
 // The proxy's cost service prices from the model name and the reply's own usage, as _response_cost_calculator does.
-fn billing_input<'input>(
+const fn billing_input<'input>(
     cost: &'input StreamCost,
     view: &'input ResponseView<'input>,
 ) -> CompletionBillingInput<'input> {
