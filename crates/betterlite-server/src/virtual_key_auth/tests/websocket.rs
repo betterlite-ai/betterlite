@@ -6,6 +6,7 @@ use axum::http::HeaderMap;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
+use crate::virtual_key_auth::ports::Telemetry;
 use crate::virtual_key_auth::tests::support::*;
 use crate::virtual_key_auth::websocket::{
     self, SocketAnswer, SocketDenied, SocketException, SocketRequest,
@@ -347,4 +348,29 @@ async fn websocket_other_failure_logs_close403() {
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
     }
+}
+
+#[tokio::test]
+async fn websocket_synthetic_uri_keeps_the_scope_path() {
+    let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let telemetry = Arc::new(RecordingTelemetry::default());
+    let recorded: Telemetry = Arc::<RecordingTelemetry>::clone(&telemetry);
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.virtual_key_auth.telemetry = Some(recorded);
+    let headers = header_map(&[("authorization", "Bearer sk-master")]);
+    let token = authenticated(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
+    assert_eq!(
+        token_view(&token).api_key.as_deref(),
+        Some("litellm_proxy_master_key")
+    );
+    let paths = telemetry.paths.lock().expect("the telemetry paths lock");
+    assert_eq!(paths.len(), 1_usize);
+    assert_eq!(paths.first().map(String::as_str), Some("/v1/models"));
 }
