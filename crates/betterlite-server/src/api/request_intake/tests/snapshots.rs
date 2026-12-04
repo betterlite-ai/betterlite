@@ -1,10 +1,10 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
-use betterlite_auth::budget_snapshots::{
-    OrgBudgetSnapshot, TeamBudgetSnapshot, UserBudgetSnapshot,
-};
-use rust_decimal::Decimal;
+use betterlite_auth::budget_primitives::carried::{carry_organization, carry_team_and_user};
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::resource_rows::organization::OrganizationTable;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use tokio::net::TcpListener;
 
 use super::harness::{auth_for, exchange, key, listener_fixture, post};
@@ -59,19 +59,17 @@ async fn authenticated_budget_snapshots() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let fixture = listener_fixture(&listener, "");
     let mut authenticated = key(r#"{"api_key":"sk-carried"}"#);
-    authenticated.extra.team_budget_snapshot = Some(TeamBudgetSnapshot {
-        budget_reset_at: None,
-        max_budget: Some(Decimal::from(20_i64)),
-    });
-    authenticated.extra.user_budget_snapshot = Some(UserBudgetSnapshot {
-        budget_reset_at: None,
-        max_budget: Some(Decimal::from(30_i64)),
-        user_alias: Some(String::from("carried-user")),
-    });
-    authenticated.extra.org_budget_snapshot = Some(OrgBudgetSnapshot {
-        spend: Decimal::new(125, 2),
-        max_budget: Some(Decimal::from(40_i64)),
-    });
+    let team: LiteLLMTeamTable =
+        serde_json::from_str(r#"{"team_id":"t","max_budget":20}"#).expect("team row");
+    let user: LiteLLMUserTable =
+        serde_json::from_str(r#"{"user_id":"u","max_budget":30,"user_alias":"carried-user"}"#)
+            .expect("user row");
+    let organization: OrganizationTable = serde_json::from_str(
+        r#"{"budget_id":"b","spend":1.25,"created_by":"c","updated_by":"u","litellm_budget_table":{"max_budget":40}}"#,
+    )
+    .expect("organization row");
+    carry_team_and_user(&mut authenticated, Some(&team), Some(&user));
+    carry_organization(&mut authenticated, &organization);
     let (sent, response) = exchange(
         &fixture,
         listener,
