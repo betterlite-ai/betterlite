@@ -1,0 +1,18 @@
+task: B949
+deviations:
+  - what: The gateway calls _get_tools_from_mcp_servers, get_allowed_mcp_servers and get_toolset_by_name_cached reach this module through one injected McpToolListing port instead of proxy globals and DB sessions, and the toolset lookup returns a typed ToolsetLookup covering found, denied and missing.
+    why: betterlite has no proxy globals and betterlite-core cannot depend on betterlite-server; the port keeps the three calls in one typed boundary, and the gateway adapter fills it in a later task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L278-L305
+  - what: The request context and discovery result are typed records (McpRequestContext, ResolvedServers, SelectionDiagnostic) with SecretString header values and a generic principal type, instead of a frozen dataclass of plain kwargs values and a UserAPIKeyAuth.
+    why: the principal belongs to another slice and betterlite never keeps credentials in a plain String; the fields and their values are the ones the handler forwards.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L30-L42
+  - what: The guardrail context is a typed GuardrailContext holding an ordered Json metadata map, instead of deepcopied MappingProxyType wrappers whose guardrails value stays a tuple.
+    why: betterlite output is standard JSON, so a tuple becomes a list and the read-only wrapper has no observable behavior; the copied keys, concatenation order and merge precedence are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L93-L142
+  - what: Discovery rejects inputs above ApiLimits max_items or max_json_bytes with a typed ApiLimitError before it clones the tools, servers, headers or metadata; LiteLLM copies all of these without any cap.
+    why: betterlite bounds every decoded request at its API boundary; the default limits leave ordinary discoveries unchanged, and the limit fires before any work is done on the oversized input.
+    link: ""
+  - what: An explicit null guardrails or guardrail_config in a metadata bucket is treated as absent, and a value of any other shape fails with a named error; LiteLLM's `or ()` and `or MappingProxyType({})` fallbacks would instead turn false-y values such as 0 or "" into absent, and a non-mapping value such as a string becomes an error there too.
+    why: docs/compatibility.md makes an explicit null the default and a wrong type an error that names the field, so the empty-value fallback is not ported but the shape check is.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L134
+kept_bugs: []
