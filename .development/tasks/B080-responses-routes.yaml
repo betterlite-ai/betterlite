@@ -77,6 +77,9 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_routes.rs
   - crates/betterlite-server/src/api/responses_routes/**
+  - crates/betterlite-core/src/api/responses_stream_events/terminal.rs
+  - crates/betterlite-core/src/api/responses_stream_events/pipeline.rs
+  - crates/betterlite-server/src/spend/estimates/counter.rs
   - crates/betterlite-server/src/routes/responses.rs
   - crates/betterlite-server/src/routes/responses/**
   - crates/betterlite-core/Cargo.toml
@@ -193,6 +196,12 @@ dod:
   proof: [openai-operation]
 - text: New public-dispatch SDK seeds and route fixtures exercise production composition rather than helper handlers.
   proof: [sdk-corpus, oracle, python-sdk]
+- text: >-
+    stream_usage_estimate streams a create whose response.completed carries no usage: the client gets usage
+    estimated from the request input and the streamed text, with its usage.cost, as LiteLLM's terminal estimate
+    and stamp give it. A response.completed that carries usage keeps the provider's fields and gains only cost.
+    The core stream tests pass with the terminal step moved into terminal.rs.
+  proof: [stream-estimate]
 checks:
   optional: [mutants]
   mutants_tests: 'test(/^api::responses_routes::/) | test(/^dispatch::responses::/) | test(/^api::responses_poll_state::/)'
@@ -227,6 +236,12 @@ checks:
   - id: sdk-corpus
     why: the public SDK operation lacks a newly added decoder seed
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/sdk_http_case/responses-public-dispatch-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^sdk_http::tests::replays_corpus$/)'
+  - id: stream-estimate
+    why: a terminal event without usage stays unpriced, the stream polls a port without awaiting it, or moving the terminal step changed the core stream
+    run: >-
+      ! git grep -n -E 'NoEstimate|now_or_never' -- crates/betterlite-server/src/api/responses_routes ':(exclude,glob)**/tests.rs' ':(exclude,glob)**/tests/**'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::stream_usage_estimate($|::)/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::(responses_stream_events|responses_stream_driver)::/)'
 oracle_cases:
 - tools/oracle/cases/api/responses-routes/openai-provider-operation.yaml
 - tools/oracle/cases/api/responses-routes/create-route-aliases.yaml
@@ -255,7 +270,7 @@ out_of_scope:
 - Accelerator selection in litellm/rust_bridge is excluded; the Python module binding around the retained public call signature belongs to a later wheel task, as B158 does it for completion.
 - "Keyless and non-bearer requests to the create paths are answered by the shared auth stage, not by this route (architect, 12-04): B052 wires virtual_key_auth into every route, and it answers LiteLLM's 401 auth_error envelope. The route builds no missing-key or malformed-key envelope of its own, the oracle cases send only authenticated requests, and docs/deviations/B080.yaml has no row for it."
 - "Streamed output items carry no oracle ignore pointer for phase or logprobs (architect, 12-04). The oracle compares them: where LiteLLM's stream leaves a field out because the provider did, the create stream leaves it out too, with the id rewrite kept; where LiteLLM writes null, betterlite already matches. Neither case is a deviation row."
-- "The response.completed usage.cost is this route's to stamp (architect, 12-04): B925's stamp branch and B928's usage helpers are on main, and B8801 and B8399 are done. Wire them into the create stream with no usage.cost ignore pointer and no deviation row; if the wiring needs a port or file outside the scope, report blocked naming that exact port and file."
+- "The terminal usage estimate and usage.cost are this route's (architect, 12-04, after B10251 made the usage and cost ports async in PR 3725). Keep the stream loop in stream.rs and do not move it onto core's LiveStream: that needs production stream hooks and a logging dispatch no task has built. (1) Accumulate: build one ResponsesStreamBaseState with core's base_stream_state from live.setup (model, provider, metadata, request_data, call_type) and SharedResponsesApiBase, and feed every decoded event to core's deltas::accumulate as a ResponsesAPIStreamingResponse, with no delta matching of your own. (2) One terminal step: move the block in store_terminal (crates/betterlite-core/src/api/responses_stream_events/pipeline.rs: the generated text, the request Json, EstimateRequest, EstimatedUsage and terminal::bill) into one pub async fn in responses_stream_events/terminal.rs that takes the event, its Terminal kind, the base state and the optional tokenization and calculator and skips the estimate on Failed as today; store_terminal and the create stream both call it. (3) Tokenization port: a server type implementing core's UsageTokenization. messages() is core's responses_input_messages::input_messages over InputRequest with input = request_input and instructions from responses_api_request, replay_reasoning false (LiteLLM's _estimate_usage_from_text leaves transform_responses_api_input_to_messages at its default), and the cache from core's shadow_requests::surfaces::environment::empty_cache() the way routes/responses_input_tokens.rs builds it. count() sends one TokenRequest to the router-wide Arc<Counter> extension (server.rs, Extension(counter); routes/completions.rs takes it the same way) with count_response_tokens Some(request.count_response_tokens); if similarity pairs it with TokenizerCounter::count_text in spend/estimates/counter.rs, give that type the flag and call it from both. (4) StreamCost: response_cost is async and awaits completion_cost; now_or_never and NoEstimate go. (5) Write-back: after the bill, a terminal body that had no response.usage takes the whole stamped usage object, and one that had usage takes only cost, so the provider's own fields stay as sent; the oracle case settles the null fields of an estimated usage. Add api::responses_routes::tests::stream_usage_estimate for both terminal kinds. No usage.cost ignore pointer and no deviation row."
 pitfalls:
 - Polling's admission exceptions do not enter the normal branch's ModifyResponseException success handler.
 - A native queued response imports the missing enterprise module before checking whether a managed-files hook exists.
