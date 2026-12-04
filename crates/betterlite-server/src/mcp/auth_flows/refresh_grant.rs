@@ -8,20 +8,23 @@ use super::{BridgeMint, GrantContext, GrantPrep, PreparedGrant, oauth_error_repl
 use crate::mcp::oauth_routes::ports::{FlowError, FlowReply};
 
 // The refresh arm (L1118-L1151): a bridge envelope opens before the form is built, so it never leaks upstream.
-pub(crate) async fn prepare_refresh_grant<Bridge: BridgeMint>(
+pub(crate) async fn prepare_refresh_grant<Bridge>(
     bridge: &Bridge,
     context: &GrantContext<'_>,
-) -> Result<GrantPrep, FlowError> {
+) -> Result<GrantPrep, FlowError>
+where
+    Bridge: BridgeMint,
+{
     let is_bridge = context.server.is_oauth_delegate() && context.server.is_dcr_bridge();
-    let ready = if is_bridge {
+    let bridge_ready = if is_bridge {
         match prepare_bridge_refresh(bridge, context).await {
             Ok(ready) => Some(ready),
-            Err(reply) => return Ok(GrantPrep::Reply(reply)),
+            Err(reply) => return Ok(GrantPrep::Reply(*reply)),
         }
     } else {
         None
     };
-    let (upstream_scope, mint_ready, bridge_refresh_token) = match ready {
+    let (upstream_scope, mint_ready, bridge_refresh_token) = match bridge_ready {
         Some(ready) => (
             ready.upstream_scope,
             Some(ready.ready),
@@ -51,14 +54,17 @@ pub(crate) async fn prepare_refresh_grant<Bridge: BridgeMint>(
     }))
 }
 
-async fn prepare_bridge_refresh<Bridge: BridgeMint>(
+async fn prepare_bridge_refresh<Bridge>(
     bridge: &Bridge,
     context: &GrantContext<'_>,
-) -> Result<BridgeRefreshReady, FlowReply> {
+) -> Result<BridgeRefreshReady, Box<FlowReply>>
+where
+    Bridge: BridgeMint,
+{
     bridge
         .prepare_refresh(context.server, context.args.refresh_token)
         .await
-        .map_err(|error| oauth_error_reply(&error))
+        .map_err(|error| Box::new(oauth_error_reply(&error)))
 }
 
 fn refresh_scope(context: &GrantContext<'_>, upstream_scope: Option<String>) -> Option<String> {
@@ -95,8 +101,8 @@ fn refresh_token_data(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
-    if let Some(scope) = scope {
-        token_data.push(("scope".to_owned(), SecretString::from(scope)));
+    if let Some(request_scope) = scope {
+        token_data.push(("scope".to_owned(), SecretString::from(request_scope)));
     }
     token_data
 }

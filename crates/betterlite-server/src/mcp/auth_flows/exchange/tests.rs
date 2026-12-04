@@ -4,20 +4,18 @@ mod bridge;
 mod storage;
 
 use axum::http::StatusCode;
-use betterlite_mcp::gateway_dcr::oauth_error::OauthErrorCode;
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::sealed::seal_bridge_code;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBinding, FakeBridge, FakeForm, FakeTokens, FixtureSetup, World, bridge_callback_server,
-    enforced, field, flow_server, header_value, json_body, oauth_error, stored_client_server,
-    token_args,
+    FakeBinding, FakeForm, FixtureSetup as _, World, bridge_callback_server, enforced, field,
+    flow_server, header_value, json_body, stored_client_server, token_args,
 };
 use crate::mcp::dcr_flows::shared::endpoint_not_configured_detail;
 use crate::mcp::dcr_flows::tests::testing::{
-    FakeFaults, PROXY_BASE, SERVER, json, request, server as dcr_server, store_failure,
-    transport_failure, upstream,
+    FakeFaults, PROXY_BASE, SERVER, json, request, server as dcr_server, transport_failure,
+    upstream,
 };
 use crate::mcp::oauth_routes::ports::{FlowError, FlowReply, TokenArgs};
 
@@ -203,47 +201,27 @@ async fn a_null_expires_in_is_omitted() {
 
 #[tokio::test]
 async fn expires_in_keeps_the_json_type_the_upstream_sent() {
+    let text = exchange_expiration(r#"{"access_token":"up-1","expires_in":"60"}"#).await;
+    assert_eq!(field(&text, "expires_in"), Json::Text("60".to_owned()));
+    let flag = exchange_expiration(r#"{"access_token":"up-1","expires_in":true}"#).await;
+    assert_eq!(field(&flag, "expires_in"), Json::Bool(true));
+    let number = exchange_expiration(r#"{"access_token":"up-1","expires_in":3600}"#).await;
+    assert_eq!(field(&number, "expires_in"), json("3600"));
+    let object = exchange_expiration(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#).await;
+    assert_eq!(field(&object, "expires_in"), Json::Null);
+}
+
+async fn exchange_expiration(body: &str) -> Json {
     let plain = flow_server("");
     let request = request();
-    let mut text_world = World::default();
-    text_world = text_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
+    let mut world = World::default();
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(body);
     });
-    let text = exchange(&text_world, token_args(&request, &plain))
+    let reply = exchange(&world, token_args(&request, &plain))
         .await
         .expect("the token is relayed");
-    assert_eq!(
-        field(&json_body(&text), "expires_in"),
-        Json::Text("60".to_owned())
-    );
-    let mut flag_world = World::default();
-    flag_world = flag_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
-    });
-    let flag = exchange(&flag_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
-    let mut number_world = World::default();
-    number_world = number_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
-    });
-    let number = exchange(&number_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
-    let mut object_world = World::default();
-    object_world = object_world.with_setup(|configured| {
-        configured.form =
-            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
-    });
-    let object = exchange(&object_world, token_args(&request, &plain))
-        .await
-        .expect("the token is relayed");
-    assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
+    json_body(&reply)
 }
 
 #[tokio::test]

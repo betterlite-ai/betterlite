@@ -12,7 +12,7 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde_json::Number;
 use thiserror::Error;

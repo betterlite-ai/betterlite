@@ -3,7 +3,7 @@ use betterlite_mcp::gateway_dcr::oauth_error::OauthErrorCode;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, FakeForm, FixtureSetup, World, bridge_callback_server, field, header_value,
+    FakeBridge, FakeForm, FixtureSetup as _, World, bridge_callback_server, field, header_value,
     json_body, oauth_error, token_args,
 };
 use crate::mcp::dcr_flows::tests::testing::{json, request};

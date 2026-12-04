@@ -33,7 +33,7 @@ where
             .parsed
             .fields
             .as_ref()
-            .map_or(false, |fields| !has_scope(fields.scope.as_ref()));
+            .is_some_and(|fields| !has_scope(fields.scope.as_ref()));
         let response = if inject_scope {
             match grant.refresh_scope.as_deref() {
                 Some(scope) => mint_with_scope(body.mint, scope),

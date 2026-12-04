@@ -7,7 +7,7 @@ use betterlite_models::decisions::Json;
 use super::{Subject, SubjectCall, resolve_authorization_user};
 use crate::mcp::auth_flows::RequestBase;
 use crate::mcp::auth_flows::tests::testing::{
-    CLIENT_REDIRECT, FakeRequestBase, FakeUsers, FixtureSetup, flow_server, location,
+    CLIENT_REDIRECT, FakeRequestBase, FakeUsers, FixtureSetup as _, flow_server, location,
 };
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
 use crate::mcp::oauth_routes::ports::{FlowError, RequestParts};

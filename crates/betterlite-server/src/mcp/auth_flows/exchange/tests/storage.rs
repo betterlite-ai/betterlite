@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeForm, FakeTokens, FixtureSetup, World, flow_server, token_args,
+    FakeForm, FakeTokens, FixtureSetup as _, World, flow_server, token_args,
 };
 use crate::mcp::dcr_flows::tests::testing::{SERVER, request, store_failure};
 
@@ -194,5 +194,6 @@ async fn the_binding_proof_reaches_the_stored_row() {
         .expect("the request user stores its own token");
     let stores = world.tokens.recorded_stores();
     assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0].server_id, SERVER);
     assert_eq!(stores[0].proof.as_deref(), Some("proof-1"));
 }

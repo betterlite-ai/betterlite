@@ -10,8 +10,9 @@ use secrecy::ExposeSecret as _;
 
 use super::prepare_refresh_grant;
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, FixtureSetup, World, bridge_callback_server, delegate_server, empty_client_auth,
-    exposed, field, flow_server, header_value, json_body, oauth_error, token_args,
+    FakeBridge, FixtureSetup as _, World, bridge_callback_server, delegate_server,
+    empty_client_auth, exposed, field, flow_server, header_value, json_body, oauth_error,
+    token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, request};

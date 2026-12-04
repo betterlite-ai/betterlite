@@ -51,7 +51,7 @@ where
         let mint_ready = if is_bridge {
             match prepare_bridge_mint(&self.bridge, context, opened.identity.as_ref()).await {
                 Ok(ready) => Some(ready),
-                Err(reply) => return Ok(GrantPrep::Reply(reply)),
+                Err(reply) => return Ok(GrantPrep::Reply(*reply)),
             }
         } else {
             None
@@ -67,15 +67,18 @@ where
     }
 }
 
-async fn prepare_bridge_mint<Bridge: BridgeMint>(
+async fn prepare_bridge_mint<Bridge>(
     bridge: &Bridge,
     context: &GrantContext<'_>,
     identity: Option<&BridgeAuthorizationCode>,
-) -> Result<BridgeMintReady, FlowReply> {
+) -> Result<BridgeMintReady, Box<FlowReply>>
+where
+    Bridge: BridgeMint,
+{
     bridge
         .prepare_mint(context.args.request, context.server, identity)
         .await
-        .map_err(|error| oauth_error_reply(&error))
+        .map_err(|error| Box::new(oauth_error_reply(&error)))
 }
 
 // A raw upstream code opens to nothing and is used as is; a sealed code must belong to this server.
@@ -118,11 +121,13 @@ fn verify_binding_request(
             )])),
         });
     };
-    if sealed_identity
-        .oauth_nonce
-        .as_deref()
-        .is_none_or(str::is_empty)
-    {
+    verify_nonce(sealed_identity)?;
+    verify_principal(context, sealed_identity)?;
+    verify_verifier(context)
+}
+
+fn verify_nonce(identity: &BridgeAuthorizationCode) -> Result<(), FlowError> {
+    if identity.oauth_nonce.as_deref().is_none_or(str::is_empty) {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
             detail: Json::Object(IndexMap::from([(
@@ -131,9 +136,16 @@ fn verify_binding_request(
             )])),
         });
     }
+    Ok(())
+}
+
+fn verify_principal(
+    context: &GrantContext<'_>,
+    identity: &BridgeAuthorizationCode,
+) -> Result<(), FlowError> {
     if context
         .request_user_id
-        .is_some_and(|user_id| user_id != sealed_identity.litellm_user_id.as_str())
+        .is_some_and(|user_id| user_id != identity.litellm_user_id.as_str())
     {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
@@ -143,6 +155,10 @@ fn verify_binding_request(
             )])),
         });
     }
+    Ok(())
+}
+
+fn verify_verifier(context: &GrantContext<'_>) -> Result<(), FlowError> {
     if context.args.code_verifier.is_none_or(str::is_empty) {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
