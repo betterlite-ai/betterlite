@@ -1,4 +1,5 @@
 use betterlite_env::EnvError;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::loader::EnvironmentLookup;
 use crate::rag::document::chunking::{DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE};
@@ -46,7 +47,45 @@ impl Sections {
         &self,
         lookup: &dyn EnvironmentLookup,
     ) -> VertexDispatchSettings {
-        dispatch::settings(self, lookup)
+        let sdk = &self.resource_sdk_settings;
+        VertexDispatchSettings {
+            project: sdk
+                .vertex_project
+                .clone()
+                .filter(|text| !text.is_empty())
+                .or_else(|| sdk.vertexai_project.clone().filter(|text| !text.is_empty())),
+            // the dispatch entries never read VERTEX_LOCATION, unlike VertexBase's own location getter
+            location: sdk
+                .vertex_location
+                .clone()
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    sdk.vertexai_location
+                        .clone()
+                        .filter(|text| !text.is_empty())
+                }),
+            credentials: self
+                .vertex_credential_sources
+                .credentials
+                .clone()
+                .map(Box::new),
+            generic_api_base: sdk.api_base.clone().filter(|text| !text.is_empty()),
+            vertex_api_base: lookup
+                .lookup("VERTEXAI_API_BASE")
+                .filter(|text| !text.is_empty()),
+            gemini_api_base: lookup
+                .lookup("GEMINI_API_BASE")
+                .filter(|text| !text.is_empty()),
+            generic_api_key: sdk
+                .api_key
+                .clone()
+                .filter(|key| !key.expose_secret().is_empty()),
+            environment_key: self.studio_identity.environment_key.clone(),
+            palm_api_key: lookup
+                .lookup("PALM_API_KEY")
+                .filter(|text| !text.is_empty())
+                .map(SecretString::from),
+        }
     }
 }
 
