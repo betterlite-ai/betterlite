@@ -4,12 +4,14 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::compatible_wire::system_clock;
 use betterlite_prompts::arguments::json::Json;
 use http::HeaderMap;
 use http::HeaderValue;
 use indexmap::IndexMap;
 
 use crate::operation::{OperationError, success};
+use crate::petals::reply::{ReplyInput as PetalsReplyInput, transform_response as petals_reply};
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::prepared::Upstream;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
@@ -111,14 +113,10 @@ async fn reply(
         counter: runtime.counter.as_ref(),
         model: &call.model,
     };
-    let chat = match stage {
-        Reply::Generate(_) | Reply::Chat(_, _) => {
-            let native = response::ollama_reply(call, &counter, &stage, &checked.body).await?;
-            replies::chat_response(
-                replies::ChatReply::Ollama(native),
-                call.client_model.as_deref(),
-            )
-        }
+    let native = match stage {
+        Reply::Generate(_) | Reply::Chat(_, _) => replies::ChatReply::Ollama(
+            response::ollama_reply(call, &counter, &stage, &checked.body).await?,
+        ),
         Reply::Triton { base } => {
             let reply = triton_reply(&base, checked.status, &checked.body)
                 .map_err(|error| raised(error.status(), error.to_string()))?;
@@ -126,10 +124,28 @@ async fn reply(
                 TritonReply::Generate(generate) => generate.text,
                 TritonReply::Infer(infer) => infer.text,
             };
-            replies::triton_response(&call.model, text, call.client_model.as_deref())
+            replies::ChatReply::Triton {
+                model: call.model.clone(),
+                text,
+            }
         }
-        Reply::Petals(request) => response::petal_reply(call, &counter, &request, &checked).await?,
+        Reply::Petals(request) => {
+            let headers = response::response_headers(&checked.headers);
+            let input = PetalsReplyInput {
+                body: &checked.body,
+                status: checked.status,
+                headers: &headers,
+                prompt: request.inputs.as_deref(),
+                model: &call.model,
+                created: system_clock(),
+            };
+            let result = petals_reply(&input, &counter)
+                .await
+                .map_err(response::petals_failure)?;
+            replies::ChatReply::Petals(result)
+        }
     };
+    let chat = replies::chat_response(native, call.client_model.as_deref());
     buffered_reply(&chat, checked)
 }
 

@@ -7,7 +7,6 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use http::header::{AUTHORIZATION, HeaderName};
@@ -64,30 +63,10 @@ pub struct ChatCall {
 pub struct EmbeddingCall {
     pub(super) member: SelfHosted,
     pub(super) client_model: Option<String>,
-    pub(super) values: EmbeddingValues,
-}
-
-#[derive(Debug, Clone)]
-pub(super) enum EmbeddingValues {
-    Ollama(OllamaEmbedding),
-    Triton(TritonEmbedding),
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct OllamaEmbedding {
-    pub(super) api_base: String,
     pub(super) model: String,
-    pub(super) prompts: Vec<String>,
-    pub(super) optional_params: Object,
+    pub(super) url: String,
     pub(super) timeout: Duration,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct TritonEmbedding {
-    pub(super) api_base: String,
-    pub(super) model: String,
-    pub(super) input: EmbeddingInput,
-    pub(super) timeout: Duration,
+    pub(super) request: embedding::WireRequest,
 }
 
 // B10233's Oobabooga stream request, whose raw lines the native frames writer reads.

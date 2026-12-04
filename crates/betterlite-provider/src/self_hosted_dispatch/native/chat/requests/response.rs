@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire::system_clock;
 use http::HeaderMap;
 
@@ -16,12 +15,8 @@ use crate::ollama_generate::reply::{
 };
 use crate::operation::OperationError;
 use crate::petals::error::PetalsError;
-use crate::petals::reply::{ReplyInput as PetalsReplyInput, transform_response as petals_reply};
-use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::self_hosted_dispatch::native::counter::RuntimeCount;
 use crate::self_hosted_dispatch::native::{ChatCall, failure, header_map, raised};
-
-use super::super::replies;
 
 pub(super) async fn ollama_reply(
     call: &ChatCall,
@@ -66,33 +61,7 @@ pub(super) async fn ollama_reply(
     result.map_err(|error| raised(error.status(), error.to_string()))
 }
 
-pub(super) async fn petal_reply(
-    call: &ChatCall,
-    counter: &RuntimeCount<'_>,
-    request: &PetalsRequestBody,
-    checked: &UpstreamResponse,
-) -> Result<ChatResponse, OperationError> {
-    let headers = response_headers(&checked.headers);
-    let reply = petals_reply(
-        &PetalsReplyInput {
-            body: &checked.body,
-            status: checked.status,
-            headers: &headers,
-            prompt: request.inputs.as_deref(),
-            model: &call.model,
-            created: system_clock(),
-        },
-        counter,
-    )
-    .await
-    .map_err(petals_failure)?;
-    Ok(replies::chat_response(
-        replies::ChatReply::Petals(reply),
-        call.client_model.as_deref(),
-    ))
-}
-
-fn petals_failure(error: PetalsError) -> OperationError {
+pub(super) fn petals_failure(error: PetalsError) -> OperationError {
     let headers = header_map(Some(&error.headers)).unwrap_or_default();
     OperationError::Provider {
         response: Box::new(UpstreamResponse {
@@ -103,7 +72,7 @@ fn petals_failure(error: PetalsError) -> OperationError {
     }
 }
 
-fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for (name, value) in headers {
         if let Ok(text) = value.to_str() {
