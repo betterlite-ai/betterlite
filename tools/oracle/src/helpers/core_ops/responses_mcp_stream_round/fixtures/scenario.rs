@@ -177,7 +177,7 @@ fn parse_discovery(values: &[Value]) -> Result<Vec<StreamEvent>, Box<HelperError
         events.push(StreamEvent {
             fields: fields
                 .iter()
-                .map(|(name, value)| (name.clone(), EventField::Json(value.clone())))
+                .map(|(name, field_value)| (name.clone(), EventField::Json(field_value.clone())))
                 .collect(),
         });
     }
