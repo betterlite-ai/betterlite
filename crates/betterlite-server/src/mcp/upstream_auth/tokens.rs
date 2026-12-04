@@ -36,8 +36,13 @@ pub fn extract_subject_token(
     if auth_is_admission_cred(headers, auth)? {
         return Ok(None);
     }
-    Ok(extract_bearer_token(oauth2, headers)
-        .filter(|token| !token.expose_secret().starts_with("sk-")))
+    let Some(bearer) = extract_bearer_token(oauth2, headers) else {
+        return Ok(None);
+    };
+    if bearer.expose_secret().starts_with("sk-") {
+        return Ok(None);
+    }
+    Ok(Some(bearer))
 }
 
 pub fn obo_subject_token(

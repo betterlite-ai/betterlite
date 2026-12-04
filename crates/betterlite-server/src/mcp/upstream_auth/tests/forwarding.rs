@@ -217,6 +217,7 @@ fn subject_extraction(#[case] name: &str, #[case] value: &str, #[case] expected:
         "raw"
     );
     assert!(extract_bearer_token(None, &[]).is_none());
+    assert!(extract_subject_token(None, &[], None).unwrap().is_none());
 }
 
 #[rstest]
