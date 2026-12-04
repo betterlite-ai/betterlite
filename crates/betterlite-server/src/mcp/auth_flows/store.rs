@@ -121,7 +121,7 @@ where
             &self.tokens,
             context.server,
             user_id,
-            body.fields.as_ref(),
+            body.parsed.fields.as_ref(),
             proof,
         )
         .await;

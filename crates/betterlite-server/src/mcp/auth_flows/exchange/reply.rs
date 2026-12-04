@@ -29,7 +29,7 @@ where
         grant: &PreparedGrant,
         body: UpstreamToken,
     ) -> FlowReply {
-        let inject_scope = match body.fields.as_ref() {
+        let inject_scope = match body.parsed.fields.as_ref() {
             Some(fields) => !has_scope(fields.scope.as_ref()),
             None => false,
         };
@@ -53,7 +53,7 @@ where
 
     // The plain arm keeps the upstream token fields LiteLLM forwards, under no-cache headers.
     pub(super) fn plain_token_reply(&self, body: &UpstreamToken) -> FlowReply {
-        let Some(fields) = body.fields.as_ref() else {
+        let Some(fields) = body.parsed.fields.as_ref() else {
             return self.faults.protocol_fault(NO_ACCESS_TOKEN);
         };
         let Some(access_token) = fields

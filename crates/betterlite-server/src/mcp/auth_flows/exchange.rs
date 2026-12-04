@@ -176,7 +176,7 @@ where
             validate_token_response(&validation, rules, &context.server.fields.server_id)
                 .map_err(validation_rejection)?;
         }
-        let proof = match body.fields.as_ref() {
+        let proof = match body.parsed.fields.as_ref() {
             Some(fields) => {
                 self.bind_token(
                     context,

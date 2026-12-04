@@ -19,7 +19,7 @@ fn body(raw: &str) -> UpstreamToken {
 }
 
 fn fields(raw: &str) -> TokenFields {
-    body(raw).fields.expect("the body is a JSON object")
+    body(raw).parsed.fields.expect("the body is a JSON object")
 }
 
 fn store_context<'flow>(
@@ -133,7 +133,14 @@ async fn a_body_without_an_access_token_is_not_stored() {
     let server = flow_server("");
     let tokens = FakeTokens::default();
     let response = body("{}");
-    store_user_token(&tokens, &server, "user-1", response.fields.as_ref(), None).await;
+    store_user_token(
+        &tokens,
+        &server,
+        "user-1",
+        response.parsed.fields.as_ref(),
+        None,
+    )
+    .await;
     assert!(tokens.recorded_stores().is_empty());
     assert!(tokens.recorded_warms().is_empty());
 }
@@ -147,7 +154,7 @@ async fn a_stored_token_warms_the_cache() {
         &tokens,
         &server,
         "user-1",
-        response.fields.as_ref(),
+        response.parsed.fields.as_ref(),
         Some("proof"),
     )
     .await;
@@ -169,7 +176,14 @@ async fn a_store_failure_skips_the_warm() {
     let server = flow_server("");
     let tokens = FakeTokens::store_failing(store_failure("db down"));
     let response = body(r#"{"access_token":"a"}"#);
-    store_user_token(&tokens, &server, "user-1", response.fields.as_ref(), None).await;
+    store_user_token(
+        &tokens,
+        &server,
+        "user-1",
+        response.parsed.fields.as_ref(),
+        None,
+    )
+    .await;
     assert_eq!(tokens.recorded_stores().len(), 1);
     assert!(tokens.recorded_warms().is_empty());
 }
@@ -179,7 +193,14 @@ async fn a_warm_failure_is_swallowed() {
     let server = flow_server("");
     let tokens = FakeTokens::warm_failing(store_failure("cache down"));
     let response = body(r#"{"access_token":"a"}"#);
-    store_user_token(&tokens, &server, "user-1", response.fields.as_ref(), None).await;
+    store_user_token(
+        &tokens,
+        &server,
+        "user-1",
+        response.parsed.fields.as_ref(),
+        None,
+    )
+    .await;
     assert_eq!(tokens.recorded_stores().len(), 1);
     assert_eq!(tokens.recorded_warms().len(), 1);
 }

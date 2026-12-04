@@ -8,6 +8,8 @@ use serde_json::Number;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
+pub mod response;
+
 const SCIENTIFIC_LOW: f64 = 1e-4;
 const SCIENTIFIC_HIGH: f64 = 1e16;
 
@@ -57,10 +59,18 @@ fn validate_rule(
         if matches!(key, "access_token" | "refresh_token" | "id_token") {
             let message =
                 format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
-            return Err(validation_failure(server_id, key, message));
+            return Err(TokenValidationFailure {
+                server_id: server_id.to_owned(),
+                field: key.to_owned(),
+                message,
+            });
         }
         let message = format!("OAuth token rejected: required field '{key}' is absent");
-        return Err(validation_failure(server_id, key, message));
+        return Err(TokenValidationFailure {
+            server_id: server_id.to_owned(),
+            field: key.to_owned(),
+            message,
+        });
     };
     match actual {
         RuleValue::Secret(secret) => {
@@ -75,25 +85,29 @@ fn validate_rule(
             }
             let message =
                 format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
-            Err(validation_failure(server_id, key, message))
+            Err(TokenValidationFailure {
+                server_id: server_id.to_owned(),
+                field: key.to_owned(),
+                message,
+            })
         }
-        _ if actual.comparison_text() == comparison_text(expected) => Ok(()),
-        _ => {
+        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_)
+            if actual.comparison_text() == comparison_text(expected) =>
+        {
+            Ok(())
+        }
+        RuleValue::Text(_) | RuleValue::Typed(_) | RuleValue::Json(_) => {
             let message = format!(
                 "OAuth token rejected: '{key}' = '{}', expected '{}'",
                 actual.value_text(),
                 json_value_text(expected)
             );
-            Err(validation_failure(server_id, key, message))
+            Err(TokenValidationFailure {
+                server_id: server_id.to_owned(),
+                field: key.to_owned(),
+                message,
+            })
         }
-    }
-}
-
-fn validation_failure(server_id: &str, key: &str, message: String) -> TokenValidationFailure {
-    TokenValidationFailure {
-        server_id: server_id.to_owned(),
-        field: key.to_owned(),
-        message,
     }
 }
 
@@ -173,7 +187,16 @@ impl RuleValue<'_> {
         match self {
             Self::Json(JsonValue::Bool(flag)) => flag.to_string(),
             Self::Typed(TokenValidationValue::Bool(flag)) => flag.to_string(),
-            _ => self.value_text(),
+            Self::Secret(_)
+            | Self::Text(_)
+            | Self::Typed(TokenValidationValue::Text(_) | TokenValidationValue::Number(_))
+            | Self::Json(
+                JsonValue::Null
+                | JsonValue::Number(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_),
+            ) => self.value_text(),
         }
     }
 }
@@ -182,24 +205,20 @@ fn comparison_text(value: &JsonValue) -> String {
     if let JsonValue::Bool(flag) = value {
         return flag.to_string();
     }
-    value_text(value)
+    json_value_text(value)
 }
 
 // Python's str() of a JSON value: booleans and null in their Python spelling, numbers via the float repr.
 fn json_value_text(value: &JsonValue) -> String {
-    if let JsonValue::Bool(flag) = value {
-        return if *flag { "True" } else { "False" }.to_owned();
+    match value {
+        JsonValue::Bool(flag) => if *flag { "True" } else { "False" }.to_owned(),
+        JsonValue::Number(number) => number_text(number),
+        JsonValue::String(text) => text.clone(),
+        JsonValue::Null => "None".to_owned(),
+        JsonValue::Array(_) | JsonValue::Object(_) => {
+            serde_json::to_string(value).unwrap_or_default()
+        }
     }
-    if let JsonValue::Number(number) = value {
-        return number_text(number);
-    }
-    if let JsonValue::String(text) = value {
-        return text.clone();
-    }
-    if value == &JsonValue::Null {
-        return "None".to_owned();
-    }
-    serde_json::to_string(value).unwrap_or_default()
 }
 
 fn number_text(number: &Number) -> String {

@@ -3,14 +3,14 @@
 use axum::http::StatusCode;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
-use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
+use betterlite_mcp::oauth_state::token_rules::{TokenValidationFailure, TokenValidationValue};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use super::{
-    ExpiresIn, ProviderFields, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
+    ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
     validation_rejection,
 };
 use crate::mcp::auth_flows::tests::testing::field;
@@ -20,7 +20,7 @@ fn body(raw: &str) -> UpstreamToken {
 }
 
 fn fields(raw: &str) -> TokenFields {
-    body(raw).fields.expect("the body is a JSON object")
+    body(raw).parsed.fields.expect("the body is a JSON object")
 }
 
 fn seconds(raw: &str) -> Option<i64> {
@@ -30,8 +30,8 @@ fn seconds(raw: &str) -> Option<i64> {
 #[test]
 fn a_non_object_body_has_no_token_fields() {
     let response = body("[1,2]");
-    assert!(response.fields.is_none());
-    assert!(response.provider_fields.is_empty());
+    assert!(response.parsed.fields.is_none());
+    assert!(response.parsed.extensions.is_empty());
     let input = response.validation_input();
     assert!(input.access_token.is_none());
     assert!(input.refresh_token.is_none());
@@ -42,13 +42,13 @@ fn a_non_object_body_has_no_token_fields() {
 #[test]
 fn a_positional_array_is_not_a_token_body() {
     let response = body(r#"["a","Bearer","60","r","read"]"#);
-    assert!(response.fields.is_none());
+    assert!(response.parsed.fields.is_none());
 }
 
 #[test]
 fn an_object_body_is_a_token_body() {
     let response = body("{}");
-    assert!(response.fields.is_some());
+    assert!(response.parsed.fields.is_some());
 }
 
 #[test]
@@ -80,10 +80,6 @@ fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
         response.validation_input().extensions.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
-    assert_eq!(
-        response.provider_fields.get("audience"),
-        Some(&JsonValue::String("api".to_owned()))
-    );
     assert!(
         response
             .validation_input()
@@ -110,19 +106,6 @@ fn the_validation_input_carries_expires_in() {
         response.validation_input().expires_in,
         Some(TokenValidationValue::Number(number)) if number.as_i64() == Some(300)
     ));
-}
-
-#[test]
-fn a_non_object_provider_body_names_the_expected_shape() {
-    let Err(error) = serde_json::from_str::<ProviderFields>("[1]") else {
-        panic!("an array is not a token endpoint object");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("expected the token endpoint's JSON object"),
-        "the visitor names what it reads: {error}"
-    );
 }
 
 #[test]
@@ -256,7 +239,7 @@ fn an_empty_text_is_not_a_usable_token_or_scope() {
 fn the_body_depth_stops_at_the_stored_limit() {
     let at_limit = format!("{}{}", "[".repeat(64), "]".repeat(64));
     let parsed = UpstreamToken::parse(&at_limit).expect("64 nested arrays are within the limit");
-    assert!(parsed.fields.is_none());
+    assert!(parsed.parsed.fields.is_none());
     let over_limit = format!("{}{}", "[".repeat(65), "]".repeat(65));
     assert!(
         UpstreamToken::parse(&over_limit).is_err(),

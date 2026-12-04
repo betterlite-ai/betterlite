@@ -4,11 +4,8 @@ use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 
-use super::{
-    TokenValidationFailure, TokenValidationInput, TokenValidationValue,
-    validate_token_response as validate_typed_token_response,
-};
-use secrecy::SecretString;
+use super::response::parse_token_response;
+use super::{TokenValidationFailure, validate_token_response as validate_typed_token_response};
 
 fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
@@ -18,98 +15,14 @@ fn rules(text: &str) -> BTreeMap<String, JsonValue> {
     serde_json::from_str(text).unwrap()
 }
 
-struct TokenResponseFixture {
-    access_token: Option<SecretString>,
-    refresh_token: Option<SecretString>,
-    id_token: Option<SecretString>,
-    token_type: Option<String>,
-    scope: Option<String>,
-    expires_in: Option<FixtureValue>,
-    extensions: BTreeMap<String, JsonValue>,
-}
-
-enum FixtureValue {
-    Text(String),
-    Number(serde_json::Number),
-    Bool(bool),
-}
-
-impl TokenResponseFixture {
-    fn from_json(response: &JsonValue) -> Self {
-        let JsonValue::Object(fields) = response else {
-            return Self {
-                access_token: None,
-                refresh_token: None,
-                id_token: None,
-                token_type: None,
-                scope: None,
-                expires_in: None,
-                extensions: BTreeMap::new(),
-            };
-        };
-        let mut extensions = fields.clone();
-        let access_token =
-            take_string_field(&mut extensions, "access_token").map(SecretString::from);
-        let refresh_token =
-            take_string_field(&mut extensions, "refresh_token").map(SecretString::from);
-        let id_token = take_string_field(&mut extensions, "id_token").map(SecretString::from);
-        let token_type = take_string_field(&mut extensions, "token_type");
-        let scope = take_string_field(&mut extensions, "scope");
-        let expires_in = match extensions.remove("expires_in") {
-            Some(JsonValue::Bool(flag)) => Some(FixtureValue::Bool(flag)),
-            Some(JsonValue::Number(number)) => Some(FixtureValue::Number(number)),
-            Some(JsonValue::String(text)) => Some(FixtureValue::Text(text)),
-            Some(JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_)) | None => None,
-        };
-        Self {
-            access_token,
-            refresh_token,
-            id_token,
-            token_type,
-            scope,
-            expires_in,
-            extensions,
-        }
-    }
-
-    fn view(&self) -> TokenValidationInput<'_> {
-        TokenValidationInput {
-            access_token: self.access_token.as_ref(),
-            refresh_token: self.refresh_token.as_ref(),
-            id_token: self.id_token.as_ref(),
-            token_type: self.token_type.as_deref(),
-            scope: self.scope.as_deref(),
-            expires_in: self.expires_in.as_ref().map(|value| match value {
-                FixtureValue::Text(text) => TokenValidationValue::Text(text),
-                FixtureValue::Number(number) => TokenValidationValue::Number(number),
-                FixtureValue::Bool(flag) => TokenValidationValue::Bool(*flag),
-            }),
-            extensions: &self.extensions,
-        }
-    }
-}
-
-fn take_string_field(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
-    match fields.remove(key) {
-        Some(JsonValue::String(text)) => Some(text),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    }
-}
-
 fn validate_token_response(
     response: &JsonValue,
     token_rules: &BTreeMap<String, JsonValue>,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
-    let response = TokenResponseFixture::from_json(response);
-    validate_typed_token_response(&response.view(), token_rules, server_id)
+    let response = serde_json::to_string(response).unwrap();
+    let parsed = parse_token_response(&response).unwrap();
+    validate_typed_token_response(&parsed.validation_input(), token_rules, server_id)
 }
 
 fn expected_failure(field: &str, message: &str) -> TokenValidationFailure {
