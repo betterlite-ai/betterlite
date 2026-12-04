@@ -535,6 +535,12 @@ async fn initial_response_tool_call() {
         .expect("the completion is forwarded");
     assert_eq!(wire(&completion).as_deref(), Some("response.completed"));
     assert_eq!(plain.round.phase, Phase::ContinueInitialResponse);
+
+    let bare_event = event(&object(vec![("type", text("response.completed"))]));
+    let mut bare = build("{}", Some(stream(vec![bare_event])), Vec::new(), AUTO);
+    let step = bare.round.next_step().await.expect("a bare completion");
+    assert_eq!(wire(&step).as_deref(), Some("response.completed"));
+    assert_eq!(bare.round.phase, Phase::ToolExecution);
 }
 
 #[tokio::test]
