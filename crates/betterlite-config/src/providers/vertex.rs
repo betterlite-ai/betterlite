@@ -3,6 +3,7 @@ use betterlite_env::EnvError;
 use crate::loader::EnvironmentLookup;
 use crate::rag::document::chunking::{DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE};
 use crate::sections::Sections;
+use crate::vertex::VertexDispatchSettings;
 
 pub(crate) mod dispatch;
 pub(crate) mod embeddings;
@@ -38,6 +39,14 @@ impl Sections {
             number_setting(lookup, DEFAULT_CHUNK_SIZE_ENV, DEFAULT_CHUNK_SIZE)?,
             number_setting(lookup, DEFAULT_CHUNK_OVERLAP_ENV, DEFAULT_CHUNK_OVERLAP)?,
         ))
+    }
+
+    // the module globals and environment values both Vertex completion entries read
+    pub fn vertex_dispatch_settings(
+        &self,
+        lookup: &dyn EnvironmentLookup,
+    ) -> VertexDispatchSettings {
+        dispatch::settings(self, lookup)
     }
 }
 
