@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error as StdError;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
@@ -25,7 +24,7 @@ use crate::api::responses_mcp_selection::records::{
 };
 use crate::api::responses_mcp_selection::selection::ResponsesMcpSelection;
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
-use crate::api::responses_mcp_tool_selection::McpToolCall;
+use crate::api::responses_mcp_tool_selection::{McpToolCall, should_auto_execute_tools};
 use crate::api::responses_parameters::mcp_headers::McpHeaders;
 
 use super::context::call_context;
@@ -33,7 +32,7 @@ use super::conversation;
 use super::entry::entry_request;
 use super::error::MessagesMcpError;
 use super::seams::MessagesMcpCalls;
-use super::tools::{auto_executes, parse_tools, tool_definitions};
+use super::tools::{encoded, parse_tools, tool_definitions};
 use super::{MAX_MCP_TOOL_USE_ITERATIONS, MessagesMcpBody, MessagesMcpInput, MessagesMcpResult};
 
 // The expansion over B948's selector, B949's discovery and B950's executor.
@@ -90,11 +89,11 @@ where
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
         let call = &input.call.call;
         let tools = call.tools.clone().filter(|tools| !tools.is_empty());
-        let entry = self
-            .entry_call(&input.call, call.messages.clone(), tools, call.stream)
+        let body = self
+            .call_entry(&input.call, call.messages.clone(), tools, call.stream)
             .await?;
         Ok(MessagesMcpResult {
-            body: body_of(entry)?,
+            body,
             diagnostics: selected.diagnostics,
         })
     }
@@ -109,15 +108,19 @@ where
         let mut diagnostics = selected.diagnostics;
         diagnostics.extend(discovered.diagnostics);
         let tools = tool_definitions(&discovered.tools, &selected.split.other_tools)?;
-        if !auto_executes(&selected.split.gateway_tools)? {
+        // _should_auto_execute_tools reads only require_approval; authorization and headers never leave SecretValue
+        let references = selected
+            .split
+            .gateway_tools
+            .iter()
+            .map(|tool| encoded(&tool.extra))
+            .collect::<Result<Vec<Json>, MessagesMcpError<Listing::Error>>>()?;
+        if !should_auto_execute_tools(&references) {
             let call = &input.call;
-            let entry = self
-                .entry_call(call, call.call.messages.clone(), tools, call.call.stream)
+            let body = self
+                .call_entry(call, call.call.messages.clone(), tools, call.call.stream)
                 .await?;
-            return Ok(MessagesMcpResult {
-                body: body_of(entry)?,
-                diagnostics,
-            });
+            return Ok(MessagesMcpResult { body, diagnostics });
         }
         let context = call_context(&discovered.context, input);
         let expansion = Expansion {
@@ -155,16 +158,9 @@ where
         mut diagnostics: Vec<SelectionDiagnostic>,
     ) -> Result<MessagesMcpResult, MessagesMcpError<Listing::Error>> {
         let first = self
-            .entry_call(
-                expansion.call,
-                messages.clone(),
-                expansion.tools.clone(),
-                false,
-            )
+            .call_response(expansion.call, messages.clone(), expansion.tools.clone())
             .await?;
-        let (response, rounds) = self
-            .run_rounds(&expansion, messages, response_of(first)?)
-            .await?;
+        let (response, rounds) = self.run_rounds(&expansion, messages, first).await?;
         if rounds == MAX_MCP_TOOL_USE_ITERATIONS {
             diagnostics.push(cap_diagnostic(&expansion.call.call.model));
         }
@@ -198,15 +194,9 @@ where
             }
             messages.push(conversation::assistant_message(&response));
             messages.push(conversation::tool_result_message(&results));
-            response = response_of(
-                self.entry_call(
-                    expansion.call,
-                    messages.clone(),
-                    expansion.tools.clone(),
-                    false,
-                )
-                .await?,
-            )?;
+            response = self
+                .call_response(expansion.call, messages.clone(), expansion.tools.clone())
+                .await?;
             rounds = rounds.saturating_add(1);
         }
         Ok((response, rounds))
@@ -229,13 +219,13 @@ where
         Ok(executed.tool_results)
     }
 
-    async fn entry_call(
+    async fn call_entry(
         &self,
         expansion: &McpExpansionCall,
         messages: Vec<Json>,
         tools: Option<Vec<Json>>,
         stream: bool,
-    ) -> Result<MessagesEntryResult, MessagesMcpError<Listing::Error>> {
+    ) -> Result<MessagesMcpBody, MessagesMcpError<Listing::Error>> {
         self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
             known_count: messages.len(),
         }))?;
@@ -245,7 +235,25 @@ where
             }))?;
         }
         let request = entry_request(expansion, messages, tools, stream)?;
-        Ok(self.calls.call(request).await?)
+        match self.calls.call(request).await? {
+            MessagesEntryResult::Response(response) => Ok(MessagesMcpBody::Response(response)),
+            MessagesEntryResult::Stream(stream) => Ok(MessagesMcpBody::Stream(stream)),
+            MessagesEntryResult::None => Err(MessagesMcpError::NoResult),
+        }
+    }
+
+    // the loop's calls never stream, so a stream body here means the provider broke the contract
+    async fn call_response(
+        &self,
+        expansion: &McpExpansionCall,
+        messages: Vec<Json>,
+        tools: Option<Vec<Json>>,
+    ) -> Result<Json, MessagesMcpError<Listing::Error>> {
+        let entry = self.call_entry(expansion, messages, tools, false).await?;
+        let MessagesMcpBody::Response(response) = entry else {
+            return Err(MessagesMcpError::UnexpectedStream);
+        };
+        Ok(response)
     }
 }
 
@@ -256,28 +264,5 @@ fn cap_diagnostic(model: &str) -> SelectionDiagnostic {
     SelectionDiagnostic {
         level: DiagnosticLevel::Warning.as_str(),
         message,
-    }
-}
-
-fn response_of<Failure>(entry: MessagesEntryResult) -> Result<Json, MessagesMcpError<Failure>>
-where
-    Failure: StdError + Send + Sync + 'static,
-{
-    let MessagesMcpBody::Response(response) = body_of::<Failure>(entry)? else {
-        return Err(MessagesMcpError::UnexpectedStream);
-    };
-    Ok(response)
-}
-
-fn body_of<Failure>(
-    entry: MessagesEntryResult,
-) -> Result<MessagesMcpBody, MessagesMcpError<Failure>>
-where
-    Failure: StdError + Send + Sync + 'static,
-{
-    match entry {
-        MessagesEntryResult::Response(response) => Ok(MessagesMcpBody::Response(response)),
-        MessagesEntryResult::Stream(stream) => Ok(MessagesMcpBody::Stream(stream)),
-        MessagesEntryResult::None => Err(MessagesMcpError::NoResult),
     }
 }

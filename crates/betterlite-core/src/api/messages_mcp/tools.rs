@@ -5,7 +5,6 @@ use betterlite_models::decisions::Json;
 use serde::Serialize;
 
 use crate::api::responses_mcp_selection::tools::McpToolConfig;
-use crate::api::responses_mcp_tool_selection::should_auto_execute_tools;
 
 use super::error::MessagesMcpError;
 
@@ -25,20 +24,6 @@ where
         configs.push(config);
     }
     Ok(configs)
-}
-
-// _should_auto_execute_tools reads only require_approval; a gateway tool's authorization and headers never leave SecretValue
-pub(super) fn auto_executes<Failure>(
-    tools: &[McpToolConfig],
-) -> Result<bool, MessagesMcpError<Failure>>
-where
-    Failure: StdError + Send + Sync + 'static,
-{
-    let references = tools
-        .iter()
-        .map(|tool| encoded(&tool.extra))
-        .collect::<Result<Vec<Json>, MessagesMcpError<Failure>>>()?;
-    Ok(should_auto_execute_tools(&references))
 }
 
 // the tools sent upstream: the listed MCP tools as Anthropic tools, then every non-gateway tool as sent
@@ -62,7 +47,7 @@ where
     Ok(Some(tools))
 }
 
-fn encoded<Item, Failure>(value: &Item) -> Result<Json, MessagesMcpError<Failure>>
+pub(super) fn encoded<Item, Failure>(value: &Item) -> Result<Json, MessagesMcpError<Failure>>
 where
     Item: Serialize + ?Sized,
     Failure: StdError + Send + Sync + 'static,
