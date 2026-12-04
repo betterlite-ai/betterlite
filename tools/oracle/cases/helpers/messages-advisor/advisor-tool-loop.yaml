@@ -11,6 +11,7 @@ call:
         - {name: lookup, description: Look something up., input_schema: {type: object}}
       max_tokens: 1024
       custom_llm_provider: openai
+      stream: false
       metadata: {team: t1}
       kwargs: {litellm_call_id: call-1, user: alice}
     executor:
