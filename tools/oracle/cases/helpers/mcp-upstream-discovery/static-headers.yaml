@@ -1,0 +1,45 @@
+{
+  "kind": "helper",
+  "name": "mcp-discovery-static-headers",
+  "call": {
+    "b8463": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "server_name": "My Server",
+        "transport": "http",
+        "static_headers": {
+          "A": "${SECRET}"
+        }
+      },
+      "calls": [
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {
+            "A": "ignored"
+          },
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {
+            "A": "changed"
+          },
+          "prefix": true
+        }
+      ],
+      "fail": false
+    }
+  },
+  "calls": [],
+  "env": {
+    "LITELLM_MCP_DISCOVERY_CACHE_TTL": "60"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

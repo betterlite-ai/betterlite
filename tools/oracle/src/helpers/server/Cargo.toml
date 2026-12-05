@@ -84,6 +84,7 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "registry"] }
+url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
