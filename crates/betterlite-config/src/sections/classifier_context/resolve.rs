@@ -3,8 +3,8 @@ use crate::raw::RawNumber;
 use crate::resolve::{resolve_number, resolve_string};
 
 use super::{
-    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT, DEFAULT_PER_TURN_CHARS,
-    DEFAULT_WINDOW_SIZE, PATH_ROOT, RawFlag, RawRouterConfig,
+    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT, DEFAULT_WINDOW_SIZE, PATH_ROOT,
+    RawFlag, RawRouterConfig,
 };
 
 const ENV_MARKER: &str = "os.environ/";
@@ -19,26 +19,21 @@ where
     L: EnvironmentLookup,
 {
     let prefix = format!("model_list.{index}.{PATH_ROOT}");
-    let window = size(
-        raw.window_size,
-        &format!("{prefix}.classifier_context_window_size"),
-        DEFAULT_WINDOW_SIZE,
-        lookup,
-    )?;
-    let budget = size(
-        raw.budget_chars,
-        &format!("{prefix}.classifier_context_budget_chars"),
-        DEFAULT_BUDGET_CHARS,
-        lookup,
-    )?;
-    let per_turn = optional_size(
-        raw.per_turn_chars,
-        &format!("{prefix}.classifier_context_per_turn_chars"),
-        lookup,
-    )?;
+    let window_path = format!("{prefix}.classifier_context_window_size");
+    let budget_path = format!("{prefix}.classifier_context_budget_chars");
+    let per_turn_path = format!("{prefix}.classifier_context_per_turn_chars");
+    let assistant_path = format!("{prefix}.classifier_context_include_assistant_turns");
+    let window =
+        declared_count(raw.window_size, &window_path, lookup)?.unwrap_or(DEFAULT_WINDOW_SIZE);
+    let budget =
+        declared_count(raw.budget_chars, &budget_path, lookup)?.unwrap_or(DEFAULT_BUDGET_CHARS);
+    let per_turn = declared_count(raw.per_turn_chars, &per_turn_path, lookup)?;
+    if per_turn == Some(0) {
+        return Err(invalid(&per_turn_path));
+    }
     let include_assistant = flag(
         raw.include_assistant,
-        &format!("{prefix}.classifier_context_include_assistant_turns"),
+        &assistant_path,
         lookup,
         DEFAULT_INCLUDE_ASSISTANT,
     )?;
@@ -61,24 +56,8 @@ fn reject_quoted(value: &RawNumber, path: &str) -> Result<(), ConfigError> {
     }
 }
 
-// a whole count at or above zero; an absent key takes the default
-fn size<L>(
-    value: Option<RawNumber>,
-    path: &str,
-    default: usize,
-    lookup: &L,
-) -> Result<usize, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    if let Some(number) = &value {
-        reject_quoted(number, path)?;
-    }
-    Ok(resolve_number(value, path, lookup, parse_size)?.unwrap_or(default))
-}
-
-// the optional per-turn cap: absent or an empty variable leaves it unset, and a declared zero is refused
-fn optional_size<L>(
+// a whole count at or above zero; an absent key or an empty variable leaves it unset
+fn declared_count<L>(
     value: Option<RawNumber>,
     path: &str,
     lookup: &L,
@@ -89,11 +68,7 @@ where
     if let Some(number) = &value {
         reject_quoted(number, path)?;
     }
-    match resolve_number(value, path, lookup, parse_size)? {
-        None => Ok(DEFAULT_PER_TURN_CHARS),
-        Some(0) => Err(invalid(path)),
-        Some(found) => Ok(Some(found)),
-    }
+    resolve_number(value, path, lookup, parse_size)
 }
 
 // an os.environ/ reference resolves once here, and an empty variable counts as unset

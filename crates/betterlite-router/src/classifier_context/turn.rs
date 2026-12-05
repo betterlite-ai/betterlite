@@ -8,8 +8,6 @@ pub const TRUNCATION_MARKER: &str = "...";
 pub const MIN_QUOTED_TURN_CHARS: usize = 120;
 const HEAD_FRACTION_NUMERATOR: usize = 3;
 const HEAD_FRACTION_DENOMINATOR: usize = 10;
-// the depth signal only reads this many turns to tell a conversation from a single turn
-const DEPTH_SIGNAL_TURNS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnRole {
@@ -52,41 +50,38 @@ pub fn truncate(text: &str, limit: usize) -> String {
     truncated
 }
 
-// _iter_context_turns_newest_first: every eligible turn, newest first
+// _iter_context_turns_newest_first fused with the islice _extract_prior_turns wraps around it
 pub fn context_turns_newest_first<T>(
     messages: &[T],
     include_assistant: bool,
     markers: &[MarkerPair<'_>],
+    limit: usize,
+    skip_text: Option<&str>,
 ) -> Result<Vec<ContextTurn>, ClassifierTextError>
 where
     T: ClassifierMessage,
 {
-    scan_turns(
-        messages,
-        include_assistant,
-        markers,
-        messages.len(),
-        |_text| false,
-    )
-}
-
-// the payload's depth signal: more than one eligible turn exists, whatever their text
-pub fn has_prior_conversation<T>(
-    messages: &[T],
-    include_assistant: bool,
-    markers: &[MarkerPair<'_>],
-) -> Result<bool, ClassifierTextError>
-where
-    T: ClassifierMessage,
-{
-    let turns = scan_turns(
-        messages,
-        include_assistant,
-        markers,
-        DEPTH_SIGNAL_TURNS,
-        |_text| false,
-    )?;
-    Ok(turns.len() > 1)
+    let mut turns: Vec<ContextTurn> = Vec::new();
+    if limit == 0 {
+        return Ok(turns);
+    }
+    for message in messages.iter().rev() {
+        let Some(role) = message.classifier_role() else {
+            continue;
+        };
+        let Some(role) = turn_role(role, include_assistant) else {
+            continue;
+        };
+        let text = message.human_text(markers)?;
+        if text.is_empty() || skip_text == Some(text.as_str()) {
+            continue;
+        }
+        turns.push(ContextTurn { role, text });
+        if turns.len() >= limit {
+            break;
+        }
+    }
+    Ok(turns)
 }
 
 // _turns_within_budget: the newest-first turns that fit budget_chars whole, plus one truncated boundary turn
@@ -128,12 +123,12 @@ pub fn prior_turns<T>(
 where
     T: ClassifierMessage,
 {
-    let mut prior = scan_turns(
+    let mut prior = context_turns_newest_first(
         messages,
         settings.include_assistant_turns,
         markers,
         settings.window_size,
-        |text| Some(text) == current_ask,
+        current_ask,
     )?;
     if let Some(limit) = settings.per_turn_chars {
         for turn in &mut prior {
@@ -143,41 +138,6 @@ where
     let mut bounded = turns_within_budget(&prior, settings.budget_chars);
     bounded.reverse();
     Ok(bounded)
-}
-
-// the generator plus islice the Python helpers share: stop scanning as soon as limit turns were collected
-fn scan_turns<T, F>(
-    messages: &[T],
-    include_assistant: bool,
-    markers: &[MarkerPair<'_>],
-    limit: usize,
-    skip: F,
-) -> Result<Vec<ContextTurn>, ClassifierTextError>
-where
-    T: ClassifierMessage,
-    F: Fn(&str) -> bool,
-{
-    let mut turns: Vec<ContextTurn> = Vec::new();
-    if limit == 0 {
-        return Ok(turns);
-    }
-    for message in messages.iter().rev() {
-        let Some(role) = message.classifier_role() else {
-            continue;
-        };
-        let Some(role) = turn_role(role, include_assistant) else {
-            continue;
-        };
-        let text = message.human_text(markers)?;
-        if text.is_empty() || skip(&text) {
-            continue;
-        }
-        turns.push(ContextTurn { role, text });
-        if turns.len() >= limit {
-            break;
-        }
-    }
-    Ok(turns)
 }
 
 fn turn_role(role: &str, include_assistant: bool) -> Option<TurnRole> {

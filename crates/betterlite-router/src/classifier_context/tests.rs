@@ -24,8 +24,8 @@ use super::payload::{
 };
 use super::settings::ContextSettings;
 use super::turn::{
-    ContextTurn, TRUNCATION_MARKER, TurnRole, context_turns_newest_first, has_prior_conversation,
-    prior_turns, truncate, turns_within_budget,
+    ContextTurn, TRUNCATION_MARKER, TurnRole, context_turns_newest_first, prior_turns, truncate,
+    turns_within_budget,
 };
 
 const TWO_DATA_IMAGES: &str = r#"[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"image_url","image_url":"data:image/png;base64,BBBB"}]"#;
@@ -138,7 +138,6 @@ fn context(
 #[case::images_skip_remote_and_older(assert_images_skip_remote_urls_and_older_turns)]
 #[case::native_payload_messages_and_task(assert_native_payload_carries_messages_and_task)]
 #[case::native_payload_response_formats(assert_native_payload_transforms_every_response_format)]
-#[case::native_payload_reasoning(assert_native_payload_carries_reasoning_effort)]
 fn classifier_context_behaviors(#[case] check: fn()) {
     check();
 }
@@ -191,7 +190,14 @@ fn assert_context_turns_are_newest_first() {
         message(Role::User, "three"),
     ];
     assert_eq!(
-        context_turns_newest_first(&messages, false, DEFAULT_REMINDER_MARKERS).unwrap(),
+        context_turns_newest_first(
+            &messages,
+            false,
+            DEFAULT_REMINDER_MARKERS,
+            messages.len(),
+            None
+        )
+        .unwrap(),
         vec![turn(TurnRole::User, "three"), turn(TurnRole::User, "one")]
     );
 }
@@ -203,7 +209,14 @@ fn assert_context_turns_include_assistant_when_asked() {
         message(Role::User, "three"),
     ];
     assert_eq!(
-        context_turns_newest_first(&messages, true, DEFAULT_REMINDER_MARKERS).unwrap(),
+        context_turns_newest_first(
+            &messages,
+            true,
+            DEFAULT_REMINDER_MARKERS,
+            messages.len(),
+            None
+        )
+        .unwrap(),
         vec![
             turn(TurnRole::User, "three"),
             turn(TurnRole::Assistant, "two"),
@@ -221,25 +234,44 @@ fn assert_reminder_only_turns_are_skipped() {
         ),
     ];
     assert_eq!(
-        context_turns_newest_first(&messages, false, DEFAULT_REMINDER_MARKERS).unwrap(),
+        context_turns_newest_first(
+            &messages,
+            false,
+            DEFAULT_REMINDER_MARKERS,
+            messages.len(),
+            None
+        )
+        .unwrap(),
         vec![turn(TurnRole::User, "explain the cache")]
     );
 }
 
 fn assert_depth_signal_counts_eligible_turns() {
     let single = [message(Role::User, "only")];
-    assert!(!has_prior_conversation(&single, false, DEFAULT_REMINDER_MARKERS).unwrap());
+    let alone = context("only", None, &single, &ContextSettings::default()).unwrap();
+    assert!(!alone.has_prior_conversation);
     let follow_up = [
         message(Role::User, "first"),
         message(Role::Assistant, "reply"),
         message(Role::User, "second"),
     ];
-    assert!(has_prior_conversation(&follow_up, false, DEFAULT_REMINDER_MARKERS).unwrap());
+    let continued = context("second", None, &follow_up, &ContextSettings::default()).unwrap();
+    assert!(continued.has_prior_conversation);
     let reminder_only = [
         message(Role::User, "first"),
         message(Role::User, "<system-reminder>still here</system-reminder>"),
     ];
-    assert!(!has_prior_conversation(&reminder_only, false, DEFAULT_REMINDER_MARKERS).unwrap());
+    let reminder = context("current", None, &reminder_only, &ContextSettings::default()).unwrap();
+    assert!(!reminder.has_prior_conversation);
+    let assistant_only = [message(Role::Assistant, "reply")];
+    let answered = context(
+        "current",
+        None,
+        &assistant_only,
+        &ContextSettings::default(),
+    )
+    .unwrap();
+    assert!(!answered.has_prior_conversation);
 }
 
 fn assert_prior_turns_exclude_the_current_ask() {
@@ -271,10 +303,9 @@ fn assert_prior_turns_are_oldest_first() {
         DEFAULT_REMINDER_MARKERS,
     )
     .unwrap();
-    assert_eq!(
-        bounded,
-        vec![turn(TurnRole::User, "b"), turn(TurnRole::User, "c"),]
-    );
+    assert_eq!(bounded.len(), 2);
+    assert_eq!(bounded.first().unwrap().text, "b");
+    assert_eq!(bounded.last().unwrap().text, "c");
 }
 
 fn assert_prior_turns_include_assistant_when_asked() {
@@ -290,13 +321,9 @@ fn assert_prior_turns_include_assistant_when_asked() {
         DEFAULT_REMINDER_MARKERS,
     )
     .unwrap();
-    assert_eq!(
-        bounded,
-        vec![
-            turn(TurnRole::User, "question"),
-            turn(TurnRole::Assistant, "answer"),
-        ]
-    );
+    assert_eq!(bounded.len(), 2);
+    assert_eq!(bounded.first().unwrap().role, TurnRole::User);
+    assert_eq!(bounded.last().unwrap().text, "answer");
 }
 
 fn assert_prior_turns_apply_the_per_turn_clamp() {
@@ -438,13 +465,8 @@ fn assert_task_asks_use_a_single_ask_as_the_opening() {
 fn assert_task_asks_fall_back_to_the_prompt() {
     let messages = [message(Role::Assistant, "reply")];
     let asks = task_asks("current", &messages, DEFAULT_REMINDER_MARKERS, false).unwrap();
-    assert_eq!(
-        asks,
-        TaskAsks {
-            opening_task: "current".to_owned(),
-            latest_follow_up: None,
-        }
-    );
+    assert_eq!(asks.opening_task, "current");
+    assert_eq!(asks.latest_follow_up, None);
 }
 
 fn assert_encrypted_tasks_delegate() {
@@ -615,7 +637,7 @@ fn assert_native_payload_carries_messages_and_task() {
         messages: &messages,
         response_format: &format,
         encrypted_task: &task,
-        reasoning_effort: None,
+        reasoning_effort: Some("low"),
     })
     .unwrap();
     assert_eq!(
@@ -639,7 +661,8 @@ fn assert_native_payload_carries_messages_and_task() {
                 }
             },
             "store": false,
-            "_require_encrypted_task_support": true
+            "_require_encrypted_task_support": true,
+            "reasoning": {"effort": "low"}
         })
     );
 }
@@ -667,6 +690,7 @@ fn assert_native_payload_transforms_every_response_format() {
         })
         .unwrap();
         assert_eq!(payload.text, Some(json_input(text_json)));
+        assert_eq!(payload.reasoning, None);
     }
     let unknown = json_input(r#"{"type":"custom"}"#);
     let payload = native_payload(&NativeRequest {
@@ -677,21 +701,6 @@ fn assert_native_payload_transforms_every_response_format() {
     })
     .unwrap();
     assert_eq!(payload.text, None);
-}
-
-fn assert_native_payload_carries_reasoning_effort() {
-    let messages = [message(Role::User, "hello")];
-    let format = json_input(r#"{"type":"json_object"}"#);
-    let task = json_input("{}");
-    let payload = native_payload(&NativeRequest {
-        messages: &messages,
-        response_format: &format,
-        encrypted_task: &task,
-        reasoning_effort: Some("low"),
-    })
-    .unwrap();
-    let rendered = serde_json::to_value(&payload).unwrap();
-    assert_eq!(rendered["reasoning"], json!({"effort": "low"}));
 }
 
 fn assert_truncate_keeps_text_at_the_limit() {

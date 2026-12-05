@@ -11,7 +11,7 @@ use crate::classifier_verdict::call::RequestKwargs;
 use super::error::ClassifierContextError;
 use super::images::{ClassifierGate, ImagePart, VisionSettings, image_parts};
 use super::settings::ContextSettings;
-use super::turn::{ContextTurn, has_prior_conversation, prior_turns};
+use super::turn::{ContextTurn, context_turns_newest_first, prior_turns};
 
 pub const DELEGATED_TASK_TEXT: &str = "The delegated task in the following agent_message.";
 const CALLER_PROMPT_HEADER: &str = "\nCaller system prompt, quoted as task context:";
@@ -20,6 +20,8 @@ const DEPTH_PREFIX: &str = "\nConversation so far: ~";
 const DEPTH_SUFFIX: &str = " tokens across the request";
 const CLASSIFY_HEADER: &str = "\nClassify this message:\n";
 const CHARS_PER_TOKEN: usize = 4;
+// the depth signal only reads this many turns to tell a conversation from a single turn
+const DEPTH_SIGNAL_TURNS: usize = 2;
 
 // everything one classifier call reads from the request, after B384's extraction and the config's bounds
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,12 +102,17 @@ fn bounded_turns(request: &ContextRequest<'_>) -> Result<ContextBounds, Classifi
         request.settings,
         request.markers,
     )?;
-    let has_prior = has_prior_conversation(
+    let depth = context_turns_newest_first(
         request.messages,
         request.settings.include_assistant_turns,
         request.markers,
+        DEPTH_SIGNAL_TURNS,
+        None,
     )?;
-    Ok(ContextBounds { turns, has_prior })
+    Ok(ContextBounds {
+        turns,
+        has_prior: depth.len() > 1,
+    })
 }
 
 pub struct UserPayload<'payload> {
