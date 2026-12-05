@@ -11,6 +11,7 @@
       "vectors": {
         "test": [1.0, 0.0],
         "get the weather forecast": [1.0, 0.0],
+        "get stock quotes": [0.0, 1.0],
         "weather today": [1.0, 0.0]
       },
       "query": "weather today",
@@ -18,6 +19,10 @@
         {
           "name": "client_weather_forecast",
           "description": "get the weather forecast"
+        },
+        {
+          "name": "client_stock_quotes",
+          "description": "get stock quotes"
         }
       ],
       "requested_top_k": null

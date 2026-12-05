@@ -275,6 +275,7 @@ fn debug_lists_the_configured_filter_fields() {
     assert!(shown.contains("SemanticMCPToolFilter"));
     assert!(shown.contains("embedding_model: \"test-embedding\""));
     assert!(shown.contains("top_k: 10"));
+    assert!(shown.contains("similarity_threshold: 0.3"));
     assert!(shown.contains("prefix_separator: \"-\""));
 }
 

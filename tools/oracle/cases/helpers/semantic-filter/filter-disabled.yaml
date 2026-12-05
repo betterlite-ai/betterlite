@@ -8,10 +8,15 @@
       "enabled": false,
       "top_k": 10,
       "similarity_threshold": 0.3,
-      "vectors": {},
+      "vectors": {
+        "get the weather forecast": [1.0, 0.0],
+        "get stock quotes": [0.0, 1.0],
+        "weather today": [1.0, 0.0]
+      },
       "query": "weather today",
       "tools": [
-        {"name": "weather", "description": "get the weather forecast"}
+        {"name": "weather", "description": "get the weather forecast"},
+        {"name": "stocks", "description": "get stock quotes"}
       ],
       "requested_top_k": null
     }

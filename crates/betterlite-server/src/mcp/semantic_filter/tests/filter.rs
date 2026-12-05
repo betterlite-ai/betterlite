@@ -379,14 +379,15 @@ async fn filter_returns_all_tools_when_the_router_is_gone_but_the_names_remain()
 async fn filter_preserves_the_client_facing_tool_name() {
     let embedder = FixedEmbedder::new(&[
         ("client weather tool", &[1.0_f64, 0.0_f64]),
+        ("client stock tool", &[0.0_f64, 1.0_f64]),
         (QUERY, &[1.0_f64, 0.0_f64]),
     ]);
     let filter = filter_with(embedder, settings());
-    let tools = vec![DemoTool::new(
-        "client_weather-forecast",
-        "client weather tool",
-    )];
+    let tools = vec![
+        DemoTool::new("client_weather-forecast", "client weather tool"),
+        DemoTool::new("client_stock-quotes", "client stock tool"),
+    ];
     let filtered = filter.filter_tools(QUERY, &tools, None).await.unwrap();
-    assert_eq!(filtered, tools);
+    assert_eq!(filtered, vec![tools[0].clone()]);
     assert_eq!(filtered[0].name, "client_weather-forecast");
 }
