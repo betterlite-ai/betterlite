@@ -388,6 +388,23 @@ async fn pre_call_uses_an_empty_messages_list_as_sent() {
 }
 
 #[tokio::test]
+async fn pre_call_uses_an_empty_string_messages_as_sent() {
+    let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
+    let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
+    let hook = hook(Arc::clone(&index), runtime);
+    let mut request = data(json!({
+        "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
+        "messages": "",
+        "input": [{"role": "user", "content": "weather"}]
+    }));
+    let before = request.clone();
+    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+        .await
+        .expect("the empty string is used as sent");
+    assert_eq!(request, before);
+}
+
+#[tokio::test]
 async fn pre_call_writes_metadata_under_litellm_metadata_when_present() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
