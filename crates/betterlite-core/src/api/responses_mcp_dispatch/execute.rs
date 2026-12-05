@@ -89,7 +89,7 @@ pub(super) fn initial_diagnostic(created: &Created<()>) -> DispatchDiagnostic {
 pub(super) fn refetched_tools(
     input: &ResponsesMcpDispatchInput,
 ) -> Result<Vec<Json>, ResponseRewriteError> {
-    let mut values = Vec::with_capacity(input.refetched_tools.len());
+    let mut values: Vec<Json> = Vec::with_capacity(input.refetched_tools.len());
     for tool in &input.refetched_tools {
         values.push(transcode(tool)?);
     }

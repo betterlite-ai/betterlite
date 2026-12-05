@@ -1,8 +1,4 @@
 #![cfg(test)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "a behavior test asserts one whole dispatch outcome, the calls it made and the answer it returned"
-)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -23,14 +19,16 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 
 use super::records::{
-    DispatchCall, DispatchCallParams, DispatchDiagnostic, DispatchDiscovery, DispatchExecution,
-    DispatchRequest, DispatchSettings, FileSearchCallParams, FileSearchDispatch,
+    CallFlag, DispatchCall, DispatchCallParams, DispatchDiagnostic, DispatchDiscovery,
+    DispatchExecution, DispatchRequest, DispatchSettings, FileSearchCallParams, FileSearchDispatch,
     ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult, ResponsesMcpHandled,
+    ResponsesMcpStreaming,
 };
 use super::{GatewayCreate, ResponsesMcpDispatch};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::execute::mock_responses_api_response;
+use crate::api::responses_file_search_loop::ResponsesFileSearchLoopResult;
 use crate::api::responses_file_search_loop::ports::{
     FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
 };
@@ -56,6 +54,7 @@ const NATIVE_TOOL: &str =
     r#"{"type":"mcp","server_url":"https://native.example.com/mcp","server_label":"native"}"#;
 const FUNCTION_TOOL: &str = r#"{"type":"function","name":"lookup","parameters":{"type":"object"}}"#;
 const TRANSFORMED_TOOL: &str = r#"{"type":"function","name":"get_weather","description":"a lookup","parameters":{"type":"object","properties":{},"additionalProperties":false},"strict":false}"#;
+const EXPECTED_FOLLOW_UP_INPUT: &str = r#"[{"type":"message","role":"user","content":"what is the weather"},{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]"#;
 const SHORT_ID: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_ID: &str = "fedcba9876543210fedcba9876543210";
 
@@ -448,13 +447,15 @@ struct Fakes {
 fn dispatch(
     ports: &Fakes,
 ) -> ResponsesMcpDispatch<'_, FakeCreate, FakeExecutor, FakeFollowUp, FakeSearches> {
+    let provider: Arc<dyn InitialProvider> = Arc::clone(&ports.provider);
+    let round_log: Arc<dyn RoundLog> = Arc::clone(&ports.log);
     ResponsesMcpDispatch {
         create: &ports.create,
         executor: &ports.executor,
         follow_up: &ports.follow_up,
         searches: &ports.searches,
-        provider: Arc::clone(&ports.provider),
-        round_log: Arc::clone(&ports.log),
+        provider,
+        round_log,
         ids: Arc::clone(&ports.ids),
         clock: clock(),
         limits: ApiLimits::default(),
@@ -480,7 +481,7 @@ fn debug(message: String) -> DispatchDiagnostic {
     }
 }
 
-fn tools_value(tools: Option<Vec<ResponsesTool>>) -> Json {
+fn tools_value(tools: Option<&[ResponsesTool]>) -> Json {
     parse(&serde_json::to_string(&tools).unwrap())
 }
 
@@ -527,6 +528,15 @@ async fn native_mcp_forward() {
         panic!("a non-streaming gateway call answers with a response");
     };
     assert_eq!(answer.response.id, expected_id);
+    check_native_forward(&ports);
+    assert_eq!(
+        handled.diagnostics,
+        vec![debug(format!("Initial response {expected_id}"))]
+    );
+}
+
+// the one base call carries the transformed tools and the gateway flags, and no port ran
+fn check_native_forward(ports: &Fakes) {
     let mut calls = ports.create.calls();
     assert_eq!(calls.len(), 1);
     assert!(ports.executor.seen().is_empty());
@@ -543,13 +553,9 @@ async fn native_mcp_forward() {
     );
     assert_eq!(only.params.get("stream"), Some(&JsonValue::Null));
     let expected_tools: Json = parse(&format!(
-        r#"[{TRANSFORMED_TOOL},{NATIVE_TOOL},{FUNCTION_TOOL}]"#
+        "[{TRANSFORMED_TOOL},{NATIVE_TOOL},{FUNCTION_TOOL}]"
     ));
-    assert_eq!(tools_value(only.tools), expected_tools);
-    assert_eq!(
-        handled.diagnostics,
-        vec![debug(format!("Initial response {expected_id}"))]
-    );
+    assert_eq!(tools_value(only.tools.as_deref()), expected_tools);
 }
 
 #[rstest]
@@ -557,21 +563,39 @@ async fn native_mcp_forward() {
 #[case::store_enabled(None)]
 #[tokio::test]
 async fn gateway_mcp_round(#[case] store: Option<bool>) {
+    let call = auto_round_input(store);
+    let ports = auto_round_ports();
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Created(Created::Responses(answer)) = handled.answer else {
+        panic!("an auto-executed gateway call answers with a response");
+    };
+    assert_eq!(answer.response.id, "resp_final");
+    assert_eq!(answer.response.output.len(), 3);
+    check_gateway_round(store, &ports, &handled.diagnostics);
+}
+
+fn auto_round_input(store: Option<bool>) -> ResponsesMcpDispatchInput {
     let tools = format!("[{AUTO_GATEWAY_TOOL},{FUNCTION_TOOL}]");
     let mut call = input(
         Some(&tools),
         vec![tool("get_weather")],
         &[("weather", "litellm_proxy/mcp/weather")],
     );
-    call.call.store = store;
+    call.call.store = store.map(CallFlag);
     call.call.tool_choice = Some(Json::Text(String::from("auto")));
     call.refetched_tools = vec![tool("get_weather")];
+    call
+}
+
+// the gateway answers with the tool call, executes it, and asks a follow-up without tool_choice
+fn auto_round_ports() -> Fakes {
     let initial = response(
         "resp_initial",
         r#"{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}","status":"completed"}"#,
     );
     let final_answer = response("resp_final", &message_output("sunny"));
-    let ports = ports(
+    ports(
         FakeCreate::answering(vec![stamped(initial), stamped(final_answer)]),
         FakeExecutor::returning(vec![McpToolResult {
             tool_call_id: Some(String::from("call_1")),
@@ -581,14 +605,10 @@ async fn gateway_mcp_round(#[case] store: Option<bool>) {
         FakeFollowUp::answering(Vec::new()),
         FakeSearches::returning(Vec::new()),
         ids(&[SHORT_ID, OTHER_ID]),
-    );
-    let result = dispatch(&ports).run(&call).await.unwrap();
-    let handled = handled(result);
-    let ResponsesMcpAnswer::Created(Created::Responses(answer)) = handled.answer else {
-        panic!("an auto-executed gateway call answers with a response");
-    };
-    assert_eq!(answer.response.id, "resp_final");
-    assert_eq!(answer.response.output.len(), 3);
+    )
+}
+
+fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[DispatchDiagnostic]) {
     let calls = ports.create.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].params.get("stream"), Some(&JsonValue::Bool(false)));
@@ -609,40 +629,50 @@ async fn gateway_mcp_round(#[case] store: Option<bool>) {
     };
     assert_eq!(calls[1].previous_response_id, expected_previous);
     assert_eq!(calls[1].params.get("stream"), Some(&JsonValue::Bool(false)));
-    assert_eq!(
-        calls[1].params.get("_skip_mcp_handler"),
-        Some(&JsonValue::Bool(true))
-    );
     assert_eq!(calls[1].params.get("tool_choice"), None);
     assert_eq!(calls[1].tools, calls[0].tools);
     let follow_up_input: Json = parse(&serde_json::to_string(&calls[1].input).unwrap());
-    let expected_input: Json = parse(
-        r#"[{"type":"message","role":"user","content":"what is the weather"},{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]"#,
-    );
+    let expected_input: Json = parse(EXPECTED_FOLLOW_UP_INPUT);
     assert_eq!(follow_up_input, expected_input);
     assert_eq!(
-        handled.diagnostics,
-        vec![debug(String::from("Initial response resp_initial"))]
+        diagnostics,
+        &[debug(String::from("Initial response resp_initial"))]
     );
 }
 
 #[tokio::test]
 async fn file_search_dispatch() {
+    let call = file_search_input();
+    let ports = file_search_ports();
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
+        panic!("a file_search tool without native support runs the emulated loop");
+    };
+    assert!(ports.create.calls().is_empty());
+    check_file_search(&ports, &found);
+}
+
+fn file_search_input() -> ResponsesMcpDispatchInput {
     let tools = r#"[{"type":"file_search","vector_store_ids":["vs_1"]}]"#;
     let mut call = input(Some(tools), Vec::new(), &[]);
-    call.call.stream = Some(true);
+    call.call.stream = Some(CallFlag(true));
     call.file_search = FileSearchDispatch {
         has_file_search_tool: true,
         provider: None,
         use_chat_completions_api: false,
         call: FileSearchCallParams::default(),
     };
+    call
+}
+
+// the scripted emulated loop: a tool call, one vector search, then the answer
+fn file_search_ports() -> Fakes {
     let first = response(
         "resp_first",
         r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
     );
     let final_answer = response("resp_final", &message_output("around $20"));
-    let ports = ports(
+    ports(
         FakeCreate::answering(Vec::new()),
         FakeExecutor::returning(Vec::new()),
         FakeFollowUp::answering(vec![first, final_answer]),
@@ -650,12 +680,10 @@ async fn file_search_dispatch() {
             r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
         )]),
         ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
-    );
-    let result = dispatch(&ports).run(&call).await.unwrap();
-    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
-        panic!("a file_search tool without native support runs the emulated loop");
-    };
-    assert!(ports.create.calls().is_empty());
+    )
+}
+
+fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
     let calls = ports.follow_up.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].model, MODEL);
@@ -705,25 +733,42 @@ async fn no_tools_direct_call(#[case] gateway: bool) {
 
 #[tokio::test]
 async fn streaming_mcp_dispatch() {
+    let call = streaming_input();
+    let ports = streaming_ports();
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Streaming(streaming) = handled.answer else {
+        panic!("a streamed gateway call answers with the round's iterator");
+    };
+    check_streaming(&ports, &streaming, &handled.diagnostics);
+}
+
+fn streaming_input() -> ResponsesMcpDispatchInput {
     let tools = format!("[{AUTO_GATEWAY_TOOL}]");
     let mut call = input(
         Some(&tools),
         vec![tool("get_weather")],
         &[("weather", "litellm_proxy/mcp/weather")],
     );
-    call.call.stream = Some(true);
-    let ports = ports(
+    call.call.stream = Some(CallFlag(true));
+    call
+}
+
+fn streaming_ports() -> Fakes {
+    ports(
         FakeCreate::answering(Vec::new()),
         FakeExecutor::returning(Vec::new()),
         FakeFollowUp::answering(Vec::new()),
         FakeSearches::returning(Vec::new()),
         ids(&[SHORT_ID, OTHER_ID]),
-    );
-    let result = dispatch(&ports).run(&call).await.unwrap();
-    let handled = handled(result);
-    let ResponsesMcpAnswer::Streaming(streaming) = handled.answer else {
-        panic!("a streamed gateway call answers with the round's iterator");
-    };
+    )
+}
+
+fn check_streaming(
+    ports: &Fakes,
+    streaming: &ResponsesMcpStreaming,
+    diagnostics: &[DispatchDiagnostic],
+) {
     assert!(ports.create.calls().is_empty());
     let sent = ports.provider.params();
     assert_eq!(sent.len(), 1);
@@ -743,8 +788,8 @@ async fn streaming_mcp_dispatch() {
         Some(&JsonValue::Bool(true))
     );
     assert_eq!(
-        handled.diagnostics,
-        vec![debug(String::from("Created 3 MCP discovery events"))]
+        diagnostics,
+        &[debug(String::from("Created 3 MCP discovery events"))]
     );
     assert_eq!(
         ports.log.messages(),

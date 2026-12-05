@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorStoreSearches};
 use crate::api::responses_mcp_events::list_tools::{
-    Diagnostic, DiagnosticLevel, create_mcp_list_tools_events,
+    Diagnostic, DiagnosticLevel, ListToolsOutcome, create_mcp_list_tools_events,
 };
+use crate::api::responses_mcp_followup::records::McpStreamingPlan;
 use crate::api::responses_mcp_followup::streaming::{
     StreamingError, StreamingRequest, create_mcp_streaming_response,
 };
@@ -65,12 +66,22 @@ where
             &base_item_id,
             &discovered_tools(&context.input.discovery.tools),
         );
-        let diagnostics = outcome
+        let diagnostics: Vec<DispatchDiagnostic> = outcome
             .diagnostics
             .iter()
             .map(dispatch_diagnostic)
             .collect();
-        let plan = create_mcp_streaming_response(&StreamingRequest {
+        let plan = Self::streaming_plan(context, &outcome)?;
+        let round = self.stream_round_input(plan)?;
+        Ok((round, diagnostics))
+    }
+
+    // the request params the streaming round reads plus the auth its first event carries (main.py:244-L271)
+    fn streaming_plan(
+        context: &RoundContext<'_>,
+        outcome: &ListToolsOutcome,
+    ) -> Result<McpStreamingPlan, DispatchError<Create::Error, FollowUp::Error>> {
+        create_mcp_streaming_response(&StreamingRequest {
             input: &context.input.request.input,
             model: &context.input.request.model,
             tools: context.tools.all.as_deref(),
@@ -84,7 +95,13 @@ where
         })
         .map_err(|error| match error {
             StreamingError::MetadataNotMapping => DispatchError::MetadataNotMapping,
-        })?;
+        })
+    }
+
+    fn stream_round_input(
+        &self,
+        plan: McpStreamingPlan,
+    ) -> Result<ResponsesMcpStreamRound, DispatchError<Create::Error, FollowUp::Error>> {
         let round = ResponsesMcpStreamRound::new(
             RoundInput {
                 base_iterator: None,
@@ -101,7 +118,7 @@ where
                 ids: Arc::clone(&self.ids),
             },
         )?;
-        Ok((round, diagnostics))
+        Ok(round)
     }
 }
 

@@ -54,7 +54,7 @@ struct ScriptedFailure;
 
 impl Fakes {
     fn new(script: &Script) -> Result<Self, Box<HelperError>> {
-        let mut responses = VecDeque::new();
+        let mut responses: VecDeque<ResponsesApiResponse> = VecDeque::new();
         for value in &script.responses {
             let response = serde_json::from_value(value.clone())
                 .map_err(|error| helper_error(&error.to_string()))?;

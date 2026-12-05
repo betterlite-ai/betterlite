@@ -42,7 +42,7 @@ pub(crate) fn prepare_tools(
         }
     }
     let split = split_mcp_tools(&configs, &served);
-    let mut gateway_fields = Vec::with_capacity(split.gateway_tools.len());
+    let mut gateway_fields: Vec<Fields> = Vec::with_capacity(split.gateway_tools.len());
     for config in &split.gateway_tools {
         gateway_fields.push(transcode(config)?);
     }
@@ -143,7 +143,7 @@ pub(crate) fn tools_json(
     let Some(found) = tools else {
         return Ok(None);
     };
-    let mut values = Vec::with_capacity(found.len());
+    let mut values: Vec<Json> = Vec::with_capacity(found.len());
     for tool in found {
         values.push(transcode(tool)?);
     }

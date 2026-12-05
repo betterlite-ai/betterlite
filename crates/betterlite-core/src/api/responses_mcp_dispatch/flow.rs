@@ -6,7 +6,9 @@ use crate::api::responses_mcp_followup::output::append_mcp_output_items;
 use crate::api::responses_mcp_followup::params::{
     follow_up_call, prepare_follow_up_call_params, prepare_initial_call_params,
 };
-use crate::api::responses_mcp_input::{create_follow_up_input, is_persistence_disabled};
+use crate::api::responses_mcp_input::{
+    FollowUpInputError, create_follow_up_input, is_persistence_disabled,
+};
 use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 // ast-grep-ignore: no-long-names
@@ -73,7 +75,9 @@ where
         &self,
         context: &RoundContext<'_>,
     ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
-        if context.input.call.stream == Some(true) && !context.tools.gateway_fields.is_empty() {
+        if context.input.call.stream.is_some_and(|flag| flag.0)
+            && !context.tools.gateway_fields.is_empty()
+        {
             return self.stream_round(context).await;
         }
         let mut diagnostics = Vec::new();
@@ -139,38 +143,10 @@ where
     ) -> Result<Created<()>, DispatchError<Create::Error, FollowUp::Error>> {
         let original = create_call(round.call).map_err(DispatchError::CreateCall)?;
         let persistence_disabled = is_persistence_disabled(&original);
-        let follow_up_input = create_follow_up_input(
-            round.response,
-            round.tool_results,
-            Some(&round.input.request.input),
-            persistence_disabled,
-        )?;
-        let params = prepare_follow_up_call_params(
-            &round.call.params,
-            round.input.call.stream.unwrap_or(false),
-        );
-        let response_id = if persistence_disabled {
-            round.input.request.previous_response_id.clone()
-        } else {
-            Some(round.response.id.clone())
-        };
-        let call = follow_up_call(
-            &follow_up_input,
-            &round.input.request.model,
-            round.tools.all.as_deref(),
-            response_id.as_deref(),
-            &params,
-        );
-        let follow_up = DispatchCall {
-            input: call.input,
-            model: call.model,
-            tools: call.tools,
-            previous_response_id: call.previous_response_id,
-            params: call.kwargs,
-        };
+        let call = follow_up_request(round, persistence_disabled)?;
         let created = self
             .create
-            .create(&follow_up)
+            .create(&call)
             .await
             .map_err(DispatchError::FollowUpCall)?;
         let stamped = match created {
@@ -186,4 +162,38 @@ where
         );
         Ok(Created::Responses(final_response))
     }
+}
+
+// the follow-up call LiteLLM builds from the first answer and its tool results (main.py:357-L386)
+fn follow_up_request(
+    round: &InitialRound<'_>,
+    persistence_disabled: bool,
+) -> Result<DispatchCall, FollowUpInputError> {
+    let follow_up_input = create_follow_up_input(
+        round.response,
+        round.tool_results,
+        Some(&round.input.request.input),
+        persistence_disabled,
+    )?;
+    let original_stream = round.input.call.stream.is_some_and(|flag| flag.0);
+    let params = prepare_follow_up_call_params(&round.call.params, original_stream);
+    let response_id = if persistence_disabled {
+        round.input.request.previous_response_id.clone()
+    } else {
+        Some(round.response.id.clone())
+    };
+    let call = follow_up_call(
+        &follow_up_input,
+        &round.input.request.model,
+        round.tools.all.as_deref(),
+        response_id.as_deref(),
+        &params,
+    );
+    Ok(DispatchCall {
+        input: call.input,
+        model: call.model,
+        tools: call.tools,
+        previous_response_id: call.previous_response_id,
+        params: call.kwargs,
+    })
 }

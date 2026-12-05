@@ -1,11 +1,12 @@
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use serde_json::Number;
 
 use crate::api::responses_json::{decision_json, json_value};
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_tool_namespaces::values::Fields;
 
-use super::records::{DispatchCallParams, ResponsesMcpDispatchInput};
+use super::records::{CallFlag, DispatchCallParams, ResponsesMcpDispatchInput};
 
 // the two kwargs the file search arm drops before its provider calls (main.py:1086-L1087)
 const LITELLM_CALL_ID: &str = "litellm_call_id";
@@ -13,87 +14,43 @@ const ASYNC_ENTRY: &str = "aresponses";
 
 // the named parameters aresponses_api_with_mcp builds its call_params from (main.py:215-L237)
 pub(crate) fn named_params(call: &DispatchCallParams) -> ParameterMap {
-    let mut params = ParameterMap::new();
-    params.insert(
-        "include".to_owned(),
-        call.include.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "instructions".to_owned(),
-        optional_text(call.instructions.as_deref()),
-    );
-    params.insert(
-        "max_output_tokens".to_owned(),
-        count_value(call.max_output_tokens),
-    );
-    params.insert(
-        "prompt".to_owned(),
-        call.prompt.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "metadata".to_owned(),
-        call.metadata.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "parallel_tool_calls".to_owned(),
-        call.parallel_tool_calls
-            .map_or(JsonValue::Null, JsonValue::Bool),
-    );
-    params.insert(
-        "reasoning".to_owned(),
-        call.reasoning.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "store".to_owned(),
-        call.store.map_or(JsonValue::Null, JsonValue::Bool),
-    );
-    params.insert(
-        "background".to_owned(),
-        call.background.map_or(JsonValue::Null, JsonValue::Bool),
-    );
-    params.insert(
-        "stream".to_owned(),
-        call.stream.map_or(JsonValue::Null, JsonValue::Bool),
-    );
-    params.insert("temperature".to_owned(), float_value(call.temperature));
-    params.insert(
-        "text".to_owned(),
-        call.text.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "tool_choice".to_owned(),
-        call.tool_choice
-            .as_ref()
-            .map_or(JsonValue::Null, json_value),
-    );
-    params.insert("top_p".to_owned(), float_value(call.top_p));
-    params.insert(
-        "truncation".to_owned(),
-        optional_text(call.truncation.as_deref()),
-    );
-    params.insert("user".to_owned(), optional_text(call.user.as_deref()));
-    params.insert(
-        "extra_headers".to_owned(),
-        call.extra_headers
-            .as_ref()
-            .map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "extra_query".to_owned(),
-        call.extra_query
-            .as_ref()
-            .map_or(JsonValue::Null, json_value),
-    );
-    params.insert(
-        "extra_body".to_owned(),
-        call.extra_body.as_ref().map_or(JsonValue::Null, json_value),
-    );
-    params.insert("timeout".to_owned(), float_value(call.timeout));
-    params.insert(
-        "custom_llm_provider".to_owned(),
-        optional_text(call.custom_llm_provider.as_deref()),
-    );
-    params
+    [
+        ("include", optional_json(call.include.as_ref())),
+        ("instructions", optional_text(call.instructions.as_deref())),
+        ("max_output_tokens", count_value(call.max_output_tokens)),
+        ("prompt", optional_json(call.prompt.as_ref())),
+        ("metadata", optional_json(call.metadata.as_ref())),
+        ("parallel_tool_calls", bool_value(call.parallel_tool_calls)),
+        ("reasoning", optional_json(call.reasoning.as_ref())),
+        ("store", bool_value(call.store)),
+        ("background", bool_value(call.background)),
+        ("stream", bool_value(call.stream)),
+        ("temperature", float_value(call.temperature)),
+        ("text", optional_json(call.text.as_ref())),
+        ("tool_choice", optional_json(call.tool_choice.as_ref())),
+        ("top_p", float_value(call.top_p)),
+        ("truncation", optional_text(call.truncation.as_deref())),
+        ("user", optional_text(call.user.as_deref())),
+        ("extra_headers", optional_json(call.extra_headers.as_ref())),
+        ("extra_query", optional_json(call.extra_query.as_ref())),
+        ("extra_body", optional_json(call.extra_body.as_ref())),
+        ("timeout", float_value(call.timeout)),
+        (
+            "custom_llm_provider",
+            optional_text(call.custom_llm_provider.as_deref()),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
+}
+
+fn optional_json(value: Option<&Json>) -> JsonValue {
+    value.map_or(JsonValue::Null, json_value)
+}
+
+fn bool_value(value: Option<CallFlag>) -> JsonValue {
+    value.map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0))
 }
 
 fn optional_text(value: Option<&str>) -> JsonValue {

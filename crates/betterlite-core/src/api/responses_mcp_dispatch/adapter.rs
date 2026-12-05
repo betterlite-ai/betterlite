@@ -91,16 +91,14 @@ where
         &self,
         request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, Self::Error> {
-        let tools: Option<Vec<ResponsesTool>> = match request.tools {
-            None => None,
-            Some(found) => {
-                let mut converted = Vec::with_capacity(found.len());
-                for tool in found {
-                    converted.push(transcode(tool)?);
-                }
-                Some(converted)
+        let mut tools: Option<Vec<ResponsesTool>> = None;
+        if let Some(found) = request.tools {
+            let mut converted: Vec<ResponsesTool> = Vec::with_capacity(found.len());
+            for tool in found {
+                converted.push(transcode(tool)?);
             }
-        };
+            tools = Some(converted);
+        }
         let mut params = ParameterMap::new();
         for (name, value) in request.kwargs {
             params.insert(name.clone(), json_value(value));

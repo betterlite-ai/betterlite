@@ -99,10 +99,10 @@ fn diagnostics_view(diagnostics: &[DispatchDiagnostic]) -> Vec<Value> {
 fn create_call_view(call: &DispatchCall) -> Result<Value, Box<HelperError>> {
     let input = json!(&call.input);
     let tools = json!(&call.tools);
-    let previous_response_id = match &call.previous_response_id {
-        Some(id) => Value::String(id.clone()),
-        None => Value::Null,
-    };
+    let previous_response_id = call
+        .previous_response_id
+        .as_ref()
+        .map_or(Value::Null, |id| Value::String(id.clone()));
     let params = params_view(&call.params)?;
     Ok(json!({
         "input": input,
@@ -130,10 +130,7 @@ fn provider_call_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> 
 }
 
 fn take(fields: &mut Map<String, Value>, name: &str) -> Value {
-    match fields.remove(name) {
-        Some(value) => value,
-        None => Value::Null,
-    }
+    fields.remove(name).unwrap_or(Value::Null)
 }
 
 fn params_view(params: &ParameterMap) -> Result<Map<String, Value>, Box<HelperError>> {
@@ -196,7 +193,7 @@ fn search_view(search: &UpstreamSearch) -> Value {
 }
 
 fn answer_view(response: &ResponsesApiResponse) -> Result<Value, Box<HelperError>> {
-    let mut output_types = Vec::with_capacity(response.output.len());
+    let mut output_types: Vec<Value> = Vec::with_capacity(response.output.len());
     for item in &response.output {
         let value = json!(item);
         let Some(kind) = value.get("type") else {

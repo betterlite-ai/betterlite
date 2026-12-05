@@ -29,6 +29,11 @@ pub struct DispatchRequest {
     pub previous_response_id: Option<String>,
 }
 
+// a bool on the create call; the newtype keeps struct_excessive_bools off the four-flag record
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct CallFlag(pub bool);
+
 // aresponses_api_with_mcp's named parameters before its own call_params dict (main.py:157-L186)
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -38,11 +43,11 @@ pub struct DispatchCallParams {
     pub max_output_tokens: Option<i64>,
     pub prompt: Option<Json>,
     pub metadata: Option<Json>,
-    pub parallel_tool_calls: Option<bool>,
+    pub parallel_tool_calls: Option<CallFlag>,
     pub reasoning: Option<Json>,
-    pub store: Option<bool>,
-    pub background: Option<bool>,
-    pub stream: Option<bool>,
+    pub store: Option<CallFlag>,
+    pub background: Option<CallFlag>,
+    pub stream: Option<CallFlag>,
     pub temperature: Option<f64>,
     pub text: Option<Json>,
     pub tool_choice: Option<Json>,
