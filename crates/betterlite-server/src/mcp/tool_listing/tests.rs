@@ -39,6 +39,8 @@ fn names_and_routing(#[case] add_prefix: bool, #[case] expected: &str) {
 use super::alerts::{AlertRequest, AlertSender, AlertType, CatalogAlerts};
 use super::error::{Failure, ListingError, map_failure};
 use crate::mcp::catalog_guard::CatalogAlert;
+use crate::mcp::upstream_client::ClientError;
+use betterlite_mcp::discovery_slots::error::DiscoveryUnavailable;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault};
 use betterlite_mcp::wire_compat::errors::{HttpException, ServerListError, UpstreamAuthError};
 use std::collections::BTreeMap;
@@ -56,7 +58,7 @@ enum Delivery<'call> {
 }
 
 struct Sender<'call> {
-    messages: Mutex<Vec<String>>,
+    messages: Mutex<Vec<(AlertType, String)>>,
     delivery: Delivery<'call>,
 }
 impl AlertSender for Sender<'_> {
@@ -67,7 +69,7 @@ impl AlertSender for Sender<'_> {
         self.messages
             .lock()
             .unwrap()
-            .push(request.message.to_owned());
+            .push((request.alert_type, request.message.to_owned()));
         match &self.delivery {
             Delivery::Failed => Err(io::Error::other("offline")),
             Delivery::Delayed { started, release } if request.message == "old" => {
@@ -111,7 +113,10 @@ async fn alerts_deduplicate_and_forget() {
         .await;
     assert_eq!(
         *sender.messages.lock().unwrap(),
-        ["old message", "new message"]
+        [
+            (kind, "old message".to_owned()),
+            (kind, "new message".to_owned())
+        ]
     );
     alerts.report(("id", "name"), kind, None, &sender).await;
     alerts
@@ -237,20 +242,20 @@ fn auth_carrier_preserved(#[case] bridge: bool, #[case] challenge: Option<&str>)
     );
 }
 
-#[test]
-fn non_auth_http_is_internal() {
-    let source = Failure::Http(HttpException {
-        status_code: 429,
-        detail: "rate".to_owned(),
-        headers: BTreeMap::new(),
-    });
+#[rstest]
+#[case::http(Failure::Http(HttpException { status_code: 429, detail: "rate".to_owned(), headers: BTreeMap::new() }), 429)]
+#[case::discovery(
+    Failure::Client(ClientError::Discovery(DiscoveryUnavailable::ChangedRepeatedly)),
+    503
+)]
+fn non_auth_http_is_internal(#[case] source: Failure, #[case] status: u16) {
     let ListingError::Failed { carrier, .. } = map_failure(source, "server", false);
     assert_eq!(
         carrier,
         ListCarrier::ServerList {
             fault: ServerListFault {
                 tag: ListFaultCategory::Internal,
-                status_code: Some(429)
+                status_code: Some(status)
             },
             server_name: "server".to_owned()
         }
@@ -394,7 +399,10 @@ async fn old_failure_keeps_new_alert() {
     alerts
         .report(("id", "name"), kind, Some(&new), &sender)
         .await;
-    assert_eq!(*sender.messages.lock().unwrap(), ["old", "new"]);
+    assert_eq!(
+        *sender.messages.lock().unwrap(),
+        [(kind, "old".to_owned()), (kind, "new".to_owned())]
+    );
 }
 mod catalog;
 mod signing;
@@ -402,3 +410,6 @@ mod signing;
 mod credentials;
 mod diagnostics;
 mod native;
+
+mod error_sources;
+mod transport;

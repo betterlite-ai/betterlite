@@ -35,7 +35,9 @@ class Server(TypedDict):
 
 
 class Input(TypedDict):
-    kind: Literal["names", "http", "auth", "timeout", "connection", "other"]
+    kind: Literal[
+        "names", "http", "auth", "timeout", "connection", "other", "credential", "signer", "discovery"
+    ]
     server: Server
     add_prefix: bool
     status: int
@@ -57,7 +59,7 @@ class Probe(MCPClient):
             raise TimeoutError
         if value["kind"] == "connection":
             raise ConnectionError
-        if value["kind"] in {"other", "http", "auth"}:
+        if value["kind"] in {"other", "http", "auth", "credential", "signer", "discovery"}:
             raise RuntimeError("upstream failure")
         return [TypeAdapter(Tool).validate_json('{"name":"search","inputSchema":{}}')]
 
@@ -70,7 +72,7 @@ def classify(
     value = Scenario.value
     if value["kind"] == "auth":
         raise MCPUpstreamAuthError(value["status"], value["challenge"], "original")
-    if value["kind"] == "http":
+    if value["kind"] in {"http", "credential", "signer", "discovery"}:
         challenge = value["challenge"]
         headers = {} if challenge is None else {value["header"]: challenge}
         raise HTTPException(value["status"], headers=headers)

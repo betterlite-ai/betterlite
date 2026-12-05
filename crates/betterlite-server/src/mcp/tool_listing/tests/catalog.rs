@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::alerts::CatalogAlerts;
+use super::super::alerts::{AlertType, CatalogAlerts};
 use super::super::catalog::{CatalogLogging, Logging, guard_catalog};
 use super::support::{record, upstream_tools};
 use super::{Delivery, Sender};
@@ -70,6 +70,10 @@ async fn assert_guarded_catalog(
     );
     let messages = sender.messages.lock().unwrap().clone();
     assert_eq!(messages.len(), 2);
-    assert!(messages.first().unwrap().contains("drifted"));
-    assert!(messages.last().unwrap().contains("blocked"));
+    let (drift_type, drift_message) = messages.first().unwrap();
+    assert_eq!(*drift_type, AlertType::PinnedToolsChanged);
+    assert!(drift_message.contains("drifted"));
+    let (blocked_type, blocked_message) = messages.last().unwrap();
+    assert_eq!(*blocked_type, AlertType::ToolDescriptionBlocked);
+    assert!(blocked_message.contains("blocked"));
 }

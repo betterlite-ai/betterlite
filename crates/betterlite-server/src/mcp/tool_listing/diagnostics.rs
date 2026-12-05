@@ -34,7 +34,9 @@ pub(super) fn log_failure(error: &Failure, name: &str, redactor: &Redactor) {
             ("cancellation", None)
         }
         Failure::Connection(_) => ("connection", None),
-        Failure::Client(ClientError::Credential { .. } | ClientError::Forbidden(_)) => return,
+        Failure::Client(
+            ClientError::Credential { .. } | ClientError::Forbidden(_) | ClientError::Discovery(_),
+        ) => return,
         Failure::Client(_) => ("client creation", None),
         Failure::Environment(_) => ("environment resolution", None),
         Failure::Auth(_) => ("credential resolution", None),

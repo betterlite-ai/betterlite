@@ -81,7 +81,11 @@ fn carrier(source: &Failure, server_name: &str) -> ListCarrier {
             server_name: error.server_name.clone(),
         },
         Failure::Http(error) => http_carrier(error.status_code, &error.headers, server_name),
-        Failure::Client(error @ (ClientError::Credential { .. } | ClientError::Forbidden(_))) => {
+        Failure::Client(
+            error @ (ClientError::Credential { .. }
+            | ClientError::Forbidden(_)
+            | ClientError::Discovery(_)),
+        ) => {
             let response = error.response();
             http_carrier(response.status_code, &response.headers, server_name)
         }

@@ -1,7 +1,12 @@
 mod tests;
 
+use betterlite_guardrails::mcp_jwt_signer::incoming_token::IncomingTokenError;
+use betterlite_guardrails::mcp_jwt_signer::sign_request::SignError;
+use betterlite_guardrails::mcp_token_claims::ClaimError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_mcp::client::sessions::error::SessionError;
+use betterlite_mcp::credential_contracts::errors::{CredError, Unauthorized};
+use betterlite_mcp::discovery_slots::error::DiscoveryUnavailable;
 use betterlite_mcp::faults::list_outcomes::ListCarrier;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_record::MCPServer;
@@ -12,6 +17,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use betterlite_server::mcp::tool_listing::names::prefix_tools;
+use betterlite_server::mcp::upstream_client::ClientError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::pending;
@@ -26,6 +32,9 @@ use tokio::time::timeout;
 enum Kind {
     Names,
     Http,
+    Credential,
+    Signer,
+    Discovery,
     Auth,
     Timeout,
     Connection,
@@ -88,6 +97,7 @@ impl Helper for Op {
 
 fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
     Ok(match input.kind {
+        Kind::Credential | Kind::Signer | Kind::Discovery => build_failure(input)?,
         Kind::Http => Failure::Http(HttpException {
             status_code: input.status,
             detail: String::new(),
@@ -118,4 +128,49 @@ fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
             )));
         }
     })
+}
+
+fn build_failure(input: &Input) -> Result<Failure, Box<HelperError>> {
+    Ok(match input.kind {
+        Kind::Credential => Failure::Client(ClientError::Credential {
+            response: HttpException {
+                status_code: input.status,
+                detail: String::new(),
+                headers: input
+                    .challenge
+                    .iter()
+                    .map(|value| (input.header.clone(), value.clone()))
+                    .collect(),
+            },
+            source: Box::new(CredError::Unauthorized(Unauthorized {
+                detail: String::new(),
+                www_authenticate: input.challenge.clone(),
+                body: None,
+                claims: None,
+            })),
+        }),
+        Kind::Signer => Failure::Sign(signer_error(input.status)?),
+        Kind::Discovery => Failure::Client(ClientError::Discovery(
+            DiscoveryUnavailable::ChangedRepeatedly,
+        )),
+        Kind::Names | Kind::Http | Kind::Auth | Kind::Timeout | Kind::Connection | Kind::Other => {
+            return Err(Box::<HelperError>::from(IoError::other(
+                "not a client-build failure",
+            )));
+        }
+    })
+}
+
+fn signer_error(status: u16) -> Result<SignError, Box<HelperError>> {
+    match status {
+        401 => Ok(SignError::Verification {
+            source: IncomingTokenError::NotYetValid,
+        }),
+        403 => Ok(SignError::Claims(ClaimError::MissingRequiredClaims {
+            missing: vec!["sub".to_owned()],
+        })),
+        _ => Err(Box::<HelperError>::from(IoError::other(
+            "signer status must be 401 or 403",
+        ))),
+    }
 }
