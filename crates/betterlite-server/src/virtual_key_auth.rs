@@ -3,7 +3,7 @@ pub(crate) mod intake;
 pub mod internal_job;
 mod lifecycle;
 #[cfg(any(test, feature = "testing"))]
-#[path = "virtual_key_auth/oracle.rs"]
+#[path = "virtual_key_auth/tests/oracle_support.rs"]
 pub mod oracle_support;
 mod pipeline;
 pub mod ports;
