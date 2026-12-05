@@ -6,8 +6,7 @@ use betterlite_auth::central_auth_checks::exemptions::Exemption;
 use crate::virtual_key_auth::ports::CustomAuth;
 use crate::virtual_key_auth::stages::credential;
 use crate::virtual_key_auth::tests::support::{
-    CustomEcho, Gate, admission_rule, authorized, extension, no_db_exception, principal_subject,
-    request, state_yaml, token_view,
+    CustomEcho, Gate, admission_rule, authorized, no_db_exception, request, state_yaml,
 };
 
 #[rstest::rstest]
@@ -117,27 +116,4 @@ async fn public_request_still_runs_admission() {
         .await
         .expect_err("public requests still execute the supplied admission service");
     assert_eq!(gate.runs.load(Ordering::Acquire), 1_usize);
-}
-
-// dev mode trusts the presented key without authenticating it, so no caller is projected
-#[tokio::test]
-async fn dev_mode_has_no_projected_principal() {
-    let state = state_yaml("");
-    let authenticated = authorized(
-        &state,
-        None,
-        request(
-            "GET",
-            "/v1/models",
-            &[("authorization", "Bearer sk-user")],
-            "",
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("without a master key the request passes"));
-    assert!(principal_subject(&authenticated).is_none());
-    assert_eq!(
-        token_view(&extension(&authenticated)).user_role.as_deref(),
-        Some("internal_user")
-    );
 }

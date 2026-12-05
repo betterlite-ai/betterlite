@@ -4,6 +4,7 @@ mod exemptions;
 mod http;
 mod internal;
 mod oracle_adapter;
+mod principal;
 mod scopes;
 pub(super) mod support;
 mod websocket;
