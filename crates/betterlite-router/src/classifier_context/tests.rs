@@ -3,6 +3,7 @@
 use betterlite_config::sections::classifier_context as section;
 use betterlite_core::api::response_chat_content::ContentError;
 use betterlite_core::api::response_chat_history::error::HistoryError;
+use betterlite_core::api::response_chat_request::error::RequestError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
 use indexmap::IndexMap;
@@ -26,6 +27,9 @@ use super::turn::{
     ContextTurn, TRUNCATION_MARKER, TurnRole, context_turns_newest_first, prior_turns, truncate,
     turns_within_budget,
 };
+
+mod budget;
+mod construction;
 
 const TWO_DATA_IMAGES: &str = r#"[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"image_url","image_url":"data:image/png;base64,BBBB"}]"#;
 const THREE_DATA_IMAGES: &str = r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,BBBB"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,CCCC"}}]"#;
@@ -137,6 +141,15 @@ fn context(
 #[case::images_skip_remote_and_older(assert_images_skip_remote_urls_and_older_turns)]
 #[case::native_payload_messages_and_task(assert_native_payload_carries_messages_and_task)]
 #[case::native_payload_response_formats(assert_native_payload_transforms_every_response_format)]
+#[case::repeated_asks_keep_the_depth_signal(
+    construction::assert_repeated_asks_keep_the_depth_signal
+)]
+#[case::depth_counts_assistant_turns(
+    construction::assert_depth_signal_follows_the_assistant_setting
+)]
+#[case::build_context_forwards_request_kwargs(
+    construction::assert_build_context_forwards_the_request_kwargs
+)]
 fn classifier_context_behaviors(#[case] check: fn()) {
     check();
 }
@@ -161,6 +174,11 @@ fn classifier_context_behaviors(#[case] check: fn()) {
 #[case::caller_constraints_read_both_metadata(assert_caller_constraints_read_both_metadata_dicts)]
 #[case::default_bounds(assert_default_bounds_match_the_declaration)]
 #[case::from_config_bounds(assert_from_config_bounds)]
+#[case::budget_quotes_a_single_huge_turn(budget::assert_budget_quotes_the_only_turn_truncated)]
+#[case::per_turn_clamp_runs_before_the_budget(budget::assert_per_turn_clamp_precedes_the_budget)]
+#[case::native_payload_rejects_mistyped_response_formats(
+    assert_native_payload_rejects_mistyped_response_formats
+)]
 fn classifier_context_boundaries(#[case] check: fn()) {
     check();
 }
@@ -896,6 +914,31 @@ fn assert_native_payload_surfaces_history_errors() {
             ContentError::InvalidImageUrl { .. }
         ))
     ));
+}
+
+fn assert_native_payload_rejects_mistyped_response_formats() {
+    let messages = [message(Role::User, "hello")];
+    let task = json_input("{}");
+    for format_json in [
+        r#"{"type":"json_schema","json_schema":5}"#,
+        r#"{"type":"json_schema","json_schema":null}"#,
+    ] {
+        let format = json_input(format_json);
+        let error = native_payload(&NativeRequest {
+            messages: &messages,
+            response_format: &format,
+            encrypted_task: &task,
+            reasoning_effort: None,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ClassifierContextError::Request(RequestError::FieldType {
+                field: "response_format",
+                expected: "a json_schema object"
+            })
+        ));
+    }
 }
 
 fn assert_asks_select_at_the_second_turn() {

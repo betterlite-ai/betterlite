@@ -1,4 +1,5 @@
 use betterlite_core::api::response_chat_history::error::HistoryError;
+use betterlite_core::api::response_chat_request::error::RequestError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use thiserror::Error;
 
@@ -12,4 +13,6 @@ pub enum ClassifierContextError {
     History(#[from] HistoryError),
     #[error(transparent)]
     Rewrite(#[from] ResponseRewriteError),
+    #[error(transparent)]
+    Request(#[from] RequestError),
 }
