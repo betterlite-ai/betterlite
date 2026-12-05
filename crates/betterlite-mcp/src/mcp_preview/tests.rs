@@ -433,3 +433,13 @@ fn invalid_timeout_defaults_are_errors(#[case] source: &str) {
     .unwrap();
     assert!(Timeouts::try_from(&config.sections.mcp_tool_helpers).is_err());
 }
+
+#[rstest]
+#[case::server(r#"{"server_name":"fallback"}"#, "fallback")]
+#[case::empty_alias(r#"{"alias":"","server_name":"fallback"}"#, "")]
+#[case::missing("{}", "")]
+fn preview_name_defaults(#[case] source: &str, #[case] expected: &str) {
+    let prepared = prepare_client(request(source)).unwrap();
+    assert_eq!(prepared.server.fields.name, expected);
+    assert!(prepared.cred_provider.is_none());
+}
