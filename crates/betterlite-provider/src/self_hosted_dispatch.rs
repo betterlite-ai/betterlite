@@ -1,5 +1,7 @@
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::stream::BoxStream;
 
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
@@ -56,17 +58,31 @@ impl SelfHosted {
             Self::Petals => "petals",
         }
     }
+
+    // The members whose request and reply transforms B10234 runs itself, beside the OpenAI-wire ones.
+    #[must_use]
+    pub const fn is_native(self) -> bool {
+        matches!(
+            self,
+            Self::Ollama | Self::OllamaChat | Self::Triton | Self::Petals
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SelfHostedRequest;
 
-#[derive(Debug)]
-pub struct SelfHostedResult;
+// The native members' one answer shape: the OpenAI frames their route relays.
+pub enum SelfHostedResult {
+    Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
+}
 
-// The shared embedding's ready values, which execute turns into the B8157 call and sends.
+// The ready values execute sends: the shared embedding's B8157 call, or one native member's request.
 #[derive(Debug, Clone)]
-pub struct SelfHostedPrepared(pub(super) gateway::SharedCall);
+pub enum SelfHostedPrepared {
+    Shared(Box<gateway::SharedCall>),
+    Native(native::NativeCall),
+}
 
 impl Adapter for SelfHosted {
     const NAME: &'static str = "self_hosted";

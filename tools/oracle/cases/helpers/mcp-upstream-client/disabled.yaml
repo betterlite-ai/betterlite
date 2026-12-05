@@ -1,0 +1,25 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-client-disabled",
+  "call": {
+    "b8461": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "stdio",
+        "command": "npx",
+        "args": []
+      },
+      "enabled": false,
+      "override": null,
+      "headers": {}
+    }
+  },
+  "calls": [],
+  "env": {
+    "LITELLM_ENABLE_MCP_STDIO": "false"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

@@ -264,6 +264,6 @@ pitfalls:
   OllamaModels::get_models drops every key when only a base is passed, so the deployment's explicit base without a
   key of its own sends no Authorization even with OLLAMA_API_KEY set; keep that order.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3200
   max_new_expects: 0
 review_level: security

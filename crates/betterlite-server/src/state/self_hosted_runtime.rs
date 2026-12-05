@@ -15,9 +15,14 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime = SelfHostedRuntime::new(config, shared.environment.clone())
-            .map(Arc::new)
-            .map_err(Arc::new);
+        let runtime = SelfHostedRuntime::new(
+            config,
+            shared.environment.clone(),
+            &Arc::new(shared.client.clone()),
+            &shared.bundled_catalog,
+        )
+        .map(Arc::new)
+        .map_err(Arc::new);
         Self { runtime }
     }
 }
