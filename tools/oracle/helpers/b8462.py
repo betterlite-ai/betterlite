@@ -36,7 +36,15 @@ class Server(TypedDict):
 
 class Input(TypedDict):
     kind: Literal[
-        "names", "http", "auth", "timeout", "connection", "other", "credential", "signer", "discovery"
+        "names",
+        "http",
+        "auth",
+        "timeout",
+        "connection",
+        "other",
+        "credential",
+        "signer",
+        "discovery",
     ]
     server: Server
     add_prefix: bool

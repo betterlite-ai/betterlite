@@ -97,16 +97,11 @@ impl Helper for Op {
 
 fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
     Ok(match input.kind {
-        Kind::Credential | Kind::Signer | Kind::Discovery => build_failure(input)?,
-        Kind::Http => Failure::Http(HttpException {
-            status_code: input.status,
-            detail: String::new(),
-            headers: input
-                .challenge
-                .iter()
-                .map(|value| (input.header.clone(), value.clone()))
-                .collect(),
-        }),
+        Kind::Http | Kind::Credential => http_failure(input),
+        Kind::Signer => Failure::Sign(signer_error(input.status)?),
+        Kind::Discovery => Failure::Client(ClientError::Discovery(
+            DiscoveryUnavailable::ChangedRepeatedly,
+        )),
         Kind::Auth => Failure::UpstreamAuth(UpstreamAuthError {
             status_code: input.status,
             www_authenticate: input.challenge.clone(),
@@ -130,35 +125,29 @@ fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
     })
 }
 
-fn build_failure(input: &Input) -> Result<Failure, Box<HelperError>> {
-    Ok(match input.kind {
-        Kind::Credential => Failure::Client(ClientError::Credential {
-            response: HttpException {
-                status_code: input.status,
-                detail: String::new(),
-                headers: input
-                    .challenge
-                    .iter()
-                    .map(|value| (input.header.clone(), value.clone()))
-                    .collect(),
-            },
+fn http_failure(input: &Input) -> Failure {
+    let response = HttpException {
+        status_code: input.status,
+        detail: String::new(),
+        headers: input
+            .challenge
+            .iter()
+            .map(|value| (input.header.clone(), value.clone()))
+            .collect(),
+    };
+    if matches!(input.kind, Kind::Credential) {
+        Failure::Client(ClientError::Credential {
+            response,
             source: Box::new(CredError::Unauthorized(Unauthorized {
                 detail: String::new(),
                 www_authenticate: input.challenge.clone(),
                 body: None,
                 claims: None,
             })),
-        }),
-        Kind::Signer => Failure::Sign(signer_error(input.status)?),
-        Kind::Discovery => Failure::Client(ClientError::Discovery(
-            DiscoveryUnavailable::ChangedRepeatedly,
-        )),
-        Kind::Names | Kind::Http | Kind::Auth | Kind::Timeout | Kind::Connection | Kind::Other => {
-            return Err(Box::<HelperError>::from(IoError::other(
-                "not a client-build failure",
-            )));
-        }
-    })
+        })
+    } else {
+        Failure::Http(response)
+    }
 }
 
 fn signer_error(status: u16) -> Result<SignError, Box<HelperError>> {
