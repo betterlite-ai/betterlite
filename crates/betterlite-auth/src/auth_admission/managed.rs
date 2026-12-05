@@ -1,6 +1,7 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use crate::agent_identity::error::POLICY_UNAVAILABLE_STATUS;
 use crate::agent_policy::inference::{ManagedInferenceRequest, managed_inference_request};
 use crate::agent_policy::routes::managed_agent_route_allowed;
 use crate::auth_admission::error::{
@@ -9,6 +10,7 @@ use crate::auth_admission::error::{
 use crate::auth_admission::input::SharedModelResolver;
 use crate::auth_admission::ports::ManagedAdmission;
 use crate::auth_errors::conversion::AuthFailure;
+use crate::managed_admission::error::MANAGED_POLICY_REQUIRES_DATABASE;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 pub const BILLABLE_METHODS: [&str; 4] = [
@@ -21,11 +23,17 @@ pub const BILLABLE_METHODS: [&str; 4] = [
 // `if user_api_key_auth_obj.agent_id is not None`: even the empty string admits the managed actor
 pub async fn admit_actor(
     auth: &mut UserAPIKeyAuth,
-    port: &dyn ManagedAdmission,
+    port: Option<&dyn ManagedAdmission>,
 ) -> Result<(), Box<AuthFailure>> {
     if auth.view.token.agent_id.is_none() {
         return Ok(());
     }
+    let Some(port) = port else {
+        return Err(Box::new(http_failure(
+            MANAGED_POLICY_REQUIRES_DATABASE.to_owned(),
+            POLICY_UNAVAILABLE_STATUS,
+        )));
+    };
     port.admit(auth)
         .await
         .map_err(|error| Box::new(http_failure(error.detail, error.status)))
@@ -104,8 +112,14 @@ pub async fn prepare_invocation(
     auth: &mut UserAPIKeyAuth,
     target_name: &str,
     billable: bool,
-    port: &dyn ManagedAdmission,
+    port: Option<&dyn ManagedAdmission>,
 ) -> Result<(), Box<AuthFailure>> {
+    let Some(port) = port else {
+        return Err(Box::new(http_failure(
+            MANAGED_POLICY_REQUIRES_DATABASE.to_owned(),
+            POLICY_UNAVAILABLE_STATUS,
+        )));
+    };
     port.prepare(auth, target_name, billable)
         .await
         .map_err(|error| Box::new(http_failure(error.detail, error.status)))

@@ -10,7 +10,7 @@ use crate::identity::{AgentIdentityFailure, FailureCode};
 use crate::model_budget_values::amount_text::amount_from_text;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-use super::error::AdmissionError;
+use super::error::{AdmissionError, MANAGED_POLICY_REQUIRES_DATABASE};
 use super::ports::{AdmissionStore, InvocationSources, ReadThrough};
 
 mod tests;
@@ -37,7 +37,7 @@ where
         if managed {
             return Err(AdmissionError::from(AgentIdentityFailure {
                 code: FailureCode::PolicyUnavailable,
-                message: String::from("Managed agent policy requires a database"),
+                message: String::from(MANAGED_POLICY_REQUIRES_DATABASE),
             }));
         }
         return prepare_target(auth, registered, billable, access).await;
