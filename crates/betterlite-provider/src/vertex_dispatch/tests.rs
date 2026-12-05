@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod aliases;
+mod execution;
 mod options;
 mod seam_errors;
 mod timeout;
