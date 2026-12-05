@@ -185,31 +185,22 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
 }
 
 // both values of a pinned pair stay reachable: the first is the one the handler reads, the second the pop leaves in the options
-fn aliased_text(
-    options: &Extra,
-    [primary, secondary]: [&'static str; 2],
-) -> (Option<String>, Option<&'static str>, Option<String>) {
+#[rustfmt::skip] fn aliased_text(options: &Extra, [primary, secondary]: [&'static str; 2]) -> (Option<String>, Option<&'static str>, Option<(&'static str, String)>) {
     let first = options.get(primary).and_then(option_text);
     let other = options.get(secondary).and_then(option_text);
     match (first, other) {
-        (Some(text), other) => (Some(text), Some(primary), other),
+        (Some(text), rest) => (Some(text), Some(primary), rest.map(|remaining| (secondary, remaining))),
         (None, Some(text)) => (Some(text), Some(secondary), None),
         (None, None) => (None, None, None),
     }
 }
 
 // the primary credential is the one the handler reads, and the secondary is the one a truthy primary leaves behind
-fn aliased_credentials(
-    credentials: &[(&'static str, ConfiguredCredentials)],
-) -> (
-    Option<SecretString>,
-    Option<&'static str>,
-    Option<SecretString>,
-) {
+#[rustfmt::skip] fn aliased_credentials(credentials: &[(&'static str, ConfiguredCredentials)]) -> (Option<SecretString>, Option<&'static str>, Option<(&'static str, SecretString)>) {
     let first = credential_value(credentials, "vertex_credentials");
     let other = credential_value(credentials, "vertex_ai_credentials");
     match (first, other) {
-        (Some(value), other) => (Some(value), Some("vertex_credentials"), other),
+        (Some(value), rest) => (Some(value), Some("vertex_credentials"), rest.map(|remaining| ("vertex_ai_credentials", remaining))),
         (None, Some(value)) => (Some(value), Some("vertex_ai_credentials"), None),
         (None, None) => (None, None, None),
     }
