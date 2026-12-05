@@ -743,12 +743,58 @@ fn prepare_tools_without_tools_keeps_all_absent() {
     assert!(!prepared.uses_gateway);
 }
 
-// a create answer that is not a Responses response still records the bare debug line (main.py:317)
-#[test]
-fn initial_diagnostic_without_a_response_keeps_the_bare_message() {
-    let raw = RawValue::from_string(String::from("{}")).unwrap();
-    let diagnostic = super::execute::initial_diagnostic(&Created::Raw(raw));
-    assert_eq!(diagnostic, debug(String::from("Initial response")));
+// a create answer that is not a Responses response goes back unchanged without tool execution (main.py:327)
+#[tokio::test]
+async fn gateway_mcp_round_keeps_a_non_response_answer() {
+    let call = auto_round_input(None);
+    let raw = RawValue::from_string(String::from("{\"id\":\"resp_raw\"}")).unwrap();
+    let ports = ports(
+        FakeCreate::answering(vec![Created::Raw(raw)]),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Created(Created::Raw(_)) = handled.answer else {
+        panic!("a non-Responses answer is returned unchanged");
+    };
+    assert_eq!(
+        handled.diagnostics,
+        vec![debug(String::from("Initial response"))]
+    );
+    assert_eq!(ports.create.calls().len(), 1);
+    assert!(ports.executor.seen().is_empty());
+    assert!(ports.follow_up.calls().is_empty());
+}
+
+// the same guard on the follow-up answer skips the output items the refetched tools add (main.py:413)
+#[tokio::test]
+async fn gateway_mcp_follow_up_keeps_a_non_response_answer() {
+    let call = auto_round_input(None);
+    let initial = response(
+        "resp_initial",
+        r#"{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}","status":"completed"}"#,
+    );
+    let raw = RawValue::from_string(String::from("{\"id\":\"resp_raw\"}")).unwrap();
+    let ports = ports(
+        FakeCreate::answering(vec![stamped(initial), Created::Raw(raw)]),
+        FakeExecutor::returning(vec![McpToolResult {
+            tool_call_id: Some(String::from("call_1")),
+            result: String::from("sunny"),
+            name: Some(String::from("get_weather")),
+        }]),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[SHORT_ID, OTHER_ID]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Created(Created::Raw(_)) = handled.answer else {
+        panic!("a non-Responses follow-up answer is returned unchanged");
+    };
+    assert_eq!(ports.create.calls().len(), 2);
 }
 
 #[tokio::test]
