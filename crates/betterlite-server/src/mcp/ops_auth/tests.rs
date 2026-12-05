@@ -77,7 +77,7 @@ fn header_modes(#[case] mode: &str, #[case] forwarded: bool) {
 }
 
 #[test]
-fn per_server_isolation_and_fallback() {
+fn per_server_isolation() {
     let first = server(r#""auth_type":"api_key""#);
     let mut second = first.clone();
     second.fields.alias = Some("second".to_owned());
@@ -198,7 +198,7 @@ fn missing_extra_headers_collapse() {
 }
 
 #[tokio::test]
-async fn initialize_gate_and_instructions() {
+async fn initialize_instructions() {
     use super::initialize::{InitializeAccess, check_access, merge_instructions};
     use crate::mcp::ops_scoping::denial::{Denial, ErrorDetail};
     let mut first = server(r#""instructions":"  first text \n""#);
