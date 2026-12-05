@@ -4,9 +4,10 @@ mod native;
 
 use super::{PreviewClient, list_tools_within};
 use betterlite_mcp::tools::schemas::McpTool;
-use std::future::pending;
+use std::future::{Future, pending, ready};
 use std::io;
 use std::time::Duration;
+use tokio::time::sleep;
 
 struct Client {
     fail: bool,
@@ -17,11 +18,11 @@ impl PreviewClient for Client {
     fn timeout(&self) -> Option<Duration> {
         Some(self.delay)
     }
-    async fn connect(&mut self) -> Result<(), Self::Error> {
-        Ok(())
+    fn connect(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(Ok(()))
     }
     async fn list_tools(&mut self, _listing: Duration) -> Result<Vec<McpTool>, Self::Error> {
-        tokio::time::sleep(self.delay).await;
+        sleep(self.delay).await;
         if self.fail {
             Err(io::Error::other("test-list-failure"))
         } else {
@@ -74,8 +75,8 @@ impl PreviewClient for Pending<'_> {
     fn timeout(&self) -> Option<Duration> {
         None
     }
-    async fn connect(&mut self) -> Result<(), Self::Error> {
-        Ok(())
+    fn connect(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(Ok(()))
     }
     async fn list_tools(&mut self, _listing: Duration) -> Result<Vec<McpTool>, Self::Error> {
         let _mark = DropMark(self.0);
@@ -97,7 +98,7 @@ async fn deadline_cancels_the_call() {
             .await
             .unwrap(),
             None
-        );
-    }
+        )
+    };
     assert!(dropped);
 }

@@ -5,12 +5,14 @@ use betterlite_mcp::openapi_tools::document::OpenApiDocument;
 use betterlite_mcp::openapi_tools::error::OpenApiError;
 use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
+use std::future::{Future, ready};
+use tokio::fs::write;
 
 struct Spec(&'static str);
 impl SpecLoader for Spec {
-    async fn load(&self, location: &str) -> Result<OpenApiDocument, OpenApiError> {
+    fn load(&self, location: &str) -> impl Future<Output = Result<OpenApiDocument, OpenApiError>> {
         assert_eq!(location, "test-spec");
-        serde_json::from_str(self.0).map_err(|source| OpenApiError::Json { source })
+        ready(serde_json::from_str(self.0).map_err(|source| OpenApiError::Json { source }))
     }
 }
 
@@ -94,7 +96,7 @@ async fn native_loader_missing_file() {
         response.message,
         format!("Failed to load OpenAPI spec: OpenAPI spec not found at {path}")
     );
-    tokio::fs::write(&location, r#"{"paths":{"/test":{"get":{}}}}"#)
+    write(&location, r#"{"paths":{"/test":{"get":{}}}}"#)
         .await
         .unwrap();
     let success = preview_openapi_tools(path, &loader).await;

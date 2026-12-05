@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{ClientFactory, Operation, Reply, Runner, TemporaryRunner, operate};
+use super::{ClientFactory, Operation, Reply, Runner as _, TemporaryRunner, operate};
 use crate::mcp::preview_staging::client::PreviewClient;
 use betterlite_config::sections::mcp_tool_helpers::Settings;
 use betterlite_mcp::client::cleanup::failure::Failure;
@@ -10,10 +10,11 @@ use betterlite_mcp::mcp_preview::{Outcome, PreviewRequest};
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
+use std::future::{Future, ready};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 
 fn timeouts() -> Timeouts {
     Timeouts::try_from(&Settings::default()).unwrap()
@@ -29,13 +30,13 @@ impl PreviewClient for FakeClient {
     fn timeout(&self) -> Option<Duration> {
         self.timeout
     }
-    async fn connect(&mut self) -> Result<(), Self::Error> {
-        self.connects += 1;
-        Ok(())
+    fn connect(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
+        self.connects = self.connects.checked_add(1).unwrap();
+        ready(Ok(()))
     }
     async fn list_tools(&mut self, listing: Duration) -> Result<Vec<McpTool>, Self::Error> {
         assert_eq!(listing, Duration::from_secs(30));
-        tokio::time::sleep(self.delay).await;
+        sleep(self.delay).await;
         Ok(vec![McpTool {
             name: "test-tool".to_owned(),
             description: None,
@@ -113,21 +114,24 @@ async fn connection_opens_session() {
 struct TestFactory(bool);
 impl ClientFactory for TestFactory {
     type Client = FakeClient;
-    async fn create(&self, request: PreparedPreview) -> Result<Self::Client, Failure<io::Error>> {
+    fn create(
+        &self,
+        request: PreparedPreview,
+    ) -> impl Future<Output = Result<Self::Client, Failure<io::Error>>> {
         assert_eq!(
             request.server.fields.url.as_deref(),
             Some("https://test-host")
         );
         if self.0 {
-            return Err(Failure::Error(Arc::new(io::Error::from(
+            return ready(Err(Failure::Error(Arc::new(io::Error::from(
                 io::ErrorKind::ConnectionRefused,
-            ))));
+            )))));
         }
-        Ok(FakeClient {
+        ready(Ok(FakeClient {
             timeout: None,
             delay: Duration::ZERO,
             connects: 0,
-        })
+        }))
     }
 }
 

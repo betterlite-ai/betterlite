@@ -16,6 +16,7 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeSet;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -32,32 +33,35 @@ struct FakeRunner {
     registry: SharedRegistry,
 }
 impl Runner for FakeRunner {
-    async fn run(
+    fn run(
         &self,
         request: PreviewRequest,
         operation: Operation,
-    ) -> Result<Outcome<Reply>, Cancelled> {
+    ) -> impl Future<Output = Result<Outcome<Reply>, Cancelled>> {
         if request.server.server_name.as_deref() == Some("test-cancel") {
-            return Err(Cancelled);
+            return ready(Err(Cancelled));
         }
         self.calls.lock().unwrap().push((operation, request));
-        Ok(if self.fail {
+        ready(Ok(if self.fail {
             Outcome::Error(ErrorResponse::from("the server is unreachable".to_owned()))
         } else {
             Outcome::Success(Reply::Connected { status: "ok" })
-        })
+        }))
     }
 }
 struct FakeSpec;
 impl SpecLoader for FakeSpec {
-    async fn load(&self, location: &str) -> Result<OpenApiDocument, OpenApiError> {
+    fn load(&self, location: &str) -> impl Future<Output = Result<OpenApiDocument, OpenApiError>> {
         if location == "test-missing" {
-            return Err(OpenApiError::SpecNotFound {
+            return ready(Err(OpenApiError::SpecNotFound {
                 location: location.to_owned(),
-            });
+            }));
         }
         assert_eq!(location, "test-spec");
-        Ok(serde_json::from_str(r#"{"paths":{"/test":{"get":{}}}}"#).unwrap())
+        ready(Ok(serde_json::from_str(
+            r#"{"paths":{"/test":{"get":{}}}}"#,
+        )
+        .unwrap()))
     }
 }
 
@@ -143,25 +147,18 @@ async fn stages_before_runner(#[case] path: &str, #[case] operation: Operation) 
         body,
         serde_json::from_str::<Json>(r#"{"status":"ok"}"#).unwrap()
     );
-    let calls = runner.calls.lock().unwrap();
+    let mut calls = runner.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    let (seen_operation, request) = calls.first().unwrap();
-    assert_eq!(*seen_operation, operation);
+    let (seen_operation, request) = calls.pop().unwrap();
+    drop(calls);
+    assert_eq!(seen_operation, operation);
     assert!(request.server.credentials.is_some());
     assert_eq!(
-        request
-            .oauth2_headers
-            .get("Authorization")
-            .unwrap()
-            .expose_secret(),
+        request.oauth2_headers["Authorization"].expose_secret(),
         "Bearer test-upstream"
     );
     assert_eq!(
-        request
-            .raw_headers
-            .get("x-litellm-api-key")
-            .unwrap()
-            .expose_secret(),
+        request.raw_headers["x-litellm-api-key"].expose_secret(),
         "test-proxy"
     );
     assert_eq!(

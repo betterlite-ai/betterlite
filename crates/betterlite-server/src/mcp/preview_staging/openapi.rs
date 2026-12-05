@@ -116,7 +116,7 @@ fn description(operation: &Operation, method: &str, path: &str) -> String {
         .description
         .as_deref()
         .filter(|text| !text.is_empty())
-        .or(operation.summary.as_deref().filter(|text| !text.is_empty()))
+        .or_else(|| operation.summary.as_deref().filter(|text| !text.is_empty()))
         .map_or_else(
             || format!("{} {path}", method.to_uppercase()),
             str::to_owned,

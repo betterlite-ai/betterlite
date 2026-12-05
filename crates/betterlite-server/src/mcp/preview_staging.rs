@@ -114,15 +114,11 @@ fn preview_oauth_headers(
     headers: &RawHeaders,
 ) -> Option<Headers> {
     // Without the primary x-litellm-api-key header, Authorization is the caller's LiteLLM key and must never be forwarded upstream.
-    if staged_request
+    (staged_request
         .auth_type
         .is_some_and(|auth| UPSTREAM_DISCOVERY_AUTH_TYPES.contains(&auth))
         && headers
             .lookup(LITELLM_API_KEY_HEADER)
-            .is_some_and(|value| !value.is_empty())
-    {
-        Some(oauth2_headers(headers))
-    } else {
-        None
-    }
+            .is_some_and(|value| !value.is_empty()))
+    .then(|| oauth2_headers(headers))
 }

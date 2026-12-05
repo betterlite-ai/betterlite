@@ -92,7 +92,7 @@ fn selects_credentials(#[case] auth: &str, #[case] expected: (bool, bool)) {
     assert_eq!(staged.oauth2_headers.is_some(), oauth);
     if let Some(selected) = staged.oauth2_headers {
         assert_eq!(
-            selected.get("Authorization").unwrap().expose_secret(),
+            selected["Authorization"].expose_secret(),
             "Bearer test-upstream"
         );
     }

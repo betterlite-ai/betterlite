@@ -32,7 +32,7 @@ pub struct PreviewState<Run, Specs> {
     pub stdio: StdioPolicy,
 }
 
-pub fn router<Run, Specs>(state: PreviewState<Run, Specs>) -> Router
+pub fn router<Run, Specs>(initial: PreviewState<Run, Specs>) -> Router
 where
     Run: Runner,
     Specs: SpecLoader,
@@ -58,7 +58,7 @@ where
                 },
             ),
         )
-        .with_state(Arc::new(state))
+        .with_state(Arc::new(initial))
 }
 
 async fn dispatch<Run, Specs>(
@@ -82,7 +82,7 @@ where
     }
     let staged = match prepare(state, request).await {
         Ok(staged) => staged,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if operation == Operation::Tools
         && let Some(path) = staged
@@ -102,7 +102,11 @@ where
 async fn prepare<Run, Specs>(
     state: &PreviewState<Run, Specs>,
     request: Request,
-) -> Result<PreviewRequest, Response> {
+) -> Result<PreviewRequest, Box<Response>>
+where
+    Run: Runner,
+    Specs: SpecLoader,
+{
     let headers = request_headers(request.headers())?;
     let raw_headers = safe_headers(Some(request.headers()))
         .into_iter()
@@ -110,14 +114,15 @@ async fn prepare<Run, Specs>(
         .collect();
     let Json(input) = Json::<Input>::from_request(request, &())
         .await
-        .map_err(JsonRejection::into_response)?;
+        .map_err(JsonRejection::into_response)
+        .map_err(Box::new)?;
     let payload = NewMCPServerRequest::from_value(&input, &state.stdio)
-        .map_err(|error| validation_response(error, input))?;
+        .map_err(|error| Box::new(validation_response(error, input)))?;
     let staged = {
         let registry = state.registry.read().await;
         stage_server_test(payload, &headers, &registry).map_err(|error| {
             tracing::error!("Could not stage MCP preview: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
         })?
     };
     Ok(PreviewRequest {
@@ -128,20 +133,22 @@ async fn prepare<Run, Specs>(
     })
 }
 
-fn request_headers(headers: &HeaderMap) -> Result<RawHeaders, Response> {
+fn request_headers(headers: &HeaderMap) -> Result<RawHeaders, Box<Response>> {
     let pairs: Vec<_> = headers
         .iter()
         .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
         .collect();
     RawHeaders::from_pairs(&pairs).map_err(|error| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(Refusal {
-                detail: Detail {
-                    error: error.to_string(),
-                },
-            }),
+        Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(Refusal {
+                    detail: Detail {
+                        error: error.to_string(),
+                    },
+                }),
+            )
+                .into_response(),
         )
-            .into_response()
     })
 }
