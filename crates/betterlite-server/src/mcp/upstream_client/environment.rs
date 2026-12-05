@@ -33,9 +33,9 @@ pub enum EnvError {
 }
 
 pub struct UserEnvironment {
-    pub reader: Option<Arc<dyn UserEnvReader>>,
-    pub clock: Arc<dyn Clock>,
-    pub proxy_base_url: Option<String>,
+    pub(super) reader: Option<Arc<dyn UserEnvReader>>,
+    pub(super) clock: Arc<dyn Clock>,
+    pub(super) proxy_base_url: Option<String>,
     pub(super) cache: Mutex<IndexMap<(String, String), (Instant, Headers)>>,
 }
 

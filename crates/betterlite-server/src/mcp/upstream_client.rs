@@ -101,8 +101,8 @@ pub struct PreparedClient {
 }
 
 pub struct UpstreamClients {
-    services: Services,
-    settings: Settings,
+    pub services: Services,
+    pub settings: Settings,
     pub environment: UserEnvironment,
 }
 

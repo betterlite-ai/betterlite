@@ -2,17 +2,20 @@
 
 use super::support::{DiscoveryRecord, clients, record, request};
 use crate::mcp::upstream_client::callbacks::LegacyCallbacks;
+use crate::mcp::upstream_client::ports::CallbackFactory as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::client::sdk_runtime::handler::{ElicitationRequest, SamplingRequest};
+use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::request_context::elicitation::{
     DownstreamElicitSession, ElicitAction, ElicitRequestParams, ElicitResult,
 };
 use betterlite_mcp::request_context::legacy_callbacks::{
-    CallerCapture, SamplingCall, SamplingHandler,
+    CallerCapture, CapturedElicitation, SamplingCall, SamplingHandler,
 };
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
 use rmcp::model::{ElicitationAction, ErrorData};
+use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -38,7 +41,6 @@ impl SamplingHandler<UserAPIKeyAuth> for Sampling {
         )))
     }
 }
-#[derive(Clone)]
 struct Downstream;
 impl DownstreamElicitSession for Downstream {
     type Error = Infallible;
@@ -59,8 +61,10 @@ async fn callbacks_capture_caller_and_relay_elicitation() {
     let mut manager = clients(&server);
     manager.services.callbacks = Box::new(LegacyCallbacks {
         sampling,
-        downstream: Some(Downstream),
-        capabilities: None,
+        elicitation: Arc::new(CapturedElicitation {
+            session: Some(Downstream),
+            capabilities: None,
+        }),
     });
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let raw = [("X-Test".to_owned(), SecretString::from("captured"))];
@@ -117,8 +121,10 @@ async fn callbacks_are_absent_when_disabled_and_decline_without_peer() {
     let mut manager = clients(&server);
     manager.services.callbacks = Box::new(LegacyCallbacks::<Sampling, Downstream> {
         sampling: Sampling::default(),
-        downstream: None,
-        capabilities: None,
+        elicitation: Arc::new(CapturedElicitation {
+            session: None,
+            capabilities: None,
+        }),
     });
     let prepared = manager
         .create_client(&mut request(&server), &mut McpContext::default())
@@ -146,4 +152,70 @@ async fn callbacks_are_absent_when_disabled_and_decline_without_peer() {
         .await
         .unwrap();
     assert_eq!(result.action, ElicitationAction::Decline);
+}
+
+#[rstest]
+#[case::url(
+    r#"{"elicitation":{"url":{}}}"#,
+    ElicitationAction::Accept,
+    ElicitationAction::Decline
+)]
+#[case::form(
+    r#"{"elicitation":{"form":{}}}"#,
+    ElicitationAction::Decline,
+    ElicitationAction::Accept
+)]
+#[case::both(
+    r#"{"elicitation":{"url":{},"form":{}}}"#,
+    ElicitationAction::Accept,
+    ElicitationAction::Accept
+)]
+#[case::neither("{}", ElicitationAction::Decline, ElicitationAction::Decline)]
+#[tokio::test]
+async fn repeated_handlers_preserve_downstream_capabilities(
+    #[case] capabilities: &str,
+    #[case] url_action: ElicitationAction,
+    #[case] form_action: ElicitationAction,
+) {
+    let factory = LegacyCallbacks {
+        sampling: Sampling::default(),
+        elicitation: Arc::new(CapturedElicitation {
+            session: Some(Downstream),
+            capabilities: Some(serde_json::from_str(capabilities).unwrap()),
+        }),
+    };
+    let caller = CallerCapture {
+        user_api_key_auth: None,
+        raw_headers: None,
+        client_ip: None,
+    };
+    let enabled = ClientCapabilities {
+        sampling: false,
+        elicitation: true,
+    };
+    let first = factory
+        .handlers(caller.clone(), enabled)
+        .elicitation
+        .unwrap();
+    let second = factory.handlers(caller, enabled).elicitation.unwrap();
+    drop(factory);
+    let url = first
+        .respond(ElicitationRequest::Url {
+            message: "login".to_owned(),
+            url: "https://idp.test/".to_owned(),
+            elicitation_id: None,
+        })
+        .await
+        .unwrap();
+    let form = second
+        .respond(
+            serde_json::from_str::<ElicitationRequest>(
+                r#"{"mode":"form","message":"value","requestedSchema":{"type":"object"}}"#,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(url.action, url_action);
+    assert_eq!(form.action, form_action);
 }

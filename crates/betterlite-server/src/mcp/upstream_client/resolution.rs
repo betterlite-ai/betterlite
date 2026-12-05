@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 #[derive(Default, Deserialize)]
 pub(super) struct Identity {
-    pub user_id: Option<String>,
-    team_id: Option<String>,
-    org_id: Option<String>,
+    pub(super) user_id: Option<String>,
+    pub(super) team_id: Option<String>,
+    pub(super) org_id: Option<String>,
 }
 
 pub(super) fn identity(auth: Option<&UserAPIKeyAuth>) -> Result<Identity, serde_json::Error> {

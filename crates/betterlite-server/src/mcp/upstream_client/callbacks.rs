@@ -14,7 +14,6 @@ use betterlite_mcp::request_context::legacy_callbacks::{
     SamplingCallback as _, SamplingHandler,
 };
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
-use betterlite_mcp::wire_compat::capabilities::policy::ClientCapabilities;
 use rmcp::model::{ElicitationAction, ErrorData};
 use std::future::Future;
 use std::pin::Pin;
@@ -22,12 +21,11 @@ use std::sync::Arc;
 
 pub struct LegacyCallbacks<S, E> {
     pub sampling: S,
-    pub downstream: Option<E>,
-    pub capabilities: Option<ClientCapabilities>,
+    pub elicitation: Arc<CapturedElicitation<E>>,
 }
 
 struct Sampling<S>(CapturedSampling<UserAPIKeyAuth, S>);
-struct Elicitation<E>(CapturedElicitation<E>);
+struct Elicitation<E>(Arc<CapturedElicitation<E>>);
 
 impl<S> SamplingResponder for Sampling<S>
 where
@@ -114,7 +112,7 @@ where
         + Send
         + Sync
         + 'static,
-    E: DownstreamElicitSession + Clone + Send + Sync + 'static,
+    E: DownstreamElicitSession + Send + Sync + 'static,
 {
     fn handlers(
         &self,
@@ -132,10 +130,7 @@ where
             }),
             elicitation: enabled.elicitation.then(|| {
                 let responder: Arc<dyn ElicitationResponder> =
-                    Arc::new(Elicitation(CapturedElicitation {
-                        session: self.downstream.clone(),
-                        capabilities: self.capabilities.clone(),
-                    }));
+                    Arc::new(Elicitation(Arc::clone(&self.elicitation)));
                 responder
             }),
         }
