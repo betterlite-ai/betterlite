@@ -72,7 +72,9 @@ class _ProviderCalls:
         self._responses = [_Scripted.model_validate(item) for item in responses]
         self.calls: list[dict[str, JsonValue]] = []
 
-    async def __call__(self, *_args: object, **kwargs: object) -> ResponsesAPIResponse:  # ast-grep-ignore: no-loose-types
+    async def __call__(
+        self, *_args: object, **kwargs: object  # ast-grep-ignore: no-loose-types
+    ) -> ResponsesAPIResponse:
         self.calls.append(CALL.validate_python(kwargs))
         return self._responses.pop(0)
 
@@ -82,7 +84,9 @@ class _Searches:
         self.results = results
         self.calls: list[dict[str, JsonValue]] = []
 
-    async def __call__(self, *_args: object, **kwargs: object) -> VectorStoreSearchResponse:  # ast-grep-ignore: no-loose-types
+    async def __call__(
+        self, *_args: object, **kwargs: object  # ast-grep-ignore: no-loose-types
+    ) -> VectorStoreSearchResponse:
         self.calls.append(CALL.validate_python(kwargs))
         return VectorStoreSearchResponse(data=self.results)
 
@@ -100,7 +104,7 @@ class _Diagnostics(logging.Handler):
             self.entries.append({"level": record.levelname.lower(), "message": message})
 
 
-try_mcp_gateway, try_file_search = cast(Dispatch, responses_main._responses_try_dispatch_mcp_gateway), cast(Dispatch, responses_main._responses_try_dispatch_emulated_file_search)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
+try_mcp_gateway, try_file_search = cast(Dispatch, responses_main._responses_try_dispatch_mcp_gateway), cast(Dispatch, responses_main._responses_try_dispatch_emulated_file_search)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
 
 
 def _named(call: CallSpec) -> dict[str, object]:  # ast-grep-ignore: no-loose-types
@@ -228,7 +232,11 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
         logger.removeHandler(capture)
         logger.setLevel(previous_level)
     calls = [_call_view(item) for item in provider.calls]
-    found = [_search_view(item, len(searches.results)) for item in searches.calls] if path == "file_search" else []
+    found = (
+        [_search_view(item, len(searches.results)) for item in searches.calls]
+        if path == "file_search"
+        else []
+    )
     match outcome:
         case MCPEnhancedStreamingIterator():
             streaming = {"discovery_events": len(outcome.mcp_events)}
