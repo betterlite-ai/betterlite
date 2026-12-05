@@ -1,0 +1,6 @@
+kind: helper
+name: tool-round-followup
+call:
+  responses_mcp_stream_loop: {"params": {"model": "test", "input": "hi", "tools": [], "tool_choice": "required", "store": false}, "initial": {"type": "response.completed", "sequence_number": 1, "response": {"id": "resp", "created_at": 1, "model": "test", "object": "response", "status": "completed", "output": [{"type": "function_call", "id": "fc", "call_id": "call", "name": "weather", "arguments": "{\"city\":\"Paris\"}", "status": "completed"}]}}, "followups": [{"type": "response.completed", "sequence_number": 1, "response": {"id": "resp", "created_at": 1, "model": "test", "object": "response", "status": "completed", "output": [{"type": "function_call", "id": "fc", "call_id": "call", "name": "weather", "arguments": "{\"city\":\"Paris\"}", "status": "completed"}]}}, {"type": "response.completed", "sequence_number": 1, "response": {"id": "resp", "created_at": 1, "model": "test", "object": "response", "status": "completed", "output": []}}], "results": [{"tool_call_id": "call", "name": "weather", "result": "sunny"}], "tool_failure": false, "followup_failure": false, "cancel": false}
+env: {}
+compare: {ignore: []}
