@@ -35,6 +35,18 @@ fn headers(entries: &[(&str, &str)]) -> Headers {
         .collect()
 }
 
+fn registry(record: MCPServer) -> ServerRegistry {
+    ServerRegistry::new(
+        RegistrySettings {
+            public_mcp_servers: Vec::new(),
+            public_hub_strict: false,
+            internal_ip_ranges: None,
+        },
+        vec![record],
+        Vec::new(),
+    )
+}
+
 #[test]
 fn header_order_and_protected_authorization() {
     let mut record = server();
@@ -54,16 +66,12 @@ fn header_order_and_protected_authorization() {
         auth: None,
     };
     assert_eq!(
-        prepare_headers(&input, None, None)
-            .unwrap()
-            .get("X-Trace")
-            .unwrap()
-            .expose_secret(),
+        prepare_headers(&input, None, None).unwrap()["X-Trace"].expose_secret(),
         "inbound"
     );
     let built = prepare_headers(&input, Some(&static_values), Some(&hook)).unwrap();
-    assert_eq!(built.get("X-Trace").unwrap().expose_secret(), "hook");
-    assert_eq!(built.get("X-Static").unwrap().expose_secret(), "kept");
+    assert_eq!(built["X-Trace"].expose_secret(), "hook");
+    assert_eq!(built["X-Static"].expose_secret(), "kept");
     assert_eq!(built.len(), 2);
     record.fields.auth_type = Some(MCPAuth::ApiKey);
     let api_key = HeaderInput {
@@ -74,26 +82,14 @@ fn header_order_and_protected_authorization() {
         auth: None,
     };
     assert_eq!(
-        prepare_headers(&api_key, None, Some(&hook))
-            .unwrap()
-            .get("authorization")
-            .unwrap()
-            .expose_secret(),
+        prepare_headers(&api_key, None, Some(&hook)).unwrap()["authorization"].expose_secret(),
         "untrusted"
     );
 }
 
 #[test]
 fn resolves_owned_tool_and_refuses_name_only_unknown() {
-    let registry = ServerRegistry::new(
-        RegistrySettings {
-            public_mcp_servers: Vec::new(),
-            public_hub_strict: false,
-            internal_ip_ranges: None,
-        },
-        vec![server()],
-        Vec::new(),
-    );
+    let registry = registry(server());
     let owners = ToolOwners {
         mapping: BTreeMap::from([("alias-work".to_owned(), "alias".to_owned())]),
     };
@@ -143,7 +139,7 @@ async fn limits_reuse_resize_disable_and_release() {
     let same = limits.semaphore("one", Some(1)).unwrap().unwrap();
     assert!(Arc::ptr_eq(&first, &same));
     let held = Arc::clone(&first).acquire_owned().await.unwrap();
-    assert!(same.try_acquire().is_err());
+    same.try_acquire().unwrap_err();
     drop(held);
     assert_eq!(same.available_permits(), 1);
     let resized = limits.semaphore("one", Some(2)).unwrap().unwrap();
@@ -207,10 +203,7 @@ fn header_slot_protection_and_per_server_precedence() {
     let AuthValue::Headers(values) = &selected else {
         panic!("expected per server headers");
     };
-    assert_eq!(
-        values.get("Authorization").unwrap().expose_secret(),
-        "upstream"
-    );
+    assert_eq!(values["Authorization"].expose_secret(), "upstream");
     let hook = headers(&[("authorization", "hook"), ("X-Hook", "kept")]);
     let base = HeaderInput {
         server: &record,
@@ -222,11 +215,8 @@ fn header_slot_protection_and_per_server_precedence() {
     assert_eq!(prepare_headers(&base, None, Some(&hook)).unwrap().len(), 1);
     let empty = AuthValue::Headers(Headers::new());
     let available = HeaderInput {
-        server: &record,
         credential: Some(&empty),
-        oauth: None,
-        raw: &[],
-        auth: None,
+        ..base
     };
     assert_eq!(
         prepare_headers(&available, None, Some(&hook))
@@ -241,6 +231,12 @@ fn header_slot_protection_and_per_server_precedence() {
             .len(),
         2
     );
+}
+
+#[test]
+fn global_credential_is_used_only_without_a_server_match() {
+    let record = server();
+    let global = SecretString::from("global".to_owned());
     let AuthValue::Text(fallback) =
         select_credential(&record, Some(&BTreeMap::new()), Some(&global)).unwrap()
     else {
@@ -254,15 +250,7 @@ fn header_slot_protection_and_per_server_precedence() {
 fn lookup_stdio_and_bare_fallback_respect_server_constraint() {
     let mut record = server();
     record.fields.transport = MCPTransport::Stdio;
-    let registry = ServerRegistry::new(
-        RegistrySettings {
-            public_mcp_servers: Vec::new(),
-            public_hub_strict: false,
-            internal_ip_ranges: None,
-        },
-        vec![record],
-        Vec::new(),
-    );
+    let registry = registry(record);
     let owners = ToolOwners {
         mapping: BTreeMap::from([("work".to_owned(), "alias".to_owned())]),
     };
@@ -288,28 +276,12 @@ fn lookup_stdio_and_bare_fallback_respect_server_constraint() {
     let mut enabled = stdio.clone();
     enabled.enabled = true;
     lookup.stdio = &enabled;
-    assert_eq!(
-        resolve_server(&lookup, "", "work")
-            .unwrap()
-            .fields
-            .server_id,
-        "one"
-    );
-    assert_eq!(
-        resolve_server(&lookup, "alias", "work")
-            .unwrap()
-            .fields
-            .server_id,
-        "one"
-    );
-    assert!(resolve_server(&lookup, "other", "work").is_err());
-    assert!(resolve_server(&lookup, "alias", "absent").is_err());
-    assert!(
-        CallError::NotFound("absent".to_owned())
-            .http_response()
-            .unwrap()
-            .is_none()
-    );
+    let unnamed = resolve_server(&lookup, "", "work").unwrap();
+    let named = resolve_server(&lookup, "alias", "work").unwrap();
+    assert_eq!(unnamed.fields.server_id, "one");
+    assert_eq!(named.fields.server_id, "one");
+    resolve_server(&lookup, "other", "work").unwrap_err();
+    resolve_server(&lookup, "alias", "absent").unwrap_err();
 }
 
 #[test]
@@ -324,11 +296,9 @@ fn limits_reject_unrepresentable_counts_without_panicking() {
             .available_permits(),
         Semaphore::MAX_PERMITS
     );
-    assert!(
-        limits
-            .semaphore("max", Some(maximum.checked_add(1).unwrap()))
-            .is_err()
-    );
+    limits
+        .semaphore("max", Some(maximum.checked_add(1).unwrap()))
+        .unwrap_err();
 }
 
 #[test]
@@ -355,20 +325,15 @@ fn forwarded_oauth_survives_when_admission_credential_is_separate() {
         auth: None,
     };
     let outgoing = prepare_headers(&input, None, None).unwrap();
-    assert_eq!(
-        outgoing.get("Authorization").unwrap().expose_secret(),
-        "Bearer upstream"
-    );
-    assert_eq!(outgoing.get("X-OAuth").unwrap().expose_secret(), "kept");
+    assert_eq!(outgoing["Authorization"].expose_secret(), "Bearer upstream");
+    assert_eq!(outgoing["X-OAuth"].expose_secret(), "kept");
     assert!(!outgoing.contains_key("X-Trace"));
     assert!(
         prepare_headers(
             &HeaderInput {
-                server: &record,
-                credential: None,
                 oauth: None,
                 raw: &[],
-                auth: None
+                ..input
             },
             None,
             None
@@ -413,15 +378,7 @@ fn hook_authorization_warning_requires_an_injected_authorization() {
 
 #[test]
 fn explicit_prefixed_owner_does_not_require_a_name_only_exposure_match() {
-    let registry = ServerRegistry::new(
-        RegistrySettings {
-            public_mcp_servers: Vec::new(),
-            public_hub_strict: false,
-            internal_ip_ranges: None,
-        },
-        vec![server()],
-        Vec::new(),
-    );
+    let registry = registry(server());
     let owners = ToolOwners {
         mapping: BTreeMap::from([("old-work".to_owned(), "alias".to_owned())]),
     };
@@ -440,5 +397,15 @@ fn explicit_prefixed_owner_does_not_require_a_name_only_exposure_match() {
             .server_id,
         "one"
     );
-    assert!(resolve_server(&lookup, "My_Server", "work").is_err());
+    resolve_server(&lookup, "My_Server", "work").unwrap_err();
+}
+
+#[test]
+fn missing_tool_has_no_http_override() {
+    assert!(
+        CallError::NotFound("absent".to_owned())
+            .http_response()
+            .unwrap()
+            .is_none()
+    );
 }

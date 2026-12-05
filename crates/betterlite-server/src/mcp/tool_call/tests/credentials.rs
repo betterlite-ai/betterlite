@@ -4,6 +4,8 @@ use super::super::credentials::{OAuthRead, byok_header, stored_oauth_headers};
 use super::super::error::CallError;
 use super::{headers, server};
 use crate::mcp::ops_auth::byok::{ByokChecks, ByokError, CredentialRead};
+use crate::mcp::upstream_client::Caller;
+use crate::mcp::upstream_client::resolution::{identity, subject};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
@@ -13,20 +15,22 @@ use betterlite_mcp::credential_contracts::byok_cache::{ByokCredentialCache, Syst
 use betterlite_mcp::oauth_resource::challenge::byok_www_authenticate;
 use betterlite_mcp::server_record::MCPServer;
 use futures_util::future::BoxFuture;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::time::Duration;
 
 struct Store(Option<&'static str>);
 impl CredentialRead for Store {
-    async fn credential(
+    fn credential(
         &self,
         user: &str,
         server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
         assert_eq!((user, server), ("user", "one"));
-        Ok(self.0.map(|value| SecretString::from(value.to_owned())))
+        ready(Ok(self.0.map(|value| SecretString::from(value.to_owned()))))
     }
 }
 
@@ -39,9 +43,20 @@ fn cache() -> ByokCredentialCache {
     }
 }
 
+#[rstest]
+#[case::ordinary_empty(false, None, None, None)]
+#[case::ordinary_supplied(false, None, Some("supplied"), Some("supplied"))]
+#[case::stored(true, Some("user"), None, Some("stored"))]
+#[case::validated(true, Some("user"), Some("supplied"), Some("supplied"))]
 #[tokio::test]
-async fn byok_keeps_non_byok_and_loads_or_checks_credentials() {
+async fn byok_keeps_non_byok_and_loads_or_checks_credentials(
+    #[case] byok: bool,
+    #[case] user: Option<&str>,
+    #[case] supplied: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
     let mut record = server();
+    record.fields.is_byok = byok;
     let stored = Store(Some("stored"));
     let cache = cache();
     let checks = ByokChecks {
@@ -50,44 +65,11 @@ async fn byok_keeps_non_byok_and_loads_or_checks_credentials() {
         proxy_base_url: "https://proxy.test",
         root_path: "/root",
     };
-    let supplied = SecretString::from("supplied".to_owned());
-    assert!(
-        byok_header(&checks, &record, None, None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        byok_header(&checks, &record, None, Some(&supplied))
-            .await
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "supplied"
-    );
-    record.fields.is_byok = true;
-    assert_eq!(
-        byok_header(&checks, &record, Some("user"), None)
-            .await
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "stored"
-    );
-    assert_eq!(
-        byok_header(&checks, &record, Some("user"), Some(&supplied))
-            .await
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "supplied"
-    );
-    assert!(matches!(
-        byok_header(&checks, &record, None, Some(&supplied))
-            .await
-            .unwrap_err(),
-        CallError::Byok(ByokError::Challenge { status: 401, .. })
-    ));
+    let header = supplied.map(SecretString::from);
+    let actual = byok_header(&checks, &record, user, header.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(actual.as_ref().map(SecretString::expose_secret), expected);
 }
 
 #[tokio::test]
@@ -118,27 +100,39 @@ async fn missing_byok_returns_exact_detail_and_challenge() {
         )]
     );
     let detail: BTreeMap<String, String> = serde_json::from_value(response.detail).unwrap();
-    assert_eq!(detail.get("error").unwrap(), "byok_auth_required");
-    assert_eq!(detail.get("server_id").unwrap(), "one");
-    assert_eq!(detail.get("server_name").unwrap(), "Display");
+    assert_eq!(detail["error"], "byok_auth_required");
+    assert_eq!(detail["server_id"], "one");
+    assert_eq!(detail["server_name"], "Display");
     assert_eq!(
-        detail.get("message").unwrap(),
+        detail["message"],
         "No stored credential found for this BYOK server. Complete the OAuth authorization flow to provide your API key."
     );
-    record.fields.server_name = None;
-    let CallError::Byok(ByokError::Challenge {
-        detail: fallback, ..
-    }) = byok_header(&checks, &record, None, None).await.unwrap_err()
-    else {
-        panic!("expected fallback challenge");
-    };
-    assert_eq!(fallback.server_name, "My Server");
+}
+
+#[rstest]
+#[case::absent(None)]
+#[case::supplied(Some("supplied"))]
+#[tokio::test]
+async fn byok_missing_identity_and_storage_return_challenges(#[case] header: Option<&str>) {
+    let mut record = server();
+    record.fields.is_byok = true;
+    let cache = cache();
     let unavailable = ByokChecks::<Store> {
         database: None,
         cache: &cache,
         proxy_base_url: "https://proxy.test",
         root_path: "/root",
     };
+    let supplied = header.map(SecretString::from);
+    let CallError::Byok(ByokError::Challenge {
+        detail: fallback, ..
+    }) = byok_header(&unavailable, &record, None, supplied.as_ref())
+        .await
+        .unwrap_err()
+    else {
+        panic!("expected fallback challenge");
+    };
+    assert_eq!(fallback.server_name, "My Server");
     assert!(matches!(
         byok_header(&unavailable, &record, Some("new-user"), None)
             .await
@@ -175,37 +169,13 @@ async fn stored_oauth_only_fills_legacy_user_oauth_without_client_headers() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        result.get("Authorization").unwrap().expose_secret(),
-        "Bearer stored"
-    );
+    assert_eq!(result["Authorization"].expose_secret(), "Bearer stored");
     let caller = headers(&[("Authorization", "Bearer caller")]);
     let forwarded = stored_oauth_headers(&token, &record, Some(&caller), Some(&principal))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        forwarded.get("Authorization").unwrap().expose_secret(),
-        "Bearer caller"
-    );
-    assert!(
-        stored_oauth_headers(&token, &record, None, None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        stored_oauth_headers(&token, &record, None, Some(&auth(None)))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        stored_oauth_headers(&token, &record, None, Some(&auth(Some(""))))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(forwarded["Authorization"].expose_secret(), "Bearer caller");
     record.fields.auth_type = None;
     assert!(
         stored_oauth_headers(&token, &record, None, Some(&principal))
@@ -285,9 +255,7 @@ async fn stored_oauth_skips_ineligible_servers_without_reading() {
         stored_oauth_headers(&never_read, &record, Some(&caller), Some(&principal))
             .await
             .unwrap()
-            .unwrap()
-            .get("Authorization")
-            .unwrap()
+            .unwrap()["Authorization"]
             .expose_secret(),
         "Bearer caller"
     );
@@ -298,4 +266,53 @@ async fn stored_oauth_skips_ineligible_servers_without_reading() {
             .unwrap()
             .is_none()
     );
+}
+
+#[rstest]
+#[case::anonymous(None)]
+#[case::missing_user(Some(auth(None)))]
+#[case::empty_user(Some(auth(Some(""))))]
+#[tokio::test]
+async fn stored_oauth_requires_nonempty_user(#[case] principal: Option<UserAPIKeyAuth>) {
+    let mut record = server();
+    record.fields.auth_type = Some(MCPAuth::Oauth2);
+    record.fields.delegate_auth_to_upstream = true;
+    assert!(
+        stored_oauth_headers(&never_read, &record, None, principal.as_ref())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn shared_identity_preserves_user_team_org_and_subject_token() {
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([
+        ("user_id".to_owned(), JsonData::String("user".to_owned())),
+        ("team_id".to_owned(), JsonData::String("team".to_owned())),
+        ("org_id".to_owned(), JsonData::String("org".to_owned())),
+    ])))
+    .unwrap();
+    let projected = identity(Some(&principal)).unwrap();
+    assert_eq!(projected.user.as_deref(), Some("user"));
+    assert_eq!(projected.team.as_deref(), Some("team"));
+    assert_eq!(projected.org.as_deref(), Some("org"));
+    let token = SecretString::from("subject-token");
+    let caller = Caller {
+        auth: Some(&principal),
+        raw_headers: &[],
+        client_ip: None,
+        root_path: "",
+    };
+    let resolved = subject(&caller, Some(&token)).unwrap();
+    assert_eq!(resolved.subject_id, "user");
+    assert_eq!(resolved.tenant_id, "org");
+    assert_eq!(
+        resolved.inbound_token.unwrap().expose_secret(),
+        "subject-token"
+    );
+    let anonymous = identity(None).unwrap();
+    assert!(anonymous.user.is_none());
+    assert!(anonymous.team.is_none());
+    assert!(anonymous.org.is_none());
 }

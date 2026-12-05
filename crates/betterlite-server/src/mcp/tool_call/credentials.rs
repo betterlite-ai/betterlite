@@ -5,20 +5,18 @@ use crate::mcp::upstream_auth::failures::materialize_auth_headers;
 use crate::mcp::upstream_auth::openapi::passthrough_token;
 use crate::mcp::upstream_auth::tokens::extract_subject_token;
 use crate::mcp::upstream_auth::{Headers, take_forwarded_authorization};
-use crate::mcp::upstream_client::resolution::Resolution;
+use crate::mcp::upstream_client::resolution::{Resolution, identity, subject};
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_mcp::credential_contracts::auth_spec::AuthSpecKind;
-use betterlite_mcp::credential_contracts::server_spec::Subject;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::oauth_resource::challenge::byok_www_authenticate;
-use betterlite_mcp::outbound_credentials::adapter::{UserPrincipal, to_server_spec, to_subject};
+use betterlite_mcp::outbound_credentials::adapter::to_server_spec;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use futures_util::future::BoxFuture;
-use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use secrecy::SecretString;
 use std::future::ready;
 pub type OAuthRead = dyn for<'call> Fn(
         &'call MCPServer,
@@ -26,40 +24,15 @@ pub type OAuthRead = dyn for<'call> Fn(
     ) -> BoxFuture<'call, Result<Option<SecretString>, TokenResolutionError>>
     + Send
     + Sync;
-#[derive(Default, Deserialize)]
-pub(super) struct Identity {
-    pub user_id: Option<String>,
-    team_id: Option<String>,
-    org_id: Option<String>,
-}
-impl Identity {
-    #[must_use]
-    pub(super) fn subject(&self, token: Option<&SecretString>) -> Subject {
-        to_subject(
-            Some(&UserPrincipal {
-                user_id: self.user_id.clone(),
-                team_id: self.team_id.clone(),
-                org_id: self.org_id.clone(),
-            }),
-            token.map(ExposeSecret::expose_secret),
-        )
-    }
-}
-pub(super) fn identity(auth: Option<&UserAPIKeyAuth>) -> Result<Identity, CallError> {
-    match auth {
-        Some(record) => {
-            let encoded = SecretString::from(serde_json::to_string(record)?);
-            Ok(serde_json::from_str(encoded.expose_secret())?)
-        }
-        None => Ok(Identity::default()),
-    }
-}
-pub async fn byok_header<Store: CredentialRead>(
+pub async fn byok_header<Store>(
     checks: &ByokChecks<'_, Store>,
     server: &MCPServer,
     user: Option<&str>,
     header: Option<&SecretString>,
-) -> Result<Option<SecretString>, CallError> {
+) -> Result<Option<SecretString>, CallError>
+where
+    Store: CredentialRead,
+{
     if !server.fields.is_byok {
         return Ok(header.cloned());
     }
@@ -102,11 +75,7 @@ pub async fn stored_oauth_headers(
         return Ok(incoming.cloned());
     }
     let principal = identity(Some(authenticated))?;
-    let Some(user) = principal
-        .user_id
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(user) = principal.user.as_deref().filter(|value| !value.is_empty()) else {
         return Ok(incoming.cloned());
     };
     match read(server, user).await {
@@ -147,7 +116,7 @@ pub async fn resolve_openapi_upstream_auth(
     let resolution = Resolution {
         server: input.server,
         spec: &spec,
-        subject: identity(input.caller.auth)?.subject(token.as_ref()),
+        subject: subject(&input.caller, token.as_ref())?,
         root_path: input.caller.root_path,
     };
     let mut headers = forwarded.unwrap_or_default();

@@ -1,7 +1,7 @@
 use super::ToolCall;
-use super::credentials::identity;
 use super::error::CallError;
 use super::retry::Attempt;
+use crate::mcp::upstream_client::resolution::subject;
 use crate::mcp::upstream_client::{ClientRequest, UpstreamClients};
 use async_trait::async_trait;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
@@ -70,12 +70,12 @@ impl<Host: ProgressHost + Sync> Attempt for SessionAttempt<'_, '_, Host> {
     async fn refresh(&mut self) -> Result<(), CallError> {
         let input = &self.factory.request;
         if let Some(spec) = to_server_spec(input.server)? {
-            let subject = identity(input.caller.auth)?.subject(input.subject_token.as_ref());
+            let principal = subject(&input.caller, input.subject_token.as_ref())?;
             self.factory
                 .clients
                 .services
                 .credentials
-                .invalidate_credentials(&subject, &spec)
+                .invalidate_credentials(&principal, &spec)
                 .await;
         }
         self.instructions =
@@ -84,10 +84,13 @@ impl<Host: ProgressHost + Sync> Attempt for SessionAttempt<'_, '_, Host> {
         Ok(())
     }
 }
-pub(super) async fn start<'attempt, 'call, Host: ProgressHost>(
+pub(super) async fn start<'attempt, 'call, Host>(
     mut factory: Factory<'attempt, 'call>,
     request: &'attempt ToolCall<'_, Host>,
-) -> Result<SessionAttempt<'attempt, 'call, Host>, CallError> {
+) -> Result<SessionAttempt<'attempt, 'call, Host>, CallError>
+where
+    Host: ProgressHost + Sync,
+{
     let client = factory.create().await?;
     let params = CallRequest {
         name: request.name.to_owned(),

@@ -21,10 +21,13 @@ pub(super) enum Mode<'call> {
     Forwarded(&'call str),
     Obo,
 }
-pub(super) async fn execute<Call: Attempt>(
+pub(super) async fn execute<Call>(
     call: &mut Call,
     mode: Mode<'_>,
-) -> Result<ToolCallResult, CallError> {
+) -> Result<ToolCallResult, CallError>
+where
+    Call: Attempt,
+{
     let failure = match call.call(!matches!(mode, Mode::Ordinary)).await {
         Ok(result) => return Ok(result),
         Err(error @ (SessionError::Cancelled | SessionError::CleanupTimedOut)) => {

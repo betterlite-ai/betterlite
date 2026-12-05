@@ -25,22 +25,22 @@ pub fn resolve_server<'registry>(
         lookup
             .registry
             .server_for_tool_name(&prefixed, lookup.owners, lookup.policy, lookup.stdio);
-    let named = || {
+    let selected = mapped.or_else(|| {
         lookup
             .registry
             .get_registry()
             .into_iter()
             .find(|candidate| matches_server(candidate, server_name))
-    };
-    let selected = mapped.or_else(named);
-    let fallback = || {
-        lookup
-            .registry
-            .server_for_tool_name(name, lookup.owners, lookup.policy, lookup.stdio)
-            .filter(|candidate| server_name.is_empty() || matches_server(candidate, server_name))
-    };
+    });
     let server = selected
-        .or_else(fallback)
+        .or_else(|| {
+            lookup
+                .registry
+                .server_for_tool_name(name, lookup.owners, lookup.policy, lookup.stdio)
+                .filter(|candidate| {
+                    server_name.is_empty() || matches_server(candidate, server_name)
+                })
+        })
         .ok_or_else(|| CallError::NotFound(name.to_owned()))?;
     if server.fields.transport == MCPTransport::Stdio && !lookup.stdio.enabled {
         return Err(CallError::Forbidden(MCP_STDIO_DISABLED_MESSAGE));

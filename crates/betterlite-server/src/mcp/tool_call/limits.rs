@@ -29,6 +29,8 @@ impl CallLimits {
         if entry.0 != size {
             *entry = (size, Arc::new(Semaphore::new(size)));
         }
-        Ok(Some(Arc::clone(&entry.1)))
+        let selected = Arc::clone(&entry.1);
+        drop(semaphores);
+        Ok(Some(selected))
     }
 }

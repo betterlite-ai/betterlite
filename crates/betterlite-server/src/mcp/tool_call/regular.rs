@@ -14,13 +14,18 @@ use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
-pub(super) async fn regular<Store, Instructions: ServerInstructions, Host: ProgressHost + Sync>(
+pub(super) async fn regular<Store, Instructions, Host>(
     calls: &ToolCalls<'_, Store, Instructions>,
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     extra: (Option<&Headers>, Option<&Headers>, Option<DuringTask>),
     context: &mut McpContext,
-) -> Result<ToolCallResult, CallError> {
+) -> Result<ToolCallResult, CallError>
+where
+    Store: Sync,
+    Instructions: ServerInstructions + Sync,
+    Host: ProgressHost + Sync,
+{
     let credential = select_credential(
         server,
         request.server_auth_headers,
@@ -45,12 +50,17 @@ pub(super) async fn regular<Store, Instructions: ServerInstructions, Host: Progr
     let mut attempt = start(factory, request).await?;
     finish(calls, server, &mut attempt, extra.2).await
 }
-async fn finish<Store, Instructions: ServerInstructions, Host: ProgressHost + Sync>(
+async fn finish<Store, Instructions, Host>(
     calls: &ToolCalls<'_, Store, Instructions>,
     server: &MCPServer,
     attempt: &mut SessionAttempt<'_, '_, Host>,
     during: Option<DuringTask>,
-) -> Result<ToolCallResult, CallError> {
+) -> Result<ToolCallResult, CallError>
+where
+    Store: Sync,
+    Instructions: ServerInstructions + Sync,
+    Host: ProgressHost + Sync,
+{
     let mode = if obo_retry_applies(server, attempt.factory.request.subject_token.as_ref()) {
         Mode::Obo
     } else if server.is_client_forwarded_token() {
@@ -83,13 +93,16 @@ async fn finish<Store, Instructions: ServerInstructions, Host: ProgressHost + Sy
         .remember_instructions(&server.fields.server_id, instructions.as_deref());
     Ok(result)
 }
-async fn prepare_request<'call, Host: ProgressHost>(
+async fn prepare_request<'call, Host>(
     clients: &UpstreamClients,
     request: &'call ToolCall<'_, Host>,
     server: &'call MCPServer,
     credential: Option<&'call AuthValue>,
     extra: (Option<&Headers>, Option<&Headers>),
-) -> Result<ClientRequest<'call>, CallError> {
+) -> Result<ClientRequest<'call>, CallError>
+where
+    Host: ProgressHost + Sync,
+{
     let subject = if matches!(
         server.fields.auth_type,
         Some(MCPAuth::Oauth2TokenExchange | MCPAuth::Oauth2IdJag)

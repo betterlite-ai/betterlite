@@ -1,6 +1,5 @@
 use super::credentials::{
-    OAuthRead, OpenApiAuthInput, byok_header, identity, resolve_openapi_upstream_auth,
-    stored_oauth_headers,
+    OAuthRead, OpenApiAuthInput, byok_header, resolve_openapi_upstream_auth, stored_oauth_headers,
 };
 use super::error::{CallError, DispatchError};
 use super::limits::CallLimits;
@@ -15,6 +14,7 @@ use crate::mcp::tool_precheck::during::{DuringHookCall, spawn_during_hook_task};
 use crate::mcp::tool_precheck::{PreCallCheck, PreCallHookResult, pre_call_check};
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_auth::openapi::{ServerAuth, resolve_openapi_tool_auth};
+use crate::mcp::upstream_client::resolution::identity;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -29,19 +29,25 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error as StdError;
 use std::sync::Arc;
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
-impl<Store: CredentialRead, Instructions: ServerInstructions> ToolCalls<'_, Store, Instructions> {
-    pub async fn call_tool<Host: ProgressHost + Sync, Access: StdError + Send + Sync + 'static>(
+impl<Store: CredentialRead, Instructions: ServerInstructions + Sync>
+    ToolCalls<'_, Store, Instructions>
+{
+    pub async fn call_tool<Host, Access>(
         &self,
         mut request: ToolCall<'_, Host>,
         access: &dyn KeyTeamToolAccess<Error = Access>,
         context: &mut McpContext,
-    ) -> Result<ToolCallResult, DispatchError<Access>> {
+    ) -> Result<ToolCallResult, DispatchError<Access>>
+    where
+        Host: ProgressHost + Sync,
+        Access: StdError + Send + Sync + 'static,
+    {
         let server = resolve_server(&self.lookup, request.server_name, request.name)?;
-        let principal = identity(request.auth)?;
+        let principal = identity(request.auth).map_err(CallError::from)?;
         request.mcp_auth_header = byok_header(
             &self.byok,
             server,
-            principal.user_id.as_deref(),
+            principal.user.as_deref(),
             request.mcp_auth_header.as_ref(),
         )
         .await?;
@@ -60,13 +66,18 @@ impl<Store: CredentialRead, Instructions: ServerInstructions> ToolCalls<'_, Stor
         .await?)
     }
 }
-async fn dispatch_ready<Store, Instructions: ServerInstructions, Host: ProgressHost + Sync>(
+async fn dispatch_ready<Store, Instructions, Host>(
     calls: &ToolCalls<'_, Store, Instructions>,
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     extra: (Option<&Headers>, Option<DuringTask>),
     context: &mut McpContext,
-) -> Result<ToolCallResult, CallError> {
+) -> Result<ToolCallResult, CallError>
+where
+    Store: Sync,
+    Instructions: ServerInstructions + Sync,
+    Host: ProgressHost + Sync,
+{
     let oauth =
         stored_oauth_headers(calls.oauth, server, request.oauth2_headers, request.auth).await?;
     if server.fields.spec_path.is_some() {
@@ -77,7 +88,7 @@ async fn dispatch_ready<Store, Instructions: ServerInstructions, Host: ProgressH
             .unwrap_or(calls.clients.settings.timeout.as_secs_f64());
         if extra.0.is_some_and(|headers| !headers.is_empty()) {
             tracing::warn!(
-                "pre_mcp_call hook returned extra_headers for OpenAPI-backed MCP server '{}' — header injection is not supported for OpenAPI servers; headers will be ignored. Use SSE/HTTP transport to enable hook header injection.",
+                "pre_mcp_call hook returned extra_headers for OpenAPI-backed MCP server '{}' \u{2014} header injection is not supported for OpenAPI servers; headers will be ignored. Use SSE/HTTP transport to enable hook header injection.",
                 request.server_name
             );
         }
@@ -94,17 +105,18 @@ async fn dispatch_ready<Store, Instructions: ServerInstructions, Host: ProgressH
         Ok(result)
     }
 }
-async fn precheck<
-    Store,
-    Instructions,
-    Host: ProgressHost,
-    Access: StdError + Send + Sync + 'static,
->(
+async fn precheck<Store, Instructions, Host, Access>(
     calls: &ToolCalls<'_, Store, Instructions>,
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     access: &dyn KeyTeamToolAccess<Error = Access>,
-) -> Result<PreCallHookResult, DispatchError<Access>> {
+) -> Result<PreCallHookResult, DispatchError<Access>>
+where
+    Store: Sync,
+    Instructions: Sync,
+    Host: ProgressHost + Sync,
+    Access: StdError + Send + Sync + 'static,
+{
     let raw = request
         .raw_headers
         .iter()
@@ -126,10 +138,13 @@ async fn precheck<
     })
     .await?)
 }
-fn during_task<Host: ProgressHost>(
+fn during_task<Host>(
     tasks: &TaskTracker,
     request: &ToolCall<'_, Host>,
-) -> Result<Option<DuringTask>, CallError> {
+) -> Result<Option<DuringTask>, CallError>
+where
+    Host: ProgressHost,
+{
     let Some(hooks) = &request.hooks else {
         return Ok(None);
     };
@@ -147,12 +162,17 @@ fn during_task<Host: ProgressHost>(
     )?;
     Ok(Some(AbortOnDropHandle::new(task)))
 }
-async fn openapi<Store, Instructions, Host: ProgressHost>(
+async fn openapi<Store, Instructions, Host>(
     calls: &ToolCalls<'_, Store, Instructions>,
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     context: &mut McpContext,
-) -> Result<ToolCallResult, CallError> {
+) -> Result<ToolCallResult, CallError>
+where
+    Store: Sync,
+    Instructions: Sync,
+    Host: ProgressHost + Sync,
+{
     let (authorization, forwarded, resolved) =
         context_values((calls.clients, calls.oauth), request, server, context).await?;
     let call_context = OpenApiCallContext {
@@ -199,12 +219,15 @@ async fn invoke_openapi(
     };
     Ok(ToolCallResult::Complete(call(registry, input, wire).await?))
 }
-async fn context_values<Host: ProgressHost>(
+async fn context_values<Host>(
     credentials: (&UpstreamClients, &OAuthRead),
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     context: &mut McpContext,
-) -> Result<(Option<SecretString>, Option<Headers>, Option<Headers>), CallError> {
+) -> Result<(Option<SecretString>, Option<Headers>, Option<Headers>), CallError>
+where
+    Host: ProgressHost + Sync,
+{
     let selected = request
         .server_auth_headers
         .map_or(ServerAuth::Selected(None), ServerAuth::ByAlias);

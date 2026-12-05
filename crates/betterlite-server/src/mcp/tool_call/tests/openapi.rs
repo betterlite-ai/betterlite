@@ -53,19 +53,12 @@ async fn openapi_legacy_never_promotes_caller_headers_into_resolved(
     )
     .await
     .unwrap();
-    assert_eq!(
-        forwarded.unwrap().get("X-Trace").unwrap().expose_secret(),
-        "forwarded"
-    );
+    assert_eq!(forwarded.unwrap()["X-Trace"].expose_secret(), "forwarded");
     if incoming.is_some() {
         assert!(resolved.is_none());
     } else {
         assert_eq!(
-            resolved
-                .unwrap()
-                .get("Authorization")
-                .unwrap()
-                .expose_secret(),
+            resolved.unwrap()["Authorization"].expose_secret(),
             "Bearer stored"
         );
     }
@@ -106,17 +99,10 @@ async fn openapi_passthrough_prefers_per_server_token_and_pops_authorization(
     )
     .await
     .unwrap();
-    assert_eq!(
-        resolved
-            .unwrap()
-            .get("Authorization")
-            .unwrap()
-            .expose_secret(),
-        expected
-    );
+    assert_eq!(resolved.unwrap()["Authorization"].expose_secret(), expected);
     let remaining = forwarded.unwrap();
     assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining.get("X-Trace").unwrap().expose_secret(), "kept");
+    assert_eq!(remaining["X-Trace"].expose_secret(), "kept");
 }
 
 #[tokio::test]
@@ -145,11 +131,7 @@ async fn openapi_static_credential_is_materialized() {
     .await
     .unwrap();
     assert_eq!(
-        resolved
-            .unwrap()
-            .get("Authorization")
-            .unwrap()
-            .expose_secret(),
+        resolved.unwrap()["Authorization"].expose_secret(),
         "Bearer stored"
     );
     assert!(forwarded.is_none());

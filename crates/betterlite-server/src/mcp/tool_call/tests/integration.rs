@@ -71,7 +71,7 @@ use serde::Deserialize;
 use std::fs::read_to_string;
 use std::{
     collections::{BTreeMap, HashMap},
-    future::pending,
+    future::{Future, pending, ready},
     io,
     sync::{Arc, Mutex},
     time::Duration,
@@ -83,12 +83,12 @@ use tracing::subscriber::set_default;
 
 struct Store;
 impl CredentialRead for Store {
-    async fn credential(
+    fn credential(
         &self,
         _user: &str,
         _server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
+        ready(Ok(None))
     }
 }
 struct NoCapture;
@@ -122,21 +122,27 @@ impl KeyTeamToolAccess for Access {
 struct Host(Mutex<Vec<f64>>);
 impl ProgressHost for Host {
     type Error = io::Error;
-    async fn report(&self, progress: f64, _total: Option<f64>) -> Result<(), io::Error> {
+    fn report(
+        &self,
+        progress: f64,
+        _total: Option<f64>,
+    ) -> impl Future<Output = Result<(), io::Error>> + Send {
         self.0.lock().unwrap().push(progress);
-        Ok(())
+        ready(Ok(()))
     }
 }
 #[derive(Default)]
 struct Instructions(Mutex<Vec<(String, Option<String>)>>);
 impl ServerInstructions for Instructions {
-    fn remember_instructions(&self, server: &str, instructions: Option<&str>) {
+    fn remember_instructions(&self, server_id: &str, instructions: Option<&str>) {
         self.0
             .lock()
             .unwrap()
-            .push((server.to_owned(), instructions.map(str::to_owned)));
+            .push((server_id.to_owned(), instructions.map(str::to_owned)));
     }
-    async fn ensure_instructions_cached(&self, _server: &MCPServer) {}
+    fn ensure_instructions_cached(&self, _server: &MCPServer) -> impl Future<Output = ()> + Send {
+        ready(())
+    }
     fn instructions_are_ready(&self, _server: &MCPServer) -> bool {
         false
     }
@@ -207,6 +213,27 @@ impl World {
             policy: PrefixPolicy::default(),
         }
     }
+    fn capture(&self) -> Captured {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        self.tools.register_tool(
+            "alias-work",
+            "test",
+            Object::new(),
+            Arc::new(Handler(Arc::clone(&seen))),
+        );
+        seen
+    }
+    fn with_exchange(record: &MCPServer) -> (Self, Arc<Exchanger>) {
+        let mut world = Self::new(record);
+        let exchanger = Arc::new(Exchanger(Mutex::new(Vec::new())));
+        world
+            .clients
+            .services
+            .credentials
+            .collaborators
+            .token_exchanger = Arc::<Exchanger>::clone(&exchanger);
+        (world, exchanger)
+    }
     fn calls(&self) -> ToolCalls<'_, Store, Instructions> {
         ToolCalls {
             lookup: Lookup {
@@ -259,6 +286,7 @@ fn request() -> ToolCall<'static, Host> {
     }
 }
 struct Hooks(Arc<Mutex<Vec<&'static str>>>);
+#[derive(Clone, Copy)]
 enum HookPhase {
     Pre,
     During,
@@ -308,7 +336,8 @@ impl McpGuardrailHooks for Hooks {
         Ok(())
     }
 }
-struct Handler(Arc<Mutex<Vec<(Object, OpenApiCallContext)>>>);
+type Captured = Arc<Mutex<Vec<(Object, OpenApiCallContext)>>>;
+struct Handler(Captured);
 impl ToolHandler for Handler {
     fn call<'call>(
         &'call self,
@@ -335,13 +364,7 @@ async fn dispatch_openapi_runs_hooks_and_ignores_hook_headers() {
     let mut record = server();
     record.fields.spec_path = Some("spec".to_owned());
     let world = World::new(&record);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    world.tools.register_tool(
-        "alias-work",
-        "test",
-        Object::new(),
-        Arc::new(Handler(Arc::clone(&seen))),
-    );
+    let seen = world.capture();
     let hooks = Arc::new(Mutex::new(Vec::new()));
     let mut input = request();
     input.hooks = Some(Arc::new(Hooks(Arc::clone(&hooks))));
@@ -351,15 +374,9 @@ async fn dispatch_openapi_runs_hooks_and_ignores_hook_headers() {
         .call_tool(input, &Access, &mut McpContext::default())
         .await
         .unwrap();
-    let ToolCallResult::Complete(complete) = result else {
-        panic!("expected complete");
-    };
-    let [ContentBlock::Text(text)] = complete.content.as_slice() else {
-        panic!("expected text");
-    };
-    assert_eq!(text.text, "completed");
+    assert_complete(&result, Some("completed"));
     assert_eq!(*hooks.lock().unwrap(), ["pre", "during"]);
-    let recorded = seen.lock().unwrap();
+    let recorded = seen.lock().unwrap().clone();
     let (arguments, context) = recorded.first().unwrap();
     assert_eq!(arguments.get("changed"), Some(&Json::Bool(true)));
     assert_eq!(context.auth_header.as_deref(), Some("Bearer byok"));
@@ -435,39 +452,10 @@ async fn upstream(
             r#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"1"},"instructions":"remember me"}"#
         }
         "tools/list" => r#"{"tools":[]}"#,
-        "tools/call" => {
-            let token = rpc
-                .params
-                .as_ref()
-                .and_then(|params| params.meta.as_ref())
-                .map(|meta| serde_json::to_string(&meta.token).unwrap());
-            let arguments = rpc.params.and_then(|params| params.arguments);
-            let report_progress = arguments
-                .as_ref()
-                .is_some_and(|values| values.contains_key("report_progress"));
-            let needs_input = arguments
-                .as_ref()
-                .is_some_and(|values| values.contains_key("request_input"));
-            seen.lock().unwrap().push((headers, arguments));
-            if report_progress {
-                let progress_token = token.unwrap();
-                let body = format!(
-                    "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":{progress_token},\"progress\":1,\"total\":2}}}}\n\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"progressed\"}}]}}}}\n\n"
-                );
-                return ([("content-type", "text/event-stream")], body).into_response();
-            }
-            if needs_input {
-                return ([("content-type", "application/json")], format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"resultType":"input_required","requestState":"opaque"}}}}"#)).into_response();
-            }
-            r#"{"content":[{"type":"text","text":"wire result"}],"isError":false}"#
-        }
+        "tools/call" => return tool_response(&seen, headers, id, rpc.params),
         other => panic!("unexpected method {other}"),
     };
-    (
-        [("content-type", "application/json")],
-        format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
-    )
-        .into_response()
+    json_response(id, result)
 }
 
 #[tokio::test]
@@ -476,14 +464,9 @@ async fn regular_dispatch_uses_real_client_headers_arguments_and_instructions() 
     let router = Router::new()
         .route("/mcp", post(upstream))
         .with_state(Arc::clone(&seen));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (url, _tasks) = serve(router).await;
     let mut record = server();
-    record.fields.url = Some(format!("http://{address}/mcp"));
+    record.fields.url = Some(url);
     record.fields.static_headers = Some(BTreeMap::from([(
         "X-Static".to_owned(),
         "static".to_owned(),
@@ -498,14 +481,11 @@ async fn regular_dispatch_uses_real_client_headers_arguments_and_instructions() 
     )
     .await
     .unwrap();
-    let ToolCallResult::Complete(complete) = result else {
-        panic!("expected complete");
-    };
-    assert!(!complete.is_error, "{complete:?}");
-    let recorded = seen.lock().unwrap();
+    assert_complete(&result, None);
+    let recorded = seen.lock().unwrap().clone();
     let (headers, arguments) = recorded.first().unwrap();
-    assert_eq!(headers.get("x-static").unwrap(), "static");
-    assert_eq!(headers.get("x-hook").unwrap(), "hook");
+    assert_eq!(headers["x-static"], "static");
+    assert_eq!(headers["x-hook"], "hook");
     assert_eq!(
         arguments.as_ref().unwrap().get("changed"),
         Some(&Json::Bool(true))
@@ -531,10 +511,10 @@ impl Exchanger {
 impl TokenExchanger for Exchanger {
     fn exchange<'call>(
         &'call self,
-        exchange: ExchangeRequest<'call>,
+        request: ExchangeRequest<'call>,
     ) -> BoxFuture<'call, CredResult<OAuthToken>> {
         Box::pin(async move {
-            let token = if self.record("exchange", &exchange) == 1 {
+            let token = if self.record("exchange", &request) == 1 {
                 "stale"
             } else {
                 "fresh"
@@ -546,9 +526,9 @@ impl TokenExchanger for Exchanger {
             })
         })
     }
-    fn invalidate<'call>(&'call self, exchange: ExchangeRequest<'call>) -> BoxFuture<'call, ()> {
+    fn invalidate<'call>(&'call self, request: ExchangeRequest<'call>) -> BoxFuture<'call, ()> {
         Box::pin(async move {
-            self.record("invalidate", &exchange);
+            self.record("invalidate", &request);
         })
     }
 }
@@ -573,23 +553,11 @@ async fn obo_rebuilds_real_client_with_new_credential_after_invalidation() {
     let router = Router::new()
         .route("/mcp", post(reject_stale))
         .with_state(Arc::clone(&seen));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (url, _tasks) = serve(router).await;
     let mut record = server();
-    record.fields.url = Some(format!("http://{address}/mcp"));
+    record.fields.url = Some(url);
     record.fields.auth_type = Some(MCPAuth::Oauth2TokenExchange);
-    let exchanger = Arc::new(Exchanger(Mutex::new(Vec::new())));
-    let mut world = World::new(&record);
-    world
-        .clients
-        .services
-        .credentials
-        .collaborators
-        .token_exchanger = Arc::<Exchanger>::clone(&exchanger);
+    let (world, exchanger) = World::with_exchange(&record);
     let raw = vec![(
         "Authorization".to_owned(),
         SecretString::from("Bearer subject".to_owned()),
@@ -603,10 +571,7 @@ async fn obo_rebuilds_real_client_with_new_credential_after_invalidation() {
     )
     .await
     .unwrap();
-    let ToolCallResult::Complete(complete) = result else {
-        panic!("expected result");
-    };
-    assert!(!complete.is_error, "{complete:?}");
+    assert_complete(&result, None);
     assert_eq!(
         *exchanger.0.lock().unwrap(),
         [
@@ -615,12 +580,9 @@ async fn obo_rebuilds_real_client_with_new_credential_after_invalidation() {
             "exchange:one:subject"
         ]
     );
-    let recorded = seen.lock().unwrap();
+    let recorded = seen.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(
-        recorded.first().unwrap().0.get("authorization").unwrap(),
-        "Bearer fresh"
-    );
+    assert_eq!(recorded.first().unwrap().0["authorization"], "Bearer fresh");
     assert_eq!(
         *world.instructions.0.lock().unwrap(),
         [("one".to_owned(), None)]
@@ -665,14 +627,9 @@ async fn modern_wire_controls_input_required_results(#[case] wire: WireCompat) {
     let router = Router::new()
         .route("/mcp", post(upstream))
         .with_state(Arc::new(Mutex::new(Vec::new())));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (url, _tasks) = serve(router).await;
     let mut record = server();
-    record.fields.url = Some(format!("http://{address}/mcp"));
+    record.fields.url = Some(url);
     let world = World::new(&record);
     let mut input = request();
     input.wire_compat = wire;
@@ -685,10 +642,10 @@ async fn modern_wire_controls_input_required_results(#[case] wire: WireCompat) {
     .await
     .unwrap();
     match (wire, result) {
-        (WireCompat::Modern, ToolCallResult::InputRequired(result)) => {
-            assert_eq!(result.request_state.as_deref(), Some("opaque"))
+        (WireCompat::Modern, ToolCallResult::InputRequired(required)) => {
+            assert_eq!(required.request_state.as_deref(), Some("opaque"));
         }
-        (WireCompat::Legacy, ToolCallResult::Complete(result)) => assert!(result.is_error),
+        (WireCompat::Legacy, ToolCallResult::Complete(legacy)) => assert!(legacy.is_error),
         (WireCompat::Modern, ToolCallResult::Complete(_))
         | (WireCompat::Legacy, ToolCallResult::InputRequired(_)) => panic!("wrong wire result"),
     }
@@ -700,13 +657,7 @@ async fn openapi_timeout_defaults_to_client_setting_and_bounds_permit_wait() {
     record.fields.spec_path = Some("spec".to_owned());
     record.fields.max_concurrent_requests = Some(1);
     let world = World::new(&record);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    world.tools.register_tool(
-        "alias-work",
-        "test",
-        Object::new(),
-        Arc::new(Handler(Arc::clone(&seen))),
-    );
+    let seen = world.capture();
     let semaphore = world.limits.semaphore("one", Some(1)).unwrap().unwrap();
     let permit = semaphore.acquire().await.unwrap();
     let failure = world
@@ -748,21 +699,8 @@ async fn openapi_exchange_uses_original_caller_subject_and_resolved_headers() {
     record.fields.spec_path = Some("spec".to_owned());
     record.fields.auth_type = Some(MCPAuth::Oauth2TokenExchange);
     record.fields.extra_headers = Some(vec!["X-Trace".to_owned(), "Authorization".to_owned()]);
-    let mut world = World::new(&record);
-    let exchanger = Arc::new(Exchanger(Mutex::new(Vec::new())));
-    world
-        .clients
-        .services
-        .credentials
-        .collaborators
-        .token_exchanger = Arc::<Exchanger>::clone(&exchanger);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    world.tools.register_tool(
-        "alias-work",
-        "test",
-        Object::new(),
-        Arc::new(Handler(Arc::clone(&seen))),
-    );
+    let (world, exchanger) = World::with_exchange(&record);
+    let seen = world.capture();
     let oauth = headers(&[("Authorization", "Bearer original")]);
     let raw = vec![
         (
@@ -780,12 +718,12 @@ async fn openapi_exchange_uses_original_caller_subject_and_resolved_headers() {
         .await
         .unwrap();
     assert_eq!(*exchanger.0.lock().unwrap(), ["exchange:one:original"]);
-    let recorded = seen.lock().unwrap();
+    let recorded = seen.lock().unwrap().clone();
     let context = &recorded.first().unwrap().1;
-    assert_eq!(context.extra_headers.get("X-Trace").unwrap(), "trace");
+    assert_eq!(context.extra_headers["X-Trace"], "trace");
     assert!(!context.extra_headers.contains_key("Authorization"));
     assert_eq!(
-        context.resolved_auth_headers.get("Authorization").unwrap(),
+        context.resolved_auth_headers["Authorization"],
         "Bearer stale"
     );
 }
@@ -795,14 +733,9 @@ async fn dispatch_forwards_upstream_progress_to_the_host() {
     let router = Router::new()
         .route("/mcp", post(upstream))
         .with_state(Arc::new(Mutex::new(Vec::new())));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (url, _tasks) = serve(router).await;
     let mut record = server();
-    record.fields.url = Some(format!("http://{address}/mcp"));
+    record.fields.url = Some(url);
     let world = World::new(&record);
     let host = Host(Mutex::new(Vec::new()));
     let mut input = request();
@@ -815,11 +748,68 @@ async fn dispatch_forwards_upstream_progress_to_the_host() {
     )
     .await
     .unwrap();
-    let ToolCallResult::Complete(complete) = result else {
-        panic!("expected completion");
-    };
-    assert!(!complete.is_error, "{complete:?}");
-    let updates = host.0.lock().unwrap();
+    assert_complete(&result, None);
+    let updates = host.0.lock().unwrap().clone();
     assert_eq!(updates.len(), 1);
     assert_eq!(updates.first().unwrap().to_bits(), 1.0_f64.to_bits());
+}
+
+async fn serve(router: Router) -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{address}/mcp"), tasks)
+}
+
+fn assert_complete(outcome: &ToolCallResult, expected: Option<&str>) {
+    let ToolCallResult::Complete(complete) = outcome else {
+        panic!("expected complete");
+    };
+    assert!(!complete.is_error, "{complete:?}");
+    if let Some(expected_text) = expected {
+        let [ContentBlock::Text(text)] = complete.content.as_slice() else {
+            panic!("expected text");
+        };
+        assert_eq!(text.text, expected_text);
+    }
+}
+
+fn json_response(id: u64, result: &str) -> Response {
+    (
+        [("content-type", "application/json")],
+        format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
+    )
+        .into_response()
+}
+
+fn tool_response(seen: &Received, headers: HeaderMap, id: u64, params: Option<Params>) -> Response {
+    let token = params
+        .as_ref()
+        .and_then(|params| params.meta.as_ref())
+        .map(|meta| serde_json::to_string(&meta.token).unwrap());
+    let arguments = params.and_then(|params| params.arguments);
+    let report_progress = arguments
+        .as_ref()
+        .is_some_and(|values| values.contains_key("report_progress"));
+    let needs_input = arguments
+        .as_ref()
+        .is_some_and(|values| values.contains_key("request_input"));
+    seen.lock().unwrap().push((headers, arguments));
+    if report_progress {
+        let progress_token = token.unwrap();
+        let body = format!(
+            "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":{progress_token},\"progress\":1,\"total\":2}}}}\n\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"progressed\"}}]}}}}\n\n"
+        );
+        return ([("content-type", "text/event-stream")], body).into_response();
+    }
+    if needs_input {
+        return ([("content-type", "application/json")], format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"resultType":"input_required","requestState":"opaque"}}}}"#)).into_response();
+    }
+    json_response(
+        id,
+        r#"{"content":[{"type":"text","text":"wire result"}],"isError":false}"#,
+    )
 }
