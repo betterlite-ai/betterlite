@@ -57,6 +57,9 @@ description: >-
   umbrellas; the external B500-B859 ids retain ownership on the provider and keys/data branches.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/responses_routes/provider.rs"
+  - "crates/betterlite-server/src/api/responses_routes/handler.rs"
+  - "crates/betterlite-core/src/api/responses_routes/interception.rs"
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/responses_mcp_dispatch.rs
   - crates/betterlite-core/src/api/responses_mcp_dispatch/**
