@@ -6,7 +6,7 @@ description: >-
   and points it at betterlite's document, so "the provider works against betterlite" is a check that needs no release.
   Copy the tool from the pin into packaging/terraform-provider/tools/endpointaudit/ (main.go, coverage.go, main_test.go,
   coverage_test.go, coverage_allowlist.txt). Do not copy tools/dump_openapi.py: it imports LiteLLM's Python app.
-  Part 1, the document. Add a Rust module crates/betterlite-server/src/terraform_openapi.rs with its tests in
+  Part 1, the document. Add a Rust module crates/betterlite-server-ops/src/terraform_openapi.rs with its tests in
   terraform_openapi/tests.rs. One test, named writes_gateway_document, builds the gateway router the way the server's other
   route tests do, sends GET /openapi.json with the master key and writes the response body to
   target/terraform-openapi/openapi.json under the workspace root. It fails when the status is not 200 or the body is not JSON
@@ -27,8 +27,8 @@ description: >-
 scope:
   paths:
     - packaging/terraform-provider/tools/**
-    - crates/betterlite-server/src/terraform_openapi.rs
-    - crates/betterlite-server/src/terraform_openapi/**
+    - crates/betterlite-server-ops/src/terraform_openapi.rs
+    - crates/betterlite-server-ops/src/terraform_openapi/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/tools/endpointaudit/main.go#L240-L356
@@ -66,11 +66,11 @@ checks:
         for name in TestKnownGapsAllowsListedCall TestKnownGapsRejectsUnlistedCall TestKnownGapsRejectsStaleEntry TestKnownGapsIgnoresAllowlistGap; do /usr/bin/grep -a -q -- "--- PASS: $name" ../../target/known-gaps.log || exit 1; done
     - id: openapi-dump-test
       why: the gateway's OpenAPI document is not written, or the route does not answer 200
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^terraform_openapi::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^terraform_openapi::/)'
     - id: endpoint-audit
       why: the provider calls a route betterlite does not serve and the gap file does not list it, or the gap file is stale
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^terraform_openapi::/)' &&
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^terraform_openapi::/)' &&
         ! /usr/bin/grep -a -E '^(GET|POST|PUT|PATCH|DELETE) /(key|organization)\b' packaging/terraform-provider/tools/endpointaudit/betterlite_gaps.txt &&
         cd packaging/terraform-provider &&
         go run ./tools/endpointaudit -provider-dir ./litellm -spec ../../target/terraform-openapi/openapi.json -coverage-allowlist ./tools/endpointaudit/coverage_allowlist.txt -known-gaps ./tools/endpointaudit/betterlite_gaps.txt

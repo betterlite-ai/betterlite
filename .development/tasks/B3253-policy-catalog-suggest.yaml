@@ -8,7 +8,7 @@ description: >-
   records, in LiteLLM's backup-file order. B3252 also enables serde_json's `preserve_order`, so records keep their key order.
 
 
-  Catalog route, in crates/betterlite-server/src/policy_catalog_routes.rs and policy_catalog_routes/. `GET /policy/templates` (endpoints.py
+  Catalog route, in crates/betterlite-server-ops/src/policy_catalog_routes.rs and policy_catalog_routes/. `GET /policy/templates` (endpoints.py
   L626-L662, tag "policy management", standard authenticated route group; B003 and B756 own auth, B865 owns the management wrapper effects). It takes no
   parameters and answers a JSON array. The settings struct `PolicyCatalogSettings { local_only: bool }` is read once at server start from the
   env var `LITELLM_LOCAL_POLICY_TEMPLATES`: true when the value, trimmed and lowercased, is `true`, `1` or `yes`, and false when unset or anything
@@ -120,11 +120,11 @@ scope:
     - crates/betterlite-policy/src/published_fixture.rs
     - crates/betterlite-policy/src/published_fixture/**
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/policy_catalog_routes.rs
-    - crates/betterlite-server/src/policy_catalog_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/suggest_request.rs
-    - crates/betterlite-server/fuzz/corpus/suggest_request/**
+    - crates/betterlite-server-ops/src/policy_catalog_routes.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/suggest_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/suggest_request/**
     - tools/oracle/cases/helpers/policy-suggester/**
     - "tools/oracle/fuzz/corpus/helper_case/policy-suggester-*"
     - tools/oracle/helpers/b3253.py
@@ -185,10 +185,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-policy --features fixtures --no-tests=fail -E 'test(/^published_fixture::.*tests::/)'
     - id: catalog-route-tests
       why: the catalog route, its fallbacks, the suggest route, its fake-client behavior or the body decoder is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_catalog_routes::/) - test(replays_the_suggest_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/) - test(replays_the_suggest_request_corpus)'
     - id: suggest-corpus
       why: the suggest body decoder has no committed malformed-input regressions or no replay test
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/suggest_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_suggest_request_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/suggest_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_suggest_request_corpus)'
     - id: helper-python
       why: the Python oracle helper adapter for this task fails strict Python checks
       run: test -f tools/oracle/helpers/b3253.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json

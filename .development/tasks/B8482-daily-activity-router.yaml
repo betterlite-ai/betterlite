@@ -11,11 +11,11 @@ description: >-
 
   HTTP oracle cases through the booted proxy, in tools/oracle/cases/daily-activity-router/, for the prefixes the parts' own cases do not reach: a request without credentials to `/tag/daily/activity/aggregated/keys`, `/organization/daily/activity/aggregated/model_top_keys`, `/agent/daily/activity/export` and `/tag/daily/activity/aggregated/search` gets LiteLLM's 401; `/customer/daily/activity/aggregated/cache_leakage_keys` and `/agent/daily/activity/aggregated/cache_leakage_keys` answer like an unknown path; and `/openapi.json` lists the `/customer` daily activity paths but no `/end_user` path. Each case sends what the route declares and compares status, body and the error type, param and code.
 
-  Module layout: `crates/betterlite-server/src/daily_activity_router.rs` and `daily_activity_router/tests.rs`. Tests build `routes()` with fake handler state and assert that every expected method and path answers (not 404 or 405), that cache leakage exists only under `/user`, and that building the router does not panic.
+  Module layout: `crates/betterlite-server-spend/src/daily_activity_router.rs` and `daily_activity_router/tests.rs`. Tests build `routes()` with fake handler state and assert that every expected method and path answers (not 404 or 405), that cache leakage exists only under `/user`, and that building the router does not panic.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_router.rs
-    - crates/betterlite-server/src/daily_activity_router/**
+    - crates/betterlite-server-spend/src/daily_activity_router.rs
+    - crates/betterlite-server-spend/src/daily_activity_router/**
     - crates/betterlite-server/src/app/spend.rs
     - tools/oracle/cases/daily-activity-router/**
     - tools/oracle/cases/management/daily-activity-keys/**
@@ -54,7 +54,7 @@ checks:
   commands:
     - id: router-tests
       why: the composed router is missing, misses an entity or prefix, or registers a path twice
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_router::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_router::tests::/)'
     - id: new-cases
       why: the composed routes have no booted-proxy case on this branch
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/daily-activity-router)"

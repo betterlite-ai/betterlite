@@ -7,7 +7,7 @@ use std::time::Duration;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
-use betterlite_server::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Semaphore;

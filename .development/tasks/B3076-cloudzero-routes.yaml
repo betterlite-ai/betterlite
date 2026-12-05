@@ -15,8 +15,8 @@ description: >-
   Sensitive API keys are masked with first and last 4 characters visible using B244's masker.
 scope:
   paths:
-    - crates/betterlite-server/src/finops/cloudzero_routes.rs
-    - crates/betterlite-server/src/finops/cloudzero_routes/**
+    - crates/betterlite-server-spend/src/finops/cloudzero_routes.rs
+    - crates/betterlite-server-spend/src/finops/cloudzero_routes/**
     - tools/oracle/cases/finops/cloudzero-routes/**
     - tools/oracle/helpers/b3076.py
     - tools/oracle/helpers/b3076/**
@@ -62,34 +62,34 @@ checks:
   commands:
     - id: get-settings-cases
       why: GET /cloudzero/settings route does not return masked settings or handle missing configuration
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::(get_settings|missing_settings)/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::(get_settings|missing_settings)/)'
     - id: update-no-fields-cases
       why: PUT /cloudzero/settings route does not reject requests with no fields provided
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::update_no_fields/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::update_no_fields/)'
     - id: update-settings-cases
       why: PUT /cloudzero/settings route does not update provided fields
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::update_settings/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::update_settings/)'
     - id: init-settings-cases
       why: POST /cloudzero/init route does not store encrypted settings or enforce admin role
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::init_settings/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::init_settings/)'
     - id: dry-run-export-cases
       why: POST /cloudzero/dry-run route does not construct environment-based logger or return preview data
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::dry_run_export/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::dry_run_export/)'
     - id: export-cases
       why: POST /cloudzero/export route does not read stored credentials or call export_usage_data
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::export/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::export/)'
     - id: delete-settings-cases
       why: DELETE /cloudzero/delete route does not remove settings or handle absent configuration
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::delete_settings/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::delete_settings/)'
     - id: auth-error-cases
       why: Authorization and malformed-body error responses do not match LiteLLM behavior
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::(auth_|malformed_)/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::(auth_|malformed_)/)'
     - id: decryption-error-cases
       why: Decryption failure handling does not raise appropriate errors
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::decrypt/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::decrypt/)'
     - id: masking-cases
       why: API key masking does not preserve first 4 and last 4 characters
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::mask/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::mask/)'
 oracle_cases:
   - tools/oracle/cases/finops/cloudzero-routes/get-settings-admin-view.yaml
   - tools/oracle/cases/finops/cloudzero-routes/get-settings-admin.yaml

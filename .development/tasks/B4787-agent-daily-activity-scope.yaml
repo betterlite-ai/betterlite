@@ -26,7 +26,7 @@ description: >-
 
   `routes/agent_daily_activity.rs` exports `routes(state: &Arc<ServerState>) -> Router` like a B1100 stub, but no B1100 entry merges it: this task merges it in B8661's app/spend.rs (see Oracle). Fill that file (it only calls the handler) and leave routes.rs and state.rs alone. Register GET /agent/daily/activity exactly once; it sits behind the server's authentication middleware.
 
-  The analytics agent arm. B3095 leaves the Agent arm of `resolve_entity_scope` (crates/betterlite-server/src/daily_activity_entities)
+  The analytics agent arm. B3095 leaves the Agent arm of `resolve_entity_scope` (crates/betterlite-server-spend/src/daily_activity_entities)
   answering `EntityScopeError::NotBuilt { entity: "agent" }`. Put `resolve_agent` in its place: call this task's
   `AgentActivityResolver::resolve_scope(agent_ids, auth)` on a resolver reference you add to `EntityScopeContext`, with
   query.entity_ids and the caller, then `build_scope` with the AGENT constant, the returned agent_ids as entity_ids,
@@ -37,8 +37,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/agent_daily_activity.rs
-    - crates/betterlite-server/src/agent_daily_activity/**
+    - crates/betterlite-server-mcp/src/agent_daily_activity.rs
+    - crates/betterlite-server-mcp/src/agent_daily_activity/**
     - crates/betterlite-server/src/routes/agent_daily_activity.rs
     - crates/betterlite-server/src/routes/agent_daily_activity/**
     - tools/oracle/helpers/b4787.py
@@ -47,8 +47,8 @@ scope:
     - tools/oracle/src/helpers/server/b4787/**
     - crates/betterlite-server/src/app/spend.rs
     - tools/oracle/cases/agent-activity/**
-    - crates/betterlite-server/src/daily_activity_entities.rs
-    - crates/betterlite-server/src/daily_activity_entities/**
+    - crates/betterlite-server-spend/src/daily_activity_entities.rs
+    - crates/betterlite-server-spend/src/daily_activity_entities/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L311-L375
@@ -95,10 +95,10 @@ checks:
   commands:
     - id: scope-tests
       why: the scope resolver differs from LiteLLM in gate order, admin bypass, ownership, restricted ids, filtering or metadata
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_daily_activity::scope::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_daily_activity::scope::/)'
     - id: request-tests
       why: query parsing, check order, the empty response or the get_daily_activity arguments differ from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_daily_activity::request::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_daily_activity::request::/)'
 oracle_cases:
 - tools/oracle/cases/agent-activity/no-database.yaml
 - tools/oracle/cases/agent-activity/admin-all-agents.yaml

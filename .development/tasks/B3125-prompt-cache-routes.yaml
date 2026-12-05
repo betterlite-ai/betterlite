@@ -76,19 +76,19 @@ description: >-
   Mounting. B066's settings_api composition does not mount this task's routes, so add this router to settings_api's keyed or public router yourself, keeping its public or authenticated side, and extend B066's construction test so a duplicate or missing registration fails.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/prompt_cache_routes.rs
-    - crates/betterlite-server/src/prompt_cache_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/caching_requests_query.rs
-    - crates/betterlite-server/fuzz/corpus/caching_requests_query/**
+    - crates/betterlite-server-ops/Cargo.toml
+    - crates/betterlite-server-ops/src/prompt_cache_routes.rs
+    - crates/betterlite-server-ops/src/prompt_cache_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/caching_requests_query.rs
+    - crates/betterlite-server-ops/fuzz/corpus/caching_requests_query/**
     - tools/oracle/cases/http/prompt-cache-routes/**
     - tools/oracle/helpers/b3125.py
     - tools/oracle/helpers/b3125/**
     - tools/oracle/src/helpers/server/b3125.rs
     - tools/oracle/src/helpers/server/b3125/**
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
   lint_tables: false
 
 references:
@@ -133,16 +133,16 @@ checks:
   commands:
     - id: predict-tests
       why: the prediction route tests are missing or fail
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^prompt_cache_routes::predict::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prompt_cache_routes::predict::/)'
     - id: requests-tests
       why: the listing route tests are missing or fail
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^prompt_cache_routes::requests::/) - test(/^prompt_cache_routes::requests::sql_/) - test(replays_the_caching_requests_query_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prompt_cache_routes::requests::/) - test(/^prompt_cache_routes::requests::sql_/) - test(replays_the_caching_requests_query_corpus)'
     - id: sql-tests
       why: the listing SQL text tests are missing or fail
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^prompt_cache_routes::requests::sql_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prompt_cache_routes::requests::sql_/)'
     - id: caching-query-corpus
       why: the query decoder has no new fuzz replay samples
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/caching_requests_query)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_caching_requests_query_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/caching_requests_query)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_caching_requests_query_corpus)'
 oracle_cases:
   - tools/oracle/cases/http/prompt-cache-routes/predict-unknown-deployment-404.yaml
   - tools/oracle/cases/http/prompt-cache-routes/predict-unsupported-prompt-shape.yaml

@@ -3,7 +3,7 @@ title: Automatic router validation and availability endpoints
 description: 'Implement POST /auto_router/validate_complexity_router_config and /auto_router/availability
   with typed responses, B343 access checks and immutable B329 config parsing. Resolve saved-router ownership
   without registering live routers. Retain placement/ownership checks and return unlimited capability/tuning
-  allowances as the accepted product deviation. Implement the owned native service in crates/betterlite-server/src/router_preview_validation.rs.
+  allowances as the accepted product deviation. Implement the owned native service in crates/betterlite-server-inference/src/router_preview_validation.rs.
   B301 registers ProbeOperation::RouterPreviewValidation and its Python entry as stubs, so fill only tools/oracle/src/router_probes/router_preview_validation.rs and tools/oracle/litellm/probes/router_preview_validation.py and leave mod.rs and registry.py as they are; the adapters only call production services. Budget allocation: at most 360 implementation lines, 220
   behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration lines (800 total);
   fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor services instead
@@ -22,8 +22,8 @@ description: 'Implement POST /auto_router/validate_complexity_router_config and 
   Booted case from B9691: ui/model-forms/availability-and-validation replays the auto-router form requests POST /auto_router/availability with a missing tier model and POST /auto_router/validate_complexity_router_config with a failing and a passing config, with the request shapes from the B9691 task file.'
 scope:
   paths:
-  - crates/betterlite-server/src/router_preview_validation.rs
-  - crates/betterlite-server/src/router_preview_validation/**
+  - crates/betterlite-server-inference/src/router_preview_validation.rs
+  - crates/betterlite-server-inference/src/router_preview_validation/**
   - crates/betterlite-server/src/routes/router_preview_validation.rs
   - crates/betterlite-server/src/routes/router_preview_validation/**
   - crates/betterlite-server/src/routing/router_preview_validation.rs

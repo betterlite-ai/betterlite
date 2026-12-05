@@ -29,12 +29,12 @@ scope:
   paths:
     - crates/betterlite-server/src/routes/tool_policy.rs
     - crates/betterlite-server/src/routes/tool_policy/**
-    - crates/betterlite-server/src/tool_reports.rs
-    - crates/betterlite-server/src/tool_policy_routes.rs
-    - crates/betterlite-server/src/tool_policy_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/tool_policy_request.rs
-    - crates/betterlite-server/fuzz/corpus/tool_policy_request/**
+    - crates/betterlite-server-ops/src/tool_reports.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/tool_policy_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/tool_policy_request/**
     - tools/oracle/cases/management/tool-policy-routes/**
     - tools/oracle/helpers/b062.py
     - tools/oracle/helpers/b062/**
@@ -58,10 +58,10 @@ checks:
   commands:
     - id: tool-policy-route-tests
       why: Tool policy routing, race cleanup or final router composition fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^tool_policy_routes::/) - test(replays_the_tool_policy_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^tool_policy_routes::/) - test(replays_the_tool_policy_request_corpus)'
     - id: tool-policy-request-corpus
       why: Policy input parsing has no new corpus or rejects its regression seeds.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/tool_policy_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/tool_policy_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_tool_policy_request_corpus)'
+      run: test -f crates/betterlite-server-ops/fuzz/fuzz_targets/tool_policy_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/tool_policy_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_tool_policy_request_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/tool-policy-routes/global-create-and-partial-update.yaml
   - tools/oracle/cases/management/tool-policy-routes/empty-or-double-scope.yaml

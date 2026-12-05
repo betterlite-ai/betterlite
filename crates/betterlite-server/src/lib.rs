@@ -6,132 +6,89 @@ pub(crate) use betterlite_server_base::{
     route_read_through, router_dependencies, sse_error_frames, stream_chunks, team_access,
 };
 pub(crate) use betterlite_server_guardrails::{failure_hook, guardrails};
+pub(crate) use betterlite_server_inference::{
+    compaction_loopback, judge_targets, shadow_eval_job_loading, shadow_eval_models,
+    shadow_eval_validation, shadow_evaluation, shadow_result_aggregation, stream_cleanup,
+};
 pub(crate) use betterlite_server_management::{
     access_group_read, access_group_sync, audit, config_override_support, db_row_decrypt,
     env_credential_login, env_value_codec, health_check_entry, health_cycle, health_probe_modes,
     health_probe_settings, jobs, key_access, key_archive, key_delegation, key_events, key_info,
-    key_patch_fields, key_policy_fields, key_query_plan, kill_switch_management, list_api,
-    login_form, management_envelopes, mcp_rotation, messages_first_chunk, model_deprecation,
-    model_group_data, model_info_scope, model_listing, model_write_fields, object_permissions,
-    pre_call, proxy_request_contracts, python_hooks, resource_delegation, router_weight_references,
+    key_patch_fields, key_policy_fields, kill_switch_management, list_api, login_form,
+    management_envelopes, mcp_rotation, messages_first_chunk, model_deprecation, model_group_data,
+    model_info_scope, model_listing, model_write_fields, object_permissions, pre_call,
+    proxy_request_contracts, python_hooks, resource_delegation, router_weight_references,
     saml_entrypoints, shared_stream, sse_data_generator, sso_identity_bridge, sso_login_entry,
-    stream_keepalive, team_fields, team_pagination, team_parent_limits, user_invitation,
+    stream_keepalive, team_fields, team_parent_limits, user_invitation,
 };
-pub(crate) use betterlite_server_passthrough::pass_through_logging;
+pub(crate) use betterlite_server_mcp::{
+    agent_credentials, agent_rows, cli_team_grants, lens_billing, lens_inference,
+    proxy_config_state, search_tool_refresh,
+};
+pub(crate) use betterlite_server_ops::{
+    cache_settings, config_audit, config_overlay_port, coord_redis_boot, custom_headers,
+    deployment_sync_port, health_persistence, periodic_reloads, redis_cache_wiring,
+    redis_cloud_auth, request_error_span, settings_services,
+};
+pub(crate) use betterlite_server_passthrough::{
+    pass_through_credentials, pass_through_logging, passthrough_processor, vertex_passthrough_auth,
+};
+pub(crate) use betterlite_server_spend::{
+    roi_estimator, roi_evidence, roi_github, spend_cache_update, stream_usage_cost, usage_ai_chat,
+};
 pub mod access_group_member_effects;
 pub mod admin_settings_views;
 pub mod admission_control;
-pub mod agent_credentials;
-pub mod agent_daily_activity;
 pub mod agent_endpoints;
-pub mod agent_persistence;
-pub mod agent_rows;
-pub mod agent_skills_routes;
-pub mod aggregate_activity_routes;
 pub mod alerting;
 #[path = "api/mod.rs"]
 pub mod api;
 pub mod app;
-pub mod app_setup;
-pub mod attachment_impact;
 pub mod auth;
-pub mod auto_router_access;
-pub mod auto_router_preview;
 pub mod auto_router_read_api;
-pub mod auto_router_rollups;
 pub mod bedrock_comprehend_routes;
 pub mod bedrock_llm_route;
 pub mod benchmark_aggregates;
-pub mod budget_api;
 pub mod budget_services;
 pub mod cache_activity_routes;
 pub mod cache_routes;
-pub mod cache_settings;
 pub mod cache_settings_read;
 pub mod cache_settings_test;
 pub mod cache_settings_update;
 pub mod callback_config;
-pub mod callback_metadata_routes;
-pub mod callback_replay;
-pub mod cli_team_grants;
-pub mod cloud_ml_parity;
-pub mod collector;
-pub mod compaction_loopback;
 pub mod compliance_checks;
-pub mod config_audit;
 pub mod config_fields;
-pub mod config_overlay_port;
-pub mod config_param_cache;
 pub mod config_update;
-pub mod coord_redis_boot;
-pub mod coordination_redis_routes;
 pub mod coordination_redis_settings;
 pub mod cost_estimate_route;
 pub mod cost_service;
-pub mod cost_settings_routes;
 pub mod credentials;
-pub mod custom_auth;
-pub mod custom_headers;
-pub mod cyberark_config_routes;
-pub mod daily_activity;
-pub mod daily_activity_common;
-pub mod daily_activity_entities;
-pub mod daily_activity_export;
-pub mod daily_activity_router;
-pub mod daily_activity_routes;
-pub mod daily_activity_scopes;
-pub mod database_startup;
-pub mod db_settings_reload;
 pub mod debug_routes;
-pub mod decisions_routes;
-pub mod deployment_checks;
-pub mod deployment_sync_port;
 pub mod endpoints;
-pub mod error;
 pub mod error_handlers;
-pub mod fallback_management;
-pub mod finops;
 pub mod health_access_and_connections;
-pub mod health_native_backend;
-pub mod health_persistence;
 pub mod health_readiness;
-pub mod health_router_state;
 pub mod health_services;
 pub mod health_shared;
 pub mod health_status_routes;
-pub mod health_wiring;
-pub mod hooks;
 pub mod invitation_routes;
-pub mod json_merge_patch;
-pub mod judge_targets;
 pub mod key_create;
 pub mod key_limit_policy;
 pub mod key_list_filters;
 pub mod key_persistence;
 pub mod key_reassignment;
 pub mod key_rotation_write;
-pub mod key_spend_reset;
-pub mod langfuse_passthrough;
 pub mod lens_access;
 pub mod lens_admin_routes;
-pub mod lens_billing;
-pub mod lens_inference;
 pub mod lens_worker_routes;
-pub mod managed_admission_port;
 pub mod management;
 pub mod management_effects;
 pub mod management_payload;
 pub mod mcp;
-pub mod mcp_path_routes;
 pub mod mcp_toolsets_and_sessions;
 pub mod mcp_user_credential_routes;
 pub mod mcp_user_env_routes;
-pub mod media_providers;
-pub mod member_budget_patch;
-pub mod memory_records;
-pub mod memory_routes;
 pub mod messages_call;
-pub mod milvus_vector_config;
 pub mod model_effective_fields;
 pub mod model_info_search;
 mod model_list;
@@ -139,68 +96,37 @@ pub mod model_metrics_routes;
 pub mod model_ptu_pricing;
 pub mod model_team_scope;
 pub mod organization_create;
-pub mod pass_through_credentials;
 pub mod pass_through_lifecycle;
 pub mod passthrough;
-pub mod passthrough_azure_milvus;
-pub mod passthrough_common_routes;
-pub mod passthrough_deepgram_ws;
-pub mod passthrough_integration;
-pub mod passthrough_nvidia_relay;
-pub mod passthrough_openai_routes;
-pub mod passthrough_processor;
-pub mod passthrough_reply;
 pub mod passthrough_route_factory;
 pub mod passthrough_route_helpers;
 pub mod passthrough_runtime;
 pub mod passthrough_saas_routes;
-pub mod passthrough_speech_routes;
-pub mod passthrough_vertex_live;
 pub mod passthrough_vgw_routes;
-pub mod periodic_reloads;
 pub mod plugin_routes;
-pub mod policy_catalog_routes;
-pub mod policy_compliance_routes;
 pub mod policy_crud_routes;
 pub mod policy_inspect_routes;
-pub mod policy_runtime;
 pub mod policy_template_routes;
 pub mod policy_version_routes;
 pub mod pre_call_step;
-pub mod prometheus_auth_middleware;
-pub mod prometheus_budget_refresh;
-pub mod prometheus_hooks;
-pub mod prometheus_remaining_budget;
-pub mod prompt_cache_routes;
-pub mod proxy_config_state;
 pub mod proxy_logging;
 pub mod proxy_router;
 pub mod public_endpoints;
 pub mod rag_credential_lookup;
 pub mod rag_ingest_store;
-pub mod redis_cache_wiring;
-pub mod redis_cloud_auth;
 pub mod release_info;
 pub mod reload_routes;
-pub mod request_error_span;
 pub mod roi_cache;
 pub mod roi_connections;
-pub mod roi_estimator;
-pub mod roi_evidence;
-pub mod roi_github;
 pub mod roi_routes;
 pub mod roi_settings;
 pub mod roi_spend;
 pub mod roi_sync;
 pub mod root_routes;
-pub mod route_inspection;
-pub mod router_preview_validation;
 pub mod router_settings;
 pub mod router_views;
-pub mod router_weights;
 mod routes;
 pub mod routing;
-pub mod routing_plugins;
 pub mod savings;
 pub mod scim;
 pub mod scim_directory_reads;
@@ -209,49 +135,21 @@ pub mod scim_group_lifecycle;
 pub mod scim_placeholder_repair;
 pub mod scim_user_lifecycle;
 pub mod scim_user_patch;
-pub mod search_call_routes;
-pub mod search_settings_routes;
-pub mod search_tool_refresh;
 pub mod search_tool_routes;
-pub mod semantic_cache;
 pub mod server;
 pub mod server_registries;
-pub mod settings_api;
-pub mod settings_services;
-pub mod shadow_calls;
-pub mod shadow_eval_job_loading;
 pub mod shadow_eval_lifecycle;
-pub mod shadow_eval_logger;
-pub mod shadow_eval_models;
 pub mod shadow_eval_results;
-pub mod shadow_eval_validation;
-pub mod shadow_evaluation;
-pub mod shadow_result_aggregation;
 pub mod shared_ports;
 mod shutdown;
-pub mod speech_providers;
 pub mod spend;
-pub mod spend_cache_update;
 pub mod state;
-pub mod stream_cleanup;
-pub mod stream_usage_cost;
-pub mod subscription_dispatch;
-pub mod team_budget_source;
-pub mod template_preview;
-pub mod terraform_openapi;
 mod tests;
-pub mod tool_policy_routes;
-pub mod tool_reports;
-pub mod trace_lifecycle;
 pub mod tracing_routes;
-pub mod usage_ai_chat;
 pub mod usage_ai_chat_route;
 pub mod user_agent_analytics;
 pub mod utility_routes;
-pub mod vault_config_routes;
-pub mod vertex_passthrough_auth;
 pub mod vertex_passthrough_routes;
 pub mod virtual_key_auth;
-pub mod worker_options;
 pub mod workflow_events;
 pub mod workflow_runs;

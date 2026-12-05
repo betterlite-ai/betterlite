@@ -13,7 +13,7 @@ description: >-
   backend, the Rust form of LiteLLM's `_backend` argument. It mounts no route.
 
 
-  Code goes in a top-level betterlite-server module, crates/betterlite-server/src/semantic_cache.rs and semantic_cache/ (embedder.rs, backend.rs,
+  Code goes in a top-level betterlite-server module, crates/betterlite-server-ops/src/semantic_cache.rs and semantic_cache/ (embedder.rs, backend.rs,
   build.rs, tests.rs), which the skeleton declares as `pub mod semantic_cache;` in lib.rs. It is not under app/cache_secrets because the binary needs it too, and the app area modules are pub(crate). Add betterlite-cache,
   betterlite-prompts and betterlite-redis to crates/betterlite-server/Cargo.toml if they are not there yet.
 
@@ -70,7 +70,7 @@ description: >-
   `build_response_cache(params: &Map<String, Json>, deps: &SemanticDeps) -> Result<Cache, SemanticBuildError>` calls
   build_semantic_backend. With a backend it calls B4299's Cache constructor with the same params and the backend
   injected; without one it calls the constructor with the params alone. The Cache keeps the type string from the map,
-  so GET /cache/ping still reports "redis-semantic". Make SemanticDeps and its fields, SemanticBackend, SemanticBuildError and both functions `pub`, so B8612 and B8613 reach them as `betterlite_server::semantic_cache::*`. B8612 and B8613 land
+  so GET /cache/ping still reports "redis-semantic". Make SemanticDeps and its fields, SemanticBackend, SemanticBuildError and both functions `pub`, so B8612 and B8613 reach them as `betterlite_server_ops::semantic_cache::*`. B8612 and B8613 land
   first with B4299's constructor, so the semantic cache types answer CacheTypeNotSupportedError until this task. Then route B8612's init_cache (crates/betterlite-server/src/shared_ports) through build_response_cache, add a `deps: SemanticDeps` argument to `CacheRuntime::new`, and build SemanticDeps in B8613's startup (crates/betterlite/src/lifespan.rs) where it calls CacheRuntime::new.
 
 
@@ -85,8 +85,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/semantic_cache.rs
-    - crates/betterlite-server/src/semantic_cache/**
+    - crates/betterlite-server-ops/src/semantic_cache.rs
+    - crates/betterlite-server-ops/src/semantic_cache/**
     - crates/betterlite-server/src/shared_ports.rs
     - crates/betterlite-server/src/shared_ports/**
     - crates/betterlite/src/lifespan.rs
@@ -120,16 +120,16 @@ checks:
   commands:
     - id: build-tests
       why: a semantic type maps a key wrongly, misses an env fallback or rewrites an error
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^semantic_cache::tests::build_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^semantic_cache::tests::build_/)'
     - id: embedder-tests
       why: an embedder adapter passes the wrong settings to B4381 or loses its error text
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^semantic_cache::tests::embedder_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^semantic_cache::tests::embedder_/)'
     - id: backend-tests
       why: the backend enum does not forward a call or blocks on a sync call
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^semantic_cache::tests::backend_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^semantic_cache::tests::backend_/)'
     - id: response-cache-tests
       why: the Cache is built without the injected backend or loses its type string
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^semantic_cache::tests::response_cache_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^semantic_cache::tests::response_cache_/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

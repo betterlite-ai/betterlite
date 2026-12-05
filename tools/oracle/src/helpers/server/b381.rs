@@ -1,17 +1,17 @@
 use async_trait::async_trait;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::shadow_result_aggregation::aggregation::{AttemptAggRow, GroupBy};
-use betterlite_server::shadow_result_aggregation::error::ShadowResultsError;
-use betterlite_server::shadow_result_aggregation::labels::{LabelKind, LabelRow};
-use betterlite_server::shadow_result_aggregation::legs::LegRow;
-use betterlite_server::shadow_result_aggregation::repository::{
+use betterlite_server_inference::shadow_result_aggregation::aggregation::{AttemptAggRow, GroupBy};
+use betterlite_server_inference::shadow_result_aggregation::error::ShadowResultsError;
+use betterlite_server_inference::shadow_result_aggregation::labels::{LabelKind, LabelRow};
+use betterlite_server_inference::shadow_result_aggregation::legs::LegRow;
+use betterlite_server_inference::shadow_result_aggregation::repository::{
     RepositoryResult, ShadowResultsRepository,
 };
-use betterlite_server::shadow_result_aggregation::responses::{
+use betterlite_server_inference::shadow_result_aggregation::responses::{
     AttemptTotals, ErrorAttempt, LegAttemptCount, detail_response, group_response, latest_error,
 };
-use betterlite_server::shadow_result_aggregation::results::FunnelTotals;
+use betterlite_server_inference::shadow_result_aggregation::results::FunnelTotals;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;

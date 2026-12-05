@@ -18,9 +18,9 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/hooks/mcp_semantic_filter.rs
-    - crates/betterlite-server/src/hooks/mcp_semantic_filter/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter.rs
+    - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter/**
+    - crates/betterlite-server-ops/Cargo.toml
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/mcp-semantic-hook/**
     - tools/oracle/fuzz/corpus/helper_case/mcp-semantic-hook-*
@@ -66,7 +66,7 @@ checks:
     - id: hook-tests
       why: Expansion, filtering, narrowing, header or config handling differs from the Python.
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail
         -E 'test(/^hooks::mcp_semantic_filter::/)'
     - id: hook-oracle
       why: Filtered tool lists or headers differ from LiteLLM on the same input.
