@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::str;
 
 use crate::OracleError;
-use crate::config_include_fixtures;
+use crate::config_include_fixtures::{self, FixtureTree};
 use crate::helpers::GROUPS;
 use crate::websocket_oracle::{
     OracleLimits,
@@ -41,6 +41,8 @@ pub struct Case {
     pub(crate) config: String,
     #[serde(default)]
     pub(crate) config_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) files: BTreeMap<String, String>,
     pub(crate) env: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) native_feature_eligibility: bool,
@@ -205,11 +207,18 @@ pub(crate) fn validate(path: &Path, case: &Case) -> Result<(), OracleError> {
         message,
     };
     group::validate_common(path, &case.common())?;
-    config_include_fixtures::validate(&case.config_files)
+    config_include_fixtures::validate(FixtureTree::Config, &case.config_files)
         .map_err(|source| invalid(source.to_string()))?;
+    config_include_fixtures::validate(FixtureTree::Files, &case.files)
+        .map_err(|source| invalid(source.to_string()))?;
+    if case.files.is_empty() && case.env.values().any(|value| value.contains("{{files}}")) {
+        return Err(invalid(
+            "env names {{files}} but the case declares no files".to_owned(),
+        ));
+    }
     for (destination, document) in &case.config_files {
         if config_inspection::requests_license(path, document)? {
-            let license = config_include_fixtures::ConfigFixtureError::License {
+            let license = config_include_fixtures::FixtureTreeError::License {
                 destination: destination.clone(),
             };
             return Err(invalid(license.to_string()));
