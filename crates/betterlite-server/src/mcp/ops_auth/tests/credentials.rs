@@ -7,6 +7,7 @@ use betterlite_mcp::credential_contracts::byok_cache::{ByokCredentialCache, Syst
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashMap;
+use std::future::{Future, Ready, ready};
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -18,14 +19,14 @@ struct Store {
     reads: AtomicUsize,
 }
 impl CredentialRead for Store {
-    async fn credential(
+    fn credential(
         &self,
         user: &str,
         server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
         assert_eq!((user, server), ("user", "one"));
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self.value.map(SecretString::from))
+        ready(Ok(self.value.map(SecretString::from)))
     }
 }
 
@@ -164,9 +165,7 @@ async fn stored_oauth_header(
     let target = server(&format!(r#""auth_type":"{mode}""#));
     let result = user_oauth_headers(
         &target,
-        Some(std::future::ready(
-            token.map(|text| SecretString::from(text.to_owned())),
-        )),
+        Some(ready(token.map(|text| SecretString::from(text.to_owned())))),
     )
     .await;
     assert_eq!(
@@ -177,7 +176,7 @@ async fn stored_oauth_header(
         expected
     );
     assert!(
-        user_oauth_headers::<std::future::Ready<Option<SecretString>>>(&target, None)
+        user_oauth_headers::<Ready<Option<SecretString>>>(&target, None)
             .await
             .is_none()
     );

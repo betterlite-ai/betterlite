@@ -15,6 +15,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, pending, ready};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::runtime::Builder;
@@ -42,12 +43,12 @@ pub(crate) struct Input {
 }
 struct Unavailable;
 impl CredentialRead for Unavailable {
-    async fn credential(
+    fn credential(
         &self,
         _user: &str,
         _server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
+        ready(Ok(None))
     }
 }
 impl Helper for Op {
@@ -65,7 +66,7 @@ impl Helper for Op {
                     has_api_key: input.fallback.is_some(),
                     requested: None,
                 };
-                match runtime.block_on(check_access(&access, std::future::pending())) {
+                match runtime.block_on(check_access(&access, pending())) {
                     Ok(()) => Ok(
                         json!({"answer": {"instructions": merge_instructions(&input.servers, &BTreeMap::new())}}),
                     ),

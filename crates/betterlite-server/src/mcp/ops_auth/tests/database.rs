@@ -9,24 +9,29 @@ use betterlite_db::mcp_user_credentials::store::store_user_credential;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use secrecy::{ExposeSecret as _, SecretString};
+use rstest::rstest;
+use secrecy::{ExposeSecret, SecretString};
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 struct Rows(Mutex<Option<String>>);
 impl CredentialRows for Rows {
-    async fn find_credential(
+    fn find_credential(
         &self,
-        user: &str,
-        server: &str,
-    ) -> Result<Option<JsonData>, McpTableError> {
-        Ok(self.0.lock().unwrap().as_ref().map(|value| {
+        user_id: &str,
+        server_id: &str,
+    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
+        ready(Ok(self.0.lock().unwrap().as_ref().map(|value| {
             JsonData::Object(BTreeMap::from([
-                ("user_id".to_owned(), JsonData::String(user.to_owned())),
-                ("server_id".to_owned(), JsonData::String(server.to_owned())),
+                ("user_id".to_owned(), JsonData::String(user_id.to_owned())),
+                (
+                    "server_id".to_owned(),
+                    JsonData::String(server_id.to_owned()),
+                ),
                 ("credential_b64".to_owned(), JsonData::String(value.clone())),
             ]))
-        }))
+        })))
     }
     async fn find_credentials(
         &self,
@@ -39,23 +44,31 @@ impl CredentialRows for Rows {
             .into_iter()
             .collect())
     }
-    async fn upsert_credential(
+    fn upsert_credential(
         &self,
-        _user: &str,
-        _server: &str,
-        sealed: &str,
-    ) -> Result<(), McpTableError> {
-        *self.0.lock().unwrap() = Some(sealed.to_owned());
-        Ok(())
+        _user_id: &str,
+        _server_id: &str,
+        credential_b64: &str,
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
+        *self.0.lock().unwrap() = Some(credential_b64.to_owned());
+        ready(Ok(()))
     }
-    async fn delete_credential(&self, _user: &str, _server: &str) -> Result<(), McpTableError> {
+    fn delete_credential(
+        &self,
+        _user_id: &str,
+        _server_id: &str,
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
         self.0.lock().unwrap().take();
-        Ok(())
+        ready(Ok(()))
     }
 }
 
+#[rstest]
+#[case::oauth(r#"{"type":"oauth2","access_token":"oauth"}"#, Some("oauth"))]
+#[case::malformed(r#"{"type":"oauth2","access_token":12}"#, None)]
+#[case::plain("stored", None)]
 #[tokio::test]
-async fn encrypted_credential_reads() {
+async fn encrypted_credential_reads(#[case] stored: &str, #[case] token: Option<&str>) {
     let rows = Rows(Mutex::new(None));
     let cipher = DbCipher {
         settings: CipherSettings {
@@ -65,41 +78,23 @@ async fn encrypted_credential_reads() {
         nonces: OsNonces,
         diagnostics: TracingDiagnostics,
     };
-    store_user_credential(&rows, &cipher, "user", "one", "stored")
+    store_user_credential(&rows, &cipher, "user", "one", stored)
         .await
         .unwrap();
     let database = DatabaseRead {
         rows: &rows,
         cipher: &cipher,
     };
-    assert_eq!(
-        database
-            .credential("user", "one")
-            .await
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "stored"
-    );
-    store_user_credential(
-        &rows,
-        &cipher,
-        "user",
-        "one",
-        r#"{"type":"oauth2","access_token":"oauth"}"#,
-    )
-    .await
-    .unwrap();
+    let credential = database.credential("user", "one").await.unwrap().unwrap();
+    assert_eq!(credential.expose_secret(), stored);
     let credentials = prefetch(Some(&rows), &cipher, Some("user")).await;
+    assert_eq!(credentials.len(), usize::from(token.is_some()));
     assert_eq!(
         credentials
             .get("one")
-            .unwrap()
-            .access_token
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "oauth"
+            .and_then(|value| value.access_token.as_ref())
+            .map(ExposeSecret::expose_secret),
+        token
     );
     assert!(
         prefetch::<Rows>(None, &cipher, Some("user"))
@@ -107,18 +102,4 @@ async fn encrypted_credential_reads() {
             .is_empty()
     );
     assert!(prefetch(Some(&rows), &cipher, None).await.is_empty());
-    store_user_credential(
-        &rows,
-        &cipher,
-        "user",
-        "one",
-        r#"{"type":"oauth2","access_token":12}"#,
-    )
-    .await
-    .unwrap();
-    assert!(
-        prefetch(Some(&rows), &cipher, Some("user"))
-            .await
-            .is_empty()
-    );
 }

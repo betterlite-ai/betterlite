@@ -8,6 +8,8 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
+use std::future::pending;
 
 fn server(fields: &str) -> MCPServer {
     serde_json::from_str(&format!(
@@ -23,13 +25,14 @@ fn headers(items: &[(&str, &str)]) -> Headers {
         .collect()
 }
 
-fn plain(values: Option<Headers>) -> Option<std::collections::BTreeMap<String, String>> {
-    values.map(|entries| {
-        entries
+fn assert_headers(actual: Option<Headers>, expected: Option<Headers>) {
+    let expose = |values: Headers| {
+        values
             .into_iter()
             .map(|(name, value)| (name, value.expose_secret().to_owned()))
-            .collect()
-    })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(actual.map(expose), expected.map(expose));
 }
 
 #[rstest]
@@ -58,12 +61,9 @@ fn header_modes(#[case] mode: &str, #[case] forwarded: bool) {
     let result = prepare_headers(&target, &input, &mut context).unwrap();
     assert!(result.auth.is_none());
     assert!(!format!("{result:?}").contains("upstream"));
-    assert_eq!(
-        plain(result.extra),
-        forwarded.then(|| std::collections::BTreeMap::from([(
-            "Authorization".to_owned(),
-            "Bearer upstream".to_owned()
-        )]))
+    assert_headers(
+        result.extra,
+        forwarded.then(|| headers(&[("Authorization", "Bearer upstream")])),
     );
     assert_eq!(
         context
@@ -97,10 +97,7 @@ fn per_server_isolation() {
     let Some(ServerAuth::Headers(values)) = result.auth else {
         panic!("expected server map")
     };
-    assert_eq!(
-        plain(Some(values)),
-        plain(Some(headers(&[("X-Key", "one-secret")])))
-    );
+    assert_headers(Some(values), Some(headers(&[("X-Key", "one-secret")])));
     let other = prepare_headers(&second, &input, &mut context).unwrap();
     let Some(ServerAuth::Token(token)) = other.auth else {
         panic!("expected fallback")
@@ -148,7 +145,7 @@ fn fanout_cannot_recopy_auth(#[case] fanout: bool) {
             ("X-Trace", "trace"),
         ])
     };
-    assert_eq!(plain(result.extra), plain(Some(expected)));
+    assert_headers(result.extra, Some(expected));
 }
 
 #[rstest]
@@ -176,7 +173,7 @@ fn protected_tokens_win(#[case] fields: &str) {
     if fields == r#""auth_type":"oauth2""# {
         expected.extend(headers(&[("X-OAuth", "retained")]));
     }
-    assert_eq!(plain(result.extra), plain(Some(expected)));
+    assert_headers(result.extra, Some(expected));
 }
 
 #[test]
@@ -205,7 +202,7 @@ async fn initialize_instructions() {
     let mut second = server(r#""server_name":"Second","instructions":"  ","spec_path":"ignored""#);
     second.fields.server_id = "two".to_owned();
     second.fields.alias = None;
-    let cached = std::collections::BTreeMap::from([("two".to_owned(), " upstream ".to_owned())]);
+    let cached = BTreeMap::from([("two".to_owned(), " upstream ".to_owned())]);
     assert_eq!(merge_instructions(&[], &cached), None);
     assert_eq!(
         merge_instructions(&[first.clone(), second.clone()], &cached).as_deref(),
@@ -253,7 +250,7 @@ async fn initialize_no_grants(
         has_api_key,
         requested: None,
     };
-    let result = check_access(&access, std::future::pending()).await;
+    let result = check_access(&access, pending()).await;
     if passes {
         result.unwrap();
     } else {
@@ -320,8 +317,10 @@ fn subject_challenge(
         assert_eq!(error.status_code, 401);
         assert_eq!(error.detail, "Unauthorized");
         assert_eq!(
-            error.headers.get("www-authenticate").unwrap(),
-            "Bearer resource_metadata=\"/edge/.well-known/oauth-protected-resource/mcp/first\", error=\"invalid_token\", error_description=\"Missing or invalid subject token; authenticate with the IdP and retry\""
+            error.headers.get("www-authenticate").map(String::as_str),
+            Some(
+                "Bearer resource_metadata=\"/edge/.well-known/oauth-protected-resource/mcp/first\", error=\"invalid_token\", error_description=\"Missing or invalid subject token; authenticate with the IdP and retry\""
+            )
         );
     } else {
         result.unwrap();
@@ -392,5 +391,5 @@ fn delegated_oauth_preserves_extra() {
         panic!("empty map must not fall back")
     };
     assert!(values.is_empty());
-    assert_eq!(plain(result.extra), plain(Some(oauth)));
+    assert_headers(result.extra, Some(oauth));
 }
