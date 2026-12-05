@@ -5,7 +5,6 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection,
 };
-use betterlite_prompts::arguments::json::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::HeaderMap;
 

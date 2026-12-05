@@ -16,7 +16,7 @@
 #[rustfmt::skip] type Frame = Result<Vec<u8>, VertexFrameFailure>;
 
 // LiteLLM's agent iterator answers each parsed chunk with that chunk, and a read failure ends the wrapper.
-#[rustfmt::skip] pub(crate) fn agent(mut source: VertexAgentStream) -> VertexFrameStream {
+#[rustfmt::skip] pub(crate) fn agent(source: VertexAgentStream) -> VertexFrameStream {
     Box::pin(stream::unfold(source, |mut current| async move {
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((encode(&chunk), current)),
@@ -82,7 +82,8 @@ where S: Stream<Item = Result<String, VertexFrameFailure>> + Unpin {
     let Some(Json::List(choices)) = fields.get("choices") else { return None; };
     let Some(Json::Object(choice)) = choices.first() else { return None; };
     let Some(Json::Object(message)) = choice.get("message") else { return None; };
-    message.get("content").and_then(Json::as_str)
+    let Some(Json::Text(content)) = message.get("content") else { return None; };
+    Some(content.as_str())
 }
 
 #[rustfmt::skip] fn text_frame(identity: &TextIdentity, role: Option<&str>, content: Option<&str>, finish: Option<&str>) -> Frame {

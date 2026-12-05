@@ -132,7 +132,7 @@ impl VertexChatDispatch for FakeDispatcher {
 
 fn request(reply: Option<Reply>) -> OperationRequest {
     let runtime =
-        reply.map(|reply| Arc::new(FakeDispatcher { reply }) as Arc<dyn VertexChatDispatch>);
+        reply.map(|reply| -> Arc<dyn VertexChatDispatch> { Arc::new(FakeDispatcher { reply }) });
     let call = VertexChatRequest {
         entry: VertexEntry::Normal,
         model: String::from("gemini-2.5-flash"),
@@ -220,7 +220,8 @@ async fn execute_without_a_runtime_reports_the_unavailable_adapter() {
     let error = VertexAi
         .execute(&client(), &prepared, &deployment)
         .await
-        .expect_err("no runtime is installed");
+        .err()
+        .expect("no runtime is installed");
     assert!(matches!(
         error,
         OperationError::UnavailableAdapter { provider } if provider == "vertex_ai"
@@ -303,7 +304,8 @@ async fn provider_failure_keeps_the_status_headers_and_body() {
     let error = VertexAi
         .execute(&client(), &prepared, &deployment)
         .await
-        .expect_err("the provider failed");
+        .err()
+        .expect("the provider failed");
     let OperationError::Provider { response } = error else {
         panic!("a provider failure stays a provider answer");
     };
@@ -329,7 +331,8 @@ async fn request_failure_becomes_a_typed_error_body() {
     let error = VertexAi
         .execute(&client(), &prepared, &deployment)
         .await
-        .expect_err("the request failed");
+        .err()
+        .expect("the request failed");
     let OperationError::Provider { response } = error else {
         panic!("a request failure is answered as a provider error");
     };
@@ -350,7 +353,8 @@ async fn timeout_failure_is_a_timeout() {
     let error = VertexAi
         .execute(&client(), &prepared, &deployment)
         .await
-        .expect_err("the call timed out");
+        .err()
+        .expect("the call timed out");
     assert!(matches!(error, OperationError::Timeout));
 }
 
@@ -364,7 +368,8 @@ async fn unsupported_route_names_the_operation() {
     let error = VertexAi
         .execute(&client(), &prepared, &deployment)
         .await
-        .expect_err("the route is unsupported");
+        .err()
+        .expect("the route is unsupported");
     assert!(matches!(
         error,
         OperationError::UnsupportedOperation { provider, operation }
@@ -435,7 +440,8 @@ impl CredentialExecutor for CountingExecutor {
 #[tokio::test]
 async fn a_second_call_through_the_same_deployment_reuses_its_credentials() {
     let counting = Arc::new(CountingExecutor::new());
-    let executor: Arc<dyn CredentialExecutor> = Arc::clone(&counting);
+    let shared: Arc<CountingExecutor> = Arc::clone(&counting);
+    let executor: Arc<dyn CredentialExecutor> = shared;
     let cache = Arc::new(CredentialCache::new(Arc::new(SystemClock), executor));
     let llm = VertexLlm {
         cache: Arc::clone(&cache),

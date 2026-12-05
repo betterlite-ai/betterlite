@@ -27,6 +27,7 @@ use betterlite_streaming::collected_assembly::silent::silent_hooks;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
+use betterlite_vertex::gemini_http::post::GeminiPost;
 use betterlite_vertex::legacy_prediction::client::{
     EndpointPredictRequest, PredictionClient, PredictionStream, PublisherPredictRequest,
     chat_streaming_body,
@@ -274,6 +275,8 @@ impl PredictionClient for FakePredictions {
 fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let catalog = model_catalog(CATALOG);
     let transport_client: Arc<ProxiedClient> = Arc::new(client());
+    let pooled_client: Arc<ProxiedClient> = Arc::clone(&transport_client);
+    let pooled: Arc<dyn GeminiPost> = pooled_client;
     let executor: Arc<dyn CredentialExecutor> = Arc::new(CountingExecutor::new());
     let cache = Arc::new(CredentialCache::new(Arc::new(SystemClock), executor));
     let config = ConfigLoader {
@@ -298,7 +301,7 @@ fn composed() -> VertexChatRuntime<RefuseDownloads> {
         llm,
         clients: Clients {
             supplied: None,
-            pooled: Arc::clone(&transport_client),
+            pooled,
         },
         transport: (*transport_client).clone(),
         fetcher: RefuseDownloads,
@@ -619,7 +622,8 @@ async fn a_code_model_fake_stream_keeps_its_text() {
 async fn an_agent_stream_carries_the_resolved_credentials() {
     let chunk = b"data: {\"content\":{\"parts\":[{\"text\":\"hello\"}]}}\n\n".to_vec();
     let transport = Arc::new(FakeTransport::new(200, vec![Ok(chunk)]));
-    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
     let answer = agent_with(
         &composed(),
         &request("agent_engine/1234567890", true),
@@ -670,7 +674,8 @@ fn a_deadline_wrapper_keeps_the_client_kind() {
 async fn an_agent_error_keeps_the_provider_status() {
     let refusal = br#"{"error":{"code":403,"message":"denied"}}"#.to_vec();
     let transport = Arc::new(FakeTransport::new(403, vec![Ok(refusal)]));
-    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
     let failure = match agent_with(
         &composed(),
         &request("agent_engine/1234567890", false),
@@ -717,7 +722,8 @@ async fn an_agent_body_over_the_limit_is_a_transport_failure() {
         200,
         vec![Ok(vec![0_u8; MAX_RESPONSE_BYTES]), Ok(vec![0_u8; 1])],
     ));
-    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
     let failure = match agent_with(
         &composed(),
         &request("agent_engine/1234567890", false),

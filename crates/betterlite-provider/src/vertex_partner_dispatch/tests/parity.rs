@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use super::EXCHANGE_TIMEOUT;
 use super::capture::captured_body;
-use super::success::{encode_reply, execute_error, invoke};
+use super::success::{encode_reply, invoke};
 use super::{client, input, object, production_handlers, seed_credentials};
 use crate::vertex_partner_dispatch::VertexPartnerInput;
 use crate::vertex_partner_dispatch::compatible::llama_reply;

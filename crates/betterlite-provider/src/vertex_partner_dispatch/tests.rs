@@ -90,7 +90,8 @@ async fn the_selected_client_dials_the_partner_call() {
     )
     .await
     .expect("the proxy answers the partner call")
-    .expect_err("the proxy rejects the call");
+    .err()
+    .expect("the proxy rejects the call");
     assert_eq!(success::execute_error(error).status_code, 429_u16);
     let captured = tokio::time::timeout(EXCHANGE_TIMEOUT, tasks.join_next())
         .await

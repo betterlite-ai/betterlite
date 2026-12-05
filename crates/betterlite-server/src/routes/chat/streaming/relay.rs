@@ -15,7 +15,6 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
@@ -34,6 +33,10 @@ use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
+
+mod typed;
+
+use self::typed::frame;
 
 pub(super) struct RelaySource {
     pub(super) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
@@ -71,24 +74,6 @@ impl FrameSource<io::Error> for RelaySource {
         }
         Ok(ended)
     }
-}
-
-// The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the frame.
-#[rustfmt::skip]
-const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-fn frame(event: &[u8], model: &str, include_usage: bool) -> Result<Option<Chunk>, ChunkError> {
-    let mut body: JsonObject = serde_json::from_slice(event)?;
-    if let Some(Json::List(choices)) = body.get_mut("choices") {
-        for choice in choices {
-            let Json::Object(fields) = choice else {
-                continue;
-            };
-            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
-                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
-            }
-        }
-    }
-    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
 }
 
 // The text provider's chunks rebuilt as chat chunks; B5366's text wrapper is the reverse direction.
@@ -251,8 +236,16 @@ pub(super) fn relayed_stream(
         return Ok(frames);
     }
     // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
-    #[rustfmt::skip]
-    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result { return Ok(frames.map(|frame| frame.map_err(|failure| { tracing::warn!(error = ?failure, "the vertex stream failed"); HttpError::Timeout })).boxed()); }
+    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
+        return Ok(frames
+            .map(|frame| {
+                frame.map_err(|failure| {
+                    tracing::warn!(error = ?failure, "the vertex stream failed");
+                    HttpError::Timeout
+                })
+            })
+            .boxed());
+    }
     let OperationResult::Stream(stream) = result else {
         return Err(ChatFailure::Mismatched);
     };

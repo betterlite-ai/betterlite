@@ -193,9 +193,9 @@ pub(crate) fn application(
         .map_err(|source| ServerError::AwsCredentials { source })?;
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
     let vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
-    let mut chat = chat;
-    chat.vertex_chat = vertex_chat;
-    let executor = Arc::new(chat);
+    let mut installed = chat;
+    installed.vertex_chat = vertex_chat;
+    let executor = Arc::new(installed);
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);

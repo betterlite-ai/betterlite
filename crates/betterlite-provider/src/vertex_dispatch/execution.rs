@@ -115,7 +115,7 @@ pub(super) async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), Ve
 
 // LiteLLM's non-Gemini completion: B1320's selection, projection and prediction binders answer the request through the seam the request tests drive.
 #[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client, settings: &VertexDispatchSettings) -> Result<VertexChatAnswer, VertexChatFailure>
-where Client: PredictionClient {
+where Client: PredictionClient, Fetch: Send + Sync {
     let given: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     #[rustfmt::skip]
     let publisher = PUBLISHER_SETS.into_iter().any(|set| runtime.legacy.sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
@@ -146,7 +146,7 @@ where Client: PredictionClient {
 // a legacy stream chunk is the text CustomStreamWrapper reads as the delta content, and its typed failure becomes the seam's
 #[rustfmt::skip] fn texts<S, E>(source: S, wrap: fn(E) -> LegacyVertexError) -> impl Stream<Item = Result<String, VertexFrameFailure>> + Send + Unpin + 'static
 where
-    S: Stream<Item = Result<LegacyChunk, E>> + Send + Unpin + 'static,
+    S: Stream<Item = Result<LegacyChunk, E>> + Send + Unpin + 'static, E: 'static,
 {
     source.map(move |item| match item {
         Ok(chunk) => Ok(chunk.text),

@@ -42,8 +42,11 @@ pub(crate) fn mapped_options(
     let mut optional = Object::new();
     map_options(&filtered, &mut optional, &context).map_err(rejection)?;
     // LiteLLM's add_provider_specific_params_to_optional_params copies every other option outside the OpenAI set as given
-    #[rustfmt::skip]
-    for (name, value) in &filtered { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) { optional.insert(name.clone(), value.clone()); } }
+    for (name, value) in &filtered {
+        if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) {
+            optional.insert(name.clone(), value.clone());
+        }
+    }
     Ok(optional)
 }
 

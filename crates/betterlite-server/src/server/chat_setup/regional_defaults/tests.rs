@@ -129,6 +129,7 @@ fn the_pins_fill_the_matching_deployment_fields() {
         project: None,
         credentials: None,
         api_base: None,
+        default_thinking_level_low: None,
         deployments: vec![
             pins(&[
                 ("vertex_project", text("proj-a")),
@@ -225,8 +226,8 @@ fn a_vertex_deployment_builds_the_chat_runtime() {
     let plain = load(
         "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n",
     );
-    let chat = executor(&plain);
-    let runtime = vertex_chat_runtime(&plain, &chat, &TaskTracker::new(), &chain())
+    let plain_chat = executor(&plain);
+    let plain_runtime = vertex_chat_runtime(&plain, &plain_chat, &TaskTracker::new(), &chain())
         .expect("the runtime check");
-    assert!(runtime.is_none());
+    assert!(plain_runtime.is_none());
 }
