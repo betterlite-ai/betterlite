@@ -124,10 +124,10 @@ fn copy_extra_headers(
             .iter()
             .rev()
             .find(|(key, _value)| key.eq_ignore_ascii_case(name));
-        if let Some((_key, value)) = value {
+        if let Some((_key, header_value)) = value {
             extra
                 .get_or_insert_with(Headers::new)
-                .insert(name.clone(), value.clone());
+                .insert(name.clone(), header_value.clone());
         }
     }
     Ok(())
