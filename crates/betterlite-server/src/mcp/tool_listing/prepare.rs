@@ -134,8 +134,8 @@ async fn sign(
         tool_name: "",
         now,
     };
-    let signed = inject_upstream_headers(signer, &input).await?;
-    Ok(signed
+    let authorized = inject_upstream_headers(signer, &input).await?;
+    Ok(authorized
         .into_iter()
         .map(|(name, value)| (name, SecretString::from(value)))
         .collect())

@@ -41,13 +41,15 @@ pub struct CatalogAlerts {
 }
 
 impl CatalogAlerts {
-    pub async fn report<S: AlertSender>(
+    pub async fn report<S>(
         &self,
         server: (&str, &str),
         alert_type: AlertType,
         alert: Option<&CatalogAlert>,
         sender: &S,
-    ) {
+    ) where
+        S: AlertSender,
+    {
         let key = (server.0.to_owned(), alert_type);
         let Some(value) = alert else {
             self.forget(&key, None);
@@ -61,8 +63,8 @@ impl CatalogAlerts {
             if signatures.get(&key) == Some(&value.signature) {
                 return;
             }
-            signatures.insert(key.clone(), value.signature.clone());
-        }
+            signatures.insert(key.clone(), value.signature.clone())
+        };
         tracing::warn!("{}", value.message);
         let request = AlertRequest {
             message: &value.message,

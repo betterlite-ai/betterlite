@@ -28,11 +28,11 @@ fn names_and_routing(#[case] add_prefix: bool, #[case] expected: &str) {
     .unwrap();
     assert_eq!(tools.first().unwrap().name, expected);
     assert_eq!(tools.first().unwrap().title.as_deref(), Some("Search"));
-    assert_eq!(owners.mapping.get("search").unwrap(), "my alias");
-    assert_eq!(owners.mapping.get("my_alias-search").unwrap(), "my alias");
-    assert_eq!(owners.mapping.get("configured-search").unwrap(), "my alias");
-    assert_eq!(owners.mapping.get("srv-search").unwrap(), "my alias");
-    assert_eq!(owners.mapping.get("xyz-search").unwrap(), "my alias");
+    assert_eq!(owners.mapping["search"], "my alias");
+    assert_eq!(owners.mapping["my_alias-search"], "my alias");
+    assert_eq!(owners.mapping["configured-search"], "my alias");
+    assert_eq!(owners.mapping["srv-search"], "my alias");
+    assert_eq!(owners.mapping["xyz-search"], "my alias");
     assert_eq!(owners.mapping.len(), 6);
 }
 
@@ -96,15 +96,11 @@ async fn alerts_deduplicate_and_forget() {
         message: "new message".to_owned(),
     };
     let kind = AlertType::PinnedToolsChanged;
-    alerts
-        .report(("id", "name"), kind, Some(&old), &sender)
-        .await;
-    alerts
-        .report(("id", "name"), kind, Some(&old), &sender)
-        .await;
-    alerts
-        .report(("id", "name"), kind, Some(&new), &sender)
-        .await;
+    for alert in [&old, &old, &new] {
+        alerts
+            .report(("id", "name"), kind, Some(alert), &sender)
+            .await;
+    }
     alerts.forget(&("id".to_owned(), kind), Some("old"));
     alerts
         .report(("id", "name"), kind, Some(&new), &sender)
@@ -114,20 +110,15 @@ async fn alerts_deduplicate_and_forget() {
         ["old message", "new message"]
     );
     alerts.report(("id", "name"), kind, None, &sender).await;
-    alerts
-        .report(("id", "name"), kind, Some(&new), &sender)
-        .await;
-    alerts
-        .report(("other", "name"), kind, Some(&new), &sender)
-        .await;
-    alerts
-        .report(
-            ("id", "name"),
-            AlertType::ToolDescriptionBlocked,
-            Some(&new),
-            &sender,
-        )
-        .await;
+    for (id, alert_type) in [
+        ("id", kind),
+        ("other", kind),
+        ("id", AlertType::ToolDescriptionBlocked),
+    ] {
+        alerts
+            .report((id, "name"), alert_type, Some(&new), &sender)
+            .await;
+    }
     assert_eq!(sender.messages.lock().unwrap().len(), 5);
 }
 
@@ -184,7 +175,7 @@ fn http_auth_mapping(
         detail: "denied".to_owned(),
         headers: BTreeMap::from([(header.to_owned(), "Bearer upstream".to_owned())]),
     });
-    let ListingError::Failed { carrier, source: _ } = map_failure(source, "server", bridge);
+    let ListingError::Failed { carrier, .. } = map_failure(source, "server", bridge);
     assert_eq!(
         carrier,
         ListCarrier::UpstreamAuth {
@@ -204,7 +195,7 @@ fn auth_carrier_preserved(#[case] bridge: bool, #[case] challenge: Option<&str>)
         www_authenticate: Some("Bearer upstream".to_owned()),
         server_name: "original".to_owned(),
     });
-    let ListingError::Failed { carrier, source: _ } = map_failure(source, "new", bridge);
+    let ListingError::Failed { carrier, .. } = map_failure(source, "new", bridge);
     assert_eq!(
         carrier,
         ListCarrier::UpstreamAuth {
@@ -222,7 +213,7 @@ fn non_auth_http_is_internal() {
         detail: "rate".to_owned(),
         headers: BTreeMap::new(),
     });
-    let ListingError::Failed { carrier, source: _ } = map_failure(source, "server", false);
+    let ListingError::Failed { carrier, .. } = map_failure(source, "server", false);
     assert_eq!(
         carrier,
         ListCarrier::ServerList {
@@ -245,7 +236,7 @@ fn list_fault_passes_through() {
         fault,
         server_name: "original".to_owned(),
     });
-    let ListingError::Failed { carrier, source: _ } = map_failure(source, "new", true);
+    let ListingError::Failed { carrier, .. } = map_failure(source, "new", true);
     assert_eq!(
         carrier,
         ListCarrier::ServerList {
@@ -285,7 +276,7 @@ fn sdk_status_survives_wrappers(#[case] stream: bool) {
     } else {
         SessionError::Runtime(sdk)
     };
-    let ListingError::Failed { carrier, source: _ } =
+    let ListingError::Failed { carrier, .. } =
         map_failure(Failure::Session(session), "native", false);
     assert_eq!(
         carrier,
@@ -321,7 +312,7 @@ fn sdk_status_survives_wrappers(#[case] stream: bool) {
     ListFaultCategory::Internal
 )]
 fn classified_failures(#[case] source: Failure, #[case] tag: ListFaultCategory) {
-    let ListingError::Failed { carrier, source: _ } = map_failure(source, "native", false);
+    let ListingError::Failed { carrier, .. } = map_failure(source, "native", false);
     assert_eq!(
         carrier,
         ListCarrier::ServerList {

@@ -63,11 +63,7 @@ async fn signer_gate(#[case] extra: &str, #[case] signed: bool) {
     let headers = prepared.auth.auth_headers();
     assert_eq!(headers.contains_key("Authorization"), signed);
     if signed {
-        let token = headers
-            .get("Authorization")
-            .unwrap()
-            .strip_prefix("Bearer ")
-            .unwrap();
+        let token = headers["Authorization"].strip_prefix("Bearer ").unwrap();
         let bytes = URL_SAFE_NO_PAD
             .decode(token.split('.').nth(1).unwrap())
             .unwrap();

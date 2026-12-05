@@ -2,7 +2,7 @@
 use super::super::{
     ListingRequest,
     error::Failure,
-    fetch::{NativeFetcher, ToolFetcher},
+    fetch::{NativeFetcher, ToolFetcher as _},
     prepare::prepare,
 };
 use super::support::{listing, record};

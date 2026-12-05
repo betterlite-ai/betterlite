@@ -1,47 +1,32 @@
 #![cfg(test)]
 use super::super::{ListingRequest, catalog::guard_catalog, error::ListingError};
-use super::support::{listing, record};
+use super::support::{concurrent_service, listing, record, upstream_tools};
 use betterlite_db::mcp_stored_contracts::MCPTransport;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
-use betterlite_mcp::tools::schemas::McpTool;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_order_and_headers() {
-    let mut slow = record("");
-    slow.fields.url = Some("https://upstream.test/slow".to_owned());
-    slow.fields.alias = Some("first".to_owned());
-    let mut failed = slow.clone();
-    failed.fields.server_id = "failed".to_owned();
-    failed.fields.url = Some("https://upstream.test/fail".to_owned());
-    let mut fast = record("");
-    fast.fields.server_id = "fast".to_owned();
-    fast.fields.alias = Some("last".to_owned());
-    let service = listing(vec![slow, failed, fast]);
+    let service = concurrent_service();
     let global = AuthValue::Headers(BTreeMap::from([(
         "Authorization".to_owned(),
         SecretString::from("Bearer global"),
     )]));
-    let mut request = ListingRequest::default();
-    request.mcp_auth_header = Some(&global);
-    request
-        .extra_headers
-        .insert("X-Trace".to_owned(), SecretString::from("trace"));
+    let request = ListingRequest {
+        mcp_auth_header: Some(&global),
+        extra_headers: BTreeMap::from([("X-Trace".to_owned(), SecretString::from("trace"))]),
+        ..ListingRequest::default()
+    };
     let headers = BTreeMap::from([(
         "first".to_owned(),
         BTreeMap::from([("X-Specific".to_owned(), SecretString::from("per-server"))]),
     )]);
-    let allowed = [
-        "s".to_owned(),
-        "missing".to_owned(),
-        "failed".to_owned(),
-        "fast".to_owned(),
-    ];
+    let allowed = ["s", "missing", "failed", "fast"].map(str::to_owned);
     let tools = service.list_tools(&allowed, &headers, &request).await;
     assert_eq!(
         tools
@@ -51,19 +36,13 @@ async fn concurrent_order_and_headers() {
         ["first-search", "last-search"]
     );
     {
-        let calls = service.fetcher.calls.lock().unwrap();
-        assert_eq!(
-            calls.first().unwrap().get("X-Specific").unwrap(),
-            "per-server"
-        );
-        assert_eq!(
-            calls.last().unwrap().get("Authorization").unwrap(),
-            "Bearer global"
-        );
-        assert_eq!(calls.last().unwrap().get("X-Trace").unwrap(), "trace");
-    }
+        let calls = service.fetcher.calls.lock().unwrap().clone();
+        assert_eq!(calls.first().unwrap()["X-Specific"], "per-server");
+        assert_eq!(calls.last().unwrap()["Authorization"], "Bearer global");
+        assert_eq!(calls.last().unwrap()["X-Trace"], "trace")
+    };
     assert_eq!(
-        service.instructions.0.lock().unwrap().get("fast").unwrap(),
+        service.instructions.0.lock().unwrap()["fast"],
         "initialize instructions"
     );
     assert!(service.get_tools_for_server("missing").await.is_empty());
@@ -75,25 +54,17 @@ async fn concurrent_order_and_headers() {
 async fn static_headers_and_stdio_gate() {
     let server = record(r#", "static_headers":{"X-Test":"static"}"#);
     let mut service = listing(vec![server.clone()]);
-    let mut request = ListingRequest::default();
-    request
-        .extra_headers
-        .insert("X-Test".to_owned(), SecretString::from("caller"));
+    let request = ListingRequest {
+        extra_headers: BTreeMap::from([("X-Test".to_owned(), SecretString::from("caller"))]),
+        ..ListingRequest::default()
+    };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())
         .await
         .unwrap();
     assert_eq!(tools.first().unwrap().name, "s-search");
     assert_eq!(
-        service
-            .fetcher
-            .calls
-            .lock()
-            .unwrap()
-            .first()
-            .unwrap()
-            .get("X-Test")
-            .unwrap(),
+        service.fetcher.calls.lock().unwrap().first().unwrap()["X-Test"],
         "static"
     );
     let mut stdio = server.clone();
@@ -107,10 +78,17 @@ async fn static_headers_and_stdio_gate() {
             .is_empty()
     );
     assert_eq!(service.fetcher.calls.lock().unwrap().len(), 1);
-    service.clients.settings.stdio.enabled = true;
+}
+
+#[tokio::test]
+async fn stdio_command_is_rejected() {
+    let mut stdio = record("");
+    stdio.fields.transport = MCPTransport::Stdio;
+    let service = listing(vec![stdio.clone()]);
+    let request = ListingRequest::default();
     stdio.fields.command = Some("blocked-command".to_owned());
     stdio.fields.args = Some(Vec::new());
-    let ListingError::Failed { carrier, source: _ } = service
+    let ListingError::Failed { carrier, .. } = service
         .server_tools(&stdio, &request, &mut McpContext::default())
         .await
         .unwrap_err();
@@ -130,7 +108,7 @@ async fn timeout_is_a_fault() {
     server.fields.url = Some("https://upstream.test/slow".to_owned());
     let mut service = listing(vec![server.clone()]);
     service.timeout = Duration::from_secs(1);
-    let ListingError::Failed { carrier, source: _ } = service
+    let ListingError::Failed { carrier, .. } = service
         .server_tools(
             &server,
             &ListingRequest::default(),
@@ -159,20 +137,7 @@ async fn pin_then_override_without_log() {
     );
     let guarded = guard_catalog(
         &server,
-        vec![
-            McpTool {
-                name: "search".to_owned(),
-                description: Some("upstream".to_owned()),
-                input_schema: Some(Object::new()),
-                extra: Object::new(),
-            },
-            McpTool {
-                name: "added".to_owned(),
-                description: Some("upstream".to_owned()),
-                input_schema: Some(Object::new()),
-                extra: Object::new(),
-            },
-        ],
+        upstream_tools(&["search", "added"]),
         &PrefixPolicy::default(),
         None,
     )
@@ -185,38 +150,20 @@ async fn pin_then_override_without_log() {
     );
     let absent = guard_catalog(
         &record(""),
-        vec![McpTool {
-            name: "search".to_owned(),
-            description: Some("upstream".to_owned()),
-            input_schema: Some(Object::new()),
-            extra: Object::new(),
-        }],
+        upstream_tools(&["search"]),
         &PrefixPolicy::default(),
         None,
     )
     .await
     .unwrap();
-    assert_eq!(
-        absent,
-        [McpTool {
-            name: "search".to_owned(),
-            description: Some("upstream".to_owned()),
-            input_schema: Some(Object::new()),
-            extra: Object::new()
-        }]
-    );
+    assert_eq!(absent, upstream_tools(&["search"]));
     let empty = record(r#", "pinned_tools":{}"#);
     assert!(
         guard_catalog(
             &empty,
-            vec![McpTool {
-                name: "search".to_owned(),
-                description: Some("upstream".to_owned()),
-                input_schema: Some(Object::new()),
-                extra: Object::new()
-            }],
+            upstream_tools(&["search"]),
             &PrefixPolicy::default(),
-            None
+            None,
         )
         .await
         .unwrap()
@@ -271,8 +218,10 @@ async fn openapi_names_guarded_once(#[case] add_prefix: bool, #[case] expected: 
         Object::new(),
         Arc::new(Handler),
     );
-    let mut request = ListingRequest::default();
-    request.add_prefix = add_prefix;
+    let request = ListingRequest {
+        add_prefix,
+        ..ListingRequest::default()
+    };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())
         .await
@@ -288,7 +237,7 @@ async fn openapi_names_guarded_once(#[case] add_prefix: bool, #[case] expected: 
     server.fields.transport = MCPTransport::Stdio;
     server.fields.command = Some("blocked-command".to_owned());
     server.fields.args = Some(Vec::new());
-    let ListingError::Failed { carrier, source: _ } = service
+    let ListingError::Failed { carrier, .. } = service
         .server_tools(&server, &request, &mut McpContext::default())
         .await
         .unwrap_err();

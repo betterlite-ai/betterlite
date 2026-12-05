@@ -13,15 +13,19 @@ use rstest::rstest;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use tracing::Level;
+use tracing::subscriber::with_default;
 use tracing_subscriber::fmt::MakeWriter;
 use url::Url;
 
 #[derive(Clone, Default)]
 struct Writer(Arc<Mutex<Vec<u8>>>);
 impl Write for Writer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -68,7 +72,7 @@ fn logs_upstream_preview(#[case] stream: bool) {
         .with_max_level(Level::WARN)
         .with_writer(writer.clone())
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    with_default(subscriber, || {
         log_failure(&error, "native", &Redactor::new(16).unwrap());
     });
     let bytes = writer.0.lock().unwrap().clone();

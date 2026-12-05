@@ -31,21 +31,21 @@ pub struct NativeFetcher {
 impl ToolFetcher for NativeFetcher {
     async fn fetch(
         &self,
-        prepared: PreparedClient,
+        client: PreparedClient,
         timeout: Duration,
     ) -> Result<FetchedTools, Failure> {
-        let mut client = SessionClient {
+        let mut session = SessionClient {
             runtime: Arc::clone(&self.runtime),
-            auth: prepared.auth,
-            settings: prepared.settings,
+            auth: client.auth,
+            settings: client.settings,
             tracker: self.tracker.clone(),
             caller_cancelled: self.cancelled.clone(),
             last_initialize_instructions: None,
         };
-        let tools = list_tools(&mut client, timeout, true).await?;
+        let tools = list_tools(&mut session, timeout, true).await?;
         Ok(FetchedTools {
             tools,
-            instructions: client.last_initialize_instructions,
+            instructions: session.last_initialize_instructions,
         })
     }
 }

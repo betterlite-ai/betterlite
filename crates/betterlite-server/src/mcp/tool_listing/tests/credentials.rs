@@ -71,7 +71,7 @@ async fn subject_reaches_exchange(#[case] oauth: bool, #[case] expected: &str) {
     .unwrap();
     assert_eq!(*exchanger.0.lock().unwrap(), [expected]);
     assert_eq!(
-        prepared.auth.auth_headers().get("Authorization").unwrap(),
+        prepared.auth.auth_headers()["Authorization"],
         "Bearer exchanged"
     );
     let plain = record("");
@@ -138,8 +138,5 @@ async fn user_environment_is_best_effort() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        prepared.auth.auth_headers().get("X-User").unwrap(),
-        "${USER}"
-    );
+    assert_eq!(prepared.auth.auth_headers()["X-User"], "${USER}");
 }

@@ -126,18 +126,20 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_redact::secret::Redactor;
+use std::io::{Error, ErrorKind};
 use std::sync::Mutex;
 use tokio::sync::RwLock;
+use tokio::time::sleep;
 
 #[derive(Default)]
 pub(super) struct Instructions(pub Mutex<BTreeMap<String, String>>);
 impl ServerInstructions for Instructions {
-    fn remember_instructions(&self, id: &str, instructions: Option<&str>) {
+    fn remember_instructions(&self, server_id: &str, instructions: Option<&str>) {
         if let Some(text) = instructions {
             self.0
                 .lock()
                 .unwrap()
-                .insert(id.to_owned(), text.to_owned());
+                .insert(server_id.to_owned(), text.to_owned());
         }
     }
     async fn ensure_instructions_cached(&self, _server: &MCPServer) {}
@@ -162,12 +164,10 @@ impl ToolFetcher for Fetch {
     ) -> Result<FetchedTools, Failure> {
         self.calls.lock().unwrap().push(client.auth.auth_headers());
         if client.auth.server_url.ends_with("/fail") {
-            return Err(Failure::Connection(std::io::Error::from(
-                std::io::ErrorKind::ConnectionReset,
-            )));
+            return Err(Failure::Connection(Error::from(ErrorKind::ConnectionReset)));
         }
         if client.auth.server_url.ends_with("/slow") {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            sleep(Duration::from_secs(2)).await;
             assert_eq!(self.calls.lock().unwrap().len(), 3);
         }
         Ok(FetchedTools {
@@ -204,4 +204,29 @@ pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instruction
         clock: Arc::new(FixedClock),
         redactor: Redactor::new(16).unwrap(),
     }
+}
+
+pub(super) fn upstream_tools(names: &[&str]) -> Vec<McpTool> {
+    names
+        .iter()
+        .map(|name| McpTool {
+            name: (*name).to_owned(),
+            description: Some("upstream".to_owned()),
+            input_schema: Some(Object::new()),
+            extra: Object::new(),
+        })
+        .collect()
+}
+
+pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
+    let mut slow = record("");
+    slow.fields.url = Some("https://upstream.test/slow".to_owned());
+    slow.fields.alias = Some("first".to_owned());
+    let mut failed = slow.clone();
+    failed.fields.server_id = "failed".to_owned();
+    failed.fields.url = Some("https://upstream.test/fail".to_owned());
+    let mut fast = record("");
+    fast.fields.server_id = "fast".to_owned();
+    fast.fields.alias = Some("last".to_owned());
+    listing(vec![slow, failed, fast])
 }

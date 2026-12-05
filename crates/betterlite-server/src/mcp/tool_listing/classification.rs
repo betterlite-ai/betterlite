@@ -48,7 +48,7 @@ fn sdk_failure(error: &SdkError) -> ListFailure {
                     | ErrorKind::BrokenPipe
             ) =>
         {
-            failure.kind = ListFailureKind::Connection
+            failure.kind = ListFailureKind::Connection;
         }
         SdkError::Io(_)
         | SdkError::Sse(_)
@@ -78,7 +78,7 @@ fn record_http(error: &McpHttpError, failure: &mut ListFailure) {
                 .map(str::to_owned),
         }),
         McpHttpError::Timeout(_) | McpHttpError::HeadTimeout(_) | McpHttpError::BodyTimeout(_) => {
-            failure.kind = ListFailureKind::HttpTimeout
+            failure.kind = ListFailureKind::HttpTimeout;
         }
         McpHttpError::Connect(_)
         | McpHttpError::Request(_)

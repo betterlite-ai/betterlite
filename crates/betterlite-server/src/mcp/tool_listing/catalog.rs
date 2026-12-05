@@ -99,7 +99,7 @@ pub async fn guard_catalog(
         short_prefix_enabled: policy.short_prefix_enabled,
     };
     let described = apply_description_overrides(&pinned, &guard_server, &guard_policy);
-    let served = match logging {
+    let filtered = match logging {
         Some(handle) => {
             handle
                 .scan(
@@ -111,5 +111,5 @@ pub async fn guard_catalog(
         }
         None => described,
     };
-    serde_json::from_slice(&serde_json::to_vec(&served)?)
+    serde_json::from_slice(&serde_json::to_vec(&filtered)?)
 }
