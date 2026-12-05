@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::VertexClaudeConfig;
 use betterlite_anthropic::chat_call::ChatOutcome;
@@ -9,10 +10,16 @@ use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::request::BillingHeader;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
 use betterlite_anthropic::usage::{AnthropicUsage, CompletionTokensDetails, PromptTokensDetails};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatMessage;
+use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
-use super::super::VertexPartnerResult;
+use super::super::{HandlerCall, VertexPartnerResult};
 
 #[tokio::test]
 async fn claude_config_preserves_prepared_body_and_headers() {
@@ -86,6 +93,42 @@ fn partner_envelope() -> ResponseEnvelope {
         server_tool_use: None,
     });
     envelope
+}
+
+fn client() -> ProxiedClient {
+    let proxy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+            .expect("an empty proxy environment resolves"),
+    );
+    ProxiedClient::outbound(&proxy).expect("the proxy client builds")
+}
+
+fn partner_call(params: &str) -> HandlerCall {
+    let messages: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"user","content":"Say hello."}]"#)
+            .expect("the fixture is one user message");
+    HandlerCall {
+        litellm_params: Object::new(),
+        model: String::from("claude-sonnet-4-6"),
+        messages,
+        optional_params: serde_json::from_str(params).expect("the test params are an object"),
+        url: String::from(
+            "https://partner.example/v1/projects/partner-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict",
+        ),
+        access_token: SecretString::from(String::from("partner-token")),
+        headers: BTreeMap::new(),
+        timeout: None,
+    }
+}
+
+// LiteLLM's Anthropic transform maps stream only when it is true, so a non-streaming body carries no stream key
+#[tokio::test]
+async fn the_claude_body_preparation_drops_the_stream_flag() {
+    let request = partner_call(r#"{"stream": false, "anthropic_version": "vertex-2023-10-16"}"#);
+    let prepared = super::request::prepare(&client(), &request)
+        .await
+        .expect("the claude body prepares");
+    assert!(!prepared.body.contains_key("stream"));
 }
 
 #[test]

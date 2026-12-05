@@ -4,8 +4,7 @@ deviations:
       A buffered Vertex Gemini answer is projected into the chat response type and written again before it
       leaves provider_call.rs, so a top-level ModelResponse attribute and the choice or message
       provider_specific_fields it does not model, such as vertex_ai_grounding_metadata, safety_results,
-      citation_metadata and native_finish_reason, do not reach the client, and neither do the message's
-      images and thinking_blocks lists.
+      citation_metadata and native_finish_reason, do not reach the client, and neither do the message's images and thinking_blocks lists.
     why: >-
       routes/chat/streaming.rs belongs to B10234 and rejects an OperationResult::VertexAi answer, so the
       chat route reaches the vertex operation through provider_call.rs, which converts the answer to the
