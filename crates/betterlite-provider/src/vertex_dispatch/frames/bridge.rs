@@ -27,13 +27,21 @@ struct BridgeState {
     done: bool,
 }
 
-// a bridge step fails with a typed partner-stream error, which the seam keeps as its rendered refusal
+// a JSON bridge step keeps its source; the other bridge failures render as the seam's refusal
 fn bridge_failure(error: BridgeStreamError) -> VertexChatFailure {
-    warn_rejection(&error);
-    VertexChatFailure::Rejected {
-        status: 500,
-        kind: VertexRejection::Body,
-        message: error.to_string(),
+    match error {
+        BridgeStreamError::Json(source) => VertexChatFailure::from(source),
+        other @ (BridgeStreamError::Translate(_)
+        | BridgeStreamError::Wrapper(_)
+        | BridgeStreamError::View(_)
+        | BridgeStreamError::Upstream { .. }) => {
+            warn_rejection(&other);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Body,
+                message: other.to_string(),
+            }
+        }
     }
 }
 

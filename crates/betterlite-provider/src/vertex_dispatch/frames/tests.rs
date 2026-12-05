@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_core::api::chat_response_stream::error::ChatResponseStreamError;
 use betterlite_core::api::response_chat_dispatch::error::BridgeStreamError;
 use betterlite_core::api::response_chat_dispatch::port::{BridgeStream, TypedChunkStream};
 use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
@@ -597,22 +598,46 @@ async fn the_bridge_writes_each_typed_value_as_a_data_frame() {
     assert!(frames.next().await.is_none());
 }
 
+// a JSON bridge step keeps the serde source instead of rendering it into a refusal message
 #[tokio::test]
-async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
-    let source = serde_json::from_str::<u8>("x").expect_err("the value is not a number");
-    let stream = typed(vec![Err(BridgeStreamError::Json(source))]);
+async fn a_json_bridge_error_ends_the_stream_with_its_encode_source() {
+    let broken = serde_json::from_str::<u8>("x").expect_err("the value is not a number");
+    let rendered = broken.to_string();
+    let at = (broken.line(), broken.column());
+    let stream = typed(vec![Err(BridgeStreamError::Json(broken))]);
     let mut frames = bridge(stream);
     let failure = frames.next().await.expect("the failure is a frame");
     let Err(failure) = failure else {
         panic!("the failed bridge answers a failure");
     };
-    assert!(matches!(
-        failure,
-        VertexChatFailure::Rejected {
-            status: 500,
-            kind: VertexRejection::Body,
-            ..
-        }
-    ));
+    let VertexChatFailure::Encode { source } = failure else {
+        panic!("a json bridge error keeps its source");
+    };
+    assert_eq!(source.to_string(), rendered);
+    assert_eq!((source.line(), source.column()), at);
+    assert!(frames.next().await.is_none());
+}
+
+// every other bridge step failure renders as the seam's own refusal
+#[tokio::test]
+async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
+    let stream = typed(vec![Err(BridgeStreamError::View(
+        ChatResponseStreamError::InvalidChunk,
+    ))]);
+    let mut frames = bridge(stream);
+    let failure = frames.next().await.expect("the failure is a frame");
+    let Err(failure) = failure else {
+        panic!("the failed bridge answers a failure");
+    };
+    let VertexChatFailure::Rejected {
+        status,
+        kind,
+        message,
+    } = failure
+    else {
+        panic!("the other bridge failures render as a rejection");
+    };
+    assert_eq!((status, kind), (500, VertexRejection::Body));
+    assert_eq!(message, "the provider chunk is not a JSON object");
     assert!(frames.next().await.is_none());
 }
