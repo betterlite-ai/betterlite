@@ -1,22 +1,22 @@
-use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
-use betterlite_http::error::HttpError;
-use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::vertex::VertexFrameStream;
-use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
-use futures_util::{Stream, StreamExt as _, stream};
-use jiff::Timestamp;
-use uuid::Uuid;
+#[rustfmt::skip] use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
+#[rustfmt::skip] use betterlite_http::error::HttpError;
+#[rustfmt::skip] use betterlite_models::decisions::Json;
+#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::VertexFrameStream;
+#[rustfmt::skip] use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
+#[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
+#[rustfmt::skip] use jiff::Timestamp;
+#[rustfmt::skip] use uuid::Uuid;
 
-use crate::adapters::vertex_agent_stream::VertexAgentStream;
+#[rustfmt::skip] use crate::adapters::vertex_agent_stream::VertexAgentStream;
 
-use super::{OBJECT, encode};
+#[rustfmt::skip] use super::{OBJECT, encode};
 
-const ASSISTANT: &str = "assistant";
-const STOP: &str = "stop";
-type Frame = Result<Vec<u8>, HttpError>;
+#[rustfmt::skip] const ASSISTANT: &str = "assistant";
+#[rustfmt::skip] const STOP: &str = "stop";
+#[rustfmt::skip] type Frame = Result<Vec<u8>, HttpError>;
 
 // LiteLLM's agent iterator answers each parsed chunk with that chunk, and a read failure ends the wrapper.
-pub(crate) fn agent(mut source: VertexAgentStream) -> VertexFrameStream {
+#[rustfmt::skip] pub(crate) fn agent(mut source: VertexAgentStream) -> VertexFrameStream {
     Box::pin(stream::unfold(source, |mut current| async move {
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((encode(&chunk), current)),
@@ -27,7 +27,7 @@ pub(crate) fn agent(mut source: VertexAgentStream) -> VertexFrameStream {
 }
 
 // CustomStreamWrapper names the assistant on the first non-empty chunk and finishes a legacy stream with stop.
-pub(crate) fn legacy<S>(source: S, model: &str) -> VertexFrameStream
+#[rustfmt::skip] pub(crate) fn legacy<S>(source: S, model: &str) -> VertexFrameStream
 where S: Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static {
     Box::pin(stream::unfold(
         TextState { source, identity: TextIdentity::new(model), started: false, done: false },
@@ -35,9 +35,9 @@ where S: Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static {
     ))
 }
 
-struct TextIdentity { id: String, model: String, created: u64 }
+#[rustfmt::skip] struct TextIdentity { id: String, model: String, created: u64 }
 
-impl TextIdentity {
+#[rustfmt::skip] impl TextIdentity {
     fn new(model: &str) -> Self {
         Self {
             id: format!("chatcmpl-{}", Uuid::new_v4()),
@@ -47,9 +47,9 @@ impl TextIdentity {
     }
 }
 
-struct TextState<S> { source: S, identity: TextIdentity, started: bool, done: bool }
+#[rustfmt::skip] struct TextState<S> { source: S, identity: TextIdentity, started: bool, done: bool }
 
-impl<S> TextState<S>
+#[rustfmt::skip] impl<S> TextState<S>
 where S: Stream<Item = Result<String, HttpError>> + Unpin {
     // a chunk whose text is empty is not non-empty for LiteLLM, so its wrapper drops it
     async fn next_frame(&mut self) -> Option<Frame> {
@@ -66,7 +66,7 @@ where S: Stream<Item = Result<String, HttpError>> + Unpin {
 }
 
 // LiteLLM sends the whole response's repr as the content (not ported, docs/compatibility.md); betterlite reads choices[0].message.content.
-pub(crate) fn fake(mut source: ModelResponseIterator, model: &str) -> VertexFrameStream {
+#[rustfmt::skip] pub(crate) fn fake(mut source: ModelResponseIterator, model: &str) -> VertexFrameStream {
     let Some(response) = Iterator::next(&mut source) else { return Box::pin(stream::empty::<Frame>()); };
     let identity = TextIdentity::new(model);
     let mut frames = Vec::new();
@@ -77,7 +77,7 @@ pub(crate) fn fake(mut source: ModelResponseIterator, model: &str) -> VertexFram
     Box::pin(stream::iter(frames))
 }
 
-fn fake_content(response: &Json) -> Option<&str> {
+#[rustfmt::skip] fn fake_content(response: &Json) -> Option<&str> {
     let Json::Object(fields) = response else { return None; };
     let Some(Json::List(choices)) = fields.get("choices") else { return None; };
     let Some(Json::Object(choice)) = choices.first() else { return None; };
@@ -85,7 +85,7 @@ fn fake_content(response: &Json) -> Option<&str> {
     message.get("content").and_then(Json::as_str)
 }
 
-fn text_frame(identity: &TextIdentity, role: Option<&str>, content: Option<&str>, finish: Option<&str>) -> Frame {
+#[rustfmt::skip] fn text_frame(identity: &TextIdentity, role: Option<&str>, content: Option<&str>, finish: Option<&str>) -> Frame {
     let mut delta = Delta::default();
     delta.role = role.map(str::to_owned);
     delta.content = content.map(str::to_owned);

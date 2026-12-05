@@ -1,30 +1,31 @@
-use std::{collections::BTreeMap, fmt::Display, future::Future, pin::Pin, sync::Arc, time::Duration};
-use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
-use betterlite_core::vertex_completion_dispatch::Resolution;
-use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{ProxiedClient, limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
-use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::ProviderModelSets, usage_sum::Usage, utf8_text::decode_replacing_invalid};
-use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection};
-use betterlite_prompts::{arguments::json::Object, message_content::Message};
-use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
-use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
-use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults, google_count_tokens::transport::header_map};
-use betterlite_vertex::legacy_prediction::{client::PredictionClient, google::GooglePredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
-use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
-use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
-use betterlite_vertex::token_refresh::CredentialRefresh;
-use betterlite_vertex::vertex_agent_engine::{auth::{AgentAuth, auth_headers}, error::{AgentEngineError, get_error_class}, records::{AgentEngineTarget, TokenCounter, complete_url, transform_request, transform_response}};
-use futures_util::{Stream, StreamExt as _, stream};
-use http::{HeaderMap, Method};
-use jiff::Timestamp;
-use thiserror::Error;
-use url::Url;
-use uuid::Uuid;
-use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
-use super::{error::{envelope, warn_rejection}, frames, runtime::VertexChatRuntime};
+#[rustfmt::skip] use async_trait::async_trait;
+#[rustfmt::skip] use std::{collections::BTreeMap, fmt::Display, future::Future, pin::Pin, sync::Arc, time::Duration};
+#[rustfmt::skip] use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
+#[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
+#[rustfmt::skip] use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
+#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::ProviderModelSets, usage_sum::Usage, utf8_text::decode_replacing_invalid};
+#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection};
+#[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
+#[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
+#[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
+#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults, google_count_tokens::transport::header_map};
+#[rustfmt::skip] use betterlite_vertex::legacy_prediction::{client::PredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
+#[rustfmt::skip] use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
+#[rustfmt::skip] use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
+#[rustfmt::skip] use betterlite_vertex::token_refresh::CredentialRefresh;
+#[rustfmt::skip] use betterlite_vertex::vertex_agent_engine::{auth::{AgentAuth, auth_headers}, error::{AgentEngineError, get_error_class}, records::{AgentEngineTarget, TokenCounter, complete_url, transform_request, transform_response}};
+#[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
+#[rustfmt::skip] use http::{HeaderMap, Method};
+#[rustfmt::skip] use jiff::Timestamp;
+#[rustfmt::skip] use thiserror::Error;
+#[rustfmt::skip] use url::Url;
+#[rustfmt::skip] use uuid::Uuid;
+#[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
+#[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, runtime::VertexChatRuntime};
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
-pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
-impl LegacyState {
+#[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
+#[rustfmt::skip] impl LegacyState {
     pub fn new(catalog: &ModelCatalog) -> Result<Self, LegacyEncodingError> {
         let mut sets = ProviderModelSets::default();
         sets.add_known_models(catalog);
@@ -32,12 +33,12 @@ impl LegacyState {
     }
 }
 #[derive(Debug, Error)]
-pub enum LegacyEncodingError {
+#[rustfmt::skip] pub enum LegacyEncodingError {
     #[error("the bundled cl100k vocabulary is missing")]
     Vocabulary,
     #[error(transparent)] Engine(#[from] EngineError),
 }
-fn cl100k_engine() -> Result<Engine, LegacyEncodingError> {
+#[rustfmt::skip] fn cl100k_engine() -> Result<Engine, LegacyEncodingError> {
     let encoding = Encoding::Cl100kBase;
     let vocabulary = bundled(encoding).ok_or(LegacyEncodingError::Vocabulary)?;
     let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
@@ -45,25 +46,14 @@ fn cl100k_engine() -> Result<Engine, LegacyEncodingError> {
 }
 
 // The binder offers its lookup the resolved values by reference, so the future owns copies and borrows only the refresh state.
-fn access_lookup<'refresh>(refresh: &'refresh CredentialRefresh, credentials: Option<ConfiguredCredentials>, project: Option<String>) -> Pin<Box<dyn Future<Output = Result<AccessToken, CredentialCacheError>> + Send + 'refresh>> {
+#[rustfmt::skip] fn access_lookup<'refresh>(refresh: &'refresh CredentialRefresh, credentials: Option<ConfiguredCredentials>, project: Option<String>) -> Pin<Box<dyn Future<Output = Result<AccessToken, CredentialCacheError>> + Send + 'refresh>> {
     Box::pin(async move {
         refresh.get_access_token_async(credentials.as_ref(), project.as_deref()).await
     })
 }
 
-// LiteLLM's Agent Engine base handler posts the last message to :streamQuery and folds a buffered SSE answer; the resolution wrote project, location and credentials into litellm_params first.
-pub(crate) async fn agent<Fetch>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, client: &ProxiedClient) -> Result<VertexChatAnswer, VertexChatFailure> {
-    let transport: Arc<dyn StreamTransport> = Arc::new(client.clone());
-    agent_with(
-        runtime,
-        request,
-        resolution,
-        transport,
-    )
-    .await
-}
-// the deployment's client reaches the Agent Engine adapter through the seam the request tests drive
-pub(super) async fn agent_with<Fetch>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, transport: Arc<dyn StreamTransport>) -> Result<VertexChatAnswer, VertexChatFailure> {
+// LiteLLM's Agent Engine base handler posts the last message to :streamQuery and folds a buffered SSE answer; the deployment's client reaches the adapter through the seam the request tests drive.
+#[rustfmt::skip] pub(super) async fn agent_with<Fetch>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, transport: Arc<dyn StreamTransport>) -> Result<VertexChatAnswer, VertexChatFailure> {
     let messages: Vec<Message> = serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
@@ -76,8 +66,9 @@ pub(super) async fn agent_with<Fetch>(runtime: &VertexChatRuntime<Fetch>, reques
     let wait = request_deadline(request.timeout);
     if request.request.stream {
         let logger = NoLogger;
-        let deps = StreamDeps { supplied: None, default_client: transport, ids: Arc::new(UuidV4), logger: &logger };
-        let stream = open(&StreamRequest { model: &request.model, provider: "vertex_ai", url: &url, headers, data: &payload, messages: &messages, kind: ClientKind::Asynchronous, timeout: wait }, &deps).await.map_err(stream_failure)?;
+        let transport_at_deadline: Arc<dyn StreamTransport> = Arc::new(DeadlineTransport { inner: transport, deadline: wait });
+        let deps = StreamDeps { supplied: None, default_client: transport_at_deadline, ids: Arc::new(UuidV4), logger: &logger };
+        let stream = open(&StreamRequest { model: &request.model, provider: "vertex_ai", url: &url, headers, data: &payload, messages: &messages, kind: ClientKind::Asynchronous }, &deps).await.map_err(stream_failure)?;
         return Ok(VertexChatAnswer::Stream { frames: frames::agent(stream), headers: HeaderMap::new() });
     }
     let payload_body = serde_json::to_vec(&payload)?;
@@ -93,7 +84,14 @@ pub(super) async fn agent_with<Fetch>(runtime: &VertexChatRuntime<Fetch>, reques
     let body = serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4))?;
     Ok(VertexChatAnswer::Complete { body, headers: HeaderMap::new() })
 }
-async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFailure> {
+// LiteLLM hands the Agent Engine handler the completion's timeout, so the deployment deadline replaces the adapter's default read one.
+#[rustfmt::skip] struct DeadlineTransport { inner: Arc<dyn StreamTransport>, deadline: Duration }
+#[async_trait]
+#[rustfmt::skip] impl StreamTransport for DeadlineTransport {
+    fn kind(&self) -> ClientKind { self.inner.kind() }
+    async fn post(&self, mut request: OutboundRequest) -> Result<StreamHead, TransportError> { request.deadline = self.deadline; self.inner.post(request).await }
+}
+#[rustfmt::skip] async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFailure> {
     let status = head.status;
     let mut body = Vec::new();
     while let Some(item) = head.chunks.next().await {
@@ -101,19 +99,8 @@ async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFai
     }
     Ok((status, body))
 }
-// LiteLLM's non-Gemini completion: B1320's selection, projection and prediction binders answer the request.
-pub(crate) async fn legacy<Fetch>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, client: &ProxiedClient) -> Result<VertexChatAnswer, VertexChatFailure> {
-    let prediction = GooglePredictionClient { transport: client.clone(), deadline: request_deadline(request.timeout) };
-    legacy_with(
-        runtime,
-        request,
-        resolution,
-        &prediction,
-    )
-    .await
-}
-// the prediction RPCs reach B1320's binders through the seam the request tests drive
-pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client) -> Result<VertexChatAnswer, VertexChatFailure>
+// LiteLLM's non-Gemini completion: B1320's selection, projection and prediction binders answer the request through the seam the request tests drive.
+#[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client) -> Result<VertexChatAnswer, VertexChatFailure>
 where Client: PredictionClient {
     let options: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
     let services = ProjectionServices { now: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), encoding: &runtime.legacy.encoding, finish_reason: map_finish_reason };
@@ -124,7 +111,7 @@ where Client: PredictionClient {
     answer(completion, &request.model)
 }
 // The binder answers with a ModelResponse, a text stream or the code model's one-shot fake stream.
-fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer, VertexChatFailure> {
+#[rustfmt::skip] fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer, VertexChatFailure> {
     match completion {
         LegacyCompletion::Response(result) => Ok(VertexChatAnswer::Complete { body: serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4()))?, headers: HeaderMap::new() }),
         LegacyCompletion::Chunks(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source), model), headers: HeaderMap::new() }),
@@ -133,14 +120,14 @@ fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer,
         LegacyCompletion::FakeStream(source) => Ok(VertexChatAnswer::Stream { frames: frames::fake(source, model), headers: HeaderMap::new() }),
     }
 }
-fn content_of(message: &LegacyMessage) -> Option<&str> {
+#[rustfmt::skip] fn content_of(message: &LegacyMessage) -> Option<&str> {
     match message {
         LegacyMessage::Content(text) => Some(text.as_str()),
         LegacyMessage::Copied(_) | LegacyMessage::Unchanged => None,
     }
 }
 // a legacy stream chunk is the text CustomStreamWrapper reads as the delta content
-fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static
+#[rustfmt::skip] fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static
 where
     S: Stream<Item = Result<LegacyChunk, E>> + Send + Unpin + 'static,
     E: Display + Send,
@@ -153,27 +140,27 @@ where
         }
     })
 }
-const fn request_deadline(timeout: Duration) -> Duration {
+#[rustfmt::skip] pub(super) const fn request_deadline(timeout: Duration) -> Duration {
     if timeout.is_zero() { TransportLimits::DEFAULT.read_timeout } else { timeout }
 }
-fn legacy_usage(usage: Option<&Usage>) -> LegacyUsage {
+#[rustfmt::skip] fn legacy_usage(usage: Option<&Usage>) -> LegacyUsage {
     let Some(usage) = usage else {
         return LegacyUsage { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
     };
     LegacyUsage { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, total_tokens: usage.total_tokens }
 }
-fn read_failure(source: HttpError) -> VertexChatFailure {
+#[rustfmt::skip] fn read_failure(source: HttpError) -> VertexChatFailure {
     match source {
         HttpError::Timeout => VertexChatFailure::Timeout,
         refused @ (HttpError::Required { .. } | HttpError::DotSegment { .. } | HttpError::UnsupportedProxyScheme { .. } | HttpError::InvalidProxyUrl { .. } | HttpError::Client(_) | HttpError::Request(_) | HttpError::TooLarge { .. }) => VertexChatFailure::Transport { source: TransportError::Rejected(refused) },
     }
 }
-fn rejected(status: u16, kind: VertexRejection, error: &(dyn std::error::Error + 'static)) -> VertexChatFailure {
+#[rustfmt::skip] fn rejected(status: u16, kind: VertexRejection, error: &(dyn std::error::Error + 'static)) -> VertexChatFailure {
     warn_rejection(error);
     VertexChatFailure::Rejected { status, kind, message: error.to_string() }
 }
 
-fn agent_failure(error: &AgentEngineError) -> VertexChatFailure {
+#[rustfmt::skip] fn agent_failure(error: &AgentEngineError) -> VertexChatFailure {
     match error {
         AgentEngineError::Api { status_code, message } => VertexChatFailure::Provider { status: *status_code, headers: HeaderMap::new(), body: envelope(*status_code, message) },
         AgentEngineError::Auth(source) => rejected(500, VertexRejection::Credentials, source),
@@ -181,7 +168,7 @@ fn agent_failure(error: &AgentEngineError) -> VertexChatFailure {
     }
 }
 
-fn stream_failure(error: VertexAgentStreamError) -> VertexChatFailure {
+#[rustfmt::skip] fn stream_failure(error: VertexAgentStreamError) -> VertexChatFailure {
     match error {
         VertexAgentStreamError::Provider(source) => agent_failure(&source),
         VertexAgentStreamError::Transport { source } => VertexChatFailure::Transport { source },
@@ -192,7 +179,7 @@ fn stream_failure(error: VertexAgentStreamError) -> VertexChatFailure {
     }
 }
 
-fn legacy_failure(error: LegacyVertexError) -> VertexChatFailure {
+#[rustfmt::skip] fn legacy_failure(error: LegacyVertexError) -> VertexChatFailure {
     match &error {
         LegacyVertexError::Cache(_) | LegacyVertexError::Credentials(_) => rejected(error.status(), VertexRejection::Credentials, &error),
         LegacyVertexError::Defaults(_) | LegacyVertexError::SafetyNotList | LegacyVertexError::SafetyItemNotMapping | LegacyVertexError::MissingModelId | LegacyVertexError::CustomEndpointContext | LegacyVertexError::Prediction(_) | LegacyVertexError::Delegated(_) | LegacyVertexError::Stream(_) => rejected(error.status(), VertexRejection::Body, &error),
@@ -200,9 +187,9 @@ fn legacy_failure(error: LegacyVertexError) -> VertexChatFailure {
 }
 
 // LiteLLM's agent transformation counts with token_counter: messages add the reply priming, the answer text does not.
-struct RuntimeTokenCounter<'runtime> { counter: &'runtime Counter }
+#[rustfmt::skip] struct RuntimeTokenCounter<'runtime> { counter: &'runtime Counter }
 
-impl TokenCounter for RuntimeTokenCounter<'_> {
+#[rustfmt::skip] impl TokenCounter for RuntimeTokenCounter<'_> {
     fn count_messages<'count>(&'count self, model: &'count str, messages: &'count [Message]) -> impl Future<Output = Result<u64, CountError>> + Send + 'count {
         async move {
             let counted_messages: Vec<CountMessage> = serde_json::from_value(serde_json::to_value(messages).map_err(|source| CountError::Json { source })?).map_err(|source| CountError::Json { source })?;
@@ -215,15 +202,14 @@ impl TokenCounter for RuntimeTokenCounter<'_> {
         async move {
             let input = TextInput::One(text.to_owned());
             let request = TokenRequest { model, custom_tokenizer: None, text: Some(&input), messages: None, count_response_tokens: Some(true), tools: None, tool_choice: None };
-            let counted = self.counter.count(&request).await?;
-            u64::try_from(counted).map_err(|_overflow| CountError::Overflow)
+            self.counter.count(&request).await.and_then(|counted| u64::try_from(counted).map_err(|_overflow| CountError::Overflow))
         }
     }
 }
 
 // the proxy's logging hooks already record the call, so the adapter's own post-call record is a no-op
-struct NoLogger;
+#[rustfmt::skip] struct NoLogger;
 
-impl StreamLogger for NoLogger {
+#[rustfmt::skip] impl StreamLogger for NoLogger {
     fn post_call(&self, _call: StreamPostCall<'_>) {}
 }

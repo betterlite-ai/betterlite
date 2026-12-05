@@ -14,10 +14,12 @@ use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_streaming::collected_assembly::silent::{SilentConsole, SilentLogger};
 use betterlite_tokenizer::count::Counter;
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
+use betterlite_vertex::legacy_prediction::google::GooglePredictionClient;
 use betterlite_vertex::model_policy::capabilities::{
     CapabilityKind, CapabilityLookupError, ModelCapabilityLookup,
 };
 
+use crate::adapters::vertex_agent_stream::transport::StreamTransport;
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
 use super::convert;
@@ -93,8 +95,18 @@ where
         Route::Partner | Route::Gemma | Route::ModelGarden => {
             partner::dispatch(runtime, request, resolution, call.client).await
         }
-        Route::AgentEngine => execution::agent(runtime, request, &resolution, call.client).await,
-        Route::Legacy => execution::legacy(runtime, request, &resolution, call.client).await,
+        Route::AgentEngine => {
+            // LiteLLM hands the Agent Engine handler the completion's timeout and the deployment's client.
+            let transport: Arc<dyn StreamTransport> = Arc::new(call.client.clone());
+            execution::agent_with(runtime, request, &resolution, transport).await
+        }
+        Route::Legacy => {
+            let prediction = GooglePredictionClient {
+                transport: call.client.clone(),
+                deadline: execution::request_deadline(request.timeout),
+            };
+            execution::legacy_with(runtime, request, &resolution, &prediction).await
+        }
     }
 }
 

@@ -93,8 +93,6 @@ pub struct StreamRequest<'request> {
     pub data: &'request AgentQueryPayload,
     pub messages: &'request [Message],
     pub kind: ClientKind,
-    // the deployment's deadline, which LiteLLM hands the handler's request timeout
-    pub timeout: Duration,
 }
 
 pub struct StreamDeps<'deps> {
@@ -254,7 +252,7 @@ fn outbound(request: &StreamRequest<'_>) -> Result<OutboundRequest, VertexAgentS
         query: Vec::new(),
         headers: request.headers.clone(),
         body: RequestBody::Json(body),
-        deadline: request.timeout,
+        deadline: TransportLimits::DEFAULT.read_timeout,
     })
 }
 
