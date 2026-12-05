@@ -1,10 +1,11 @@
 #![cfg(test)]
 use super::super::alerts::CatalogAlerts;
-use super::super::catalog::{Logging, guard_catalog};
+use super::super::catalog::{CatalogLogging, Logging, guard_catalog};
 use super::support::{record, upstream_tools};
 use super::{Delivery, Sender};
 use crate::mcp::catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, GuardrailHook};
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use std::collections::BTreeMap;
 use std::future::{Ready, ready};
@@ -47,22 +48,28 @@ async fn logged_catalog_reports_and_scans() {
         custom_key_header: None,
         client_auth_header: "x-litellm-api-key",
     };
-    let tools = upstream_tools(&["search", "added"]);
-    for _ in 0..2 {
-        assert!(
-            guard_catalog(
-                &server,
-                tools.clone(),
-                &PrefixPolicy::default(),
-                Some(&logging)
-            )
-            .await
-            .unwrap()
-            .is_empty()
-        );
-        let messages = sender.messages.lock().unwrap().clone();
-        assert_eq!(messages.len(), 2);
-        assert!(messages.first().unwrap().contains("drifted"));
-        assert!(messages.last().unwrap().contains("blocked"));
-    }
+    assert_guarded_catalog(&server, &logging, &sender).await;
+    assert_guarded_catalog(&server, &logging, &sender).await;
+}
+
+async fn assert_guarded_catalog(
+    server: &MCPServer,
+    logging: &dyn CatalogLogging,
+    sender: &Sender<'_>,
+) {
+    assert!(
+        guard_catalog(
+            server,
+            upstream_tools(&["search", "added"]),
+            &PrefixPolicy::default(),
+            Some(logging),
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    let messages = sender.messages.lock().unwrap().clone();
+    assert_eq!(messages.len(), 2);
+    assert!(messages.first().unwrap().contains("drifted"));
+    assert!(messages.last().unwrap().contains("blocked"));
 }

@@ -230,3 +230,14 @@ pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
     fast.fields.alias = Some("last".to_owned());
     listing(vec![slow, failed, fast])
 }
+
+pub(super) fn assert_listing_headers(service: &ToolListing<Fetch, Instructions>) {
+    let calls = service.fetcher.calls.lock().unwrap().clone();
+    assert_eq!(calls.first().unwrap()["X-Specific"], "per-server");
+    assert_eq!(calls.last().unwrap()["Authorization"], "Bearer global");
+    assert_eq!(calls.last().unwrap()["X-Trace"], "trace");
+    assert_eq!(
+        service.instructions.0.lock().unwrap()["fast"],
+        "initialize instructions"
+    );
+}

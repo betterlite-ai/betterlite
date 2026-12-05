@@ -1,6 +1,7 @@
 #![cfg(test)]
 use super::super::{ListingRequest, catalog::guard_catalog, error::ListingError};
-use super::support::{concurrent_service, listing, record, upstream_tools};
+use super::support::{assert_listing_headers, concurrent_service, listing, record, upstream_tools};
+use crate::mcp::upstream_client::Caller;
 use betterlite_db::mcp_stored_contracts::MCPTransport;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault};
@@ -20,7 +21,15 @@ async fn concurrent_order_and_headers() {
     let request = ListingRequest {
         mcp_auth_header: Some(&global),
         extra_headers: BTreeMap::from([("X-Trace".to_owned(), SecretString::from("trace"))]),
-        ..ListingRequest::default()
+        add_prefix: true,
+        caller: Caller {
+            auth: None,
+            raw_headers: &[],
+            client_ip: None,
+            root_path: "",
+        },
+        oauth2_headers: None,
+        logging: None,
     };
     let headers = BTreeMap::from([(
         "first".to_owned(),
@@ -35,16 +44,7 @@ async fn concurrent_order_and_headers() {
             .collect::<Vec<_>>(),
         ["first-search", "last-search"]
     );
-    {
-        let calls = service.fetcher.calls.lock().unwrap().clone();
-        assert_eq!(calls.first().unwrap()["X-Specific"], "per-server");
-        assert_eq!(calls.last().unwrap()["Authorization"], "Bearer global");
-        assert_eq!(calls.last().unwrap()["X-Trace"], "trace")
-    };
-    assert_eq!(
-        service.instructions.0.lock().unwrap()["fast"],
-        "initialize instructions"
-    );
+    assert_listing_headers(&service);
     assert!(service.get_tools_for_server("missing").await.is_empty());
     assert!(service.get_tools_for_server("failed").await.is_empty());
     assert_eq!(service.get_tools_for_server("fast").await.len(), 1);
@@ -56,7 +56,16 @@ async fn static_headers_and_stdio_gate() {
     let mut service = listing(vec![server.clone()]);
     let request = ListingRequest {
         extra_headers: BTreeMap::from([("X-Test".to_owned(), SecretString::from("caller"))]),
-        ..ListingRequest::default()
+        mcp_auth_header: None,
+        add_prefix: true,
+        caller: Caller {
+            auth: None,
+            raw_headers: &[],
+            client_ip: None,
+            root_path: "",
+        },
+        oauth2_headers: None,
+        logging: None,
     };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())
@@ -220,7 +229,16 @@ async fn openapi_names_guarded_once(#[case] add_prefix: bool, #[case] expected: 
     );
     let request = ListingRequest {
         add_prefix,
-        ..ListingRequest::default()
+        mcp_auth_header: None,
+        extra_headers: BTreeMap::new(),
+        caller: Caller {
+            auth: None,
+            raw_headers: &[],
+            client_ip: None,
+            root_path: "",
+        },
+        oauth2_headers: None,
+        logging: None,
     };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())

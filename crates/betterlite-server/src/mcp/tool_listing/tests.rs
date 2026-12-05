@@ -96,11 +96,15 @@ async fn alerts_deduplicate_and_forget() {
         message: "new message".to_owned(),
     };
     let kind = AlertType::PinnedToolsChanged;
-    for alert in [&old, &old, &new] {
-        alerts
-            .report(("id", "name"), kind, Some(alert), &sender)
-            .await;
-    }
+    alerts
+        .report(("id", "name"), kind, Some(&old), &sender)
+        .await;
+    alerts
+        .report(("id", "name"), kind, Some(&old), &sender)
+        .await;
+    alerts
+        .report(("id", "name"), kind, Some(&new), &sender)
+        .await;
     alerts.forget(&("id".to_owned(), kind), Some("old"));
     alerts
         .report(("id", "name"), kind, Some(&new), &sender)
@@ -110,16 +114,43 @@ async fn alerts_deduplicate_and_forget() {
         ["old message", "new message"]
     );
     alerts.report(("id", "name"), kind, None, &sender).await;
-    for (id, alert_type) in [
-        ("id", kind),
-        ("other", kind),
-        ("id", AlertType::ToolDescriptionBlocked),
-    ] {
-        alerts
-            .report((id, "name"), alert_type, Some(&new), &sender)
-            .await;
-    }
-    assert_eq!(sender.messages.lock().unwrap().len(), 5);
+    alerts
+        .report(("id", "name"), kind, Some(&new), &sender)
+        .await;
+    assert_eq!(sender.messages.lock().unwrap().len(), 3);
+}
+
+#[rstest]
+#[case::same_key("id", AlertType::PinnedToolsChanged, 1)]
+#[case::other_server("other", AlertType::PinnedToolsChanged, 2)]
+#[case::other_type("id", AlertType::ToolDescriptionBlocked, 2)]
+#[tokio::test]
+async fn alert_keys_are_independent(
+    #[case] id: &str,
+    #[case] kind: AlertType,
+    #[case] count: usize,
+) {
+    let alerts = CatalogAlerts::default();
+    let sender = Sender {
+        messages: Mutex::new(Vec::new()),
+        delivery: Delivery::Success,
+    };
+    let alert = CatalogAlert {
+        signature: "shared".to_owned(),
+        message: "changed".to_owned(),
+    };
+    alerts
+        .report(
+            ("id", "name"),
+            AlertType::PinnedToolsChanged,
+            Some(&alert),
+            &sender,
+        )
+        .await;
+    alerts
+        .report((id, "name"), kind, Some(&alert), &sender)
+        .await;
+    assert_eq!(sender.messages.lock().unwrap().len(), count);
 }
 
 #[tokio::test]
