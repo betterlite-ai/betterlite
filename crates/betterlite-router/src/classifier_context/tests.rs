@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::sections::classifier_context as section;
 use betterlite_core::api::response_chat_content::ContentError;
 use betterlite_core::api::response_chat_history::error::HistoryError;
 use betterlite_models::decisions::Json;
@@ -161,6 +162,7 @@ fn classifier_context_behaviors(#[case] check: fn()) {
 #[case::asks_at_the_second_turn(assert_asks_select_at_the_second_turn)]
 #[case::caller_constraints_read_both_metadata(assert_caller_constraints_read_both_metadata_dicts)]
 #[case::default_bounds(assert_default_bounds_match_the_declaration)]
+#[case::from_config_bounds(assert_from_config_bounds)]
 fn classifier_context_boundaries(#[case] check: fn()) {
     check();
 }
@@ -503,13 +505,31 @@ fn assert_encrypted_context_keeps_prior_turns() {
 }
 
 fn assert_zero_window_disables_context() {
-    let messages = [message(Role::User, "older")];
+    let messages = [message(Role::User, "older"), message(Role::User, "earlier")];
     let context = context("current", None, &messages, &bounds(0, 8000, None, false)).unwrap();
     assert!(context.prior_turns.is_empty());
     assert!(!context.has_prior_conversation);
     assert_eq!(context.user_payload, "\nClassify this message:\ncurrent");
     assert_eq!(context.opening_task, "older");
-    assert_eq!(context.latest_follow_up, None);
+    assert_eq!(context.latest_follow_up, Some("earlier".to_owned()));
+}
+
+fn assert_from_config_bounds() {
+    let config = section::Config {
+        classifier_context_window_size: 5,
+        classifier_context_budget_chars: 1200,
+        classifier_context_per_turn_chars: Some(400),
+        classifier_context_include_assistant_turns: true,
+    };
+    assert_eq!(
+        ContextSettings::from_config(&config),
+        ContextSettings {
+            window_size: 5,
+            budget_chars: 1200,
+            per_turn_chars: Some(400),
+            include_assistant_turns: true,
+        }
+    );
 }
 
 fn assert_images_come_from_the_newest_user_turn() {

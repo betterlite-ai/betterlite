@@ -115,9 +115,6 @@ pub fn prior_turns<T>(
 where
     T: ClassifierMessage,
 {
-    if settings.window_size == 0 || messages.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut prior = scan_turns(
         messages,
         settings.include_assistant_turns,
