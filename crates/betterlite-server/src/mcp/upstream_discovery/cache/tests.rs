@@ -151,12 +151,10 @@ async fn failed_fetch_retries() {
 #[tokio::test]
 async fn pending_and_entry_limits() {
     let cache = cache(Duration::from_secs(60));
-    let mut waiters = Vec::new();
-    for index in 0..1024_u32 {
-        let mut waiter = Box::pin(cache.get(key(&index.to_string()), pending()));
-        assert!(poll!(&mut waiter).is_pending());
-        waiters.push(waiter);
-    }
+    let mut waiters = Box::pin(futures_util::future::join_all(
+        (0..1024_u32).map(|index| cache.get(key(&index.to_string()), pending())),
+    ));
+    assert!(poll!(&mut waiters).is_pending());
     cache
         .get(key("overflow"), async { Ok(vec!["uncached".to_owned()]) })
         .await

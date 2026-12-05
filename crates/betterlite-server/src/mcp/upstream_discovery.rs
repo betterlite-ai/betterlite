@@ -120,34 +120,27 @@ impl<Factory: ClientFactory> Discovery<Factory> {
         let fingerprint = client.fingerprint()?;
         Ok((discovery_key(request, Some(&fingerprint))?, client))
     }
-    pub async fn get_prompt(
-        &self,
-        mut request: ClientRequest<'_>,
-        context: &mut McpContext,
-        params: GetPromptRequestParams,
-    ) -> Result<GetPromptResult, DiscoveryError> {
-        tracing::info!(
-            "get_prompt_from_server for {}...",
-            request.server.fields.name
-        );
-        prepare(&mut request)?;
-        let mut client = self.clients.create(&mut request, context).await?;
-        client.get_prompt(params).await
-    }
-    pub async fn read_resource(
-        &self,
-        mut request: ClientRequest<'_>,
-        context: &mut McpContext,
-        url: Url,
-    ) -> Result<ReadResourceResult, DiscoveryError> {
-        tracing::info!(
-            "read_resource_from_server for {}...",
-            request.server.fields.name
-        );
-        prepare(&mut request)?;
-        let mut client = self.clients.create(&mut request, context).await?;
-        client.read_resource(url).await
-    }
+}
+macro_rules! details {
+    ($($method:ident, $argument:ident: $input:ty, $output:ty;)*) => {
+        impl<Factory: ClientFactory> Discovery<Factory> {
+            $(pub async fn $method(
+                &self,
+                mut request: ClientRequest<'_>,
+                context: &mut McpContext,
+                $argument: $input,
+            ) -> Result<$output, DiscoveryError> {
+                tracing::info!(concat!(stringify!($method), "_from_server for {}..."), request.server.fields.name);
+                prepare(&mut request)?;
+                let mut client = self.clients.create(&mut request, context).await?;
+                client.$method($argument).await
+            })*
+        }
+    };
+}
+details! {
+    get_prompt, params: GetPromptRequestParams, GetPromptResult;
+    read_resource, url: Url, ReadResourceResult;
 }
 fn prepare(request: &mut ClientRequest<'_>) -> Result<(), DiscoveryError> {
     if let Some(headers) = &request.server.fields.static_headers {

@@ -15,6 +15,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use secrecy::ExposeSecret as _;
+use serde::de::DeserializeOwned;
 use std::io::{self, Write};
 use std::sync::{
     Arc, Mutex,
@@ -82,31 +83,13 @@ impl Connection for Fake {
         Ok("fingerprint".to_owned())
     }
     async fn list_prompts(&mut self) -> Result<Vec<Prompt>, DiscoveryError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if matches!(self.failure, Failure::Call) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
-        }
-        Ok(serde_json::from_str(
-            r#"[{"name":"item","description":"kept"}]"#,
-        )?)
+        self.listing(r#"[{"name":"item","description":"kept"}]"#)
     }
     async fn list_resources(&mut self) -> Result<Vec<Resource>, DiscoveryError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if matches!(self.failure, Failure::Call) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
-        }
-        Ok(serde_json::from_str(
-            r#"[{"name":"item","uri":"file:///r"}]"#,
-        )?)
+        self.listing(r#"[{"name":"item","uri":"file:///r"}]"#)
     }
     async fn list_templates(&mut self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if matches!(self.failure, Failure::Call) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
-        }
-        Ok(serde_json::from_str(
-            r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#,
-        )?)
+        self.listing(r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#)
     }
     async fn get_prompt(
         &mut self,
@@ -138,6 +121,15 @@ impl Connection for Fake {
         Ok(serde_json::from_str(
             r#"{"contents":[{"uri":"file:///r","text":"read"}]}"#,
         )?)
+    }
+}
+impl Fake {
+    fn listing<T: DeserializeOwned>(&self, fixture: &str) -> Result<Vec<T>, DiscoveryError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if matches!(self.failure, Failure::Call) {
+            return Err(DiscoveryError::Session(SessionError::Cancelled));
+        }
+        Ok(serde_json::from_str(fixture)?)
     }
 }
 pub(super) fn manager(failure: Failure) -> Discovery<Fake> {
