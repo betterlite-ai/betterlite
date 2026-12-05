@@ -121,6 +121,8 @@ scope:
     - crates/betterlite-config/src/providers/vertex/thinking/**
     - crates/betterlite-config/src/sections/vertex_embedding_dispatch.rs
     - crates/betterlite-config/src/sections/vertex_embedding_dispatch/**
+    - crates/betterlite-core/src/vertex_embedding_dispatch/tests.rs
+    - crates/betterlite-provider/src/vertex_embedding_binding/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3683-L3933
@@ -181,5 +183,5 @@ pitfalls:
   - A truthy vertex_project leaves vertex_ai_project in the provider's copied options because Python or short-circuits the second pop.
   - An Agent Engine request must receive resolved credentials in litellm_params before its base HTTP handler runs.
   - The service_account fixture keeps universe_domain oracle.example, since without it google-auth posts a jwt-bearer grant to token_uri that betterlite does not send (docs/deviations/B1301.yaml), and the request counts differ.
-budget: {max_changed_lines: 3120, max_new_expects: 0}
+budget: {max_changed_lines: 3200, max_new_expects: 0}
 review_level: security
