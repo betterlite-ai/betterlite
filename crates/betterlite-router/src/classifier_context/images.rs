@@ -60,10 +60,10 @@ pub fn image_parts(
     if gate == ClassifierGate::DoesNotCallLlm {
         return Ok(Vec::new());
     }
-    let Some(vision) = vision else {
+    let Some(settings) = vision else {
         return Ok(Vec::new());
     };
-    if !vision.enabled || !vision.model_declares_vision_support || messages.is_empty() {
+    if !settings.enabled || !settings.model_declares_vision_support || messages.is_empty() {
         return Ok(Vec::new());
     }
     let Some(newest_user) = messages
@@ -78,7 +78,7 @@ pub fn image_parts(
     };
     let mut found: Vec<ImagePart> = Vec::new();
     for part in parts {
-        if found.len() >= vision.max_images {
+        if found.len() >= settings.max_images {
             break;
         }
         if let Some(image) = inline_image_part(part)? {

@@ -45,7 +45,7 @@ fn the_defaults_are_the_pinned_litellm_values() {
     );
     assert_eq!(DEFAULT_WINDOW_SIZE, 3);
     assert_eq!(DEFAULT_BUDGET_CHARS, 8000);
-    assert!(!DEFAULT_INCLUDE_ASSISTANT);
+    const { assert!(!DEFAULT_INCLUDE_ASSISTANT) };
 }
 
 #[test]

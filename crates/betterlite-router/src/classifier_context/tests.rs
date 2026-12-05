@@ -7,7 +7,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::json;
 
 use crate::classifier_message_text::error::ClassifierTextError;
 use crate::classifier_message_text::markers::DEFAULT_REMINDER_MARKERS;
@@ -177,9 +176,12 @@ fn assert_truncate_keeps_head_and_tail() {
 }
 
 fn assert_truncate_counts_characters() {
-    let text = "é".repeat(10);
+    let text = "\u{e9}".repeat(10);
     let truncated = truncate(&text, 6);
-    assert_eq!(truncated, format!("é{TRUNCATION_MARKER}ééééé"));
+    assert_eq!(
+        truncated,
+        format!("\u{e9}{TRUNCATION_MARKER}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}")
+    );
     assert_eq!(truncated.chars().count(), 9);
 }
 
@@ -640,31 +642,21 @@ fn assert_native_payload_carries_messages_and_task() {
         reasoning_effort: Some("low"),
     })
     .unwrap();
-    assert_eq!(
-        serde_json::to_value(&payload).unwrap(),
-        json!({
+    let serialized = serde_json::to_string(&payload).unwrap();
+    let expected = json_input(
+        r#"{
             "input": [
-                {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": "hello"}]
-                },
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
                 {"type": "encrypted_task", "encrypted_content": "xyz"}
             ],
             "instructions": "be brief",
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": "response_schema",
-                    "schema": {},
-                    "strict": false
-                }
-            },
+            "text": {"format": {"type": "json_schema", "name": "response_schema", "schema": {}, "strict": false}},
             "store": false,
             "_require_encrypted_task_support": true,
             "reasoning": {"effort": "low"}
-        })
+        }"#,
     );
+    assert_eq!(json_input(&serialized), expected);
 }
 
 fn assert_native_payload_transforms_every_response_format() {
@@ -727,7 +719,7 @@ fn assert_budget_cuts_a_boundary_at_exactly_120() {
     ];
     let bounded = turns_within_budget(&turns, 200);
     assert_eq!(bounded.len(), 2);
-    let boundary = bounded.get(1).unwrap();
+    let boundary = &bounded[1];
     assert_eq!(boundary.role, TurnRole::Assistant);
     let head: String = second.chars().take(36).collect();
     let tail: String = second.chars().skip(116).collect();

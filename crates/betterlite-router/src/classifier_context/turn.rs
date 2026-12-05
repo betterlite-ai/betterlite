@@ -66,10 +66,10 @@ where
         return Ok(turns);
     }
     for message in messages.iter().rev() {
-        let Some(role) = message.classifier_role() else {
+        let Some(kind) = message.classifier_role() else {
             continue;
         };
-        let Some(role) = turn_role(role, include_assistant) else {
+        let Some(role) = turn_role(kind, include_assistant) else {
             continue;
         };
         let text = message.human_text(markers)?;
