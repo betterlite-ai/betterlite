@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{FromRequest as _, Request, State};
+use axum::extract::{FromRequest as _, Request, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
@@ -102,7 +102,7 @@ async fn prepare<Run, Specs>(
         .collect();
     let Json(input) = Json::<Input>::from_request(request, &())
         .await
-        .map_err(|error| error.into_response())?;
+        .map_err(JsonRejection::into_response)?;
     let payload = NewMCPServerRequest::from_value(&input, &state.stdio)
         .map_err(|error| validation_response(error, input))?;
     let staged = {
