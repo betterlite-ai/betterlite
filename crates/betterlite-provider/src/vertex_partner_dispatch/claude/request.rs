@@ -155,7 +155,7 @@ fn request<'call>(
     let messages = serde_json::to_value(&call.messages)
         .and_then(serde_json::from_value)
         .map_err(internal_error)?;
-    let mut optional_params = convert(&call.optional_params)?;
+    let mut optional_params: indexmap::IndexMap<String, Json> = convert(&call.optional_params)?;
     optional_params.shift_remove("stream");
     Ok(AnthropicRequest {
         model: &call.model,
