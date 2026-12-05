@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod seam_errors;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -19,7 +21,7 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
-    VertexChatRequest, VertexEntry, VertexFrameStream,
+    VertexChatRequest, VertexEntry, VertexFrameStream, VertexRejection,
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_vertex::cache_create::error::CacheCreateError;
@@ -66,8 +68,9 @@ enum Reply {
         headers: HeaderMap,
         body: Vec<u8>,
     },
-    Request {
+    Rejected {
         status: u16,
+        kind: VertexRejection,
         message: String,
     },
     Timeout,
@@ -103,8 +106,13 @@ impl VertexChatDispatch for FakeDispatcher {
                     headers: headers.clone(),
                     body: body.clone(),
                 }),
-                Reply::Request { status, message } => Err(VertexChatFailure::Request {
+                Reply::Rejected {
+                    status,
+                    kind,
+                    message,
+                } => Err(VertexChatFailure::Rejected {
                     status: *status,
+                    kind: *kind,
                     message: message.clone(),
                 }),
                 Reply::Timeout => Err(VertexChatFailure::Timeout),
@@ -300,8 +308,9 @@ async fn provider_failure_keeps_the_status_headers_and_body() {
 
 #[tokio::test]
 async fn request_failure_becomes_a_typed_error_body() {
-    let operation = request(Some(Reply::Request {
+    let operation = request(Some(Reply::Rejected {
         status: 400,
+        kind: VertexRejection::Credentials,
         message: String::from("the vertex_project option must be a string"),
     }));
     let deployment = deployment();
@@ -512,18 +521,23 @@ fn a_body_failure_is_the_callers_400() {
         BodyError::Field("messages", "a list"),
     )));
     match failure {
-        VertexChatFailure::Request { status, message } => {
+        VertexChatFailure::Rejected {
+            status,
+            kind,
+            message,
+        } => {
             assert_eq!(status, 400);
+            assert_eq!(kind, VertexRejection::Body);
             assert_eq!(message, "`messages` must be a list");
         }
-        other => panic!("the failure is a request error, not {other:?}"),
+        other => panic!("the failure is a rejection, not {other:?}"),
     }
 }
 
 fn request_status(failure: VertexChatFailure) -> u16 {
     match failure {
-        VertexChatFailure::Request { status, .. } => status,
-        other => panic!("the failure is a request error, not {other:?}"),
+        VertexChatFailure::Rejected { status, .. } => status,
+        other => panic!("the failure is a rejection, not {other:?}"),
     }
 }
 
@@ -856,10 +870,16 @@ fn a_non_text_base_model_names_its_field() {
         &litellm(r#"{"base_model": 5}"#),
     )
     .expect_err("a numeric base_model cannot route");
-    let VertexChatFailure::Request { status, message } = error else {
-        panic!("a bad base_model is a request error");
+    let VertexChatFailure::Rejected {
+        status,
+        kind,
+        message,
+    } = error
+    else {
+        panic!("a bad base_model is a rejection");
     };
     assert_eq!(status, 400);
+    assert_eq!(kind, VertexRejection::Body);
     assert_eq!(message, "the base_model option must be a string");
 }
 

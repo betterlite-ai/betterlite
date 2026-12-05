@@ -10,9 +10,9 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{EXCHANGE_TIMEOUT, input, production_handlers, request_complete, seed_credentials};
-use crate::vertex_partner_dispatch::{
-    VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
-};
+use crate::vertex_partner_dispatch::completion;
+use crate::vertex_partner_dispatch::error::VertexPartnerCompletionError;
+use crate::vertex_partner_dispatch::{VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute};
 
 const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
 const SSE: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -84,7 +84,10 @@ pub(super) async fn invoke(
     mut request: VertexPartnerInput,
     response: String,
     status: u16,
-) -> (Result<VertexPartnerResult, VertexAiError>, JoinSet<String>) {
+) -> (
+    Result<VertexPartnerResult, VertexPartnerCompletionError>,
+    JoinSet<String>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -173,6 +176,7 @@ async fn openai_error_preserves_status_and_headers() {
     .unwrap()
     .err()
     .unwrap();
+    let error = execute_error(error);
     assert_eq!(error.status_code, 429);
     assert!(error.message.contains("denied"));
     assert_eq!(
@@ -202,5 +206,13 @@ async fn claude_remote_media_uses_url_policy() {
     .unwrap()
     .err()
     .unwrap();
-    assert!(error.message.contains("rejected"));
+    assert!(execute_error(error).message.contains("rejected"));
+}
+
+// the provider's own answer, which keeps its status, message and headers
+pub(super) fn execute_error(error: VertexPartnerCompletionError) -> VertexAiError {
+    match error {
+        VertexPartnerCompletionError::Execute(source) => source,
+        other => panic!("the failure is the provider's answer, not {other:?}"),
+    }
 }

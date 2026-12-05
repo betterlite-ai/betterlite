@@ -31,7 +31,9 @@ pub(crate) fn failure(failure: VertexChatFailure) -> OperationError {
         VertexChatFailure::Timeout => OperationError::Timeout,
         VertexChatFailure::Transport { source } => OperationError::Http { source },
         VertexChatFailure::Encode { source } => OperationError::Encode { source },
-        VertexChatFailure::Request { status, message } => OperationError::Provider {
+        VertexChatFailure::Rejected {
+            status, message, ..
+        } => OperationError::Provider {
             response: Box::new(UpstreamResponse {
                 status,
                 headers: HeaderMap::new(),
@@ -43,6 +45,18 @@ pub(crate) fn failure(failure: VertexChatFailure) -> OperationError {
             operation: String::from(operation),
         },
     }
+}
+
+// a rejected call logs the typed cause and its whole chain before the client sees only its Display text
+pub(crate) fn warn_rejection(error: &(dyn std::error::Error + 'static)) {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        chain.push_str(": ");
+        chain.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    tracing::warn!(error = %chain, "the vertex dispatch rejected the call");
 }
 
 // LiteLLM's type and code for a status, with no param and a message the caller can read

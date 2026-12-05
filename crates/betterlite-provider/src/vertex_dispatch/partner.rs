@@ -2,16 +2,21 @@ use std::collections::BTreeMap;
 
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_openai::chat::deployment::vertex::{
-    VertexChatAnswer, VertexChatFailure, VertexChatRequest,
+    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection,
 };
 use betterlite_prompts::arguments::json::Object;
+use betterlite_vertex::model_policy::error::VertexAiError;
 use http::HeaderMap;
 
+use crate::vertex_partner_dispatch::error::{
+    VertexPartnerCompletionError, VertexPartnerPrepareError,
+};
 use crate::vertex_partner_dispatch::{
     VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
 };
 
 use super::convert::credential_json;
+use super::error::warn_rejection;
 use super::frames;
 use super::gemini::provider_failure;
 use super::runtime::VertexChatRuntime;
@@ -52,7 +57,48 @@ pub(crate) async fn dispatch<Fetch>(
         Ok(VertexPartnerResult::Count(_)) => Err(VertexChatFailure::Unsupported {
             operation: "count_tokens",
         }),
-        Err(error) => Err(provider_failure(&error)),
+        Err(error) => Err(failure(error)),
+    }
+}
+
+// A completion's typed cause reaches the client with its kind; only the provider's own answer stays a provider failure
+pub(super) fn failure(error: VertexPartnerCompletionError) -> VertexChatFailure {
+    match error {
+        VertexPartnerCompletionError::Execute(vertex) => provider_failure(&vertex),
+        VertexPartnerCompletionError::Configured(source) => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
+        }
+        VertexPartnerCompletionError::Credentials(source) => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Flag(source)) => {
+            prepare_rejection(source, VertexRejection::Flag)
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Model(source)) => {
+            prepare_rejection(source, VertexRejection::Catalog)
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Target(source)) => {
+            prepare_rejection(source, VertexRejection::Target)
+        }
+    }
+}
+
+fn prepare_rejection(vertex: VertexAiError, kind: VertexRejection) -> VertexChatFailure {
+    warn_rejection(&vertex);
+    VertexChatFailure::Rejected {
+        status: vertex.status_code,
+        kind,
+        message: vertex.message,
     }
 }
 

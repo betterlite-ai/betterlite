@@ -1,6 +1,8 @@
 use betterlite_core::vertex_completion_dispatch::Route;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexEntry};
+use betterlite_openai::chat::deployment::vertex::{
+    VertexChatFailure, VertexEntry, VertexRejection,
+};
 use betterlite_vertex::model_policy::route::{RouteParams, get_vertex_ai_model_route};
 use betterlite_vertex::model_urls::route::VertexModelRoute;
 
@@ -20,8 +22,10 @@ pub(crate) fn select_route(
         Some(Json::Text(text)) => Some(text.as_str()),
         Some(Json::Null) | None => None,
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            return Err(VertexChatFailure::Request {
+            tracing::warn!(model, "the vertex dispatch rejected the call");
+            return Err(VertexChatFailure::Rejected {
                 status: 400,
+                kind: VertexRejection::Body,
                 message: String::from("the base_model option must be a string"),
             });
         }

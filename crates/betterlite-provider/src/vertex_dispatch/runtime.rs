@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use betterlite_core::vertex_completion_dispatch::{
-    Entry, Resolution, Route, SelectionRequest, select,
+    Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
-    VertexChatRequest, VertexEntry,
+    VertexChatRequest, VertexEntry, VertexRejection,
 };
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_streaming::collected_assembly::silent::{SilentConsole, SilentLogger};
@@ -21,6 +21,7 @@ use betterlite_vertex::model_policy::capabilities::{
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
 use super::convert;
+use super::error::warn_rejection;
 use super::{gemini, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
@@ -98,7 +99,7 @@ where
 }
 
 // The two entry points' alias pops and route choice, through the shared dispatch boundary
-fn resolve(
+pub(super) fn resolve(
     request: &VertexChatRequest,
     settings: &betterlite_config::vertex::VertexDispatchSettings,
 ) -> Result<Resolution, VertexChatFailure> {
@@ -121,10 +122,21 @@ fn resolve(
         settings,
     )
     // a setting LiteLLM would raise on is the caller's error, answered before any request goes out
-    .map_err(|error| VertexChatFailure::Request {
+    .map_err(rejection)
+}
+
+fn rejection(error: VertexCompletionDispatchError) -> VertexChatFailure {
+    let kind = match &error {
+        VertexCompletionDispatchError::TextOption { .. } => VertexRejection::Body,
+        VertexCompletionDispatchError::CredentialType { .. }
+        | VertexCompletionDispatchError::Credentials { .. } => VertexRejection::Credentials,
+    };
+    warn_rejection(&error);
+    VertexChatFailure::Rejected {
         status: 400,
+        kind,
         message: error.to_string(),
-    })
+    }
 }
 
 const fn core_entry(entry: VertexEntry) -> Entry {

@@ -64,6 +64,19 @@ pub enum VertexChatAnswer {
     },
 }
 
+// why the dispatch refused a call before the provider answered it, so the seam keeps the cause typed
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VertexRejection {
+    Cache,
+    Body,
+    InlineMedia,
+    Credentials,
+    Target,
+    Flag,
+    Refused,
+    Catalog,
+}
+
 #[derive(Debug)]
 pub enum VertexChatFailure {
     // the provider answered with an error status and its own body
@@ -79,9 +92,10 @@ pub enum VertexChatFailure {
     Encode {
         source: serde_json::Error,
     },
-    // a dispatch setting or credential the call cannot use, answered as a request error
-    Request {
+    // a dispatch setting or credential the call cannot use, answered as a request error whose kind names the cause
+    Rejected {
         status: u16,
+        kind: VertexRejection,
         message: String,
     },
     // a route this build installs no operation for

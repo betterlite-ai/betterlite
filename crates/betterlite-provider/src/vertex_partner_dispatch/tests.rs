@@ -36,6 +36,7 @@ use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::SecretString;
 
+use super::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerInput,
     VertexPartnerPrepared, VertexPartnerRequest, VertexPartnerResult, VertexPartnerRoute,
@@ -115,7 +116,7 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
 fn prepare(
     request: VertexPartnerInput,
     catalog: &ModelCatalog,
-) -> Result<VertexPartnerPrepared, VertexAiError> {
+) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     let project = request
         .vertex_project
         .clone()
@@ -134,6 +135,15 @@ fn routed(route: VertexPartnerRoute, model: &str) -> VertexPartnerInput {
     VertexPartnerInput {
         route,
         ..input(model, "{}")
+    }
+}
+
+// the stage's own Vertex error, whichever stage refused the call
+fn vertex_error(error: &VertexPartnerPrepareError) -> &VertexAiError {
+    match error {
+        VertexPartnerPrepareError::Flag(source)
+        | VertexPartnerPrepareError::Model(source)
+        | VertexPartnerPrepareError::Target(source) => source,
     }
 }
 
@@ -334,8 +344,9 @@ fn stream_of_a_wrong_type_names_the_field() {
         &ModelCatalog::default(),
     )
     .expect_err("a text stream flag is refused");
-    assert_eq!(error.status_code, 400_u16);
-    assert_eq!(error.message, "optional_params.stream must be a boolean");
+    let vertex = vertex_error(&error);
+    assert_eq!(vertex.status_code, 400_u16);
+    assert_eq!(vertex.message, "optional_params.stream must be a boolean");
 }
 
 #[rstest]
@@ -400,15 +411,16 @@ fn a_missing_project_is_a_vertex_500() {
     let mut request = input("claude-sonnet-4-6", "{}");
     request.vertex_project = Some(String::new());
     let error = prepare(request, &ModelCatalog::default()).expect_err("the URL needs a project");
-    assert_eq!(error.status_code, 500_u16);
+    assert_eq!(vertex_error(&error).status_code, 500_u16);
 }
 
 #[test]
 fn unknown_partner_model_is_a_vertex_500() {
     let error = prepare(input("gemini-2.0-flash", "{}"), &ModelCatalog::default())
         .expect_err("gemini is not a partner model");
-    assert_eq!(error.status_code, 500_u16);
-    assert_eq!(error.message, "Unknown partner model: gemini-2.0-flash");
+    let vertex = vertex_error(&error);
+    assert_eq!(vertex.status_code, 500_u16);
+    assert_eq!(vertex.message, "Unknown partner model: gemini-2.0-flash");
 }
 
 #[rstest]
@@ -572,8 +584,11 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
     .await
     .err()
     .expect("the credential executor rejects missing credentials");
-    assert_eq!(error.status_code, 500_u16);
-    assert_eq!(error.message, "Could not resolve credentials");
+    assert!(matches!(
+        &error,
+        VertexPartnerCompletionError::Credentials(CredentialCacheError::MissingCredentials)
+    ));
+    assert_eq!(error.to_string(), "Could not resolve credentials");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
-    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry,
+    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexRejection,
 };
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
@@ -24,7 +24,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::body;
-use super::error::envelope;
+use super::error::{envelope, warn_rejection};
 use super::frames;
 use super::runtime::VertexChatRuntime;
 
@@ -115,16 +115,33 @@ fn call_mode(optional_params: &betterlite_prompts::arguments::json::Object) -> C
 
 // a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
 pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
-    let (status, message) = match error {
+    match error {
         GeminiCallError::Request(RequestError::Cache(error)) => {
-            (error.status_code(), error.to_string())
+            warn_rejection(&error);
+            VertexChatFailure::Rejected {
+                status: error.status_code(),
+                kind: VertexRejection::Cache,
+                message: error.to_string(),
+            }
         }
-        GeminiCallError::Request(source @ (RequestError::Body(_) | RequestError::Inline(_))) => {
-            (400, source.to_string())
+        GeminiCallError::Request(RequestError::Body(error)) => {
+            warn_rejection(&error);
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::Body,
+                message: error.to_string(),
+            }
         }
-        GeminiCallError::Http(http) => return http_failure(http),
-    };
-    VertexChatFailure::Request { status, message }
+        GeminiCallError::Request(RequestError::Inline(error)) => {
+            warn_rejection(&error);
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::InlineMedia,
+                message: error.to_string(),
+            }
+        }
+        GeminiCallError::Http(http) => http_failure(http),
+    }
 }
 
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
@@ -132,18 +149,30 @@ fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
         return provider_failure(vertex);
     }
     match http {
-        GeminiHttpError::Credentials { source } => VertexChatFailure::Request {
-            status: 500,
-            message: source.to_string(),
-        },
-        GeminiHttpError::Target { source } => VertexChatFailure::Request {
-            status: 400,
-            message: source.to_string(),
-        },
-        GeminiHttpError::Flag { field } => VertexChatFailure::Request {
-            status: 400,
-            message: format!("the {field} value must be true or false"),
-        },
+        GeminiHttpError::Credentials { source } => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
+        }
+        GeminiHttpError::Target { source } => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::Target,
+                message: source.to_string(),
+            }
+        }
+        GeminiHttpError::Flag { field } => {
+            tracing::warn!(field, "the vertex dispatch rejected the call");
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::Flag,
+                message: format!("the {field} value must be true or false"),
+            }
+        }
         GeminiHttpError::Encode { source } => VertexChatFailure::Encode { source },
         GeminiHttpError::Transport { source } => post_failure(source),
         GeminiHttpError::Timeout(vertex) | GeminiHttpError::Provider(vertex) => {
@@ -158,10 +187,14 @@ fn post_failure(source: PostError) -> VertexChatFailure {
         PostError::Send { source } => VertexChatFailure::Transport { source },
         refused @ (PostError::Url(_)
         | PostError::HeaderName { .. }
-        | PostError::HeaderValue { .. }) => VertexChatFailure::Request {
-            status: 400,
-            message: refused.to_string(),
-        },
+        | PostError::HeaderValue { .. }) => {
+            warn_rejection(&refused);
+            VertexChatFailure::Rejected {
+                status: 400,
+                kind: VertexRejection::Refused,
+                message: refused.to_string(),
+            }
+        }
     }
 }
 
