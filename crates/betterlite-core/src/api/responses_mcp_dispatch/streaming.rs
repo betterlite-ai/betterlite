@@ -72,7 +72,22 @@ where
             .map(dispatch_diagnostic)
             .collect();
         let plan = Self::streaming_plan(context, &outcome)?;
-        let round = self.stream_round_input(plan)?;
+        let round = ResponsesMcpStreamRound::new(
+            RoundInput {
+                base_iterator: None,
+                mcp_events: plan.mcp_events,
+                tool_server_map: plan.tool_server_map,
+                mcp_tools_with_litellm_proxy: plan.mcp_tools_with_litellm_proxy,
+                user_api_key_auth: plan.auth,
+                original_request_params: plan.request_params,
+                client_side_auth_header_name: self.settings.client_side_auth_header_name.clone(),
+            },
+            RoundDeps {
+                provider: Arc::clone(&self.provider),
+                log: Arc::clone(&self.round_log),
+                ids: Arc::clone(&self.ids),
+            },
+        )?;
         Ok((round, diagnostics))
     }
 
@@ -96,29 +111,6 @@ where
         .map_err(|error| match error {
             StreamingError::MetadataNotMapping => DispatchError::MetadataNotMapping,
         })
-    }
-
-    fn stream_round_input(
-        &self,
-        plan: McpStreamingPlan,
-    ) -> Result<ResponsesMcpStreamRound, DispatchError<Create::Error, FollowUp::Error>> {
-        let round = ResponsesMcpStreamRound::new(
-            RoundInput {
-                base_iterator: None,
-                mcp_events: plan.mcp_events,
-                tool_server_map: plan.tool_server_map,
-                mcp_tools_with_litellm_proxy: plan.mcp_tools_with_litellm_proxy,
-                user_api_key_auth: plan.auth,
-                original_request_params: plan.request_params,
-                client_side_auth_header_name: self.settings.client_side_auth_header_name.clone(),
-            },
-            RoundDeps {
-                provider: Arc::clone(&self.provider),
-                log: Arc::clone(&self.round_log),
-                ids: Arc::clone(&self.ids),
-            },
-        )?;
-        Ok(round)
     }
 }
 
