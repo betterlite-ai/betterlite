@@ -71,7 +71,7 @@ async fn subject_reaches_exchange(#[case] oauth: bool, #[case] expected: &str) {
     .unwrap();
     assert_eq!(*exchanger.0.lock().unwrap(), [expected]);
     assert_eq!(
-        prepared.auth.auth_headers()["Authorization"],
+        prepared.auth.prepare_request_auth().unwrap().headers["Authorization"],
         "Bearer exchanged"
     );
     let plain = record("");

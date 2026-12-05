@@ -82,5 +82,6 @@ fn logs_upstream_preview(#[case] stream: bool) {
     assert!(message.contains("503"));
     assert!(message.contains("captured safe preview"));
     assert!(message.contains("POST"));
-    assert!(message.contains("https://upstream.test/mcp"));
+    assert!(message.contains("POST https://upstream.test/ -> HTTP 503"));
+    assert!(!message.contains("/mcp"));
 }
