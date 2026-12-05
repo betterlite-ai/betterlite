@@ -123,6 +123,14 @@ fn vertex_operation_copies_the_deployment_and_its_explicit_base() {
 // main.py's embedding aliases: the primary credential wins, the secondary stands in when it is absent, and the other providers keep no pin.
 #[test]
 fn the_pins_fill_the_matching_deployment_fields() {
+    let deployments = pinned_deployments();
+    assert_primary_pins(&deployments);
+    assert_credential_pins(&deployments);
+    assert_secondary_pins(&deployments);
+    assert_unpinned(&deployments);
+}
+
+fn pinned_deployments() -> Vec<ChatDeployment> {
     let config = load(DEPLOYMENTS);
     let chat = executor(&config);
     let embedding = Settings {
@@ -147,8 +155,12 @@ fn the_pins_fill_the_matching_deployment_fields() {
             pins(&[]),
         ],
     };
-    let mut deployments = chat.deployments.clone();
+    let mut deployments = chat.deployments;
     apply_pins(&mut deployments, &embedding);
+    deployments
+}
+
+fn assert_primary_pins(deployments: &[ChatDeployment]) {
     assert_eq!(deployments[0].vertex_project.as_deref(), Some("proj-a"));
     assert_eq!(deployments[0].vertex_project_alias, Some("vertex_project"));
     assert_eq!(
@@ -164,6 +176,9 @@ fn the_pins_fill_the_matching_deployment_fields() {
         deployments[0].vertex_location_secondary,
         Some(("vertex_ai_location", String::from("loc-a-secondary")))
     );
+}
+
+fn assert_credential_pins(deployments: &[ChatDeployment]) {
     assert_eq!(credential(&deployments[0]), Some("primary-creds"));
     assert_eq!(
         deployments[0].vertex_credentials_alias,
@@ -180,6 +195,9 @@ fn the_pins_fill_the_matching_deployment_fields() {
         deployments[0].base_model,
         Some(text("vertex_ai/gemini-2.5-pro"))
     );
+}
+
+fn assert_secondary_pins(deployments: &[ChatDeployment]) {
     assert_eq!(deployments[1].vertex_project.as_deref(), Some("proj-b"));
     assert_eq!(
         deployments[1].vertex_project_alias,
@@ -192,6 +210,9 @@ fn the_pins_fill_the_matching_deployment_fields() {
         Some("vertex_ai_credentials")
     );
     assert!(deployments[1].vertex_credentials_secondary.is_none());
+}
+
+fn assert_unpinned(deployments: &[ChatDeployment]) {
     assert!(deployments[2].vertex_project.is_none());
     assert!(deployments[2].vertex_project_secondary.is_none());
     assert!(credential(&deployments[2]).is_none());

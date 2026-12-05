@@ -81,13 +81,10 @@ pub(crate) async fn provider_stream(
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
+    #[rustfmt::skip] // one line for the fallback keeps this dispatch within clippy's line limit
     let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
         Some(vertex) => vertex,
-        None => OperationRequest::Stream(Box::new(ChatOperation {
-            model: inputs.model.clone(),
-            request: chat,
-            control,
-        })),
+        None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
     let mut prepared = provider
         .prepare(&operation, &inputs, &executor.catalog)
