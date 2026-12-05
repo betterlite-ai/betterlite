@@ -1,5 +1,4 @@
 use std::fmt;
-use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::vertex::VertexDispatchSettings;
@@ -34,7 +33,7 @@ pub struct VertexAi;
 
 #[derive(Clone)]
 pub struct VertexAiRequest {
-    pub call: VertexChatRequest,
+    pub call: Box<VertexChatRequest>,
     pub settings: VertexDispatchSettings,
     // absent until the server installs the composition, so a bare adapter answers UnavailableAdapter
     pub runtime: Option<Arc<dyn VertexChatDispatch>>,
@@ -92,51 +91,47 @@ impl Adapter for VertexAi {
         }))
     }
 
-    fn execute(
+    async fn execute(
         &self,
         client: &ProxiedClient,
         prepared: &PreparedRequest,
         _deployment: &Deployment,
-    ) -> impl Future<Output = Result<Upstream, OperationError>> + Send {
-        async move {
-            let PreparedRequest::VertexAi(prepared) = prepared else {
-                return Err(OperationError::UnavailableAdapter {
-                    provider: String::from(Self::NAME),
-                });
-            };
-            let Some(runtime) = prepared.request.runtime.as_ref() else {
-                return Err(OperationError::UnavailableAdapter {
-                    provider: String::from(Self::NAME),
-                });
-            };
-            let answer = runtime
-                .dispatch(VertexChatCall {
-                    request: &prepared.request.call,
-                    settings: &prepared.request.settings,
-                    client,
-                })
-                .await
-                .map_err(error::failure)?;
-            match answer {
-                VertexChatAnswer::Complete { body, headers } => {
-                    Ok(Upstream::Buffered(UpstreamResponse {
-                        status: 200,
-                        headers,
-                        body,
-                    }))
-                }
-                VertexChatAnswer::Stream { frames, headers } => {
-                    let mut slot = prepared
-                        .frames
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    *slot = Some(frames);
-                    Ok(Upstream::Buffered(UpstreamResponse {
-                        status: 200,
-                        headers,
-                        body: Vec::new(),
-                    }))
-                }
+    ) -> Result<Upstream, OperationError> {
+        let PreparedRequest::VertexAi(vertex) = prepared else {
+            return Err(OperationError::UnavailableAdapter {
+                provider: String::from(Self::NAME),
+            });
+        };
+        let Some(runtime) = vertex.request.runtime.as_ref() else {
+            return Err(OperationError::UnavailableAdapter {
+                provider: String::from(Self::NAME),
+            });
+        };
+        let answer = runtime
+            .dispatch(VertexChatCall {
+                request: vertex.request.call.as_ref(),
+                settings: &vertex.request.settings,
+                client,
+            })
+            .await
+            .map_err(error::failure)?;
+        match answer {
+            VertexChatAnswer::Complete { body, headers } => {
+                Ok(Upstream::Buffered(UpstreamResponse {
+                    status: 200,
+                    headers,
+                    body,
+                }))
+            }
+            VertexChatAnswer::Stream { frames, headers } => {
+                let mut slot = vertex.frames.lock().unwrap_or_else(PoisonError::into_inner);
+                *slot = Some(frames);
+                drop(slot);
+                Ok(Upstream::Buffered(UpstreamResponse {
+                    status: 200,
+                    headers,
+                    body: Vec::new(),
+                }))
             }
         }
     }
@@ -146,18 +141,18 @@ impl Adapter for VertexAi {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
-        let PreparedRequest::VertexAi(prepared) = prepared else {
+        let PreparedRequest::VertexAi(vertex) = prepared else {
             return Err(OperationError::UnavailableAdapter {
                 provider: String::from(Self::NAME),
             });
         };
-        let frames = prepared
+        let frames = vertex
             .frames
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(frames) = frames {
-            return Ok(OperationResult::VertexAi(VertexAiResult::Stream(frames)));
+        if let Some(stream) = frames {
+            return Ok(OperationResult::VertexAi(VertexAiResult::Stream(stream)));
         }
         let Upstream::Buffered(response) = upstream else {
             return Err(OperationError::UnsupportedOperation {

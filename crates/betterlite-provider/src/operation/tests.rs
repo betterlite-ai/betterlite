@@ -59,7 +59,7 @@ fn catalog() -> CatalogCapabilities {
 
 fn vertex_ai_request() -> VertexAiRequest {
     VertexAiRequest {
-        call: VertexChatRequest {
+        call: Box::new(VertexChatRequest {
             entry: VertexEntry::Normal,
             model: String::from("gemini-2.5-flash"),
             request: ChatRequest::parse(br#"{"messages":[]}"#).unwrap(),
@@ -76,7 +76,7 @@ fn vertex_ai_request() -> VertexAiRequest {
             api_base: None,
             api_key: None,
             timeout: Duration::from_secs(30),
-        },
+        }),
         settings: VertexDispatchSettings::default(),
         runtime: None,
     }

@@ -88,7 +88,7 @@ pub enum VertexChatFailure {
     // the provider answered with an error status and its own body
     Provider {
         status: u16,
-        headers: HeaderMap,
+        headers: Box<HeaderMap>,
         body: Vec<u8>,
     },
     Timeout,

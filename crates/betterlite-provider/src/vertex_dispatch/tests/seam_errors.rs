@@ -31,7 +31,19 @@ fn rejection(failure: VertexChatFailure) -> (u16, VertexRejection, String) {
             kind,
             message,
         } => (status, kind, message),
-        other => panic!("the failure is a rejection, not {other:?}"),
+        VertexChatFailure::Provider { .. } => {
+            panic!("the failure is a rejection, not a provider answer")
+        }
+        VertexChatFailure::Timeout => panic!("the failure is a rejection, not a timeout"),
+        VertexChatFailure::Transport { .. } => {
+            panic!("the failure is a rejection, not a transport failure")
+        }
+        VertexChatFailure::Encode { .. } => {
+            panic!("the failure is a rejection, not an encode error")
+        }
+        VertexChatFailure::Unsupported { .. } => {
+            panic!("the failure is a rejection, not an unsupported route")
+        }
     }
 }
 
@@ -44,15 +56,21 @@ fn runtime_resolve_failures_keep_their_kind() {
     assert!(message.contains("vertex_project"));
 
     let typed = resolve_with(br#"{"messages":[],"vertex_credentials":5}"#);
-    let (status, kind, message) = rejection(typed);
-    assert_eq!((status, kind), (400, VertexRejection::Credentials));
-    assert!(message.contains("vertex_credentials"));
+    let (typed_status, typed_kind, typed_message) = rejection(typed);
+    assert_eq!(
+        (typed_status, typed_kind),
+        (400, VertexRejection::Credentials)
+    );
+    assert!(typed_message.contains("vertex_credentials"));
 
     let undecoded =
         resolve_with(br#"{"messages":[],"vertex_credentials":"{\"type\":\"authorized_user\"}"}"#);
-    let (status, kind, message) = rejection(undecoded);
-    assert_eq!((status, kind), (400, VertexRejection::Credentials));
-    assert!(message.contains("vertex_credentials"));
+    let (undecoded_status, undecoded_kind, undecoded_message) = rejection(undecoded);
+    assert_eq!(
+        (undecoded_status, undecoded_kind),
+        (400, VertexRejection::Credentials)
+    );
+    assert!(undecoded_message.contains("vertex_credentials"));
 }
 
 fn resolve_with(source: &[u8]) -> VertexChatFailure {
@@ -89,9 +107,12 @@ fn gemini_request_failures_keep_their_kind() {
     let inline = gemini::failure(GeminiCallError::Request(RequestError::Inline(
         MediaError::MissingDataPrefix,
     )));
-    let (status, kind, message) = rejection(inline);
-    assert_eq!((status, kind), (400, VertexRejection::InlineMedia));
-    assert_eq!(message, "the data URL does not start with data:");
+    let (inline_status, inline_kind, inline_message) = rejection(inline);
+    assert_eq!(
+        (inline_status, inline_kind),
+        (400, VertexRejection::InlineMedia)
+    );
+    assert_eq!(inline_message, "the data URL does not start with data:");
 }
 
 // the URL, flag and credential stages of the HTTP call keep their own kinds
@@ -146,31 +167,27 @@ fn a_refused_transport_request_keeps_its_kind() {
     assert!(message.starts_with("the request URL is not valid"));
 }
 
-// the partner's own stages keep their kinds: credentials, flag, model selection and target
+// the partner's credential and flag stages keep their kinds
 #[test]
-fn partner_completion_failures_keep_their_kind() {
+fn partner_credential_and_flag_failures_keep_their_kind() {
     let configured = partner::failure(VertexPartnerCompletionError::Configured(VertexTokenError {
         message: String::from("the credential is not a document"),
     }));
-    assert_eq!(
-        rejection(configured),
-        (
-            500,
-            VertexRejection::Credentials,
-            String::from("the credential is not a document")
-        )
+    assert_rejected(
+        configured,
+        500,
+        VertexRejection::Credentials,
+        "the credential is not a document",
     );
 
     let cache = partner::failure(VertexPartnerCompletionError::Credentials(
         CredentialCacheError::MissingCredentials,
     ));
-    assert_eq!(
-        rejection(cache),
-        (
-            500,
-            VertexRejection::Credentials,
-            String::from("Could not resolve credentials")
-        )
+    assert_rejected(
+        cache,
+        500,
+        VertexRejection::Credentials,
+        "Could not resolve credentials",
     );
 
     let flag = partner::failure(VertexPartnerCompletionError::Prepare(
@@ -180,10 +197,17 @@ fn partner_completion_failures_keep_their_kind() {
             headers: None,
         }),
     ));
-    let (status, kind, message) = rejection(flag);
-    assert_eq!((status, kind), (400, VertexRejection::Flag));
-    assert_eq!(message, "optional_params.stream must be a boolean");
+    assert_rejected(
+        flag,
+        400,
+        VertexRejection::Flag,
+        "optional_params.stream must be a boolean",
+    );
+}
 
+// the partner's model selection and target stages keep their kinds
+#[test]
+fn partner_model_and_target_failures_keep_their_kind() {
     let model = partner::failure(VertexPartnerCompletionError::Prepare(
         VertexPartnerPrepareError::Model(VertexAiError {
             status_code: 500,
@@ -191,9 +215,12 @@ fn partner_completion_failures_keep_their_kind() {
             headers: None,
         }),
     ));
-    let (status, kind, message) = rejection(model);
-    assert_eq!((status, kind), (500, VertexRejection::Catalog));
-    assert_eq!(message, "Unknown partner model: gemini-2.0-flash");
+    assert_rejected(
+        model,
+        500,
+        VertexRejection::Catalog,
+        "Unknown partner model: gemini-2.0-flash",
+    );
 
     let target = partner::failure(VertexPartnerCompletionError::Prepare(
         VertexPartnerPrepareError::Target(VertexAiError {
@@ -202,9 +229,18 @@ fn partner_completion_failures_keep_their_kind() {
             headers: None,
         }),
     ));
-    let (status, kind, message) = rejection(target);
-    assert_eq!((status, kind), (500, VertexRejection::Target));
-    assert_eq!(message, "vertex_project is required");
+    assert_rejected(
+        target,
+        500,
+        VertexRejection::Target,
+        "vertex_project is required",
+    );
+}
+
+fn assert_rejected(failure: VertexChatFailure, status: u16, kind: VertexRejection, message: &str) {
+    let (rejected_status, rejected_kind, rejected_message) = rejection(failure);
+    assert_eq!((rejected_status, rejected_kind), (status, kind));
+    assert_eq!(rejected_message, message);
 }
 
 // a provider answer is still the provider's own body, not a dispatch rejection

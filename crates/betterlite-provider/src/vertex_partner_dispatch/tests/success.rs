@@ -188,11 +188,11 @@ async fn openai_error_preserves_status_and_headers() {
     .unwrap()
     .err()
     .unwrap();
-    let error = execute_error(error);
-    assert_eq!(error.status_code, 429);
-    assert!(error.message.contains("denied"));
+    let failure = execute_error(error);
+    assert_eq!(failure.status_code, 429);
+    assert!(failure.message.contains("denied"));
     assert_eq!(
-        error
+        failure
             .headers
             .unwrap()
             .get("x-upstream-marker")
@@ -230,6 +230,10 @@ async fn claude_remote_media_uses_url_policy() {
 pub(super) fn execute_error(error: VertexPartnerCompletionError) -> VertexAiError {
     match error {
         VertexPartnerCompletionError::Execute(source) => source,
-        other => panic!("the failure is the provider's answer, not {other:?}"),
+        other @ (VertexPartnerCompletionError::Configured(_)
+        | VertexPartnerCompletionError::Credentials(_)
+        | VertexPartnerCompletionError::Prepare(_)) => {
+            panic!("the failure is the provider's answer, not {other:?}")
+        }
     }
 }

@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 use betterlite_core::api::chat_response_stream::error::ChatResponseStreamError;
 use betterlite_core::api::response_chat_dispatch::error::BridgeStreamError;
@@ -179,7 +181,7 @@ fn take_frame(state: &mut GeminiState) -> Chunk {
         .pop_front()
         .expect("the state queued a frame")
         .expect("the frame encodes");
-    let text = std::str::from_utf8(&bytes).expect("the frame is utf-8");
+    let text = from_utf8(&bytes).expect("the frame is utf-8");
     let body = text
         .strip_prefix("data: ")
         .and_then(|rest| rest.strip_suffix("\n\n"))
@@ -401,41 +403,30 @@ fn a_function_call_delta_writes_the_wire_function() {
     assert_eq!(parsed.delta.function_call, Some(openai_function()));
 }
 
+fn project_content(state: &mut GeminiState, content: &str) {
+    state.project(chunk(
+        vec![choice(
+            GeminiDelta {
+                content: Some(String::from(content)),
+                role: None,
+                reasoning_content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
+            },
+            "STOP",
+        )],
+        None,
+    ));
+}
+
 #[test]
 fn only_the_first_frame_carries_the_role() {
     let mut state = state();
-    state.project(chunk(
-        vec![choice(
-            GeminiDelta {
-                content: Some(String::from("one")),
-                role: None,
-                reasoning_content: None,
-                tool_calls: None,
-                function_call: None,
-                images: None,
-                annotations: None,
-                provider_specific_fields: None,
-            },
-            "STOP",
-        )],
-        None,
-    ));
-    state.project(chunk(
-        vec![choice(
-            GeminiDelta {
-                content: Some(String::from("two")),
-                role: None,
-                reasoning_content: None,
-                tool_calls: None,
-                function_call: None,
-                images: None,
-                annotations: None,
-                provider_specific_fields: None,
-            },
-            "STOP",
-        )],
-        None,
-    ));
+    project_content(&mut state, "one");
+    project_content(&mut state, "two");
     let first = take_frame(&mut state);
     let second = take_frame(&mut state);
     assert_eq!(
@@ -476,12 +467,12 @@ async fn next_frame_returns_a_pending_frame_before_the_source() {
 async fn a_failed_source_ends_the_stream_with_its_typed_failure() {
     let mut state = state();
     let failure = state.next_frame().await.expect("the failure is a frame");
-    let Err(failure) = failure else {
+    let Err(failed) = failure else {
         panic!("the failed source answers a failure");
     };
     // the refused URL reaches the seam as the caller's own refusal, after the transport error is logged
     assert!(matches!(
-        failure,
+        failed,
         VertexChatFailure::Rejected {
             status: 400,
             kind: VertexRejection::Refused,
@@ -543,7 +534,7 @@ fn adopt_keeps_previous_values_for_empty_ones() {
 }
 
 struct TypedFrames {
-    items: std::vec::IntoIter<Result<Json, BridgeStreamError>>,
+    items: IntoIter<Result<Json, BridgeStreamError>>,
 }
 
 #[async_trait::async_trait]
@@ -607,10 +598,10 @@ async fn a_json_bridge_error_ends_the_stream_with_its_encode_source() {
     let stream = typed(vec![Err(BridgeStreamError::Json(broken))]);
     let mut frames = bridge(stream);
     let failure = frames.next().await.expect("the failure is a frame");
-    let Err(failure) = failure else {
+    let Err(failed) = failure else {
         panic!("the failed bridge answers a failure");
     };
-    let VertexChatFailure::Encode { source } = failure else {
+    let VertexChatFailure::Encode { source } = failed else {
         panic!("a json bridge error keeps its source");
     };
     assert_eq!(source.to_string(), rendered);
@@ -626,7 +617,7 @@ async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
     ))]);
     let mut frames = bridge(stream);
     let failure = frames.next().await.expect("the failure is a frame");
-    let Err(failure) = failure else {
+    let Err(failed) = failure else {
         panic!("the failed bridge answers a failure");
     };
     let VertexChatFailure::Rejected {

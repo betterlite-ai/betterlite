@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::{
     Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select,
 };
@@ -113,7 +114,7 @@ where
 // The two entry points' alias pops and route choice, through the shared dispatch boundary
 pub(super) fn resolve(
     request: &VertexChatRequest,
-    settings: &betterlite_config::vertex::VertexDispatchSettings,
+    settings: &VertexDispatchSettings,
 ) -> Result<Resolution, VertexChatFailure> {
     let options = convert::options(&request.request)?;
     let litellm_params = convert::litellm_params(request)?;
@@ -134,16 +135,16 @@ pub(super) fn resolve(
         settings,
     )
     // a setting LiteLLM would raise on is the caller's error, answered before any request goes out
-    .map_err(rejection)
+    .map_err(|error| rejection(&error))
 }
 
-fn rejection(error: VertexCompletionDispatchError) -> VertexChatFailure {
-    let kind = match &error {
+fn rejection(error: &VertexCompletionDispatchError) -> VertexChatFailure {
+    let kind = match error {
         VertexCompletionDispatchError::TextOption { .. } => VertexRejection::Body,
         VertexCompletionDispatchError::CredentialType { .. }
         | VertexCompletionDispatchError::Credentials { .. } => VertexRejection::Credentials,
     };
-    warn_rejection(&error);
+    warn_rejection(error);
     VertexChatFailure::Rejected {
         status: 400,
         kind,

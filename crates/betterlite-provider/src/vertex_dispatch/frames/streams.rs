@@ -87,9 +87,7 @@ where S: Stream<Item = Result<String, VertexFrameFailure>> + Unpin {
 }
 
 #[rustfmt::skip] fn text_frame(identity: &TextIdentity, role: Option<&str>, content: Option<&str>, finish: Option<&str>) -> Frame {
-    let mut delta = Delta::default();
-    delta.role = role.map(str::to_owned);
-    delta.content = content.map(str::to_owned);
+    let delta = Delta { role: role.map(str::to_owned), content: content.map(str::to_owned), ..Default::default() };
     let choice = Choice { index: 0, delta, finish_reason: finish.map(str::to_owned), logprobs: None };
     encode(&Chunk { id: identity.id.clone(), object: OBJECT.to_owned(), created: identity.created, model: identity.model.clone(), choices: vec![choice], usage: None, system_fingerprint: None, service_tier: None })
 }

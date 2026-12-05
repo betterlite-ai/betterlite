@@ -40,7 +40,7 @@ pub(crate) fn mapped_options(
         support: &support,
     };
     let mut optional = Object::new();
-    map_options(&filtered, &mut optional, &context).map_err(rejection)?;
+    map_options(&filtered, &mut optional, &context).map_err(|error| rejection(&error))?;
     // LiteLLM's add_provider_specific_params_to_optional_params copies every other option outside the OpenAI set as given
     for (name, value) in &filtered {
         if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) {
@@ -61,8 +61,8 @@ fn dropped_params(non_default: &Object) -> Vec<&str> {
 #[rustfmt::skip] const OPENAI_PARAMS: [&str; 45] = ["functions", "function_call", "temperature", "top_p", "n", "stream", "stream_options", "stop", "max_tokens", "max_completion_tokens", "modalities", "prediction", "audio", "presence_penalty", "frequency_penalty", "logit_bias", "user", "model", "custom_llm_provider", "response_format", "seed", "tools", "tool_choice", "max_retries", "logprobs", "top_logprobs", "extra_headers", "api_version", "parallel_tool_calls", "drop_params", "allowed_openai_params", "additional_drop_params", "messages", "reasoning_effort", "verbosity", "thinking", "web_search_options", "include_server_side_tool_invocations", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "store", "metadata", "context_management"];
 
 // a bad option is the caller's own refusal, answered before any provider request goes out
-fn rejection(error: GeminiOptionsError) -> VertexChatFailure {
-    warn_rejection(&error);
+fn rejection(error: &GeminiOptionsError) -> VertexChatFailure {
+    warn_rejection(error);
     VertexChatFailure::Rejected {
         status: error.status().unwrap_or(500),
         kind: VertexRejection::Body,
@@ -71,7 +71,7 @@ fn rejection(error: GeminiOptionsError) -> VertexChatFailure {
 }
 
 // B1309's budgets in LiteLLM's constants order, in the shape the option mapper reads
-fn thinking_settings(configured: &GeminiThinkingSettings) -> ThinkingSettings {
+const fn thinking_settings(configured: &GeminiThinkingSettings) -> ThinkingSettings {
     let [
         minimal,
         minimal_flash,

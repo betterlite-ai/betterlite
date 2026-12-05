@@ -22,7 +22,7 @@ use super::gemini::provider_failure;
 use super::runtime::VertexChatRuntime;
 
 // B032's partner, Gemma and Model Garden operations, given the deployment's resolved project and credentials
-pub(crate) async fn dispatch<Fetch>(
+pub(crate) async fn dispatch<Fetch: Send + Sync>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
     resolution: Resolution,

@@ -85,8 +85,8 @@ impl GeminiState {
         }
         let mut choices = Vec::new();
         for choice in chunk.choices {
-            if let GeminiChoice::Projected(choice) = choice {
-                self.project_choice(*choice, &mut choices);
+            if let GeminiChoice::Projected(projected) = choice {
+                self.project_choice(*projected, &mut choices);
             }
         }
         if choices.is_empty() {

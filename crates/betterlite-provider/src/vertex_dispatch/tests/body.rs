@@ -9,10 +9,8 @@ use betterlite_vertex::gemini_response::complete::{CompleteMetadata, CompleteRes
 
 use crate::vertex_dispatch::body;
 
-// LiteLLM's ModelResponse dump: the choice, its native finish reason, the usage and the grounding lists
-#[test]
-fn a_buffered_gemini_answer_writes_the_model_response() {
-    let response = CompleteResponse {
+fn response() -> CompleteResponse {
+    CompleteResponse {
         id: String::from("chatcmpl-1"),
         model: String::from("gemini-2.5-flash"),
         choices: Choices::Complete(vec![Choice {
@@ -49,8 +47,13 @@ fn a_buffered_gemini_answer_writes_the_model_response() {
         }),
         provider_specific_fields: None,
         service_tier: Some(String::from("standard")),
-    };
-    let body = body::complete(&response).expect("the body writes");
+    }
+}
+
+// LiteLLM's ModelResponse dump: the choice, its native finish reason, the usage and the grounding lists
+#[test]
+fn a_buffered_gemini_answer_writes_the_model_response() {
+    let body = body::complete(&response()).expect("the body writes");
     let text = String::from_utf8(body).expect("the body is text");
     assert!(text.contains("\"object\":\"chat.completion\""));
     assert!(text.contains("\"content\":\"hi\""));

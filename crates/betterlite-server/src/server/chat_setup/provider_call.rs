@@ -205,7 +205,7 @@ pub(crate) fn vertex_operation(
         timeout: deployment.timeout,
     };
     Some(OperationRequest::VertexAi(VertexAiRequest {
-        call,
+        call: Box::new(call),
         settings: executor.vertex_dispatch_settings.clone(),
         runtime: executor.vertex_chat.clone(),
     }))

@@ -49,7 +49,7 @@ struct WireUsage { completion_tokens: i64, prompt_tokens: i64, total_tokens: i64
 #[skip_serializing_none]
 #[derive(Serialize)]
 #[rustfmt::skip]
-struct WireCompletionDetails { text_tokens: Option<i64>, audio_tokens: Option<i64>, image_tokens: Option<i64>, video_tokens: Option<i64>, reasoning_tokens: Option<i64>, accepted_prediction_tokens: Option<i64>, rejected_prediction_tokens: Option<i64> }
+struct WireCompletionDetails { #[serde(rename = "text_tokens")] text: Option<i64>, audio_tokens: Option<i64>, image_tokens: Option<i64>, video_tokens: Option<i64>, reasoning_tokens: Option<i64>, accepted_prediction_tokens: Option<i64>, rejected_prediction_tokens: Option<i64> }
 
 #[skip_serializing_none]
 #[derive(Serialize)]
@@ -98,13 +98,13 @@ fn usage(found: &Usage) -> WireUsage {
 }
 
 #[rustfmt::skip]
-fn completion_details(details: &CompletionTokensDetails) -> WireCompletionDetails {
-    WireCompletionDetails { text_tokens: details.text_tokens, audio_tokens: details.audio_tokens, image_tokens: details.image_tokens, video_tokens: details.video_tokens,
+const fn completion_details(details: &CompletionTokensDetails) -> WireCompletionDetails {
+    WireCompletionDetails { text: details.text_tokens, audio_tokens: details.audio_tokens, image_tokens: details.image_tokens, video_tokens: details.video_tokens,
         reasoning_tokens: details.reasoning_tokens, accepted_prediction_tokens: details.accepted_prediction_tokens, rejected_prediction_tokens: details.rejected_prediction_tokens }
 }
 
 #[rustfmt::skip]
-fn prompt_details(details: &PromptTokensDetails) -> WirePromptDetails {
+const fn prompt_details(details: &PromptTokensDetails) -> WirePromptDetails {
     WirePromptDetails { text_tokens: details.text_tokens, audio_tokens: details.audio_tokens, image_tokens: details.image_tokens, video_tokens: details.video_tokens,
         cached_tokens: details.cached_tokens, web_search_requests: details.web_search_requests,
         google_maps_grounding_requests: details.google_maps_grounding_requests, tool_use_tokens: details.tool_use_tokens }

@@ -89,9 +89,12 @@ struct Completed {
 
 #[derive(Deserialize)]
 struct CompletedUsage {
-    completion_tokens: i64,
-    prompt_tokens: i64,
-    total_tokens: i64,
+    #[serde(rename = "completion_tokens")]
+    completion: i64,
+    #[serde(rename = "prompt_tokens")]
+    prompt: i64,
+    #[serde(rename = "total_tokens")]
+    total: i64,
 }
 
 #[derive(Deserialize)]
@@ -107,9 +110,12 @@ struct Sent {
     deadline: Duration,
 }
 
+// clippy's type_complexity threshold rejects the chunk queue spelled out in the struct
+type Chunks = Mutex<Option<Vec<Result<Vec<u8>, HttpError>>>>;
+
 struct FakeTransport {
     status: u16,
-    chunks: Mutex<Option<Vec<Result<Vec<u8>, HttpError>>>>,
+    chunks: Chunks,
     seen: Mutex<Vec<Sent>>,
 }
 
@@ -472,9 +478,9 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
         completed.choices[0].message.content.as_deref(),
         Some("hello")
     );
-    assert_eq!(completed.usage.prompt_tokens, 7);
-    assert_eq!(completed.usage.completion_tokens, 5);
-    assert_eq!(completed.usage.total_tokens, 12);
+    assert_eq!(completed.usage.prompt, 7);
+    assert_eq!(completed.usage.completion, 5);
+    assert_eq!(completed.usage.total, 12);
 }
 
 // LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
@@ -699,6 +705,39 @@ async fn an_agent_error_keeps_the_provider_status() {
         Some("Bearer oracle-access-token")
     );
     assert_eq!(seen[0].deadline, Duration::from_secs(30));
+}
+
+// the buffered agent answer counts its usage with gpt-3.5-turbo: the messages add the reply priming, the text does not
+#[tokio::test]
+async fn a_buffered_agent_answer_counts_its_usage() {
+    let reply = br#"{"content":{"parts":[{"text":"hello hello hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let answer = agent_with(
+        &composed(),
+        &request("agent_engine/1234567890", false),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent call answers");
+    let VertexChatAnswer::Complete { body, .. } = answer else {
+        panic!("a buffered agent call is complete");
+    };
+    let completed = sent_json(&body);
+    let prompt = completed.usage.prompt;
+    let completion = completed.usage.completion;
+    assert!(
+        prompt > 1_i64,
+        "the messages count with the reply priming, not {prompt}"
+    );
+    assert!(completion > 1_i64, "the text count, not {completion}");
+    assert_eq!(
+        completed.usage.total,
+        prompt
+            .checked_add(completion)
+            .expect("the counts are small")
+    );
 }
 
 // a buffered agent body exactly at the cap still reads; only what passes the cap is refused

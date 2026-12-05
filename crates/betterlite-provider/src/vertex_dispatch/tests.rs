@@ -11,6 +11,7 @@ mod timeout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
@@ -63,6 +64,7 @@ use crate::vertex_dispatch::route::select_route;
 use crate::vertex_dispatch::runtime::CatalogLookup;
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
+#[derive(Clone)]
 enum Reply {
     Complete {
         body: Vec<u8>,
@@ -89,14 +91,13 @@ struct FakeDispatcher {
 
 impl VertexChatDispatch for FakeDispatcher {
     fn dispatch<'call>(&'call self, _call: VertexChatCall<'call>) -> VertexChatFuture<'call> {
+        let reply = self.reply.clone();
         Box::pin(async move {
-            match &self.reply {
-                Reply::Complete { body, headers } => Ok(VertexChatAnswer::Complete {
-                    body: body.clone(),
-                    headers: headers.clone(),
-                }),
+            match reply {
+                Reply::Complete { body, headers } => {
+                    Ok(VertexChatAnswer::Complete { body, headers })
+                }
                 Reply::Stream(frame) => {
-                    let frame = frame.clone();
                     let frames: VertexFrameStream = Box::pin(stream::iter(vec![Ok(frame)]));
                     Ok(VertexChatAnswer::Stream {
                         frames,
@@ -108,31 +109,30 @@ impl VertexChatDispatch for FakeDispatcher {
                     headers,
                     body,
                 } => Err(VertexChatFailure::Provider {
-                    status: *status,
-                    headers: headers.clone(),
-                    body: body.clone(),
+                    status,
+                    headers: Box::new(headers),
+                    body,
                 }),
                 Reply::Rejected {
                     status,
                     kind,
                     message,
                 } => Err(VertexChatFailure::Rejected {
-                    status: *status,
-                    kind: *kind,
-                    message: message.clone(),
+                    status,
+                    kind,
+                    message,
                 }),
                 Reply::Timeout => Err(VertexChatFailure::Timeout),
-                Reply::Unsupported(operation) => Err(VertexChatFailure::Unsupported {
-                    operation: *operation,
-                }),
+                Reply::Unsupported(operation) => Err(VertexChatFailure::Unsupported { operation }),
             }
         })
     }
 }
 
 fn request(reply: Option<Reply>) -> OperationRequest {
-    let runtime =
-        reply.map(|reply| -> Arc<dyn VertexChatDispatch> { Arc::new(FakeDispatcher { reply }) });
+    let runtime = reply.map(|answer| -> Arc<dyn VertexChatDispatch> {
+        Arc::new(FakeDispatcher { reply: answer })
+    });
     let call = VertexChatRequest {
         entry: VertexEntry::Normal,
         model: String::from("gemini-2.5-flash"),
@@ -155,7 +155,7 @@ fn request(reply: Option<Reply>) -> OperationRequest {
         timeout: Duration::from_secs(30),
     };
     OperationRequest::VertexAi(VertexAiRequest {
-        call,
+        call: Box::new(call),
         settings: VertexDispatchSettings::default(),
         runtime,
     })
@@ -260,11 +260,15 @@ async fn complete_answer_round_trips_the_body_and_headers() {
     let result = VertexAi
         .decode(&prepared, Upstream::Buffered(response))
         .expect("the answer decodes");
-    let OperationResult::VertexAi(VertexAiResult::Complete { body, headers }) = result else {
+    let OperationResult::VertexAi(VertexAiResult::Complete {
+        body,
+        headers: replied,
+    }) = result
+    else {
         panic!("the complete body decodes as complete");
     };
     assert_eq!(body, br#"{"id":"chatcmpl-1"}"#.to_vec());
-    assert_eq!(headers.get(RETRY_AFTER).expect("the header stays"), "7");
+    assert_eq!(replied.get(RETRY_AFTER).expect("the header stays"), "7");
 }
 
 #[tokio::test]
@@ -337,7 +341,7 @@ async fn request_failure_becomes_a_typed_error_body() {
         panic!("a request failure is answered as a provider error");
     };
     assert_eq!(response.status, 400);
-    let body = std::str::from_utf8(&response.body).expect("the body is text");
+    let body = from_utf8(&response.body).expect("the body is text");
     assert!(body.contains("\"type\":\"invalid_request_error\""));
     assert!(body.contains("\"code\":\"400\""));
     assert!(body.contains("\"message\":\"the vertex_project option must be a string\""));
@@ -372,8 +376,8 @@ async fn unsupported_route_names_the_operation() {
         .expect("the route is unsupported");
     assert!(matches!(
         error,
-        OperationError::UnsupportedOperation { provider, operation }
-            if provider == "vertex_ai" && operation == "agent_engine"
+        OperationError::UnsupportedOperation { provider, operation: named }
+            if provider == "vertex_ai" && named == "agent_engine"
     ));
 }
 
@@ -414,7 +418,11 @@ impl CredentialExecutor for CountingExecutor {
                 credential: Some(Arc::new(CredentialSnapshot {
                     token: Some(SecretString::from(String::from("oracle-access-token"))),
                     state: None,
-                    expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+                    expires_at: Some(
+                        SystemTime::now()
+                            .checked_add(Duration::from_secs(3600))
+                            .expect("the expiry adds"),
+                    ),
                     expired: None,
                     valid: None,
                     quota_project_id: None,
@@ -477,18 +485,18 @@ fn a_vertex_stream_asks_the_provider_for_usage() {
     let streamed =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .expect("the streamed request parses");
-    let options = convert::options(&streamed).expect("the streamed options encode");
-    assert_eq!(options.get("stream_options"), Some(&asked));
+    let streamed_options = convert::options(&streamed).expect("the streamed options encode");
+    assert_eq!(streamed_options.get("stream_options"), Some(&asked));
     let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
         .expect("the plain request parses");
-    let options = convert::options(&plain).expect("the plain options encode");
-    assert_eq!(options.get("stream_options"), None);
+    let plain_options = convert::options(&plain).expect("the plain options encode");
+    assert_eq!(plain_options.get("stream_options"), None);
     let denied = ChatRequest::parse(
         br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
     )
     .expect("the denied request parses");
-    let options = convert::options(&denied).expect("the denied options encode");
-    assert_eq!(options.get("stream_options"), Some(&asked));
+    let denied_options = convert::options(&denied).expect("the denied options encode");
+    assert_eq!(denied_options.get("stream_options"), Some(&asked));
 }
 
 // LiteLLM's check_cache raises VertexAIError with the list status, and a create that fails keeps the create status
@@ -545,14 +553,26 @@ fn a_body_failure_is_the_callers_400() {
             assert_eq!(kind, VertexRejection::Body);
             assert_eq!(message, "`messages` must be a list");
         }
-        other => panic!("the failure is a rejection, not {other:?}"),
+        failed @ (VertexChatFailure::Provider { .. }
+        | VertexChatFailure::Timeout
+        | VertexChatFailure::Transport { .. }
+        | VertexChatFailure::Encode { .. }
+        | VertexChatFailure::Unsupported { .. }) => {
+            panic!("the failure is a rejection, not {failed:?}")
+        }
     }
 }
 
 fn request_status(failure: VertexChatFailure) -> u16 {
     match failure {
         VertexChatFailure::Rejected { status, .. } => status,
-        other => panic!("the failure is a rejection, not {other:?}"),
+        failed @ (VertexChatFailure::Provider { .. }
+        | VertexChatFailure::Timeout
+        | VertexChatFailure::Transport { .. }
+        | VertexChatFailure::Encode { .. }
+        | VertexChatFailure::Unsupported { .. }) => {
+            panic!("the failure is a rejection, not {failed:?}")
+        }
     }
 }
 
@@ -655,9 +675,9 @@ fn litellm_params_carry_the_effective_base_model() {
         br#"{"messages":[{"role":"user","content":"hi"}],"base_model":"gemini-2.5-pro"}"#,
     )
     .expect("the request parses");
-    let params = convert::litellm_params(&asked).expect("the params encode");
+    let asked_params = convert::litellm_params(&asked).expect("the params encode");
     assert_eq!(
-        params.get("base_model"),
+        asked_params.get("base_model"),
         Some(&Json::Text(String::from("gemini-2.5-pro")))
     );
 }
@@ -781,7 +801,7 @@ fn a_provider_failure_carries_the_provider_headers() {
         "3"
     );
     assert_eq!(headers.len(), 1);
-    let text = std::str::from_utf8(&body).expect("the body is text");
+    let text = from_utf8(&body).expect("the body is text");
     assert!(text.contains("\"type\":\"rate_limit_error\""));
 }
 
@@ -918,9 +938,10 @@ fn a_request_base_model_routes_a_non_gemini_name_to_gemini() {
     let mut deployed = call();
     deployed.model = String::from("text-bison");
     deployed.base_model = Some(Json::Text(String::from("gemini-2.0-flash")));
-    let params = convert::litellm_params(&deployed).expect("the params encode");
-    let route = select_route(VertexEntry::Normal, &deployed.model, &params).expect("the route");
-    assert_eq!(route, Route::Gemini);
+    let deployed_params = convert::litellm_params(&deployed).expect("the params encode");
+    let deployed_route =
+        select_route(VertexEntry::Normal, &deployed.model, &deployed_params).expect("the route");
+    assert_eq!(deployed_route, Route::Gemini);
 }
 
 #[test]

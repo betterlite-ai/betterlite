@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, error::Error as StdError};
 
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::openai_error_type_for;
@@ -24,7 +24,7 @@ pub(crate) fn failure(failure: VertexChatFailure) -> OperationError {
         } => OperationError::Provider {
             response: Box::new(UpstreamResponse {
                 status,
-                headers,
+                headers: *headers,
                 body,
             }),
         },
@@ -48,7 +48,7 @@ pub(crate) fn failure(failure: VertexChatFailure) -> OperationError {
 }
 
 // a rejected call logs the typed cause and its whole chain before the client sees only its Display text
-pub(crate) fn warn_rejection(error: &(dyn std::error::Error + 'static)) {
+pub(crate) fn warn_rejection(error: &(dyn StdError + 'static)) {
     let mut chain = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

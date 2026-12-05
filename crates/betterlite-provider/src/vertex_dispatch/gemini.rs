@@ -75,9 +75,21 @@ where
         now: Timestamp::now(),
         call_mode: call_mode(&non_default),
     };
-    // the deployment's own client answers this call, as LiteLLM hands its handler the client the deployment built
+    run_call(runtime, client, request.timeout, &call).await
+}
+
+// the deployment's own client answers the call, as LiteLLM hands its handler the client the deployment built
+async fn run_call<Fetch>(
+    runtime: &VertexChatRuntime<Fetch>,
+    client: &ProxiedClient,
+    timeout: Duration,
+    call: &GeminiCall<'_>,
+) -> Result<VertexChatAnswer, VertexChatFailure>
+where
+    Fetch: RemoteMediaFetcher + Sync,
+{
     let clients = Clients {
-        supplied: Some(supplied_client(client, request.timeout)),
+        supplied: Some(supplied_client(client, timeout)),
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
@@ -92,7 +104,7 @@ where
         hooks: &runtime.hooks,
         schema_template: None,
     };
-    match completion(&call, &deps, Box::new(Uuid::new_v4))
+    match completion(call, &deps, Box::new(Uuid::new_v4))
         .await
         .map_err(failure)?
     {
@@ -126,10 +138,7 @@ impl GeminiPost for DeploymentTransport {
 
 // LiteLLM's `if timeout:` reads a zero timeout as absent, so only a real deployment timeout becomes the deadline
 #[must_use]
-pub(super) const fn with_deadline<'request>(
-    request: PostRequest<'request>,
-    timeout: Duration,
-) -> PostRequest<'request> {
+pub(super) const fn with_deadline(request: PostRequest<'_>, timeout: Duration) -> PostRequest<'_> {
     match request.timeout {
         ClientTimeout::HandlerDefault if !timeout.is_zero() => PostRequest {
             url: request.url,
@@ -177,8 +186,8 @@ pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
     }
 }
 
-fn request_failure(error: RequestError) -> VertexChatFailure {
-    match error {
+fn request_failure(cause: RequestError) -> VertexChatFailure {
+    match cause {
         RequestError::Cache(error) => rejected(error.status_code(), VertexRejection::Cache, &error),
         RequestError::Body(error) => rejected(400, VertexRejection::Body, &error),
         RequestError::Inline(error) => rejected(400, VertexRejection::InlineMedia, &error),
@@ -234,8 +243,8 @@ fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
     }
 }
 
-fn post_failure(source: PostError) -> VertexChatFailure {
-    match source {
+fn post_failure(cause: PostError) -> VertexChatFailure {
+    match cause {
         PostError::Timeout => VertexChatFailure::Timeout,
         PostError::Send { source } => VertexChatFailure::Transport { source },
         refused @ (PostError::Url(_)
@@ -255,7 +264,7 @@ fn post_failure(source: PostError) -> VertexChatFailure {
 pub(super) fn provider_failure(vertex: &VertexAiError) -> VertexChatFailure {
     VertexChatFailure::Provider {
         status: vertex.status_code,
-        headers: headers(vertex.headers.as_ref()),
+        headers: Box::new(headers(vertex.headers.as_ref())),
         body: envelope(vertex.status_code, &vertex.message),
     }
 }
@@ -266,8 +275,8 @@ fn headers(values: Option<&BTreeMap<String, String>>) -> HeaderMap {
         let parsed = HeaderName::from_bytes(name.as_bytes())
             .ok()
             .zip(HeaderValue::from_str(value).ok());
-        if let Some((name, value)) = parsed {
-            map.insert(name, value);
+        if let Some((field, text)) = parsed {
+            map.insert(field, text);
         }
     }
     map

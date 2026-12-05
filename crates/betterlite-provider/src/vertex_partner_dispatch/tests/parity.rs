@@ -106,9 +106,9 @@ async fn claude_honors_drop_params(#[case] drop: bool) {
             .await
             .err()
             .unwrap();
-        let VertexPartnerCompletionError::Execute(error) = error else {
+        let VertexPartnerCompletionError::Execute(source) = error else {
             panic!("the provider's handler rejects the speed key");
         };
-        assert!(error.message.contains("speed"));
+        assert!(source.message.contains("speed"));
     }
 }

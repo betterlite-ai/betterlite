@@ -35,6 +35,9 @@ use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use super::{
@@ -67,9 +70,9 @@ fn client() -> ProxiedClient {
 // the deployment's selected client dials the partner call, so a proxy that client configured applies
 #[tokio::test]
 async fn the_selected_client_dials_the_partner_call() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut tasks = JoinSet::new();
     tasks.spawn(success::exchange(listener, String::from("denied"), 429));
     let environment = BTreeMap::from([(String::from("HTTP_PROXY"), format!("http://{address}"))]);
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
@@ -79,7 +82,7 @@ async fn the_selected_client_dials_the_partner_call() {
     seed_credentials(&handlers);
     let mut request = input("claude-sonnet-4-6", "{}");
     request.api_base = Some(String::from("http://partner.invalid"));
-    let error = tokio::time::timeout(
+    let error = timeout(
         EXCHANGE_TIMEOUT,
         Box::pin(completion(
             request,
@@ -93,7 +96,7 @@ async fn the_selected_client_dials_the_partner_call() {
     .err()
     .expect("the proxy rejects the call");
     assert_eq!(success::execute_error(error).status_code, 429_u16);
-    let captured = tokio::time::timeout(EXCHANGE_TIMEOUT, tasks.join_next())
+    let captured = timeout(EXCHANGE_TIMEOUT, tasks.join_next())
         .await
         .expect("the proxy receives the call")
         .expect("the proxy task runs")

@@ -16,10 +16,7 @@ use crate::vertex_dispatch::gemini::{supplied_client, with_deadline};
 
 const WORTH_WAITING: Duration = Duration::from_secs(10);
 
-fn request<'request>(
-    headers: &'request BTreeMap<String, SecretString>,
-    timeout: ClientTimeout,
-) -> PostRequest<'request> {
+fn request(headers: &BTreeMap<String, SecretString>, timeout: ClientTimeout) -> PostRequest<'_> {
     PostRequest {
         url: "https://vertex.example/v1/models/gemini-2.5-flash:generateContent",
         headers,
