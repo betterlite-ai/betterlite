@@ -13,6 +13,8 @@ fn upstream_auth_cases_agree(
 ) {
     let source = fs::read_to_string(path).unwrap();
     let case: HelperCase = serde_saphyr::from_str(&source).unwrap();
+    // Cold LiteLLM startup per call makes large fixtures exceed the CI test timeout.
+    assert!(case.calls.len() < 32);
     assert!(matches!(
         run_case(&[crate::GROUP], &case, false).unwrap(),
         HelperRun::Match
