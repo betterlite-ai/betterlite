@@ -5,7 +5,7 @@ use super::super::limits::CallLimits;
 use super::super::resolve::Lookup;
 use super::super::{ToolCall, ToolCalls};
 use super::{headers, server, setup};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::ProxyHookError as HookError;
 use crate::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_auth::byok::{ByokChecks, CredentialRead};
@@ -21,7 +21,7 @@ use axum::{
     response::{IntoResponse as _, Response},
     routing::post,
 };
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as KeyAuth;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -114,7 +114,7 @@ impl KeyTeamToolAccess for Access {
         &self,
         _tool: &str,
         _server: &str,
-        _auth: &UserAPIKeyAuth,
+        _auth: &KeyAuth,
     ) -> Result<bool, io::Error> {
         Ok(true)
     }
@@ -259,6 +259,35 @@ fn request() -> ToolCall<'static, Host> {
     }
 }
 struct Hooks(Arc<Mutex<Vec<&'static str>>>);
+enum HookPhase {
+    Pre,
+    During,
+}
+impl Hooks {
+    fn apply(&self, phase: HookPhase, data: &mut HookData) {
+        let event = match phase {
+            HookPhase::Pre => {
+                data.insert(
+                    "modified_arguments".to_owned(),
+                    serde_json::from_str(r#"{"changed":true}"#).unwrap(),
+                );
+                data.insert(
+                    "extra_headers".to_owned(),
+                    serde_json::from_str(r#"{"X-Hook":"hook"}"#).unwrap(),
+                );
+                "pre"
+            }
+            HookPhase::During => {
+                assert_eq!(
+                    data.get("mcp_arguments"),
+                    Some(&serde_json::from_str(r#"{"changed":true}"#).unwrap())
+                );
+                "during"
+            }
+        };
+        self.0.lock().unwrap().push(event);
+    }
+}
 #[async_trait]
 impl McpGuardrailHooks for Hooks {
     fn auth_guardrails(&self) -> AuthGuardrailsInputs {
@@ -270,32 +299,12 @@ impl McpGuardrailHooks for Hooks {
             },
         }
     }
-    async fn pre_call(
-        &self,
-        _key: Option<&UserAPIKeyAuth>,
-        data: &mut HookData,
-    ) -> Result<(), ProxyHookError> {
-        self.0.lock().unwrap().push("pre");
-        data.insert(
-            "modified_arguments".to_owned(),
-            serde_json::from_str(r#"{"changed":true}"#).unwrap(),
-        );
-        data.insert(
-            "extra_headers".to_owned(),
-            serde_json::from_str(r#"{"X-Hook":"hook"}"#).unwrap(),
-        );
+    async fn pre_call(&self, _: Option<&KeyAuth>, data: &mut HookData) -> Result<(), HookError> {
+        self.apply(HookPhase::Pre, data);
         Ok(())
     }
-    async fn during_call(
-        &self,
-        _key: Option<&UserAPIKeyAuth>,
-        data: &mut HookData,
-    ) -> Result<(), ProxyHookError> {
-        assert_eq!(
-            data.get("mcp_arguments"),
-            Some(&serde_json::from_str(r#"{"changed":true}"#).unwrap())
-        );
-        self.0.lock().unwrap().push("during");
+    async fn during_call(&self, _: Option<&KeyAuth>, data: &mut HookData) -> Result<(), HookError> {
+        self.apply(HookPhase::During, data);
         Ok(())
     }
 }

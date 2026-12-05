@@ -28,7 +28,7 @@ use betterlite_prompts::arguments::json::Object;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error as StdError;
 use std::sync::Arc;
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 impl<Store: CredentialRead, Instructions: ServerInstructions> ToolCalls<'_, Store, Instructions> {
     pub async fn call_tool<Host: ProgressHost + Sync, Access: StdError + Send + Sync + 'static>(
         &self,
@@ -49,7 +49,7 @@ impl<Store: CredentialRead, Instructions: ServerInstructions> ToolCalls<'_, Stor
         if let Some(arguments) = hook.arguments {
             request.arguments = arguments;
         }
-        let during = during_task(self, &request)?;
+        let during = during_task(&self.tasks, &request)?;
         Ok(dispatch_ready(
             self,
             &request,
@@ -126,8 +126,8 @@ async fn precheck<
     })
     .await?)
 }
-fn during_task<Store, Instructions, Host: ProgressHost>(
-    calls: &ToolCalls<'_, Store, Instructions>,
+fn during_task<Host: ProgressHost>(
+    tasks: &TaskTracker,
     request: &ToolCall<'_, Host>,
 ) -> Result<Option<DuringTask>, CallError> {
     let Some(hooks) = &request.hooks else {
@@ -143,7 +143,7 @@ fn during_task<Store, Instructions, Host: ProgressHost>(
             logging: request.logging.as_ref().map(Arc::clone),
             guardrail_context: request.guardrail_context,
         },
-        &calls.tasks,
+        tasks,
     )?;
     Ok(Some(AbortOnDropHandle::new(task)))
 }
