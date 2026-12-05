@@ -1,0 +1,88 @@
+[package]
+name = "betterlite-server-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+aws-config = { version = "=1.12.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-credential-types = "=1.3.1"
+axum = { workspace = true, features = ["query"] }
+betterlite-auth = { path = "../betterlite-auth" }
+betterlite-azure = { path = "../betterlite-azure" }
+betterlite-cache = { path = "../betterlite-cache" }
+betterlite-config = { path = "../betterlite-config" }
+betterlite-core = { path = "../betterlite-core" }
+betterlite-db = { path = "../betterlite-db" }
+betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
+betterlite-guardrails = { path = "../betterlite-guardrails" }
+betterlite-http = { path = "../betterlite-http" }
+betterlite-logging = { path = "../betterlite-logging" }
+betterlite-models = { path = "../betterlite-models" }
+betterlite-ocr = { path = "../betterlite-ocr" }
+betterlite-openai = { path = "../betterlite-openai" }
+betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-rate-limit = { path = "../betterlite-rate-limit" }
+betterlite-redact = { path = "../betterlite-redact" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-router = { path = "../betterlite-router" }
+betterlite-sdk = { path = "../betterlite-sdk" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
+betterlite-server-management = { path = "../betterlite-server-management" }
+betterlite-server-mcp = { path = "../betterlite-server-mcp" }
+betterlite-server-spend = { path = "../betterlite-server-spend" }
+betterlite-vertex = { path = "../betterlite-vertex" }
+chrono = { workspace = true, features = ["clock"] }
+form_urlencoded = "1.2.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
+http = "1.5.0"
+indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+mutants = "0.0.4"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+rust_decimal.workspace = true
+rustix = { version = "1.1.6", features = ["fs"] }
+secrecy = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
+serde_path_to_error = "0.1.20"
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+soft-canonicalize = "0.5.6"
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+tower-http = { version = "0.6.11", features = ["cors"] }
+tracing.workspace = true
+url = "2.5.8"
+
+[dev-dependencies]
+base64 = "0.23.1"
+betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
+betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
+clap = { version = "4.6.7", features = ["derive", "env"] }
+deadpool-postgres.workspace = true
+hex.workspace = true
+opentelemetry-http = { version = "0.33.1", default-features = false }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
+redis.workspace = true
+rstest = "=0.27.0"
+sha2.workspace = true
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

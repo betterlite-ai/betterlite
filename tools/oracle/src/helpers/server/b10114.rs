@@ -1,11 +1,11 @@
 use betterlite_db::team_rows::aliases::ModelAliases;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::cli_team_grants::records::{
+use betterlite_server_mcp::cli_team_grants::records::{
     CliSsoTeamDetail, TeamGrantRow, cli_sso_team_detail,
 };
 // ast-grep-ignore: no-long-names - the ported LiteLLM name
-use betterlite_server::cli_team_grants::selection::selected_cached_cli_sso_team_detail;
+use betterlite_server_mcp::cli_team_grants::selection::selected_cached_cli_sso_team_detail;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

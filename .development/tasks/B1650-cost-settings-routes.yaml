@@ -42,12 +42,12 @@ description: >-
   with an 800-line maximum.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/cost_settings_routes.rs
-    - crates/betterlite-server/src/cost_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/cost_management.rs
-    - crates/betterlite-server/fuzz/corpus/cost_management/**
+    - crates/betterlite-server-spend/Cargo.toml
+    - crates/betterlite-server-spend/src/cost_settings_routes.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/**
+    - crates/betterlite-server-spend/fuzz/Cargo.toml
+    - crates/betterlite-server-spend/fuzz/fuzz_targets/cost_management.rs
+    - crates/betterlite-server-spend/fuzz/corpus/cost_management/**
     - crates/betterlite-config/src/cost_adjustments/tests.rs
     - crates/betterlite-config/fuzz/corpus/config_yaml/cost-management-*
     - tools/oracle/cases/management/cost-settings/**
@@ -77,13 +77,13 @@ checks:
   commands:
     - id: cost-settings-tests
       why: Cost management accepts the wrong amounts or publishes runtime state before persistence.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_settings_routes::/) - test(replays_the_cost_management_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^cost_settings_routes::/) - test(replays_the_cost_management_corpus)'
     - id: cost-management-config
       why: The storage and unpriced-model switches are not consumed by the real configuration loader.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^cost_adjustments::tests::loads_cost_management_switches/)'
     - id: cost-management-corpus
       why: Cost-management request and config parsers lack their newly added adversarial examples.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/cost_management)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/cost-management-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-config --no-tests=fail -E 'test(replays_the_cost_management_corpus) | test(replays_the_config_yaml_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-spend/fuzz/corpus/cost_management)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/cost-management-*')" && cargo nextest run --locked -p betterlite-server-spend -p betterlite-config --no-tests=fail -E 'test(replays_the_cost_management_corpus) | test(replays_the_config_yaml_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/cost-settings/discount-bounds-and-invalid-global.yaml
   - tools/oracle/cases/management/cost-settings/margin-global-fixed-and-thousand-percent.yaml

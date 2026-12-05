@@ -61,8 +61,8 @@ description: >-
   B1100 registers routes/budget_api.rs as a stub, so fill only crates/betterlite-server/src/routes/budget_api.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/budget_api.rs
-    - crates/betterlite-server/src/budget_api/**
+    - crates/betterlite-server-spend/src/budget_api.rs
+    - crates/betterlite-server-spend/src/budget_api/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/budget_api.rs
     - crates/betterlite-server/src/routes/budget_api/**
@@ -93,10 +93,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Fail unless the budget routes' behavior tests exist and pass.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Exercise real budget rows and database constraints, rather than a mocked repository.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_rows$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_rows$/)' && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_failures$/)'
 oracle_cases:
   - tools/oracle/cases/management/budget-api/create-defaults.yaml
   - tools/oracle/cases/management/budget-api/create-actor-fallback.yaml

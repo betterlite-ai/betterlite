@@ -1,0 +1,67 @@
+{
+  "kind": "helper",
+  "name": "mcp-discovery-headers",
+  "call": {
+    "b8463": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "server_name": "My Server",
+        "transport": "http"
+      },
+      "calls": [
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {
+            "A": "1",
+            "B": "2"
+          },
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {
+            "B": "2",
+            "A": "1"
+          },
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {
+            "A": "2"
+          },
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": "token",
+          "extra": {},
+          "prefix": true
+        },
+        {
+          "user": "alice",
+          "key": "a",
+          "header": "other",
+          "extra": {},
+          "prefix": true
+        }
+      ],
+      "fail": false
+    }
+  },
+  "calls": [],
+  "env": {
+    "LITELLM_MCP_DISCOVERY_CACHE_TTL": "60"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

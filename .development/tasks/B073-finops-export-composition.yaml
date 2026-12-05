@@ -157,8 +157,8 @@ description: >-
   empty-export cases stay; these exact omission/limit forms are the page contract.
 scope:
   paths:
-    - crates/betterlite-server/src/finops/vantage_exports.rs
-    - crates/betterlite-server/src/finops/vantage_exports/**
+    - crates/betterlite-server-spend/src/finops/vantage_exports.rs
+    - crates/betterlite-server-spend/src/finops/vantage_exports/**
     - crates/betterlite-server/src/app/spend/finops.rs
     - crates/betterlite-server/src/app/spend/finops/**
     - crates/betterlite-server/fuzz/fuzz_targets/vantage_export_body.rs
@@ -226,10 +226,10 @@ checks:
   commands:
     - id: preview-tests
       why: A preview queries settings, totals only its sample, invents total_tokens or loses numeric and nullable fields.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::preview_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::preview_/)'
     - id: export-tests
       why: Export chooses a new or stale logger, changes the window or limit, loses an error, or returns before delivery finishes.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::export_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::export_/)'
     - id: composition-tests
       why: The real application omits or duplicates a route, bypasses key auth, grants viewers export permission or splits the live logger state.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::spend::finops::tests::mount_/)'
@@ -240,16 +240,16 @@ checks:
       why: Composition changes the existing settings handlers or their use of the shared registration view.
       run: >-
         test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-server/src/app/spend/finops.rs crates/betterlite-server/src/app/spend/finops)" &&
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::/) + test(/^finops::vantage_routes::/)'
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::/) + test(/^finops::vantage_routes::/)'
     - id: decoder-tests
       why: The handler decoder changes defaults, conflates null with omission or rejects a well-typed service-level error case during parsing.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::decode_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::decode_/)'
     - id: export-body-corpus
       why: The production request decoder has no fuzz target, no new seed, or a failing corpus replay.
       run: >-
         test -f crates/betterlite-server/fuzz/fuzz_targets/vantage_export_body.rs &&
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/vantage_export_body)" &&
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::replays_the_vantage_export_body_corpus$/)'
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::replays_the_vantage_export_body_corpus$/)'
     - id: new-http-cases
       why: No new booted-proxy FinOps case was added or a mutable handler was tested through a helper adapter.
       run: >-

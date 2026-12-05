@@ -43,10 +43,6 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
-use crate::prometheus_hooks::budget::BudgetLookupPort;
-use crate::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
-use crate::prometheus_hooks::settings::PrometheusHookSettings;
-use crate::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::ports::ScheduledAlertTasks;
 use crate::proxy_logging::startup::{self, PROXY_HOOKS, register_callback_loggers};
@@ -54,6 +50,11 @@ use crate::proxy_logging::state::alerts::{self, AlertLoggers};
 use crate::proxy_logging::state::{
     ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate, callbacks, values,
 };
+use betterlite_server_ops::prometheus_hooks::budget::BudgetLookupPort;
+use betterlite_server_ops::prometheus_hooks::gauges::budget_gauges;
+use betterlite_server_ops::prometheus_hooks::hooks::{PrometheusHookPorts, PrometheusHooks};
+use betterlite_server_ops::prometheus_hooks::settings::PrometheusHookSettings;
+use betterlite_server_spend::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 
 fn environment() -> Arc<dyn EnvironmentLookup + Send + Sync> {
     Arc::new(BTreeMap::<String, String>::new())
@@ -647,8 +648,11 @@ fn prometheus_logger() -> PrometheusHooks {
         settings.limits,
         settings.end_user,
     ));
-    let budget =
-        RemainingBudgetFanOut::new(Arc::clone(&port), Duration::from_secs(1_u64), &port.gauges);
+    let budget = RemainingBudgetFanOut::new(
+        Arc::clone(&port),
+        Duration::from_secs(1_u64),
+        &budget_gauges(collectors.as_ref()),
+    );
     PrometheusHooks::new(
         collectors,
         settings,

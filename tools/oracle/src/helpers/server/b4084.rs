@@ -1,10 +1,10 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::shadow_calls::judge_prompt::{
+use betterlite_server_inference::shadow_calls::judge_prompt::{
     PAIRWISE_JUDGE_SYSTEM_PROMPT, judge_user_prompt, tool_definitions_text,
 };
-use betterlite_server::shadow_calls::response_format::pairwise_judge_response_format;
-use betterlite_server::shadow_calls::unmask::unmask_preference;
+use betterlite_server_inference::shadow_calls::response_format::pairwise_judge_response_format;
+use betterlite_server_inference::shadow_calls::unmask::unmask_preference;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

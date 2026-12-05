@@ -10,8 +10,8 @@ use betterlite::startup_checks::warnings::{
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
