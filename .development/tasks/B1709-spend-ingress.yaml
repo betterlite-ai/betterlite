@@ -41,6 +41,8 @@ description: >-
   B1100 registers routes/callback_replay.rs as a stub, so fill only crates/betterlite-server/src/routes/callback_replay.rs and leave routes.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/lib.rs"
+    - "crates/betterlite-server/src/collector.rs"
     - crates/betterlite/src/main.rs
     - crates/betterlite/src/collector.rs
     - crates/betterlite/src/collector/**
