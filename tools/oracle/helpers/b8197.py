@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Mapping
-from typing import ClassVar, Literal, NotRequired, TypedDict
+from typing import ClassVar, Final, Literal, NotRequired, TypedDict
 
 from litellm.experimental_mcp_client.client import MCPClient
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
@@ -50,6 +50,14 @@ class Input(TypedDict):
     servers: list[Fixture]
 
 
+class ToolSpec(TypedDict):
+    name: str
+    inputSchema: dict[str, JsonValue]
+
+
+TOOL: Final[TypeAdapter[Tool]] = TypeAdapter(Tool)
+
+
 class ReplayClient(MCPClient):
     names: list[str]
     fail: bool
@@ -62,7 +70,9 @@ class ReplayClient(MCPClient):
     async def list_tools(self, raise_on_error: bool = False) -> list[Tool]:
         if self.fail:
             raise ConnectionError("fixture failure")
-        return [TypeAdapter(Tool).validate_python({"name": name, "inputSchema": {}}) for name in self.names]
+        return [
+            TOOL.validate_python(ToolSpec(name=name, inputSchema={})) for name in self.names
+        ]
 
     @override
     async def list_prompts(self, *, raise_on_error: bool = False) -> list[Prompt]:
@@ -77,7 +87,9 @@ class ReplayClient(MCPClient):
         return [Resource(name=name, uri="file:///item") for name in self.names]
 
     @override
-    async def list_resource_templates(self, *, raise_on_error: bool = False) -> list[ResourceTemplate]:
+    async def list_resource_templates(
+        self, *, raise_on_error: bool = False
+    ) -> list[ResourceTemplate]:
         if self.fail:
             raise ConnectionError("fixture failure")
         return [ResourceTemplate(name=name, uri_template="file:///{item}") for name in self.names]
@@ -140,7 +152,9 @@ def run(value: Input) -> JsonValue:
     previous_config = manager.config_mcp_servers
     previous_registry = manager.registry
     ReplayManager.fixtures = {item["server"]["server_id"]: item for item in value["servers"]}
-    configured = [TypeAdapter(MCPServer).validate_python(item["server"]) for item in value["servers"]]
+    configured = [
+        TypeAdapter(MCPServer).validate_python(item["server"]) for item in value["servers"]
+    ]
     for server in configured:
         server.allow_all_keys = True
     manager.__class__ = ReplayManager
@@ -149,7 +163,8 @@ def run(value: Input) -> JsonValue:
     try:
         result = asyncio.run(answer(value))
         # LiteLLM derives the server order from a set, so both helper sides sort.
-        return TypeAdapter(JsonValue).validate_json(json.dumps(sorted(result)))
+        ordered: list[str] = sorted(result)
+        return TypeAdapter(JsonValue).validate_json(json.dumps(ordered))
     finally:
         manager.__class__ = previous_class
         manager.config_mcp_servers = previous_config
