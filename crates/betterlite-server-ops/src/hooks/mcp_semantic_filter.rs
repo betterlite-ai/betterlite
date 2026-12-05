@@ -11,8 +11,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::Deserialize;
 
 pub const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";

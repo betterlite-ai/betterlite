@@ -8,7 +8,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_semantic::Vector;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     ContextWindowError, SemanticFilterRuntime, SemanticToolFilterConfig, SemanticToolFilterHook,
-    SemanticToolFilterSettings, SemanticToolIndex,
+    SemanticToolFilterSettings,
 };
 use serde::Deserialize;
 use serde::Serialize;
