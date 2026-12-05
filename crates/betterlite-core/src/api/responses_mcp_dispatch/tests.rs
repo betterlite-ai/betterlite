@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::take;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -223,7 +224,7 @@ impl FakeCreate {
     }
 
     fn calls(&self) -> Vec<DispatchCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+        take(&mut *self.calls.lock().unwrap())
     }
 }
 
@@ -261,7 +262,7 @@ impl FakeExecutor {
     }
 
     fn seen(&self) -> Vec<Executed> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
+        take(&mut *self.seen.lock().unwrap())
     }
 }
 
@@ -314,7 +315,7 @@ impl FakeFollowUp {
     }
 
     fn calls(&self) -> Vec<RecordedFollowUp> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+        take(&mut *self.calls.lock().unwrap())
     }
 }
 
@@ -354,7 +355,7 @@ impl FakeSearches {
     }
 
     fn seen(&self) -> Vec<RecordedSearch> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
+        take(&mut *self.seen.lock().unwrap())
     }
 }
 
