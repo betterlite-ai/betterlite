@@ -18,8 +18,8 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::P
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
-use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock};

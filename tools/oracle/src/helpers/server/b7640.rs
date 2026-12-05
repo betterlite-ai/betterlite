@@ -2,8 +2,8 @@ use betterlite_db::health_check_rows::HealthCheckRow;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::health_persistence::writes::latest_by_key;
-use betterlite_server::health_persistence::{
+use betterlite_server_ops::health_persistence::writes::latest_by_key;
+use betterlite_server_ops::health_persistence::{
     AggregatedHealthResult, Deployment, aggregate_results, model_param_index, should_persist,
 };
 use chrono::{DateTime, Utc};

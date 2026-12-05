@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server::search_tool_refresh::RouterSearchRefresh as _;
+use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh as _;
 use tokio::time::timeout;
 
 use self::support::{

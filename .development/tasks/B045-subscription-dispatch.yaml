@@ -43,8 +43,8 @@ scope:
     - crates/betterlite-provider/src/provider/subscription/**
     - crates/betterlite-provider/src/dispatch.rs
     - crates/betterlite-provider/src/dispatch/**
-    - crates/betterlite-server/src/subscription_dispatch.rs
-    - crates/betterlite-server/src/subscription_dispatch/**
+    - crates/betterlite-server-ops/src/subscription_dispatch.rs
+    - crates/betterlite-server-ops/src/subscription_dispatch/**
     - tools/oracle/cases/providers/subscriptions/**
     - tools/oracle/fixtures/subscriptions/**
     - tools/oracle/helpers/b045.py
@@ -77,7 +77,7 @@ checks:
   commands:
     - id: subscription-tests
       why: subscription composition or its booted gateway coverage is missing
-      run: cargo nextest run --locked -p betterlite-core -p betterlite-server --no-tests=fail -E 'test(/subscription_dispatch::/)'
+      run: cargo nextest run --locked -p betterlite-core -p betterlite-server-ops --no-tests=fail -E 'test(/subscription_dispatch::/)'
 oracle_cases:
   - tools/oracle/cases/providers/subscriptions/chat-aliases.yaml
   - tools/oracle/cases/providers/subscriptions/chatgpt-tools.yaml

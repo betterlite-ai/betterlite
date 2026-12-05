@@ -92,7 +92,7 @@ description: >-
   failure against a successful request.
 
 
-  Tests. Behavior tests live in crates/betterlite-server/src/shadow_eval_logger/tests/ with rstest cases in four
+  Tests. Behavior tests live in crates/betterlite-server-inference/src/shadow_eval_logger/tests/ with rstest cases in four
   modules: gates (steps 1 to 3), sampling (steps 4 and 5), scheduling (step 8 and the slot release, with a pipeline
   fake that signals over a bounded channel) and control (steps 6 and 7). The seam tests are in
   crates/betterlite-logging/src/logging_success/tests/delivery.rs, with names that start with `success_call_`:
@@ -121,8 +121,8 @@ description: >-
   (B9999's deviation), so no output carries one.
 scope:
   paths:
-    - crates/betterlite-server/src/shadow_eval_logger.rs
-    - crates/betterlite-server/src/shadow_eval_logger/**
+    - crates/betterlite-server-inference/src/shadow_eval_logger.rs
+    - crates/betterlite-server-inference/src/shadow_eval_logger/**
     - crates/betterlite-logging/src/callback_logger.rs
     - crates/betterlite-logging/src/callback_logger/event.rs
     - crates/betterlite-logging/src/callback_logger/tests.rs
@@ -195,16 +195,16 @@ checks:
       run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/::success_call_/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^callback_logger::/)'
     - id: gate-tests
       why: the hook's early gates or the snapshot choice are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shadow_eval_logger::tests::gates::/)'
+      run: cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^shadow_eval_logger::tests::gates::/)'
     - id: sampling-tests
       why: target matching, the job valves, the not_sampled count or the starts reset are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shadow_eval_logger::tests::sampling::/)'
+      run: cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^shadow_eval_logger::tests::sampling::/)'
     - id: scheduling-tests
       why: the in-flight cap, the starts accounting or the slot release are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shadow_eval_logger::tests::scheduling::/)'
+      run: cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^shadow_eval_logger::tests::scheduling::/)'
     - id: control-tests
       why: the unjudgeable count or the control values handed to the pipeline are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shadow_eval_logger::tests::control::/)'
+      run: cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^shadow_eval_logger::tests::control::/)'
     - id: helper-python
       why: the Python adapter for the hook is missing or fails ruff or basedpyright
       run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b118.py tools/oracle/helpers/b118)" && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers/b118.py && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json

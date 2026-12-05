@@ -59,8 +59,8 @@ scope:
     - crates/betterlite-provider/src/provider/media_providers/**
     - crates/betterlite-provider/src/dispatch.rs
     - crates/betterlite-provider/src/dispatch/**
-    - crates/betterlite-server/src/media_providers.rs
-    - crates/betterlite-server/src/media_providers/**
+    - crates/betterlite-server-ops/src/media_providers.rs
+    - crates/betterlite-server-ops/src/media_providers/**
     - tools/oracle/cases/providers/media/**
     - tools/oracle/fixtures/media/**
     - tools/oracle/helpers/b046.py
@@ -97,7 +97,7 @@ checks:
   commands:
     - id: media-provider-tests
       why: media composition or its booted-proxy behavior suite is absent
-      run: cargo nextest run --locked -p betterlite-core -p betterlite-server --no-tests=fail -E 'test(/media_providers::/)'
+      run: cargo nextest run --locked -p betterlite-core -p betterlite-server-ops --no-tests=fail -E 'test(/media_providers::/)'
 oracle_cases:
   - tools/oracle/cases/providers/media/generation-provider-aliases.yaml
   - tools/oracle/cases/providers/media/edit-provider-aliases.yaml

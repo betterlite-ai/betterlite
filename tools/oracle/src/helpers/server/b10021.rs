@@ -3,7 +3,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::router_preview_validation::catalog::build_auto_router_catalog;
+use betterlite_server_inference::router_preview_validation::catalog::build_auto_router_catalog;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

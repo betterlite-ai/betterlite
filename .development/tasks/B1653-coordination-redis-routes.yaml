@@ -32,8 +32,8 @@ description: >-
   100 corpus lines, capped at 775.
 scope:
   paths:
-    - crates/betterlite-server/src/coordination_redis_routes.rs
-    - crates/betterlite-server/src/coordination_redis_routes/**
+    - crates/betterlite-server-ops/src/coordination_redis_routes.rs
+    - crates/betterlite-server-ops/src/coordination_redis_routes/**
     - tools/oracle/Cargo.toml
     - tools/oracle/src/case.rs
     - tools/oracle/src/fixtures/mod.rs
@@ -71,7 +71,7 @@ checks:
   commands:
     - id: coordination-routes-tests
       why: Coordination saves change running Redis state or leak probe credentials.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^coordination_redis_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^coordination_redis_routes::/)'
     - id: coordination-redis-fixture-tests
       why: Oracle Redis instances share credentials/state or survive their owner.
       run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^fixtures::redis::/)'

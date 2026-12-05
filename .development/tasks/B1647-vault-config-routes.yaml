@@ -36,9 +36,9 @@ description: >-
   Mounting. B066's settings_api composition does not mount this task's routes, so add this router to settings_api's keyed or public router yourself, keeping its public or authenticated side, and extend B066's construction test so a duplicate or missing registration fails.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/vault_config_routes.rs
-    - crates/betterlite-server/src/vault_config_routes/**
+    - crates/betterlite-server-ops/Cargo.toml
+    - crates/betterlite-server-ops/src/vault_config_routes.rs
+    - crates/betterlite-server-ops/src/vault_config_routes/**
     - crates/betterlite-server-management/fuzz/corpus/config_override/vault-routes-*
     - tools/oracle/cases/management/vault-config/**
     - tools/oracle/fuzz/corpus/http_case/vault-config-*
@@ -46,8 +46,8 @@ scope:
     - tools/oracle/helpers/b1647/**
     - tools/oracle/src/helpers/server/b1647.rs
     - tools/oracle/src/helpers/server/b1647/**
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L328-L645
@@ -64,7 +64,7 @@ checks:
   commands:
     - id: vault-route-tests
       why: Vault management changes credential state incorrectly or sends a probe with the wrong authority.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^vault_config_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^vault_config_routes::/)'
     - id: vault-route-corpora
       why: Vault mutation bodies and HTTP transcript envelopes lack committed parsing examples.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-server-management/fuzz/corpus/config_override/vault-routes-*')" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/http_case/vault-config-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-oracle -p betterlite-oracle-server --no-tests=fail -E 'test(replays_the_config_override_corpus) | test(replays_the_http_case_corpus)'

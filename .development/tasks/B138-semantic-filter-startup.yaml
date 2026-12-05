@@ -11,9 +11,9 @@ description: >-
 
 
   Where the code goes. betterlite-server, the new module hooks::semantic_filter_proxy:
-  crates/betterlite-server/src/hooks/semantic_filter_proxy.rs and its folder. The architect's skeleton creates the empty
+  crates/betterlite-server-ops/src/hooks/semantic_filter_proxy.rs and its folder. The architect's skeleton creates the empty
   file and adds `pub mod semantic_filter_proxy;` to hooks.rs, so do not touch hooks.rs. Read
-  crates/betterlite-server/src/hooks/mcp_semantic_filter.rs and its folder (B8201) and
+  crates/betterlite-server-ops/src/hooks/mcp_semantic_filter.rs and its folder (B8201) and
   crates/betterlite-server/src/mcp/semantic_filter.rs (B4685) first, and use their types as they are: SemanticToolFilterHook,
   SemanticToolFilterConfig, initialize_from_config, the hook's pre-call method (the port of async_pre_call_hook) and its
   response header method (the port of async_post_call_response_headers_hook). Change none of their files. Request maps
@@ -93,16 +93,16 @@ description: >-
   B8383 declares a SemanticFilterReload port for its database reload and waits for no B138 type. Implement it here over SemanticFilterSlot: is_ready is true when current() holds a hook whose filter has a built tool router, and rebuild(enabled, router) calls remove_all(), then, when enabled, B8201's initialize_from_config against that router and add() with the hook it returns, answering whether one was registered. Install the implementation where B8383's SettingsReloader is built, so a stored mcp_semantic_tool_filter stops logging the missing filter error.
 scope:
   paths:
-    - crates/betterlite-server/src/hooks/semantic_filter_proxy.rs
-    - crates/betterlite-server/src/hooks/semantic_filter_proxy/**
+    - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy.rs
+    - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy/**
     - tools/oracle/cases/helpers/semantic-filter-startup/**
     - "tools/oracle/fuzz/corpus/helper_case/semantic_filter_startup-*"
     - tools/oracle/helpers/b138.py
     - tools/oracle/helpers/b138/**
     - tools/oracle/src/helpers/server/b138.rs
     - tools/oracle/src/helpers/server/b138/**
-    - crates/betterlite-server/src/db_settings_reload.rs
-    - crates/betterlite-server/src/db_settings_reload/**
+    - crates/betterlite-server-ops/src/db_settings_reload.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/**
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite-server/src/state/shared.rs
     - tools/oracle/cases/server/semantic-filter-startup/plain-tools-enabled-no-servers.yaml
@@ -148,13 +148,13 @@ checks:
   commands:
     - id: startup-step
       why: the enabled gate, the call to initialize_from_config or the slot add after it is wrong or untested
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::startup_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::startup_/)'
     - id: slot
       why: the slot's add, remove_all, current or callback rule is wrong or untested
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::slot_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::slot_/)'
     - id: proxy-callback
       why: the ProxyCallback flags, the forwarding or the 400 mapping is wrong or untested
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::callback_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::semantic_filter_proxy::tests::callback_/)'
     - id: helper-python
       why: the strict oracle adapter lint or type checks fail
       run: >-

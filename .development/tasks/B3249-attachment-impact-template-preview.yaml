@@ -10,7 +10,7 @@ description: >-
   types as they exist when you start and re-implement none of them. B3250 owns `/policies/resolve` in the same LiteLLM file and B3252 owns
   the other `/policy/templates/...` routes; do not touch their code.
 
-  Part 1, attachment impact. Code goes in crates/betterlite-server/src/attachment_impact.rs and attachment_impact/. Files: matching.rs,
+  Part 1, attachment impact. Code goes in crates/betterlite-server-ops/src/attachment_impact.rs and attachment_impact/. Files: matching.rs,
   store.rs, estimate.rs, request.rs, route.rs, error.rs and tests.rs. `AttachmentImpactError` is a `thiserror` enum in error.rs. The
   service struct `AttachmentImpact` takes the key table handle, the team table handle and `row_limit: u32` through its constructor, and the
   route state takes `Option<AttachmentImpact>` (None stands for LiteLLM's `prisma_client is None`). No module-level state.
@@ -74,7 +74,7 @@ description: >-
   is a required string, `scope` is a string or null, `teams`, `keys`, `models` and `tags` are arrays of strings or null, `priority` is an
   integer from -2147483648 to 2147483647 or null, `default` is a boolean (default false), and unknown fields are ignored.
 
-  Part 2, template preview. Code goes in crates/betterlite-server/src/template_preview.rs and template_preview/. Files: run.rs,
+  Part 2, template preview. Code goes in crates/betterlite-server-ops/src/template_preview.rs and template_preview/. Files: run.rs,
   overall.rs, request.rs, route.rs, error.rs and tests.rs. LiteLLM instantiates a `ContentFilterGuardrail` for each definition. Its
   constructor and its `apply_guardrail` wrapper have no planned Rust owner yet (B3695 owns only `_filter_single_text`), so this task
   does not build a content filter. It defines the port the production adapter will implement, in run.rs:
@@ -134,10 +134,10 @@ scope:
   paths:
     - crates/betterlite-server/Cargo.toml
     - Cargo.lock
-    - crates/betterlite-server/src/attachment_impact.rs
-    - crates/betterlite-server/src/attachment_impact/**
-    - crates/betterlite-server/src/template_preview.rs
-    - crates/betterlite-server/src/template_preview/**
+    - crates/betterlite-server-ops/src/attachment_impact.rs
+    - crates/betterlite-server-ops/src/attachment_impact/**
+    - crates/betterlite-server-ops/src/template_preview.rs
+    - crates/betterlite-server-ops/src/template_preview/**
     - crates/betterlite-server/fuzz/Cargo.toml
     - crates/betterlite-server/fuzz/fuzz_targets/preview_request.rs
     - crates/betterlite-server/fuzz/corpus/preview_request/**
@@ -223,22 +223,22 @@ checks:
   commands:
     - id: matching-tests
       why: wildcard matching, metadata decoding or tag extraction is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^attachment_impact::.*tests::matching_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^attachment_impact::.*tests::matching_/)'
     - id: store-tests
       why: an alias filter, the escaping, the ordering or the row limit read is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^attachment_impact::.*tests::store_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^attachment_impact::.*tests::store_/)'
     - id: estimate-tests
       why: the estimate steps, their de-duplication, the global shortcut or the row limit setting is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^attachment_impact::.*tests::(estimate_|limit_)/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^attachment_impact::.*tests::(estimate_|limit_)/)'
     - id: impact-route-tests
       why: the estimate-impact route, its validation or its no-database answer is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^attachment_impact::.*tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^attachment_impact::.*tests::route_/)'
     - id: preview-tests
       why: the per-definition preview, its action mapping or the overall ranking is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^template_preview::.*tests::(preview_|overall_)/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^template_preview::.*tests::(preview_|overall_)/)'
     - id: template-route-tests
       why: the template test route, its body validation or its response shape is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^template_preview::.*tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^template_preview::.*tests::route_/)'
     - id: request-corpus
       why: the request decoders have no committed malformed-input regressions or no replay test
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/preview_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_preview_request_corpus)'

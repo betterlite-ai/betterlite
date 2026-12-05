@@ -37,8 +37,8 @@ description: >-
   10. Call B3615's create_pass_through_route with endpoint, the target as a string and those custom headers only: no custom_llm_provider, not streaming. Call the handler it returns with the request, response and key and return the result.
 scope:
   paths:
-    - crates/betterlite-server/src/passthrough_azure_milvus.rs
-    - crates/betterlite-server/src/passthrough_azure_milvus/**
+    - crates/betterlite-server-passthrough/src/passthrough_azure_milvus.rs
+    - crates/betterlite-server-passthrough/src/passthrough_azure_milvus/**
     - tools/oracle/helpers/b3624.py
     - tools/oracle/helpers/b3624/**
     - tools/oracle/src/helpers/server/b3624.rs
@@ -91,31 +91,31 @@ checks:
   commands:
     - id: router-tests
       why: a path or method is missing from the router, or the two Azure paths do not share one function
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::router(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::router(::|$)/)'
     - id: azure-index-tests
       why: the index create test, the index name lookup or the admin check order is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_index(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_index(::|$)/)'
     - id: azure-part-tests
       why: the part walk picks the wrong part, checks the index before the model, or sets the wrong keepalive interval
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_part(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_part(::|$)/)'
     - id: azure-foreign-tests
       why: the foreign deployment rejection is missing, has other text or changes the endpoint
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_foreign(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_foreign(::|$)/)'
     - id: azure-body-tests
       why: the body-model relay fires for a form body, a deployment path or an unknown model
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_body(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_body(::|$)/)'
     - id: azure-store-tests
       why: the managed Azure AI index branch skips a check, sends a key or uses the wrong base
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_store(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_store(::|$)/)'
     - id: azure-env-tests
       why: the Azure fallthrough reads the wrong variable, checks in the wrong order or uses the wrong provider
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_env(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::azure_env(::|$)/)'
     - id: milvus-error-tests
       why: a Milvus rejection has the wrong status, text or position in the order
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::milvus_error(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::milvus_error(::|$)/)'
     - id: milvus-forward-tests
       why: the Milvus forward keeps the client collection name, drops the headers or sets a provider name
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::milvus_forward(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_azure_milvus::tests::milvus_forward(::|$)/)'
 oracle_cases: []
 deviations:
   - what: The Milvus `Collection name is required. Got <body>` message prints the body as compact JSON, where LiteLLM prints the Python dict repr.

@@ -14,7 +14,7 @@ description: >-
   error). Read B7810's task file for their exact names and signatures and call them.
 
 
-  Build a module `milvus_vector_config` in betterlite-server (crates/betterlite-server/src/milvus_vector_config.rs and the
+  Build a module `milvus_vector_config` in betterlite-server (crates/betterlite-server-ops/src/milvus_vector_config.rs and the
   folder beside it) with a type `MilvusProviderPorts` that holds the environment reader (the B8500 `get_secret_str` seam) and
   implements the Milvus arms of the port. `auth_headers` passes the store params' `api_key` to B7810's `get_auth_credentials`.
   `complete_url` reads `MILVUS_API_BASE` through the reader, builds B7810's `MilvusEnv`, and calls B7810's `get_complete_url`
@@ -36,8 +36,8 @@ description: >-
   errors unchanged. B8641's test that Milvus answers the missing provider error lives in the same file; change it to the configured answer.
 scope:
   paths:
-  - crates/betterlite-server/src/milvus_vector_config.rs
-  - crates/betterlite-server/src/milvus_vector_config/**
+  - crates/betterlite-server-ops/src/milvus_vector_config.rs
+  - crates/betterlite-server-ops/src/milvus_vector_config/**
   - crates/betterlite-server/src/app/pass_through/ports/vector.rs
   - crates/betterlite-server/src/app/pass_through/ports/vector/**
   lint_tables: false
@@ -58,10 +58,10 @@ checks:
   commands:
   - id: milvus-url
     why: The port does not pass the reader's base to B7810.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^milvus_vector_config::.*url_/)'
+    run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^milvus_vector_config::.*url_/)'
   - id: milvus-port
     why: The port is not implemented for Milvus.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^milvus_vector_config::.*port_/)'
+    run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^milvus_vector_config::.*port_/)'
   - id: milvus-arm
     why: The pass-through adapter still refuses Milvus or answers it without MilvusProviderPorts.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::pass_through::ports::vector::tests::milvus_/)'

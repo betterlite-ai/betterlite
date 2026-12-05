@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::router_preview_validation::catalog::AutoRouterCatalog as _;
+use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;

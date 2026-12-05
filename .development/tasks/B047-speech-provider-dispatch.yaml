@@ -65,8 +65,8 @@ scope:
     - crates/betterlite-provider/src/dispatch/**
     - crates/betterlite-config/src/providers/riva.rs
     - crates/betterlite-config/src/providers/riva/**
-    - crates/betterlite-server/src/speech_providers.rs
-    - crates/betterlite-server/src/speech_providers/**
+    - crates/betterlite-server-ops/src/speech_providers.rs
+    - crates/betterlite-server-ops/src/speech_providers/**
     - tools/oracle/src/helpers/core_ops/speech_provider_dispatch.rs
     - tools/oracle/src/helpers/core_ops/speech_provider_dispatch/**
     - tools/oracle/helpers/speech_provider_dispatch.py
@@ -99,7 +99,7 @@ checks:
   commands:
     - id: speech-provider-tests
       why: provider composition, booted route cases or Riva environment loading are missing
-      run: uv run --locked --project tools/oracle/litellm cargo nextest run --locked -p betterlite-core -p betterlite-server -p betterlite-config --no-tests=fail -E 'test(/speech_providers::/) | test(riva_dispatch_settings)'
+      run: uv run --locked --project tools/oracle/litellm cargo nextest run --locked -p betterlite-core -p betterlite-server -p betterlite-server-ops -p betterlite-config --no-tests=fail -E 'test(/speech_providers::/) | test(riva_dispatch_settings)'
     - id: speech-provider-python
       why: native dispatch helper or booted Riva SDK fixture is absent or unchecked
       run: grep -qE '^[[:space:]]+speech_provider_dispatch:' tools/oracle/fuzz/corpus/helper_case/speech_provider_dispatch* && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers/speech_provider_dispatch.py tools/oracle/fixtures/speech/riva_sdk.py && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json tools/oracle/fixtures/speech/riva_sdk.py

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_budget_source::{
+use betterlite_server_spend::team_budget_source::{
     TeamMemberBudgetSource, member_budget_source, team_default_budget_id,
 };
 use serde::Deserialize;

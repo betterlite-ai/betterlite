@@ -10,7 +10,7 @@ description: >-
   /v1/rerank and /rerank. Call their existing routes without registering any path or alias again.
 
   Add only composition tests and HTTP fixtures here. Declare the tests from
-  crates/betterlite-server/src/cloud_ml_parity.rs and put them in cloud_ml_parity/tests.rs.
+  crates/betterlite-server-ops/src/cloud_ml_parity.rs and put them in cloud_ml_parity/tests.rs.
   The rstest function cloud_routes_keep_aliases boots the production application with its real
   startup inputs and drives one named case for each of the eight aliases above against a local
   upstream. Assert that the route table builds without duplicate registration and every request
@@ -80,8 +80,8 @@ description: >-
   composition-test lines and 500 HTTP case/fixture lines, with no new LiteLLM function body.
 scope:
   paths:
-    - crates/betterlite-server/src/cloud_ml_parity.rs
-    - crates/betterlite-server/src/cloud_ml_parity/**
+    - crates/betterlite-server-ops/src/cloud_ml_parity.rs
+    - crates/betterlite-server-ops/src/cloud_ml_parity/**
     - tools/oracle/cases/providers/cloud-ml-endpoints/**
     - tools/oracle/fixtures/multipart-oracle/cloud-ml/**
   lint_tables: false

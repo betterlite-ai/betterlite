@@ -1,7 +1,7 @@
 id: B8275
 title: Serve the search call and search tool list routes
 description: >-
-  Register LiteLLM's search call routes from proxy/search_endpoints/endpoints.py in betterlite-server: `POST /v1/search/{search_tool_name}`, `POST /search/{search_tool_name}`, `POST /v1/search`, `POST /search`, and `GET /v1/search/tools`, `GET /search/tools`. All six sit behind the normal key check. The code goes in `crates/betterlite-server/src/search_call_routes.rs` and its folder; `pub fn routes()` is built like the sibling route modules and B8634 mounts it. The `/search_tools` management routes are B3275's, not these. The search itself is B3272 (`asearch`) and the tool pick and fallback is B3273; this task is the HTTP layer in front of them. Route type for dispatch is `asearch`; B014's dispatch has no search entry, so step (4) names the real targets.
+  Register LiteLLM's search call routes from proxy/search_endpoints/endpoints.py in betterlite-server: `POST /v1/search/{search_tool_name}`, `POST /search/{search_tool_name}`, `POST /v1/search`, `POST /search`, and `GET /v1/search/tools`, `GET /search/tools`. All six sit behind the normal key check. The code goes in `crates/betterlite-server-ops/src/search_call_routes.rs` and its folder; `pub fn routes()` is built like the sibling route modules and B8634 mounts it. The `/search_tools` management routes are B3275's, not these. The search itself is B3272 (`asearch`) and the tool pick and fallback is B3273; this task is the HTTP layer in front of them. Route type for dispatch is `asearch`; B014's dispatch has no search entry, so step (4) names the real targets.
 
   Search call. Read the raw body and parse it as JSON. Bad JSON, or a body that is not an object, is an unhandled error in LiteLLM (it happens before the try block), so it answers the server's generic 500 from B003, not a typed error. Then:
   (1) If the URL has `search_tool_name`, it overwrites the body's `search_tool_name` (the URL wins).
@@ -14,8 +14,8 @@ description: >-
   Wiring. The route state takes, by constructor: a `SearchToolSource` trait that returns the router's current search tool list (B3273's entry type), B749's two checks and B737's team lookup as traits, the B1103 preparation and the dispatch handle B085 takes. Tests use fakes.
 scope:
   paths:
-    - crates/betterlite-server/src/search_call_routes.rs
-    - crates/betterlite-server/src/search_call_routes/**
+    - crates/betterlite-server-ops/src/search_call_routes.rs
+    - crates/betterlite-server-ops/src/search_call_routes/**
     - tools/oracle/helpers/b8275.py
     - tools/oracle/helpers/b8275/**
     - tools/oracle/src/helpers/server/b8275.rs
@@ -48,13 +48,13 @@ checks:
   commands:
     - id: route-tests
       why: a route path, method or key check is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^search_call_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^search_call_routes::tests::route_/)'
     - id: call-tests
       why: the search handler body edits, checks or dispatch are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^search_call_routes::tests::call_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^search_call_routes::tests::call_/)'
     - id: list-tests
       why: the search tool list route is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^search_call_routes::tests::list_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^search_call_routes::tests::list_/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

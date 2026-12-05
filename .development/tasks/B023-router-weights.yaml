@@ -8,7 +8,7 @@ description: 'Finish router settings compatibility with typed scoped weights and
   add an endpoint absent from the pin. Fuzz the weights payload parser and seed the config and management
   corpora. Configuration boundary keys introduced or consumed here: weights. Pinned declaration defaults:
   weights=None. Resolve env values once in betterlite-config, never in router code. Implement the owned
-  native service in crates/betterlite-server/src/router_weights.rs. B301 registers ProbeOperation::RouterWeights and its Python entry as stubs, so fill only tools/oracle/src/router_probes/router_weights.rs and tools/oracle/litellm/probes/router_weights.py and leave mod.rs and registry.py as they are; the adapters only call
+  native service in crates/betterlite-server-inference/src/router_weights.rs. B301 registers ProbeOperation::RouterWeights and its Python entry as stubs, so fill only tools/oracle/src/router_probes/router_weights.rs and tools/oracle/litellm/probes/router_weights.py and leave mod.rs and registry.py as they are; the adapters only call
   production services. Budget allocation: at
   most 360 implementation lines, 220 behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration
   lines (800 total); fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor
@@ -20,8 +20,8 @@ description: 'Finish router settings compatibility with typed scoped weights and
   path).'
 scope:
   paths:
-  - crates/betterlite-server/src/router_weights.rs
-  - crates/betterlite-server/src/router_weights/**
+  - crates/betterlite-server-inference/src/router_weights.rs
+  - crates/betterlite-server-inference/src/router_weights/**
   - crates/betterlite-server/src/routes.rs
   - crates/betterlite-server/src/routes/**
   - crates/betterlite-server/src/state.rs

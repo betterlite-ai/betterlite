@@ -1,6 +1,6 @@
 use betterlite_config::sections::settings::Section;
 use betterlite_config::sections::settings::SettingsStore;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 
 use super::DbObjectSync;
 use super::ports::DbObjectStore;
