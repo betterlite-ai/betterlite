@@ -59,7 +59,7 @@ impl Sink for Capture {
                 data.user,
                 principal
                     .user_api_key_end_user_id
-                    .or(Some("owner".to_owned()))
+                    .or_else(|| Some("owner".to_owned()))
             );
         } else {
             assert!(data.user.is_none());
