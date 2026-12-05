@@ -2,7 +2,7 @@
 use super::fixtures::Fake;
 use crate::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use crate::mcp::ops_auth::HeaderInput;
-use crate::mcp::ops_listing::error::Error;
+use crate::mcp::ops_listing::error::OperationsError;
 use crate::mcp::ops_listing::logging::Disabled;
 use crate::mcp::ops_listing::logging::{Counts, RequestData, Sink, SpendLog};
 use crate::mcp::ops_listing::{Operations, Request};
@@ -99,7 +99,7 @@ impl Sink for Capture {
     fn failure<Policy>(
         &self,
         data: RequestData<'_>,
-        error: &Error<Policy>,
+        error: &OperationsError<Policy>,
         route: &'static str,
     ) -> impl Future<Output = Result<(), io::Error>> + Send
     where
@@ -107,7 +107,7 @@ impl Sink for Capture {
     {
         assert!(data.auth.is_some());
         assert_eq!(route, "/mcp/list_tools");
-        assert!(matches!(error, Error::Scope(_)));
+        assert!(matches!(error, OperationsError::Scope(_)));
         self.events.lock().unwrap().push("failure".to_owned());
         ready(Err(io::Error::other("log delivery failed")))
     }

@@ -128,18 +128,18 @@ impl Backend for Fake {
             match kind {
                 DiscoveryKind::Prompts => {
                     result.prompts =
-                        serde_json::from_str(r#"[{"name":"prefixed","arguments":[]}]"#).unwrap()
+                        serde_json::from_str(r#"[{"name":"prefixed","arguments":[]}]"#).unwrap();
                 }
                 DiscoveryKind::Resources => {
                     result.resources =
                         serde_json::from_str(r#"[{"name":"prefixed","uri":"file:///item"}]"#)
-                            .unwrap()
+                            .unwrap();
                 }
                 DiscoveryKind::Templates => {
                     result.templates = serde_json::from_str(
                         r#"[{"name":"prefixed","uriTemplate":"file:///{item}"}]"#,
                     )
-                    .unwrap()
+                    .unwrap();
                 }
             }
             result

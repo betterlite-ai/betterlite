@@ -1,4 +1,4 @@
-use super::error::Error;
+use super::error::OperationsError;
 use crate::mcp::catalog_guard::types::MCPTool;
 use betterlite_mcp::faults::list_outcomes::{
     ListFaultCategory, ServerListFault, ServerListOk, ServerOutcome,
@@ -15,7 +15,7 @@ pub(super) async fn guarded<Pending, Policy>(
     limit: Duration,
 ) -> (Vec<MCPTool>, ServerOutcome)
 where
-    Pending: Future<Output = Result<Vec<MCPTool>, Error<Policy>>>,
+    Pending: Future<Output = Result<Vec<MCPTool>, OperationsError<Policy>>>,
     Policy: StdError + 'static,
 {
     let tag = match timeout(limit, AssertUnwindSafe(pending).catch_unwind()).await {

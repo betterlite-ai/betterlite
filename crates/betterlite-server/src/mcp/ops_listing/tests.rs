@@ -79,7 +79,7 @@ fn duplicate_tools_keep_order() {
         (
             aggregate_server_key(&record, &PrefixPolicy::default()),
             vec![tool("same")],
-            outcome.clone(),
+            outcome,
         ),
         (
             aggregate_server_key(&record, &PrefixPolicy::default()),
@@ -264,7 +264,7 @@ async fn scope_failure_policy() {
     let error = operations(&fake).tools(&REQUEST).await.unwrap_err();
     assert!(matches!(
         error,
-        super::error::Error::Scope(Denial::Forbidden { .. })
+        super::error::OperationsError::Scope(Denial::Forbidden { .. })
     ));
     fake.scope_status = 500;
     let listing = operations(&fake).tools(&REQUEST).await.unwrap();

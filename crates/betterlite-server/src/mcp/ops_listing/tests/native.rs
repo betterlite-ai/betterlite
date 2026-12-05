@@ -19,11 +19,11 @@ use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
 use secrecy::SecretString;
 
-fn call<'record>(
-    record: &'record MCPServer,
+fn call(
+    record: &MCPServer,
     auth: Option<ServerAuth>,
     extra: Option<Headers>,
-) -> ServerCall<'record, 'static> {
+) -> ServerCall<'_, 'static> {
     ServerCall {
         server: record,
         request: &REQUEST,

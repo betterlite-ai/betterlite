@@ -1,5 +1,5 @@
 use super::Request;
-use super::error::Error;
+use super::error::OperationsError;
 use crate::mcp::catalog_guard::headers::{HeaderSanitizeContext, logging_safe_mcp_headers};
 use crate::mcp::catalog_guard::types::MCPTool;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -27,7 +27,7 @@ pub trait ListingLog: Sync {
         &self,
         state: Self::State,
         request: &Request<'_>,
-        result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
+        result: &Result<AggregateToolListing<MCPTool>, OperationsError<Policy>>,
         allowed_server_count: usize,
     ) -> impl Future<Output = ()> + Send
     where
@@ -42,7 +42,7 @@ impl ListingLog for Disabled {
         &self,
         _state: (),
         _request: &Request<'_>,
-        _result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
+        _result: &Result<AggregateToolListing<MCPTool>, OperationsError<Policy>>,
         _allowed_server_count: usize,
     ) where
         Policy: StdError + Send + Sync + 'static,
@@ -105,7 +105,7 @@ pub trait Sink: Sync {
     fn failure<Policy>(
         &self,
         data: RequestData<'_>,
-        error: &Error<Policy>,
+        error: &OperationsError<Policy>,
         route: &'static str,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -191,7 +191,7 @@ impl<Receiver: Sink> ListingLog for SpendLog<'_, Receiver> {
         &self,
         state: Self::State,
         request: &Request<'_>,
-        result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
+        result: &Result<AggregateToolListing<MCPTool>, OperationsError<Policy>>,
         allowed_server_count: usize,
     ) where
         Policy: StdError + Send + Sync + 'static,
@@ -256,11 +256,12 @@ fn principal_data(
     auth: Option<&UserAPIKeyAuth>,
 ) -> Result<(MetadataRequest, Option<String>), DataError> {
     let mut metadata = MetadataRequest::new();
-    let mut user = None;
-    if let Some(caller) = auth {
+    let user = if let Some(caller) = auth {
         let principal: PrincipalFacts = serde_json::from_str(&serde_json::to_string(caller)?)?;
         add_principal_metadata(&mut metadata, MetadataField::Metadata, &principal)?;
-        user = principal.end_user_id.or(principal.user_id);
-    }
+        principal.end_user_id.or(principal.user_id)
+    } else {
+        None
+    };
     Ok((metadata, user))
 }

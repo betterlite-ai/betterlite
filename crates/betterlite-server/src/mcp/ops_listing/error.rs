@@ -6,7 +6,10 @@ use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, Serv
 use std::error::Error as StdError;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error<Policy: StdError + 'static> {
+pub enum OperationsError<Policy>
+where
+    Policy: StdError + 'static,
+{
     #[error(transparent)]
     Scope(#[from] Denial),
     #[error(transparent)]
@@ -19,7 +22,7 @@ pub enum Error<Policy: StdError + 'static> {
     Service(#[source] Policy),
 }
 
-impl<Policy: StdError + 'static> Error<Policy> {
+impl<Policy: StdError + 'static> OperationsError<Policy> {
     pub(super) const fn fault(&self) -> ServerListFault {
         match self {
             Self::Upstream(ListingError::Failed {

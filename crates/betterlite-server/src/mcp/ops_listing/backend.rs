@@ -59,11 +59,11 @@ pub trait Backend: Sync {
     fn exposes(&self, server: &MCPServer, name: &str) -> bool;
 }
 
-fn auth_value(auth: Option<ServerAuth>) -> Option<AuthValue> {
-    auth.map(|value| match value {
+fn auth_value(auth: ServerAuth) -> AuthValue {
+    match auth {
         ServerAuth::Headers(headers) => AuthValue::Headers(headers),
         ServerAuth::Token(token) => AuthValue::Text(token),
-    })
+    }
 }
 
 pub struct Native<'state, Fetch, Instructions, Factory> {
@@ -80,7 +80,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
         call: ServerCall<'_, '_>,
         context: &mut McpContext,
     ) -> Result<Vec<MCPTool>, ListingError> {
-        let auth = auth_value(call.headers.auth);
+        let auth = call.headers.auth.map(auth_value);
         let input = ListingRequest {
             mcp_auth_header: auth.as_ref(),
             extra_headers: call.headers.extra.unwrap_or_default(),
@@ -104,7 +104,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
     }
 
     async fn discover(&self, kind: DiscoveryKind, call: ServerCall<'_, '_>) -> DiscoveryItems {
-        let auth = auth_value(call.headers.auth);
+        let auth = call.headers.auth.map(auth_value);
         let input = ClientRequest {
             server: call.server,
             mcp_auth_header: auth.as_ref(),
@@ -123,19 +123,19 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
         let mut result = DiscoveryItems::default();
         match kind {
             DiscoveryKind::Prompts => {
-                result.prompts = self.discovery.list_prompts(input, &mut context, true).await
+                result.prompts = self.discovery.list_prompts(input, &mut context, true).await;
             }
             DiscoveryKind::Resources => {
                 result.resources = self
                     .discovery
                     .list_resources(input, &mut context, true)
-                    .await
+                    .await;
             }
             DiscoveryKind::Templates => {
                 result.templates = self
                     .discovery
                     .list_templates(input, &mut context, true)
-                    .await
+                    .await;
             }
         }
         result

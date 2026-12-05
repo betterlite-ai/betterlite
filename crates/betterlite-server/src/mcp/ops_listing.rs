@@ -9,7 +9,7 @@ mod tests;
 
 use self::backend::{Backend, DiscoveryItems, DiscoveryKind, ServerCall};
 use self::credentials::Credentials;
-use self::error::Error;
+use self::error::OperationsError;
 use self::guard::guarded;
 use self::logging::ListingLog;
 use self::merge::{aggregate_server_key, filter_permissions, merge_tools};
@@ -56,10 +56,10 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     pub async fn tools(
         &self,
         request: &Request<'_>,
-    ) -> Result<AggregateToolListing<MCPTool>, Error<Access::Error>> {
+    ) -> Result<AggregateToolListing<MCPTool>, OperationsError<Access::Error>> {
         match self.get_tools(request).await {
             Ok(listing) => Ok(listing),
-            Err(error @ Error::Scope(Denial::Forbidden { .. })) => Err(error),
+            Err(error @ OperationsError::Scope(Denial::Forbidden { .. })) => Err(error),
             Err(error) => {
                 tracing::warn!(%error, "MCP listing failed");
                 Ok(AggregateToolListing {
@@ -73,7 +73,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     pub async fn get_tools(
         &self,
         request: &Request<'_>,
-    ) -> Result<AggregateToolListing<MCPTool>, Error<Access::Error>> {
+    ) -> Result<AggregateToolListing<MCPTool>, OperationsError<Access::Error>> {
         let logging = self.log.begin(request).await;
         let collected = self.collect_tools(request).await;
         let server_count = collected.as_ref().map_or(0, |entry| entry.server_count);
@@ -87,7 +87,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     async fn collect_tools(
         &self,
         request: &Request<'_>,
-    ) -> Result<Collected, Error<Access::Error>> {
+    ) -> Result<Collected, OperationsError<Access::Error>> {
         let servers = self.access.servers(request).await?;
         let prefetched = self
             .credentials
@@ -112,7 +112,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
         scope: &[MCPServer],
         request: &Request<'_>,
         prefetched: &Tokens::Prefetched,
-    ) -> Result<(String, Vec<MCPTool>, ServerOutcome), Error<Access::Error>> {
+    ) -> Result<(String, Vec<MCPTool>, ServerOutcome), OperationsError<Access::Error>> {
         let input = HeaderInput {
             scope: Some(scope),
             per_server: request.headers.per_server,
@@ -142,7 +142,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
         &self,
         call: ServerCall<'_, '_>,
         context: &mut McpContext,
-    ) -> Result<Vec<MCPTool>, Error<Access::Error>> {
+    ) -> Result<Vec<MCPTool>, OperationsError<Access::Error>> {
         let server = call.server;
         let request = call.request;
         let mut tools = self.source.tools(call, context).await?;
@@ -151,7 +151,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
             .access
             .tools(server, request.headers.auth)
             .await
-            .map_err(Error::Service)?;
+            .map_err(OperationsError::Service)?;
         filter_permissions(&mut tools, server, &self.prefixes, allowed.as_deref());
         if request.proxy_mode {
             tools = tools
@@ -178,7 +178,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
         &self,
         kind: DiscoveryKind,
         request: &Request<'_>,
-    ) -> Result<DiscoveryItems, Error<Access::Error>> {
+    ) -> Result<DiscoveryItems, OperationsError<Access::Error>> {
         let scope_servers: Vec<MCPServer> = self.access.servers(request).await?;
         let input = HeaderInput {
             scope: Some(&scope_servers),
@@ -200,9 +200,12 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
                     headers,
                 },
             );
-            match timeout(self.timeout, AssertUnwindSafe(pending).catch_unwind()).await {
-                Ok(Ok(found)) => items.extend(found),
-                Ok(Err(_)) | Err(_) => tracing::warn!("MCP discovery failed for one server"),
+            if let Ok(Ok(found)) =
+                timeout(self.timeout, AssertUnwindSafe(pending).catch_unwind()).await
+            {
+                items.extend(found);
+            } else {
+                tracing::warn!("MCP discovery failed for one server");
             }
         }
         Ok(items)
