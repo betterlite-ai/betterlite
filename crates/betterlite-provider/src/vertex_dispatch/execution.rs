@@ -92,11 +92,21 @@
     fn kind(&self) -> ClientKind { self.inner.kind() }
     async fn post(&self, mut request: OutboundRequest) -> Result<StreamHead, TransportError> { request.deadline = self.deadline; self.inner.post(request).await }
 }
-#[rustfmt::skip] async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFailure> {
+// the 16 MiB cap betterlite-http puts on a buffered response; this seam hands the body out as chunks instead
+pub(super) const MAX_RESPONSE_BYTES: usize = 0x0100_0000;
+pub(super) async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFailure> {
     let status = head.status;
     let mut body = Vec::new();
     while let Some(item) = head.chunks.next().await {
-        body.extend_from_slice(&item.map_err(read_failure)?);
+        let chunk = item.map_err(read_failure)?;
+        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(VertexChatFailure::Transport {
+                source: TransportError::BodyTooLarge {
+                    limit: MAX_RESPONSE_BYTES,
+                },
+            });
+        }
+        body.extend_from_slice(&chunk);
     }
     Ok((status, body))
 }

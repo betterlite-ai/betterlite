@@ -46,7 +46,9 @@ use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::vertex_agent_stream::transport::{StreamHead, StreamTransport};
-use crate::vertex_dispatch::execution::{DeadlineTransport, LegacyState, agent_with, legacy_with};
+use crate::vertex_dispatch::execution::{
+    DeadlineTransport, LegacyState, MAX_RESPONSE_BYTES, agent_with, legacy_with, read_body,
+};
 use crate::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
@@ -692,4 +694,46 @@ async fn an_agent_error_keeps_the_provider_status() {
         Some("Bearer oracle-access-token")
     );
     assert_eq!(seen[0].deadline, Duration::from_secs(30));
+}
+
+// a buffered agent body exactly at the cap still reads; only what passes the cap is refused
+#[tokio::test]
+async fn an_agent_body_at_the_limit_is_read() {
+    let chunk = vec![0_u8; MAX_RESPONSE_BYTES];
+    let chunks = stream::iter(vec![Ok::<Vec<u8>, HttpError>(chunk)]).boxed();
+    let head = StreamHead {
+        status: 200,
+        chunks,
+    };
+    let (status, body) = read_body(head).await.expect("a body at the cap is read");
+    assert_eq!(status, 200);
+    assert_eq!(body.len(), MAX_RESPONSE_BYTES);
+}
+
+// the buffered agent body stops at the same 16 MiB cap betterlite-http puts on a buffered response
+#[tokio::test]
+async fn an_agent_body_over_the_limit_is_a_transport_failure() {
+    let transport = Arc::new(FakeTransport::new(
+        200,
+        vec![Ok(vec![0_u8; MAX_RESPONSE_BYTES]), Ok(vec![0_u8; 1])],
+    ));
+    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let failure = match agent_with(
+        &composed(),
+        &request("agent_engine/1234567890", false),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    {
+        Ok(_answer) => panic!("a body over the cap is not an answer"),
+        Err(failure) => failure,
+    };
+    let VertexChatFailure::Transport {
+        source: TransportError::BodyTooLarge { limit },
+    } = failure
+    else {
+        panic!("an oversized agent body is a body-too-large transport failure");
+    };
+    assert_eq!(limit, MAX_RESPONSE_BYTES);
 }
