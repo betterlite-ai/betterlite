@@ -111,7 +111,8 @@ description: >-
   CHATGPT_TOKEN_DIR to {{files}}/chatgpt, GITHUB_COPILOT_TOKEN_DIR to {{files}}/copilot and CHATGPT_API_BASE to
   {{upstream}}, so neither gateway logs in or leaves the mock. They cover POST /v1/chat/completions, /chat/completions,
   /engines/{model}/chat/completions and /openai/deployments/{model}/chat/completions, and /v1/embeddings, /embeddings,
-  /engines/{model}/embeddings and /openai/deployments/{model}/embeddings, one case file per path, and compare proxy auth,
+  /engines/{model}/embeddings and /openai/deployments/{model}/embeddings, one aliases case per operation with a step per
+  path (tools/oracle/cases/api/messages-token-route/route-aliases.yaml is the shape), and compare proxy auth,
   the exact upstream model, headers and body, status, error.type, param and code, and the returned headers. They include
   ChatGPT's repeated tool ids in a stream, Copilot extra-header precedence under both handler values, the embedding
   prefix removal, an empty stored key answering 401 and a missing proxy key refused before any upstream request. No
@@ -213,18 +214,12 @@ checks:
       why: The new prepared variant, Deployment field or runtime arguments broke a provider adapter, chat setup, chat, completions or embeddings test.
       run: grep -q 'pub subscription:' crates/betterlite-provider/src/prepared/deployment.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::anthropic_messages::/)'
 oracle_cases:
-  - tools/oracle/cases/providers/subscription-chat/copilot-chat-v1.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-chat-plain-path.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-chat-engines-path.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-chat-deployments-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-chat-aliases.yaml
   - tools/oracle/cases/providers/subscription-chat/copilot-extra-headers.yaml
   - tools/oracle/cases/providers/subscription-chat/copilot-extra-headers-experimental.yaml
   - tools/oracle/cases/providers/subscription-chat/chatgpt-chat.yaml
   - tools/oracle/cases/providers/subscription-chat/chatgpt-tool-ids-stream.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-v1.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-plain-path.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-engines-path.yaml
-  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-deployments-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-aliases.yaml
   - tools/oracle/cases/providers/subscription-chat/copilot-embedding-empty-key.yaml
   - tools/oracle/cases/providers/subscription-chat/proxy-key-required.yaml
 deviations: []

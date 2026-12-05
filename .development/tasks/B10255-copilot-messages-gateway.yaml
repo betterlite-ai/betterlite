@@ -19,18 +19,29 @@ description: >-
   state.subscription_runtime in build() (L60-L91), so the port never reads ServerState.
 
 
-  The port. port.rs gains `mod copilot;` and a GithubCopilot arm that takes the host the way the VertexAi arm does and
-  calls copilot::execute(host, call). crates/betterlite-server/src/routes/anthropic_messages/gateway/port/copilot.rs
-  builds copilot_messages::MessagesConfig over host.subscription.copilot_authenticator() for this call and runs it in
-  LiteLLM's order: validate_environment (copilot_messages.rs L45) with the caller's headers, the request's optional
-  params and messages, which puts the Copilot defaults and the native beta headers under the caller's headers and
-  resolves the trusted base from the cached api-key.json endpoints.api, else https://api.githubcopilot.com; then
-  get_complete_url (L82) with that trusted base, never the deployment's or the caller's api_base. The body is the
-  Anthropic Messages request as the Anthropic arm sends it, with the model name the deployment maps to. The reply and
-  the stream go back through the same answer path the host arms use (answered and answer_stream in port.rs), so a
-  streamed reply stays SSE and a buffered one is JSON. An authentication failure becomes a 401 Messages error and a
-  login failure keeps the leaf error's status; neither message carries the token. port.rs is 288 lines against the
-  300-line file limit, so everything but the arm and the mod line lives in port/copilot.rs.
+  The shared send. LiteLLM's GithubCopilotAnthropicMessagesConfig subclasses AnthropicMessagesConfig and overrides
+  only validate_environment and get_complete_url, so the body, the reply and the stream are Anthropic's. In betterlite
+  that path is AnthropicMessagesHost::send in crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/host.rs
+  (L101-L124), and prepared_request in anthropic_send/send.rs (L29-L66) runs Anthropic's validate_environment and
+  messages_url around the shared steps (forwarded headers, drop params, transform, outbound, deadline). Split those two
+  steps behind a small public trait in anthropic_send, `MessagesTarget`, with one async method that takes the forwarded
+  headers and the call's optional params and messages (copilot_messages::MessagesRequest takes them as Json, Anthropic's NativeRequest as the parsed prompt types) and answers the final headers and URL or a MessagesFailure. Today's
+  validate_environment and messages_url become the Anthropic implementation, AnthropicMessagesHost gains
+  `send_to(call, target)`, and send calls it with the Anthropic target, so the Anthropic arm behaves as before and
+  nothing is copied.
+
+
+  The port. port.rs gains `mod copilot;` and a GithubCopilot arm that takes the host the way the Anthropic arm does and
+  calls host.anthropic.send_to(call, target) with the target from port/copilot.rs
+  (crates/betterlite-server/src/routes/anthropic_messages/gateway/port/copilot.rs). That target builds
+  copilot_messages::MessagesConfig over host.subscription.copilot_authenticator() for this call and runs LiteLLM's two
+  overrides: validate_environment (copilot_messages.rs L45) with the caller's headers, optional params and messages,
+  which puts the Copilot defaults and the native beta headers under the caller's headers and resolves the trusted base
+  from the cached api-key.json endpoints.api, else https://api.githubcopilot.com; then get_complete_url (L82) with that
+  trusted base, never the deployment's or the caller's api_base. An authentication failure becomes a 401 Messages
+  failure and a login failure keeps the leaf error's status; neither message carries the token. port.rs is 288 lines
+  against the 300-line file limit, so the arm only builds the target and calls send_to.
+
 
 
   Tests. gateway/tests/copilot.rs, declared in gateway/tests.rs next to vertex, follows gateway/tests/vertex.rs: token
@@ -42,12 +53,16 @@ description: >-
 
   Oracle. HTTP cases under tools/oracle/cases/providers/subscription-messages/ seed access-token and api-key.json
   through B10253's files map with endpoints.api at {{upstream}}, set GITHUB_COPILOT_TOKEN_DIR to {{files}}/copilot, and
-  cover POST /v1/messages and /claude_code_gateway/v1/messages with the gateway enabled, buffered and streamed. One
+  cover POST /v1/messages and /claude_code_gateway/v1/messages with the gateway enabled in one aliases case with a step
+  per path, and a streamed call in its own case. One
   case gives the deployment an api_base on a closed port and checks the request still reaches only the Copilot host;
   one has an empty stored key; one sends no proxy key. Each compares proxy auth, the exact upstream path, model,
   headers and body, status, error.type, param and code, and the returned headers.
 scope:
   paths:
+    - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/host.rs
+    - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/send.rs
+    - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/tests.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
@@ -67,7 +82,7 @@ dod:
     proof: [copilot-port, oracle]
   - text: The Copilot token only goes to the authenticated Copilot host, never to the deployment's or the caller's api_base, and a missing key answers 401 before any upstream request; a missing proxy key is refused on both paths.
     proof: [copilot-port, oracle]
-  - text: The selector answers GithubCopilot only for claude models, and every other gateway arm and test still behaves as before.
+  - text: The selector answers GithubCopilot only for claude models, the Anthropic arm sends through the same MessagesTarget split with no copied request code, and every other gateway arm and test still behaves as before.
     proof: [copilot-port, regressions]
 checks:
   optional: [mutants]
@@ -76,12 +91,11 @@ checks:
       why: The Copilot arm is missing, sends to an untrusted host, puts the headers in the wrong order or loses the stream.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::copilot::/)'
     - id: regressions
-      why: The new config variant or the GatewayHost field broke another gateway arm, the chat bridge or the Messages routes.
-      run: grep -q 'GithubCopilot' crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/)'
+      why: The MessagesTarget split, the new config variant or the GatewayHost field broke the Anthropic send, another gateway arm, the chat bridge or the Messages routes.
+      run: grep -q 'MessagesTarget' crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/send.rs && grep -q 'GithubCopilot' crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::messages_native_prepare::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/)'
 oracle_cases:
-  - tools/oracle/cases/providers/subscription-messages/copilot-messages-v1.yaml
+  - tools/oracle/cases/providers/subscription-messages/copilot-messages-aliases.yaml
   - tools/oracle/cases/providers/subscription-messages/copilot-messages-stream.yaml
-  - tools/oracle/cases/providers/subscription-messages/copilot-messages-gateway-path.yaml
   - tools/oracle/cases/providers/subscription-messages/copilot-messages-trusted-host.yaml
   - tools/oracle/cases/providers/subscription-messages/copilot-messages-empty-key.yaml
   - tools/oracle/cases/providers/subscription-messages/proxy-key-required.yaml
@@ -93,7 +107,7 @@ out_of_scope:
 pitfalls:
   - copilot_messages::MessagesConfig::get_complete_url takes the trusted base validate_environment returned; passing the deployment's api_base there sends the Copilot token to any host the config names.
   - The selector lowercases the model before it looks for claude, so Claude-Sonnet under github_copilot takes the Copilot arm too.
-  - Building the authenticator once in GatewayHost would hold it across awaits; call copilot_authenticator() inside copilot::execute for each call.
+  - Building the authenticator once in GatewayHost would hold it across awaits; call copilot_authenticator() when the port builds the Copilot target for each call.
 review_level: security
 budget:
   max_changed_lines: 1500
