@@ -1,5 +1,7 @@
 pub mod alerts;
 pub mod catalog;
+mod classification;
+mod diagnostics;
 pub mod error;
 pub mod fetch;
 pub mod names;
@@ -7,10 +9,12 @@ mod prepare;
 mod tests;
 
 use self::catalog::{CatalogLogging, guard_catalog};
+use self::diagnostics::log_failure;
 use self::error::{Failure, ListingError, map_failure};
-use self::fetch::{ToolFetcher, fetch_tools};
+use self::fetch::ToolFetcher;
 use self::names::prefix_tools;
 use self::prepare::prepare;
+use crate::mcp::outbound_credentials::WallClock;
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
 use betterlite_mcp::client_auth_headers::lookup::{ServerAuthHeaders, lookup_server_auth};
@@ -24,10 +28,12 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::result_conversion::{GatewayTool, to_gateway_tool};
+use betterlite_redact::secret::Redactor;
 use futures_util::future::join_all;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::time::timeout;
 
 pub struct ListingRequest<'call> {
     pub mcp_auth_header: Option<&'call AuthValue>,
@@ -36,7 +42,24 @@ pub struct ListingRequest<'call> {
     pub caller: Caller<'call>,
     pub oauth2_headers: Option<&'call Headers>,
     pub logging: Option<&'call dyn CatalogLogging>,
-    pub now: i64,
+}
+
+impl Clone for ListingRequest<'_> {
+    fn clone(&self) -> Self {
+        Self {
+            mcp_auth_header: self.mcp_auth_header,
+            extra_headers: self.extra_headers.clone(),
+            add_prefix: self.add_prefix,
+            caller: Caller {
+                auth: self.caller.auth,
+                raw_headers: self.caller.raw_headers,
+                client_ip: self.caller.client_ip,
+                root_path: self.caller.root_path,
+            },
+            oauth2_headers: self.oauth2_headers,
+            logging: self.logging,
+        }
+    }
 }
 
 impl Default for ListingRequest<'_> {
@@ -53,7 +76,6 @@ impl Default for ListingRequest<'_> {
             },
             oauth2_headers: None,
             logging: None,
-            now: 0,
         }
     }
 }
@@ -67,6 +89,8 @@ pub struct ToolListing<F, I> {
     pub owners: Mutex<ToolOwners>,
     pub prefix_policy: PrefixPolicy,
     pub timeout: Duration,
+    pub clock: Arc<dyn WallClock>,
+    pub redactor: Redactor,
 }
 
 impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
@@ -105,20 +129,8 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         )
         .cloned()
         .map(AuthValue::Headers);
-        let input = ListingRequest {
-            mcp_auth_header: specific.as_ref().or(request.mcp_auth_header),
-            extra_headers: request.extra_headers.clone(),
-            add_prefix: request.add_prefix,
-            caller: Caller {
-                auth: request.caller.auth,
-                raw_headers: request.caller.raw_headers,
-                client_ip: request.caller.client_ip,
-                root_path: request.caller.root_path,
-            },
-            oauth2_headers: request.oauth2_headers,
-            logging: request.logging,
-            now: request.now,
-        };
+        let mut input = request.clone();
+        input.mcp_auth_header = specific.as_ref().or(request.mcp_auth_header);
         match self
             .server_tools(&record, &input, &mut McpContext::default())
             .await
@@ -167,7 +179,10 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         }
         self.list_server(server, request, context)
             .await
-            .map_err(|source| map_failure(source, &server.fields.name, server.is_dcr_bridge()))
+            .map_err(|source| {
+                log_failure(&source, &server.fields.name, &self.redactor);
+                map_failure(source, &server.fields.name, server.is_dcr_bridge())
+            })
     }
 
     async fn list_server(
@@ -176,11 +191,18 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         request: &ListingRequest<'_>,
         context: &mut McpContext,
     ) -> Result<Vec<GatewayTool>, Failure> {
-        let client = prepare(&self.clients, server, request, context).await?;
+        let client = prepare(
+            &self.clients,
+            server,
+            request,
+            context,
+            self.clock.now().timestamp(),
+        )
+        .await?;
         if server.fields.spec_path.is_some() {
             return self.openapi_tools(server, request).await;
         }
-        let fetched = fetch_tools(&self.fetcher, client, self.timeout).await?;
+        let fetched = timeout(self.timeout, self.fetcher.fetch(client, self.timeout)).await??;
         self.instructions
             .remember_instructions(&server.fields.server_id, fetched.instructions.as_deref());
         let guarded =

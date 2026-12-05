@@ -49,12 +49,3 @@ impl ToolFetcher for NativeFetcher {
         })
     }
 }
-
-pub async fn fetch_tools<F: ToolFetcher>(
-    fetcher: &F,
-    client: PreparedClient,
-    timeout: Duration,
-) -> Result<FetchedTools, Failure> {
-    let listed = tokio::time::timeout(timeout, fetcher.fetch(client, timeout)).await?;
-    listed
-}

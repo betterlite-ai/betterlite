@@ -240,3 +240,147 @@ fn list_fault_passes_through() {
         }
     );
 }
+
+use betterlite_mcp::client::cleanup::failure::ReadTimeout;
+use betterlite_mcp::client::cleanup::http_client::ResponseHead;
+use betterlite_mcp::client::http_transport::error::McpHttpError;
+use betterlite_mcp::client::sdk_transport::error::SdkError;
+use betterlite_mcp::client::sessions::error::SessionError;
+use betterlite_mcp::client::sessions::stream::StreamFailure;
+use http::{HeaderMap, HeaderValue};
+use std::sync::Arc;
+
+#[rstest]
+#[case::runtime(false)]
+#[case::stream(true)]
+fn sdk_status_survives_wrappers(#[case] stream: bool) {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "www-authenticate",
+        HeaderValue::from_static("Bearer step-up"),
+    );
+    let sdk = Arc::new(SdkError::Http(Arc::new(McpHttpError::Status(Box::new(
+        ResponseHead {
+            status: 403,
+            headers,
+            capture: None,
+        },
+    )))));
+    let session = if stream {
+        SessionError::Stream(Arc::new(StreamFailure::Http(sdk)))
+    } else {
+        SessionError::Runtime(sdk)
+    };
+    let ListingError::Failed { carrier, source: _ } =
+        map_failure(Failure::Session(session), "native", false);
+    assert_eq!(
+        carrier,
+        ListCarrier::UpstreamAuth {
+            status_code: 403,
+            www_authenticate: Some("Bearer step-up".to_owned()),
+            server_name: "native".to_owned()
+        }
+    );
+}
+
+#[rstest]
+#[case::read_timeout(Failure::Session(SessionError::ReadTimeout(ReadTimeout { message: "timeout".to_owned() })), ListFaultCategory::Timeout)]
+#[case::io_connection(
+    Failure::Session(SessionError::Runtime(Arc::new(SdkError::Io(Arc::new(
+        io::Error::from(io::ErrorKind::ConnectionReset)
+    ))))),
+    ListFaultCategory::Unreachable
+)]
+#[case::io_other(
+    Failure::Session(SessionError::Runtime(Arc::new(SdkError::Io(Arc::new(
+        io::Error::from(io::ErrorKind::NotFound)
+    ))))),
+    ListFaultCategory::Internal
+)]
+#[case::cancel(Failure::Session(SessionError::Cancelled), ListFaultCategory::Internal)]
+#[case::connection(
+    Failure::Connection(io::Error::from(io::ErrorKind::ConnectionReset)),
+    ListFaultCategory::Unreachable
+)]
+#[case::other(
+    Failure::Session(SessionError::Runtime(Arc::new(SdkError::SessionClosed))),
+    ListFaultCategory::Internal
+)]
+fn classified_failures(#[case] source: Failure, #[case] tag: ListFaultCategory) {
+    let ListingError::Failed { carrier, source: _ } = map_failure(source, "native", false);
+    assert_eq!(
+        carrier,
+        ListCarrier::ServerList {
+            fault: ServerListFault {
+                tag,
+                status_code: None
+            },
+            server_name: "native".to_owned()
+        }
+    );
+}
+
+mod pipeline;
+mod support;
+
+use tokio::sync::Notify;
+struct RacingSender {
+    started: Notify,
+    release: Notify,
+    messages: Mutex<Vec<String>>,
+}
+impl AlertSender for RacingSender {
+    type Error = io::Error;
+    async fn send(&self, request: AlertRequest<'_>) -> Result<(), io::Error> {
+        self.messages
+            .lock()
+            .unwrap()
+            .push(request.message.to_owned());
+        if request.message == "old" {
+            self.started.notify_one();
+            self.release.notified().await;
+            return Err(io::Error::other("delayed failure"));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn old_failure_keeps_new_alert() {
+    let alerts = CatalogAlerts::default();
+    let sender = RacingSender {
+        started: Notify::new(),
+        release: Notify::new(),
+        messages: Mutex::new(Vec::new()),
+    };
+    let old = CatalogAlert {
+        signature: "old".to_owned(),
+        message: "old".to_owned(),
+    };
+    let new = CatalogAlert {
+        signature: "new".to_owned(),
+        message: "new".to_owned(),
+    };
+    let kind = AlertType::PinnedToolsChanged;
+    let replace = async {
+        sender.started.notified().await;
+        alerts
+            .report(("id", "name"), kind, Some(&new), &sender)
+            .await;
+        sender.release.notify_one();
+    };
+    tokio::join!(
+        alerts.report(("id", "name"), kind, Some(&old), &sender),
+        replace
+    );
+    alerts
+        .report(("id", "name"), kind, Some(&new), &sender)
+        .await;
+    assert_eq!(*sender.messages.lock().unwrap(), ["old", "new"]);
+}
+mod catalog;
+mod signing;
+
+mod credentials;
+mod diagnostics;
+mod native;
