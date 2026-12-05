@@ -21,8 +21,8 @@ use serde::de::DeserializeOwned;
 use super::records::{
     CallFlag, DispatchCall, DispatchCallParams, DispatchDiagnostic, DispatchDiscovery,
     DispatchExecution, DispatchRequest, DispatchSettings, FileSearchCallParams, FileSearchDispatch,
-    ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult, ResponsesMcpHandled,
-    ResponsesMcpStreaming,
+    FileSearchProvider, ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult,
+    ResponsesMcpHandled, ResponsesMcpStreaming,
 };
 use super::{GatewayCreate, ResponsesMcpDispatch};
 use crate::api::api_boundaries::ApiLimits;
@@ -572,6 +572,8 @@ async fn gateway_mcp_round(#[case] store: Option<bool>) {
     };
     assert_eq!(answer.response.id, "resp_final");
     assert_eq!(answer.response.output.len(), 3);
+    let fetched = serde_json::to_string(&answer.response.output[1]).unwrap();
+    assert!(fetched.contains("get_weather"));
     check_gateway_round(store, &ports, &handled.diagnostics);
 }
 
@@ -640,25 +642,43 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
     );
 }
 
+#[rstest]
+#[case::unknown_provider(None, true)]
+#[case::provider_without_native_search(Some(false), true)]
+#[case::provider_with_native_search(Some(true), false)]
 #[tokio::test]
-async fn file_search_dispatch() {
-    let call = file_search_input();
+async fn file_search_dispatch(#[case] supports_native: Option<bool>, #[case] emulated: bool) {
+    let call = file_search_input(supports_native);
     let ports = file_search_ports();
     let result = dispatch(&ports).run(&call).await.unwrap();
-    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
-        panic!("a file_search tool without native support runs the emulated loop");
-    };
+    if emulated {
+        let ResponsesMcpDispatchResult::FileSearch(found) = result else {
+            panic!("a file_search tool the provider cannot run natively uses the emulated loop");
+        };
+        check_file_search(&ports, &found);
+    } else {
+        assert!(matches!(result, ResponsesMcpDispatchResult::Direct));
+        assert!(ports.follow_up.calls().is_empty());
+        assert!(ports.searches.seen().is_empty());
+    }
     assert!(ports.create.calls().is_empty());
-    check_file_search(&ports, &found);
 }
 
-fn file_search_input() -> ResponsesMcpDispatchInput {
+fn file_search_input(supports_native: Option<bool>) -> ResponsesMcpDispatchInput {
     let tools = r#"[{"type":"file_search","vector_store_ids":["vs_1"]}]"#;
     let mut call = input(Some(tools), Vec::new(), &[]);
     call.call.stream = Some(CallFlag(true));
+    call.kwargs.insert(
+        String::from("litellm_call_id"),
+        JsonValue::Text(String::from("call-1")),
+    );
+    call.kwargs
+        .insert(String::from("aresponses"), JsonValue::Bool(true));
     call.file_search = FileSearchDispatch {
         has_file_search_tool: true,
-        provider: None,
+        provider: supports_native.map(|native| FileSearchProvider {
+            supports_native_file_search: native,
+        }),
         use_chat_completions_api: false,
         call: FileSearchCallParams::default(),
     };
@@ -695,6 +715,12 @@ fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
     assert!(text.contains(r#""name":"litellm_file_search""#));
     assert!(!text.contains("vector_store_ids"));
     assert_eq!(calls[0].kwargs.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        calls[0].kwargs.get("litellm_trace_id"),
+        Some(&JsonValue::Text(String::from("trace-1")))
+    );
+    assert_eq!(calls[0].kwargs.get("litellm_call_id"), None);
+    assert_eq!(calls[0].kwargs.get("aresponses"), None);
     assert_eq!(calls[1].tools, None);
     let searches = ports.searches.seen();
     assert_eq!(searches.len(), 1);
@@ -729,6 +755,16 @@ async fn no_tools_direct_call(#[case] gateway: bool) {
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
     assert!(ports.provider.params().is_empty());
+}
+
+// a request with no tools at all keeps the create call's tools absent instead of sending an empty array
+#[test]
+fn prepare_tools_without_tools_keeps_all_absent() {
+    let call = input(None, Vec::new(), &[]);
+    let prepared = super::prepare::prepare_tools(&call).unwrap();
+    assert!(prepared.all.is_none());
+    assert!(prepared.gateway_fields.is_empty());
+    assert!(!prepared.uses_gateway);
 }
 
 #[tokio::test]
@@ -783,6 +819,9 @@ fn check_streaming(
     ));
     assert_eq!(streaming.round.mcp_tools_with_litellm_proxy.len(), 1);
     assert_eq!(streaming.round.mcp_discovery_events.len(), 3);
+    let events = serde_json::to_string(&streaming.round.mcp_discovery_events).unwrap();
+    assert!(events.contains(r#""server_label":"weather""#));
+    assert!(events.contains(r#""name":"get_weather""#));
     assert_eq!(
         streaming.round.original_request_params.get("stream"),
         Some(&JsonValue::Bool(true))
