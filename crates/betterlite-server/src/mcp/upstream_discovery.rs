@@ -42,6 +42,8 @@ pub enum DiscoveryError {
     Encoding(#[from] serde_json::Error),
     #[error(transparent)]
     Cache(#[from] CacheError),
+    #[error("MCP discovery task failed")]
+    LocalTask(#[from] tokio::task::JoinError),
     #[error("invalid discovery cache entry")]
     InvalidEntry,
 }
@@ -72,11 +74,11 @@ pub struct Discovery<Factory> {
 
 macro_rules! listings {
     ($($method:ident, $cache:ident, $item:ty, $kind:literal, $label:literal;)*) => {
-        impl<Factory: ClientFactory> Discovery<Factory> {
+        impl<Factory> Discovery<Factory> where Factory: ClientFactory {
             $(pub async fn $method(&self, mut request: ClientRequest<'_>, context: &mut McpContext, add_prefix: bool) -> Vec<$item> {
                 if self.clients.skip_blocked_stdio(request.server, $kind) { return Vec::new(); }
                 let result = async {
-                    let (key, mut client) = self.list_client(&mut request, context).await.map_err(Arc::new)?;
+                    let (key, client) = self.list_client(&mut request, context).await.map_err(Arc::new)?;
                     self.lists.$cache.get(key, async move { client.$method().await }).await
                 }.await;
                 match result {
@@ -102,7 +104,10 @@ listings! {
     list_resources, resources, Resource, "resource", "resources";
     list_templates, templates, ResourceTemplate, "resource template", "resource_templates";
 }
-impl<Factory: ClientFactory> Discovery<Factory> {
+impl<Factory> Discovery<Factory>
+where
+    Factory: ClientFactory,
+{
     async fn list_client(
         &self,
         request: &mut ClientRequest<'_>,
@@ -123,7 +128,7 @@ impl<Factory: ClientFactory> Discovery<Factory> {
 }
 macro_rules! details {
     ($($method:ident, $argument:ident: $input:ty, $output:ty;)*) => {
-        impl<Factory: ClientFactory> Discovery<Factory> {
+        impl<Factory> Discovery<Factory> where Factory: ClientFactory {
             $(pub async fn $method(
                 &self,
                 mut request: ClientRequest<'_>,

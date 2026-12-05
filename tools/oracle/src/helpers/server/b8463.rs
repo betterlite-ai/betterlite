@@ -1,6 +1,6 @@
 mod client;
 use self::client::Replay;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::mcp_discovery::Raw;
 use betterlite_mcp::credentials::AuthValue;
@@ -74,7 +74,8 @@ async fn run_call(
         serde_json::to_string(&call.user)?,
         serde_json::to_string(call.key.expose_secret())?
     ));
-    let auth: UserAPIKeyAuth = serde_json::from_str(encoded.expose_secret())?;
+    let fields = serde_json::from_str(encoded.expose_secret())?;
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()?;
     let header = call.header.clone().map(AuthValue::Text);
     let request = ClientRequest {
         server,

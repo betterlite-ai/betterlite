@@ -203,7 +203,7 @@ async fn entry_limit(cache: &DiscoveryCache<Vec<String>>) {
 #[tokio::test]
 async fn oversized_results_are_not_stored() {
     let cache = cache(Duration::from_secs(60));
-    let large = vec!["x".repeat(65_532)];
+    let large = vec!["x".repeat(0xFFFC)];
     assert_eq!(
         cache
             .get(key("s"), async move { Ok(large) })
@@ -219,7 +219,7 @@ async fn oversized_results_are_not_stored() {
             .unwrap()
             .is_empty()
     );
-    let fitting = vec!["x".repeat(65_531)];
+    let fitting = vec!["x".repeat(0xFFFB)];
     cache
         .get(key("fits"), async move { Ok(fitting) })
         .await

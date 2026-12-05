@@ -140,12 +140,10 @@ enum Choice<T, F> {
     Shared(Shared<Fetch<T>>),
     Uncached(F),
 }
-fn store<T: Serialize>(
-    lease: &Lease<T>,
-    encoded: &str,
-    ttl: Duration,
-    items: &T,
-) -> Result<(), DiscoveryError> {
+fn store<T>(lease: &Lease<T>, encoded: &str, ttl: Duration, items: &T) -> Result<(), DiscoveryError>
+where
+    T: Serialize,
+{
     let mut state = lease.state.lock().unwrap_or_else(PoisonError::into_inner);
     if state
         .pending

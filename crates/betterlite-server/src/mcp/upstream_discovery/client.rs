@@ -12,7 +12,11 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use std::future::Future;
 use std::sync::Arc;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{AbortOnDropHandle, LocalPoolHandle, TaskTracker},
+};
+use tracing::{Instrument as _, instrument::WithSubscriber as _};
 use url::Url;
 
 pub trait ClientFactory: Send + Sync {
@@ -26,12 +30,10 @@ pub trait ClientFactory: Send + Sync {
 }
 pub trait Connection: Send + 'static {
     fn fingerprint(&self) -> Result<String, DiscoveryError>;
-    fn list_prompts(&mut self) -> impl Future<Output = Result<Vec<Prompt>, DiscoveryError>> + Send;
-    fn list_resources(
-        &mut self,
-    ) -> impl Future<Output = Result<Vec<Resource>, DiscoveryError>> + Send;
+    fn list_prompts(self) -> impl Future<Output = Result<Vec<Prompt>, DiscoveryError>> + Send;
+    fn list_resources(self) -> impl Future<Output = Result<Vec<Resource>, DiscoveryError>> + Send;
     fn list_templates(
-        &mut self,
+        self,
     ) -> impl Future<Output = Result<Vec<ResourceTemplate>, DiscoveryError>> + Send;
     fn get_prompt(
         &mut self,
@@ -48,10 +50,12 @@ pub struct LiveClients {
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
     pub resources: ResourceSettings,
+    pub local: LocalPoolHandle,
 }
 pub struct LiveConnection {
     client: SessionClient<SdkRuntime>,
     resources: ResourceSettings,
+    local: LocalPoolHandle,
 }
 impl ClientFactory for LiveClients {
     type Client = LiveConnection;
@@ -74,25 +78,29 @@ impl ClientFactory for LiveClients {
                 last_initialize_instructions: None,
             },
             resources: self.resources,
+            local: self.local.clone(),
         })
     }
+}
+macro_rules! live_listings {
+    ($($method:ident => $upstream:ident: $item:ty;)*) => {
+        $(async fn $method(self) -> Result<Vec<$item>, DiscoveryError> {
+            let Self { mut client, resources, local } = self;
+            local_call(&local, move || async move {
+                Ok(client.$upstream(&resources, true).await?)
+            }).await
+        })*
+    };
 }
 impl Connection for LiveConnection {
     fn fingerprint(&self) -> Result<String, DiscoveryError> {
         let prepared = self.client.auth.prepare_request_auth()?;
         Ok(hash_discovery_auth(&prepared)?)
     }
-    async fn list_prompts(&mut self) -> Result<Vec<Prompt>, DiscoveryError> {
-        Ok(self.client.list_prompts(&self.resources, true).await?)
-    }
-    async fn list_resources(&mut self) -> Result<Vec<Resource>, DiscoveryError> {
-        Ok(self.client.list_resources(&self.resources, true).await?)
-    }
-    async fn list_templates(&mut self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
-        Ok(self
-            .client
-            .list_resource_templates(&self.resources, true)
-            .await?)
+    live_listings! {
+        list_prompts => list_prompts: Prompt;
+        list_resources => list_resources: Resource;
+        list_templates => list_resource_templates: ResourceTemplate;
     }
     async fn get_prompt(
         &mut self,
@@ -103,6 +111,23 @@ impl Connection for LiveConnection {
     async fn read_resource(&mut self, url: Url) -> Result<ReadResourceResult, DiscoveryError> {
         Ok(self.client.read_resource(url).await?)
     }
+}
+
+async fn local_call<Factory, Task, Output>(
+    pool: &LocalPoolHandle,
+    factory: Factory,
+) -> Result<Output, DiscoveryError>
+where
+    Factory: FnOnce() -> Task + Send + 'static,
+    Task: Future<Output = Result<Output, DiscoveryError>> + 'static,
+    Output: Send + 'static,
+{
+    let span = tracing::Span::current();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let task = AbortOnDropHandle::new(
+        pool.spawn_pinned(move || factory().instrument(span).with_subscriber(dispatch)),
+    );
+    task.await?
 }
 
 mod tests;

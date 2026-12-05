@@ -82,13 +82,13 @@ impl Connection for Fake {
         }
         Ok("fingerprint".to_owned())
     }
-    async fn list_prompts(&mut self) -> Result<Vec<Prompt>, DiscoveryError> {
+    async fn list_prompts(self) -> Result<Vec<Prompt>, DiscoveryError> {
         self.listing(r#"[{"name":"item","description":"kept"}]"#)
     }
-    async fn list_resources(&mut self) -> Result<Vec<Resource>, DiscoveryError> {
+    async fn list_resources(self) -> Result<Vec<Resource>, DiscoveryError> {
         self.listing(r#"[{"name":"item","uri":"file:///r"}]"#)
     }
-    async fn list_templates(&mut self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
+    async fn list_templates(self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
         self.listing(r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#)
     }
     async fn get_prompt(
@@ -124,7 +124,10 @@ impl Connection for Fake {
     }
 }
 impl Fake {
-    fn listing<T: DeserializeOwned>(&self, fixture: &str) -> Result<Vec<T>, DiscoveryError> {
+    fn listing<T>(&self, fixture: &str) -> Result<Vec<T>, DiscoveryError>
+    where
+        T: DeserializeOwned,
+    {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if matches!(self.failure, Failure::Call) {
             return Err(DiscoveryError::Session(SessionError::Cancelled));

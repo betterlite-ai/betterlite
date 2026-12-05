@@ -37,7 +37,7 @@ impl Connection for Replay {
     fn fingerprint(&self) -> Result<String, DiscoveryError> {
         Ok("fingerprint".to_owned())
     }
-    async fn list_prompts(&mut self) -> Result<Vec<Prompt>, DiscoveryError> {
+    async fn list_prompts(self) -> Result<Vec<Prompt>, DiscoveryError> {
         let count = self.calls.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         if self.fail {
             return Err(DiscoveryError::Session(SessionError::Cancelled));
@@ -46,10 +46,10 @@ impl Connection for Replay {
             r#"[{{"name":"item{count}"}}]"#
         ))?)
     }
-    async fn list_resources(&mut self) -> Result<Vec<Resource>, DiscoveryError> {
+    async fn list_resources(self) -> Result<Vec<Resource>, DiscoveryError> {
         Ok(Vec::new())
     }
-    async fn list_templates(&mut self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
+    async fn list_templates(self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
         Ok(Vec::new())
     }
     async fn get_prompt(

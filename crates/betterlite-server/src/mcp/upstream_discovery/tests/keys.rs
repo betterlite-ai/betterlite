@@ -2,10 +2,15 @@
 use super::super::key::{DiscoveryKey, discovery_key};
 use super::support::{request, server};
 use crate::mcp::upstream_auth::Headers;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::credentials::AuthValue;
 use rstest::rstest;
 use secrecy::SecretString;
+
+fn auth_record(source: &str) -> UserAPIKeyAuth {
+    let fields = serde_json::from_str(source).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
 
 #[rstest]
 #[case::required(r#", "auth_type":"oauth2""#)]
@@ -17,12 +22,9 @@ use secrecy::SecretString;
 )]
 fn per_user_identity(#[case] extra: &str) {
     let server = server(extra);
-    let alice: UserAPIKeyAuth =
-        serde_json::from_str(r#"{"user_id":"alice","api_key":"key-a"}"#).unwrap();
-    let bob: UserAPIKeyAuth =
-        serde_json::from_str(r#"{"user_id":"bob","api_key":"key-a"}"#).unwrap();
-    let rotated: UserAPIKeyAuth =
-        serde_json::from_str(r#"{"user_id":"alice","api_key":"key-b"}"#).unwrap();
+    let alice = auth_record(r#"{"user_id":"alice","api_key":"key-a"}"#);
+    let bob = auth_record(r#"{"user_id":"bob","api_key":"key-a"}"#);
+    let rotated = auth_record(r#"{"user_id":"alice","api_key":"key-b"}"#);
     let mut request = request(&server, &[]);
     let anonymous = discovery_key(&request, None).unwrap();
     assert!(anonymous.1.is_some());
@@ -38,7 +40,7 @@ fn per_user_identity(#[case] extra: &str) {
 fn shared_key_ignores_identity() {
     let server = server("");
     let mut request = request(&server, &[]);
-    let auth: UserAPIKeyAuth = serde_json::from_str(r#"{"user_id":"alice"}"#).unwrap();
+    let auth = auth_record(r#"{"user_id":"alice"}"#);
     request.caller.auth = Some(&auth);
     request.subject_token = Some(SecretString::from(""));
     request.stdio_env = Some(Headers::new());
@@ -73,7 +75,7 @@ fn credential_inputs_partition(#[case] dimension: u8, #[case] digest: &str) {
     let first = discovery_key(&request, Some("one")).unwrap();
     assert_eq!(first.1.as_deref(), Some(digest));
     assert_ne!(first, discovery_key(&request, Some("two")).unwrap());
-    let principal: UserAPIKeyAuth = serde_json::from_str(r#"{"user_id":"unrelated"}"#).unwrap();
+    let principal = auth_record(r#"{"user_id":"unrelated"}"#);
     request.caller.auth = Some(&principal);
     assert_eq!(first, discovery_key(&request, Some("one")).unwrap());
 }

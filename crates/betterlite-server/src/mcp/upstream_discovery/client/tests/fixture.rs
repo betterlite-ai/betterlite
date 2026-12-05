@@ -136,7 +136,10 @@ use betterlite_mcp::client::http_transport::capture::{
 use betterlite_mcp::client::http_transport::send::HttpBase;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{LocalPoolHandle, TaskTracker},
+};
 impl ErrorCapture for Ports {
     fn capture<'body>(
         &'body self,
@@ -167,6 +170,7 @@ pub(super) fn clients() -> LiveClients {
             SDK_SHUTDOWN,
         )),
         tasks,
+        local: LocalPoolHandle::new(1),
         shutdown: CancellationToken::new(),
         resources: ResourceSettings {
             listing_timeout: Duration::from_secs(30),

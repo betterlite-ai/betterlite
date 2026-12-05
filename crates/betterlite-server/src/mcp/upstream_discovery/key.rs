@@ -55,7 +55,10 @@ pub fn discovery_key(
         Some(hash_material(&material)?),
     ))
 }
-fn hash_material<T: Serialize>(material: &T) -> Result<String, DiscoveryError> {
+fn hash_material<T>(material: &T) -> Result<String, DiscoveryError>
+where
+    T: Serialize,
+{
     let encoded = SecretString::from(serde_json::to_string(material)?);
     Ok(hex::encode(Sha256::digest(
         encoded.expose_secret().as_bytes(),

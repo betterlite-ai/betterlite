@@ -19,20 +19,26 @@ impl TokenInvalidation for OAuthStore<'_> {
         Ok(())
     }
 }
-impl<Backend: TokenCacheBackend> TokenInvalidation for MCPPerUserTokenCache<Backend> {
+impl<Backend> TokenInvalidation for MCPPerUserTokenCache<Backend>
+where
+    Backend: TokenCacheBackend,
+{
     async fn invalidate(&self, user: &str, server: &str) -> Result<(), TokenStoreUnavailable> {
         self.delete(user, server).await;
         Ok(())
     }
 }
 impl Lists {
-    pub async fn invalidate_user_oauth<Store: TokenInvalidation, Legacy: TokenInvalidation>(
+    pub async fn invalidate_user_oauth<Store, Legacy>(
         &self,
         user: &str,
         server: &str,
         store: &Store,
         legacy: &Legacy,
-    ) {
+    ) where
+        Store: TokenInvalidation,
+        Legacy: TokenInvalidation,
+    {
         self.invalidate(server);
         if let Err(error) = store.invalidate(user, server).await {
             tracing::warn!(
