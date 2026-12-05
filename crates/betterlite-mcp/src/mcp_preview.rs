@@ -40,8 +40,8 @@ pub enum Outcome<T> {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ErrorResponse {
-    status: &'static str,
-    error: bool,
+    pub status: &'static str,
+    pub error: bool,
     pub message: String,
 }
 

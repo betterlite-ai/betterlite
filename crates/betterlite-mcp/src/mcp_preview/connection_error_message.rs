@@ -24,12 +24,15 @@ pub fn connection_error_message(
         .unwrap_or_else(|| unknown_message(reference))
 }
 
-pub(super) fn describe_failure<Source: Error + 'static>(
+pub(super) fn describe_failure<Source>(
     failure: &Failure<Source>,
     url: Option<&str>,
     timeouts: (Duration, Duration),
     reference: Uuid,
-) -> Result<ErrorResponse, Cancelled> {
+) -> Result<ErrorResponse, Cancelled>
+where
+    Source: Error + 'static,
+{
     let mut pending = vec![failure];
     let mut errors = Vec::new();
     while let Some(node) = pending.pop() {

@@ -124,7 +124,10 @@ fn searches_all_group_members_and_sources() {
 #[case::other_code(McpFailure { code: -32000, message: String::new(), context: Some(ErrorContext::Timeout) }, false)]
 #[case::unknown(io::Error::other("private"), false)]
 #[case::sdk(request_error("tools/list", ServiceError::Timeout { timeout: Duration::ZERO }), true)]
-fn read_timeout_detection<Source: Error + 'static>(#[case] source: Source, #[case] expected: bool) {
+fn read_timeout_detection<Source>(#[case] source: Source, #[case] expected: bool)
+where
+    Source: Error + 'static,
+{
     assert_eq!(super::traversal::is_read_timeout(&source), expected);
 }
 
@@ -132,7 +135,10 @@ fn read_timeout_detection<Source: Error + 'static>(#[case] source: Source, #[cas
 #[case::session(SessionError::<SdkError>::Cancelled)]
 #[case::service(ServiceError::Cancelled { reason: Some("secret".to_owned()) })]
 #[case::wrapped(SdkError::Service(ServiceError::Cancelled { reason: None }))]
-fn cancellation_propagates<Source: Error + 'static>(#[case] source: Source) {
+fn cancellation_propagates<Source>(#[case] source: Source)
+where
+    Source: Error + 'static,
+{
     let failure = Failure::Error(Arc::new(source));
     assert_eq!(
         super::describe_failure(

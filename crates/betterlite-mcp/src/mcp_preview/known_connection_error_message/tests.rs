@@ -40,7 +40,10 @@ use crate::credential_contracts::errors::CredError;
 #[case::closed(ServiceError::TransportClosed, "closed before")]
 #[case::terminated(McpFailure { code: 32600, message: "Session terminated".to_owned(), context: None }, "session was terminated")]
 #[case::rpc(McpFailure { code: 42, message: String::new(), context: None }, "JSON-RPC code 42")]
-fn known_messages<Source: Error + 'static>(#[case] source: Source, #[case] phrase: &str) {
+fn known_messages<Source>(#[case] source: Source, #[case] phrase: &str)
+where
+    Source: Error + 'static,
+{
     let message = known_connection_error_message(&source, None, Duration::from_secs(30)).unwrap();
     assert!(message.contains(phrase));
 }
@@ -89,7 +92,10 @@ fn validates_protocol_without_arbitrary_json_classification() {
 #[case::interrupt(McpHttpError::Request(HttpError::Timeout), "interrupted")]
 #[case::closed(ServiceError::TransportClosed, "closed before")]
 #[case::unexpected(ServiceError::UnexpectedResponse, "invalid MCP response")]
-fn runtime_errors<Source: Error + 'static>(#[case] source: Source, #[case] expected: &str) {
+fn runtime_errors<Source>(#[case] source: Source, #[case] expected: &str)
+where
+    Source: Error + 'static,
+{
     assert!(
         known_connection_error_message(&source, None, Duration::ZERO)
             .unwrap()

@@ -23,7 +23,7 @@ use crate::client::sessions::error::McpFailure;
 use crate::credentials::{AuthValue, Request};
 use crate::outbound_credentials::adapter::{to_server_spec, to_subject};
 use crate::server_payload::request::NewMCPServerRequest;
-use crate::server_record::OAuth2Flow;
+use crate::server_record::OAuth2Flow::{self, AuthorizationCode, ClientCredentials};
 
 fn request(input: &str) -> PreviewRequest {
     PreviewRequest {
@@ -81,23 +81,18 @@ fn credentials_default_to_absent(#[case] source: &str) {
 }
 
 #[rstest]
-#[case::inferred(
-    None,
-    Some("https://issuer/token"),
-    Some(OAuth2Flow::ClientCredentials),
-    false
-)]
+#[case::inferred(None, Some("https://issuer/token"), Some(ClientCredentials), false)]
 #[case::explicit(
-    Some(OAuth2Flow::ClientCredentials),
+    Some(ClientCredentials),
     Some("https://issuer/token"),
-    Some(OAuth2Flow::ClientCredentials),
+    Some(ClientCredentials),
     false
 )]
-#[case::no_endpoint(Some(OAuth2Flow::ClientCredentials), None, None, true)]
+#[case::no_endpoint(Some(ClientCredentials), None, None, true)]
 #[case::interactive(
-    Some(OAuth2Flow::AuthorizationCode),
+    Some(AuthorizationCode),
     Some("https://issuer/token"),
-    Some(OAuth2Flow::AuthorizationCode),
+    Some(AuthorizationCode),
     true
 )]
 fn oauth_flow_and_headers(
@@ -114,21 +109,14 @@ fn oauth_flow_and_headers(
         .oauth2_headers
         .insert("Authorization".to_owned(), SecretString::from("caller"));
     let prepared = prepare_client(input).unwrap();
-    assert_eq!(prepared.server.fields.oauth2_flow, expected);
-    assert_eq!(prepared.server.fields.client_id.as_deref(), Some("id"));
+    let fields = &prepared.server.fields;
+    assert_eq!(fields.oauth2_flow, expected);
+    assert_eq!(fields.client_id.as_deref(), Some("id"));
     assert_eq!(
-        prepared
-            .server
-            .fields
-            .client_secret
-            .as_ref()
-            .unwrap()
-            .0
-            .0
-            .expose_secret(),
+        fields.client_secret.as_ref().unwrap().0.0.expose_secret(),
         "secret"
     );
-    assert_eq!(prepared.server.fields.scopes, Some(vec!["read".to_owned()]));
+    assert_eq!(fields.scopes, Some(vec!["read".to_owned()]));
     assert_eq!(
         prepared.extra_headers.contains_key("Authorization"),
         forwarded
@@ -375,14 +363,8 @@ fn prepared_fields_and_header_priority() {
         Some("https://issuer/register")
     );
     assert_eq!(fields.instructions.as_deref(), Some("hello"));
-    assert_eq!(
-        prepared
-            .extra_headers
-            .get("X-Test")
-            .unwrap()
-            .expose_secret(),
-        "static"
-    );
+    let header = prepared.extra_headers.get("X-Test").unwrap();
+    assert_eq!(header.expose_secret(), "static");
     assert_eq!(
         prepared.raw_headers.get("X-Env").unwrap().expose_secret(),
         "safe"

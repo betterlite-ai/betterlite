@@ -15,9 +15,9 @@ use crate::client::sessions::error::{McpFailure, SessionError};
 use crate::client::sessions::stream::StreamFailure;
 use crate::credential_contracts::errors::CredError;
 
-pub(super) fn causes(
-    error: &(dyn Error + 'static),
-) -> impl Iterator<Item = &(dyn Error + 'static)> {
+pub(super) fn causes<'error>(
+    error: &'error (dyn Error + 'static),
+) -> impl Iterator<Item = &'error (dyn Error + 'static)> {
     successors(Some(error), |current| next_source(*current)).scan(HashSet::new(), |seen, cause| {
         seen.insert(ptr::from_ref(cause).cast::<()>())
             .then_some(cause)
