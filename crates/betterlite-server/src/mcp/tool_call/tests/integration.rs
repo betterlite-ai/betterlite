@@ -64,6 +64,7 @@ use betterlite_openai::openai_base_config::Object as HookData;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::future::BoxFuture;
+use rmcp::model::ProgressToken;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -118,10 +119,11 @@ impl KeyTeamToolAccess for Access {
         Ok(true)
     }
 }
-struct Host;
+struct Host(Mutex<Vec<f64>>);
 impl ProgressHost for Host {
     type Error = io::Error;
-    async fn report(&self, _progress: f64, _total: Option<f64>) -> Result<(), io::Error> {
+    async fn report(&self, progress: f64, _total: Option<f64>) -> Result<(), io::Error> {
+        self.0.lock().unwrap().push(progress);
         Ok(())
     }
 }
@@ -397,6 +399,13 @@ struct Rpc {
 #[derive(Deserialize)]
 struct Params {
     arguments: Option<Object>,
+    #[serde(rename = "_meta")]
+    meta: Option<ProgressMeta>,
+}
+#[derive(Deserialize)]
+struct ProgressMeta {
+    #[serde(rename = "progressToken")]
+    token: ProgressToken,
 }
 type Received = Arc<Mutex<Vec<(HeaderMap, Option<Object>)>>>;
 
@@ -414,11 +423,26 @@ async fn upstream(
         }
         "tools/list" => r#"{"tools":[]}"#,
         "tools/call" => {
+            let token = rpc
+                .params
+                .as_ref()
+                .and_then(|params| params.meta.as_ref())
+                .map(|meta| serde_json::to_string(&meta.token).unwrap());
             let arguments = rpc.params.and_then(|params| params.arguments);
+            let report_progress = arguments
+                .as_ref()
+                .is_some_and(|values| values.contains_key("report_progress"));
             let needs_input = arguments
                 .as_ref()
                 .is_some_and(|values| values.contains_key("request_input"));
             seen.lock().unwrap().push((headers, arguments));
+            if report_progress {
+                let progress_token = token.unwrap();
+                let body = format!(
+                    "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":{progress_token},\"progress\":1,\"total\":2}}}}\n\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"progressed\"}}]}}}}\n\n"
+                );
+                return ([("content-type", "text/event-stream")], body).into_response();
+            }
             if needs_input {
                 return ([("content-type", "application/json")], format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"resultType":"input_required","requestState":"opaque"}}}}"#)).into_response();
             }
@@ -745,4 +769,38 @@ async fn openapi_exchange_uses_original_caller_subject_and_resolved_headers() {
         context.resolved_auth_headers.get("Authorization").unwrap(),
         "Bearer stale"
     );
+}
+
+#[tokio::test]
+async fn dispatch_forwards_upstream_progress_to_the_host() {
+    let router = Router::new()
+        .route("/mcp", post(upstream))
+        .with_state(Arc::new(Mutex::new(Vec::new())));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut record = server();
+    record.fields.url = Some(format!("http://{address}/mcp"));
+    let world = World::new(&record);
+    let host = Host(Mutex::new(Vec::new()));
+    let mut input = request();
+    input.progress = Some(&host);
+    input.arguments = serde_json::from_str(r#"{"report_progress":true}"#).unwrap();
+    let result = Box::pin(
+        world
+            .calls()
+            .call_tool(input, &Access, &mut McpContext::default()),
+    )
+    .await
+    .unwrap();
+    let ToolCallResult::Complete(complete) = result else {
+        panic!("expected completion");
+    };
+    assert!(!complete.is_error, "{complete:?}");
+    let updates = host.0.lock().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates.first().unwrap().to_bits(), 1.0_f64.to_bits());
 }
