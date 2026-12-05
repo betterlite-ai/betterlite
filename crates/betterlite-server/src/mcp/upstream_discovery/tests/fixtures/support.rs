@@ -18,6 +18,7 @@ use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
 use std::future::{Future, ready};
 use std::io::{self, Write};
+use std::iter::{empty, once};
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
@@ -76,6 +77,13 @@ impl ClientFactory for Fake {
         ready(Ok(self.clone()))
     }
 }
+macro_rules! detail_responses {
+    ($($method:ident($argument:ident: $input:ty) -> $output:ty, $fixture:literal, $fields:expr;)*) => {
+        $(fn $method(&mut self, $argument: $input) -> impl Future<Output = Result<$output, DiscoveryError>> + Send {
+            ready(self.response($fixture, $fields))
+        })*
+    };
+}
 impl Connection for Fake {
     fn fingerprint(&self) -> Result<String, DiscoveryError> {
         if matches!(self.failure, Failure::Fingerprint) {
@@ -94,41 +102,13 @@ impl Connection for Fake {
     ) -> impl Future<Output = Result<Vec<ResourceTemplate>, DiscoveryError>> + Send {
         ready(self.listing(r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#))
     }
-    fn get_prompt(
-        &mut self,
-        request: GetPromptRequestParams,
-    ) -> impl Future<Output = Result<GetPromptResult, DiscoveryError>> + Send {
-        if matches!(self.failure, Failure::Call) {
-            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
-        }
-        self.observed
-            .lock()
-            .unwrap()
-            .push(("prompt".to_owned(), request.name));
-        self.observed
-            .lock()
-            .unwrap()
-            .extend(request.arguments.unwrap());
-        ready(
-            serde_json::from_str(r#"{"messages":[],"description":"result"}"#)
-                .map_err(DiscoveryError::from),
-        )
-    }
-    fn read_resource(
-        &mut self,
-        url: Url,
-    ) -> impl Future<Output = Result<ReadResourceResult, DiscoveryError>> + Send {
-        if matches!(self.failure, Failure::Call) {
-            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
-        }
-        self.observed
-            .lock()
-            .unwrap()
-            .push(("uri".to_owned(), url.to_string()));
-        ready(
-            serde_json::from_str(r#"{"contents":[{"uri":"file:///r","text":"read"}]}"#)
-                .map_err(DiscoveryError::from),
-        )
+    detail_responses! {
+        get_prompt(request: GetPromptRequestParams) -> GetPromptResult,
+        r#"{"messages":[],"description":"result"}"#,
+        once(("prompt".to_owned(), request.name)).chain(request.arguments.unwrap_or_default());
+        read_resource(url: Url) -> ReadResourceResult,
+        r#"{"contents":[{"uri":"file:///r","text":"read"}]}"#,
+        once(("uri".to_owned(), url.to_string()));
     }
 }
 impl Fake {
@@ -137,9 +117,20 @@ impl Fake {
         T: DeserializeOwned,
     {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.response(fixture, empty())
+    }
+    fn response<T, Fields>(&self, fixture: &str, fields: Fields) -> Result<T, DiscoveryError>
+    where
+        T: DeserializeOwned,
+        Fields: IntoIterator<Item = (String, String)>,
+    {
         if matches!(self.failure, Failure::Call) {
             return Err(DiscoveryError::Session(SessionError::Cancelled));
         }
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(fields);
         Ok(serde_json::from_str(fixture)?)
     }
 }
