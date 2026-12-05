@@ -151,7 +151,6 @@ fn the_pins_fill_the_matching_deployment_fields() {
     assert!(deployments[2].base_model.is_none());
 }
 
-// the pin fields a deployment carries, as the embedding aliases fill them
 type PinView<'pin> = (
     Option<&'pin str>,
     Option<&'pin str>,
