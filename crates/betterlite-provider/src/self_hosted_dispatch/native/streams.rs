@@ -213,3 +213,5 @@ impl From<ChunkSource> for StreamError {
         }
     }
 }
+
+mod tests;
