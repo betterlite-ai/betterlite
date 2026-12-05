@@ -743,6 +743,15 @@ fn prepare_tools_without_tools_keeps_all_absent() {
     assert!(!prepared.uses_gateway);
 }
 
+// the follow-up port hands the file search loop's JSON tools back to the typed create call (main.py:378-L385)
+#[test]
+fn follow_up_tools_stay_typed() {
+    let found: Vec<Json> = vec![parse(r#"{"type":"function","name":"lookup"}"#)];
+    let converted = super::adapter::converted_tools(&found).unwrap();
+    let expected: Json = parse(r#"[{"type":"function","name":"lookup"}]"#);
+    assert_eq!(tools_value(Some(converted.as_slice())), expected);
+}
+
 // a create answer that is not a Responses response goes back unchanged without tool execution (main.py:327)
 #[tokio::test]
 async fn gateway_mcp_round_keeps_a_non_response_answer() {

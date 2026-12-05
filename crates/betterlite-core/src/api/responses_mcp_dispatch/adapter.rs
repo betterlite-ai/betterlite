@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::response_input::ResponsesTool;
 use thiserror::Error;
@@ -91,14 +92,7 @@ where
         &self,
         request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, Self::Error> {
-        let mut tools: Option<Vec<ResponsesTool>> = None;
-        if let Some(found) = request.tools {
-            let mut converted: Vec<ResponsesTool> = Vec::with_capacity(found.len());
-            for tool in found {
-                converted.push(transcode(tool)?);
-            }
-            tools = Some(converted);
-        }
+        let tools = request.tools.map(converted_tools).transpose()?;
         let mut params = ParameterMap::new();
         for (name, value) in request.kwargs {
             params.insert(name.clone(), json_value(value));
@@ -112,4 +106,13 @@ where
         };
         self.respond(&call).await
     }
+}
+
+// the follow-up port carries tool JSON, and the create call takes the typed responses tools back
+pub(super) fn converted_tools(found: &[Json]) -> Result<Vec<ResponsesTool>, ResponseRewriteError> {
+    let mut converted: Vec<ResponsesTool> = Vec::with_capacity(found.len());
+    for tool in found {
+        converted.push(transcode(tool)?);
+    }
+    Ok(converted)
 }
