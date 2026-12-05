@@ -105,17 +105,11 @@ fn prepare_scenario_config(
     let (group_dir, first_config, second_config) =
         config::prepare_gateway_configs(root, http_case, fixtures, mock_base_url)?;
     let gateway_files = files::write(&group_dir, http_case, mock_base_url)?;
-    let first_case_env = native_feature_eligibility::child_environment(
-        http_case,
-        true,
-        mock_base_url,
-        &gateway_files.litellm,
-    )?;
-    let second_case_env = native_feature_eligibility::child_environment(
+    let (first_case_env, second_case_env) = native_feature_eligibility::gateway_environments(
         http_case,
         self_check,
         mock_base_url,
-        &gateway_files.betterlite,
+        &gateway_files,
     )?;
     Ok(ScenarioConfig {
         group_dir,

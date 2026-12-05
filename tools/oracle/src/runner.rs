@@ -178,17 +178,11 @@ fn run_group_capture(input: GroupCaptureInput<'_>) -> Result<Vec<bool>, OracleEr
     let (group_dir, first_config, second_config) =
         config::prepare_gateway_configs(root, first_case, fixtures, &mock.base_url)?;
     let gateway_files = files::write(&group_dir, first_case, &mock.base_url)?;
-    let first_case_env = native_feature_eligibility::child_environment(
-        first_case,
-        true,
-        &mock.base_url,
-        &gateway_files.litellm,
-    )?;
-    let second_case_env = native_feature_eligibility::child_environment(
+    let (first_case_env, second_case_env) = native_feature_eligibility::gateway_environments(
         first_case,
         options.self_check,
         &mock.base_url,
-        &gateway_files.betterlite,
+        &gateway_files,
     )?;
     let first_input = GatewayInput {
         options,

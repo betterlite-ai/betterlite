@@ -59,7 +59,7 @@ fn decode(
     };
     decode_case(
         Path::new("<files>"),
-        &serde_json::to_vec(&document).unwrap(),
+        &serde_json::to_vec(&document).map_err(OracleError::Json)?,
     )
 }
 

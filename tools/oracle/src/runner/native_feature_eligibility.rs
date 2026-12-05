@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::files::GatewayFiles;
 use crate::OracleError;
 use crate::case::Case;
 
@@ -47,6 +48,18 @@ pub(super) fn child_environment(
         environment.insert("PYTHONPATH".to_owned(), FIXTURE_DIRECTORY.to_owned());
     }
     Ok(environment)
+}
+
+// Both pipelines hand each gateway its own environment, one value per files tree.
+pub(super) fn gateway_environments(
+    case: &Case,
+    self_check: bool,
+    upstream: &str,
+    gateway_files: &GatewayFiles,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), OracleError> {
+    let litellm = child_environment(case, true, upstream, &gateway_files.litellm)?;
+    let betterlite = child_environment(case, self_check, upstream, &gateway_files.betterlite)?;
+    Ok((litellm, betterlite))
 }
 
 pub(crate) fn write_marker(directory: &Path, eligible: bool) -> Result<(), OracleError> {
