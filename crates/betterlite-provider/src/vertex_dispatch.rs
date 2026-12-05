@@ -80,9 +80,8 @@ impl Adapter for VertexAi {
         _catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         let OperationRequest::VertexAi(vertex) = request else {
-            return Err(OperationError::UnsupportedOperation {
+            return Err(OperationError::UnavailableAdapter {
                 provider: String::from(Self::NAME),
-                operation: String::from("provider endpoint"),
             });
         };
         Ok(PreparedRequest::VertexAi(VertexAiPrepared {

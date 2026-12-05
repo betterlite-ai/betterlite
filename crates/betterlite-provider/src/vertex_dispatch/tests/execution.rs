@@ -353,7 +353,11 @@ fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     if legacy_stream {
         optional_params.insert(String::from("stream"), Json::Bool(true));
     }
-    let text = String::from(r#"{"type": "authorized_user"}"#);
+    // B1301's decoder requires all three fields of an authorized_user document, not just its type
+    let text = String::from(concat!(
+        r#"{"type": "authorized_user", "client_id": "oracle-client", "#,
+        r#""client_secret": "oracle-secret", "refresh_token": "oracle-refresh"}"#,
+    ));
     let credentials = ConfiguredCredentials::from_text(text).expect("the credential decodes");
     Resolution {
         entry: Entry::Normal,
