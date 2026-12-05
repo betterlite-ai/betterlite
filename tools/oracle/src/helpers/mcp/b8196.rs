@@ -83,16 +83,7 @@ impl Helper for Op {
     }
 }
 fn headers(input: &Input) -> HelperResult {
-    let raw: Vec<_> = input
-        .raw
-        .as_ref()
-        .map(|values| {
-            values
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let raw: Vec<_> = input.raw.clone().unwrap_or_default().into_iter().collect();
     let request = HeaderInput {
         per_server: input.per_server.as_ref(),
         fallback: input.fallback.as_ref(),

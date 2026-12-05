@@ -1,13 +1,17 @@
 import asyncio
 import json
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Literal, NotRequired, TypedDict
 
 from httpx import ASGITransport, AsyncClient
 from httpx_sse import aconnect_sse
 from litellm.proxy._experimental.mcp_server import operations
 from litellm.proxy._experimental.mcp_server.byok_credential_cache import cache_byok_credential
-from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
+    MCPServerManager,
+    global_mcp_server_manager,
+)
 from litellm.proxy._experimental.mcp_server.server import app
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
@@ -43,6 +47,11 @@ class Input(TypedDict):
     user: str | None
 
 
+class CapturedHeaders(TypedDict):
+    auth: str | dict[str, str] | None
+    extra: dict[str, str] | None
+
+
 class Capture(MCPServerManager):
     @override
     def server_exposes_tool(self, server: MCPServer, tool_name: str) -> bool:
@@ -61,7 +70,7 @@ class Capture(MCPServerManager):
         client_ip: str | None = None,
     ) -> GetPromptResult:
         return GetPromptResult(
-            description=json.dumps({"auth": mcp_auth_header, "extra": extra_headers}),
+            description=json.dumps(CapturedHeaders(auth=mcp_auth_header, extra=extra_headers)),
             messages=[],
         )
 
@@ -69,15 +78,18 @@ class Capture(MCPServerManager):
 async def answer(input_value: Input) -> JsonValue:
     server = TypeAdapter(MCPServer).validate_python(input_value["server"])
     server.allow_all_keys = True
-    manager = Capture()
+    manager = global_mcp_server_manager
+    previous_class = manager.__class__
+    previous_config = manager.config_mcp_servers
+    previous_registry = manager.registry
+    manager.__class__ = Capture
+    manager.registry = {}
     configured = [TypeAdapter(MCPServer).validate_python(item) for item in input_value["servers"]]
     for item in configured:
         item.allow_all_keys = True
     manager.config_mcp_servers = {item.server_id: item for item in configured}
     if input_value["operation"] != "initialize":
         manager.config_mcp_servers = {server.server_id: server}
-    old_manager = operations.global_mcp_server_manager
-    operations.global_mcp_server_manager = manager
     try:
         if input_value["operation"] == "initialize":
             return await initialize_answer(input_value["fallback"])
@@ -94,7 +106,9 @@ async def answer(input_value: Input) -> JsonValue:
             raise ValueError("Header probe returned no capture")
         return TypeAdapter(JsonValue).validate_json(result.description)
     finally:
-        operations.global_mcp_server_manager = old_manager
+        manager.__class__ = previous_class
+        manager.config_mcp_servers = previous_config
+        manager.registry = previous_registry
 
 
 async def byok_answer(input_value: Input, server: MCPServer) -> JsonValue:
@@ -131,30 +145,40 @@ class InitResponse(TypedDict):
     result: InitResult
 
 
+class InitParams(TypedDict):
+    protocolVersion: str
+    capabilities: dict[str, JsonValue]
+    clientInfo: dict[str, str]
+
+
+class InitCall(TypedDict):
+    jsonrpc: str
+    id: int
+    method: str
+    params: InitParams
+
+
 async def initialize_answer(api_key: str | None) -> JsonValue:
     headers = {"Accept": "application/json, text/event-stream"}
     if api_key is not None:
         headers["x-litellm-api-key"] = api_key
-    async with AsyncClient(transport=ASGITransport(app=app)) as client:
-        async with aconnect_sse(
-            client,
-            "POST",
-            "http://oracle/mcp",
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "oracle", "version": "1"},
-                },
-            },
-        ) as stream:
-            if stream.response.status_code != 200:
-                return {"status": stream.response.status_code}
-            async for event in stream.aiter_sse():
-                response = TypeAdapter(InitResponse).validate_json(event.data)
-                return {"instructions": response["result"].get("instructions")}
+    payload = InitCall(
+        jsonrpc="2.0",
+        id=1,
+        method="initialize",
+        params=InitParams(
+            protocolVersion="2025-03-26",
+            capabilities={},
+            clientInfo={"name": "oracle", "version": "1"},
+        ),
+    )
+    async with (
+        AsyncClient(transport=ASGITransport(app=app)) as client,
+        aconnect_sse(client, "POST", "http://oracle/mcp", headers=headers, json=payload) as stream,
+    ):
+        if stream.response.status_code != HTTPStatus.OK:
+            return {"status": stream.response.status_code}
+        async for event in stream.aiter_sse():
+            response = TypeAdapter(InitResponse).validate_json(event.data)
+            return {"instructions": response["result"].get("instructions")}
     return {"instructions": None}

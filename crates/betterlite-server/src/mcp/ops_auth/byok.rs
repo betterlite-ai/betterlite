@@ -65,40 +65,39 @@ impl<Store: CredentialRead> ByokChecks<'_, Store> {
         server: &MCPServer,
         user: Option<&str>,
     ) -> Result<Option<SecretString>, ByokError> {
-        if !server.fields.is_byok {
-            return Ok(None);
-        }
-        let Some(id) = user else { return Ok(None) };
-        match self.lookup(id, &server.fields.server_id).await? {
-            Lookup::Unavailable => Ok(None),
+        match self.lookup(server, user).await? {
             Lookup::Credential(value) => Ok(value),
+            Lookup::NotRequired | Lookup::IdentityMissing | Lookup::Unavailable => Ok(None),
         }
     }
 
     pub async fn check(&self, server: &MCPServer, user: Option<&str>) -> Result<(), ByokError> {
-        if !server.fields.is_byok {
-            return Ok(());
-        }
-        let Some(id) = user else {
-            return Err(self.challenge(server, Failure::Identity));
+        let failure = match self.lookup(server, user).await? {
+            Lookup::NotRequired | Lookup::Credential(Some(_)) => return Ok(()),
+            Lookup::IdentityMissing => Failure::Identity,
+            Lookup::Unavailable => Failure::Database,
+            Lookup::Credential(None) => Failure::Credential,
         };
-        match self.lookup(id, &server.fields.server_id).await? {
-            Lookup::Unavailable => Err(self.challenge(server, Failure::Database)),
-            Lookup::Credential(None) => Err(self.challenge(server, Failure::Credential)),
-            Lookup::Credential(Some(_credential)) => Ok(()),
-        }
+        Err(self.challenge(server, failure))
     }
 
-    async fn lookup(&self, user: &str, server: &str) -> Result<Lookup, ByokError> {
-        if let Some(hit) = self.cache.get_cached_byok_credential(user, server) {
+    async fn lookup(&self, server: &MCPServer, user: Option<&str>) -> Result<Lookup, ByokError> {
+        if !server.fields.is_byok {
+            return Ok(Lookup::NotRequired);
+        }
+        let Some(id) = user else {
+            return Ok(Lookup::IdentityMissing);
+        };
+        let server_id = &server.fields.server_id;
+        if let Some(hit) = self.cache.get_cached_byok_credential(id, server_id) {
             return Ok(Lookup::Credential(hit.credential));
         }
         let Some(database) = self.database else {
             return Ok(Lookup::Unavailable);
         };
-        let credential = database.credential(user, server).await?;
+        let credential = database.credential(id, server_id).await?;
         self.cache
-            .cache_byok_credential(user, server, credential.clone());
+            .cache_byok_credential(id, server_id, credential.clone());
         Ok(Lookup::Credential(credential))
     }
 
@@ -146,6 +145,8 @@ enum Failure {
 }
 
 enum Lookup {
+    NotRequired,
+    IdentityMissing,
     Unavailable,
     Credential(Option<SecretString>),
 }
