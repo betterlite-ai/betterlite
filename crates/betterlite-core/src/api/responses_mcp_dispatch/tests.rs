@@ -1,0 +1,749 @@
+#![cfg(test)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "a behavior test asserts one whole dispatch outcome, the calls it made and the answer it returned"
+)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_openai::api::vector_store_records::records::vector::{
+    VectorStoreSearchResponse, VectorStoreSearchResult,
+};
+use betterlite_openai::response_input::{ResponsesInput, ResponsesTool};
+use betterlite_prompts::arguments::json::Object;
+use indexmap::IndexMap;
+use rstest::rstest;
+use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
+
+use super::records::{
+    DispatchCall, DispatchCallParams, DispatchDiagnostic, DispatchDiscovery, DispatchExecution,
+    DispatchRequest, DispatchSettings, FileSearchCallParams, FileSearchDispatch,
+    ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult, ResponsesMcpHandled,
+};
+use super::{GatewayCreate, ResponsesMcpDispatch};
+use crate::api::api_boundaries::ApiLimits;
+use crate::api::responses_create::bridge::{Created, StampedResponse};
+use crate::api::responses_create::execute::mock_responses_api_response;
+use crate::api::responses_file_search_loop::ports::{
+    FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
+};
+use crate::api::responses_file_search_loop::records::{ClockSource, IdSource};
+use crate::api::responses_json::json_value;
+use crate::api::responses_mcp_discovery::records::{GuardrailContext, McpRequestContext};
+use crate::api::responses_mcp_execute::ResponsesMcpExecuteInput;
+use crate::api::responses_mcp_execute::error::ExecuteError;
+use crate::api::responses_mcp_followup::records::{MetadataAuth, StreamingAuth};
+use crate::api::responses_mcp_results::McpToolResult;
+use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
+use crate::api::responses_mcp_stream_round::error::StreamError;
+use crate::api::responses_mcp_stream_round::log::{RoundDiagnostic, RoundLevel, RoundLog};
+use crate::api::responses_mcp_stream_round::provider::{InitialAnswer, InitialProvider};
+use crate::api::responses_mcp_tool_selection::McpToolCall;
+use crate::api::responses_parameters::mcp_headers::McpHeaders;
+use crate::api::responses_provider_selection::ParameterMap;
+
+const MODEL: &str = "gpt-5";
+const GATEWAY_TOOL: &str = r#"{"type":"mcp","server_url":"litellm_proxy/mcp/weather","server_label":"weather","require_approval":"always"}"#;
+const AUTO_GATEWAY_TOOL: &str = r#"{"type":"mcp","server_url":"litellm_proxy/mcp/weather","server_label":"weather","require_approval":"never"}"#;
+const NATIVE_TOOL: &str =
+    r#"{"type":"mcp","server_url":"https://native.example.com/mcp","server_label":"native"}"#;
+const FUNCTION_TOOL: &str = r#"{"type":"function","name":"lookup","parameters":{"type":"object"}}"#;
+const TRANSFORMED_TOOL: &str = r#"{"type":"function","name":"get_weather","description":"a lookup","parameters":{"type":"object","properties":{},"additionalProperties":false},"strict":false}"#;
+const SHORT_ID: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_ID: &str = "fedcba9876543210fedcba9876543210";
+
+fn parse<T>(text: &str) -> T
+where
+    T: DeserializeOwned,
+{
+    serde_json::from_str(text).unwrap()
+}
+
+fn params(entries: &[(&str, &str)]) -> ParameterMap {
+    entries
+        .iter()
+        .map(|(name, value)| (String::from(*name), parse::<JsonValue>(value)))
+        .collect()
+}
+
+fn ids(values: &[&str]) -> IdSource {
+    let remaining = Arc::new(Mutex::new(
+        values
+            .iter()
+            .map(|value| String::from(*value))
+            .collect::<VecDeque<String>>(),
+    ));
+    Arc::new(move || {
+        remaining
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| String::from(SHORT_ID))
+    })
+}
+
+fn clock() -> ClockSource {
+    Arc::new(|| Decimal::from(1_700_000_000_i64))
+}
+
+fn response(id: &str, output: &str) -> ResponsesApiResponse {
+    parse(&format!(
+        r#"{{"id":"{id}","created_at":1700000000,"model":"{MODEL}","status":"completed","output":[{output}]}}"#
+    ))
+}
+
+fn message_output(text: &str) -> String {
+    format!(
+        r#"{{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{{"type":"output_text","text":"{text}","annotations":[]}}]}}"#
+    )
+}
+
+fn stamped(response: ResponsesApiResponse) -> Created<()> {
+    Created::Responses(Box::new(StampedResponse {
+        response,
+        hidden: HiddenParams::new(),
+    }))
+}
+
+fn tool(name: &str) -> McpTool {
+    McpTool {
+        name: String::from(name),
+        description: Some(String::from("a lookup")),
+        input_schema: Some(parse(r#"{"type":"object"}"#)),
+        extra: Object::new(),
+    }
+}
+
+fn discovery(tools: Vec<McpTool>, servers: &[(&str, &str)]) -> DispatchDiscovery {
+    DispatchDiscovery {
+        context: McpRequestContext {
+            user_api_key_auth: None,
+            headers: McpHeaders {
+                auth_header: None,
+                server_auth_headers: None,
+                oauth2_headers: None,
+                raw_headers: None,
+            },
+            request_tags: Vec::new(),
+            litellm_trace_id: Some(String::from("trace-1")),
+            litellm_call_id: Some(String::from("call-1")),
+            guardrail_context: GuardrailContext {
+                model: None,
+                metadata: IndexMap::new(),
+            },
+        },
+        tools,
+        tool_server_map: servers
+            .iter()
+            .map(|(name, url)| (String::from(*name), String::from(*url)))
+            .collect(),
+    }
+}
+
+fn empty_call_params() -> DispatchCallParams {
+    DispatchCallParams {
+        include: None,
+        instructions: None,
+        max_output_tokens: None,
+        prompt: None,
+        metadata: None,
+        parallel_tool_calls: None,
+        reasoning: None,
+        store: None,
+        background: None,
+        stream: None,
+        temperature: None,
+        text: None,
+        tool_choice: None,
+        top_p: None,
+        truncation: None,
+        user: None,
+        extra_headers: None,
+        extra_query: None,
+        extra_body: None,
+        timeout: None,
+        custom_llm_provider: None,
+    }
+}
+
+fn input(
+    tools: Option<&str>,
+    discovered: Vec<McpTool>,
+    servers: &[(&str, &str)],
+) -> ResponsesMcpDispatchInput {
+    ResponsesMcpDispatchInput {
+        request: DispatchRequest {
+            input: ResponsesInput::Text(String::from("what is the weather")),
+            model: String::from(MODEL),
+            previous_response_id: Some(String::from("resp_previous")),
+        },
+        call: empty_call_params(),
+        kwargs: params(&[("litellm_trace_id", "\"trace-1\"")]),
+        tools: tools.map(parse),
+        served_names: Vec::new(),
+        discovery: discovery(discovered, servers),
+        refetched_tools: Vec::new(),
+        auth: StreamingAuth {
+            direct: None,
+            metadata: MetadataAuth::Absent,
+        },
+        execution: DispatchExecution::default(),
+        file_search: FileSearchDispatch::default(),
+        skip_mcp_handler: false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the scripted answer ran out")]
+struct ScriptedFailure;
+
+struct FakeCreate {
+    answers: Mutex<VecDeque<Created<()>>>,
+    calls: Mutex<Vec<DispatchCall>>,
+}
+
+impl FakeCreate {
+    fn answering(answers: Vec<Created<()>>) -> Self {
+        Self {
+            answers: Mutex::new(VecDeque::from(answers)),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<DispatchCall> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl GatewayCreate for FakeCreate {
+    type Error = ScriptedFailure;
+
+    async fn create(&self, call: &DispatchCall) -> Result<Created<()>, ScriptedFailure> {
+        self.calls.lock().unwrap().push(call.clone());
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(ScriptedFailure)
+    }
+}
+
+struct Executed {
+    calls: Vec<McpToolCall>,
+    tool_server_map: BTreeMap<String, String>,
+    auth: bool,
+}
+
+struct FakeExecutor {
+    results: Vec<McpToolResult>,
+    seen: Mutex<Vec<Executed>>,
+}
+
+impl FakeExecutor {
+    fn returning(results: Vec<McpToolResult>) -> Self {
+        Self {
+            results,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn seen(&self) -> Vec<Executed> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl ToolExecutor for FakeExecutor {
+    async fn execute_tools(
+        &self,
+        input: &ResponsesMcpExecuteInput<'_>,
+    ) -> Result<Vec<McpToolResult>, ExecuteError> {
+        self.seen.lock().unwrap().push(Executed {
+            calls: input.tool_calls.to_vec(),
+            tool_server_map: input.tool_server_map.clone(),
+            auth: input.context.auth.is_some(),
+        });
+        Ok(self.results.clone())
+    }
+}
+
+struct RecordedFollowUp {
+    input: Json,
+    model: String,
+    tools: Option<Vec<Json>>,
+    kwargs: ParameterMap,
+}
+
+struct FakeFollowUp {
+    answers: Mutex<VecDeque<ResponsesApiResponse>>,
+    calls: Mutex<Vec<RecordedFollowUp>>,
+}
+
+impl FakeFollowUp {
+    fn answering(answers: Vec<ResponsesApiResponse>) -> Self {
+        Self {
+            answers: Mutex::new(VecDeque::from(answers)),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<RecordedFollowUp> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl ResponsesFollowUp for FakeFollowUp {
+    type Error = ScriptedFailure;
+
+    async fn call(
+        &self,
+        request: FollowUpRequest<'_>,
+    ) -> Result<ResponsesApiResponse, ScriptedFailure> {
+        self.calls.lock().unwrap().push(RecordedFollowUp {
+            input: request.input.clone(),
+            model: request.model.to_owned(),
+            tools: request.tools.map(<[Json]>::to_vec),
+            kwargs: request
+                .kwargs
+                .iter()
+                .map(|(name, value)| (name.clone(), json_value(value)))
+                .collect(),
+        });
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(ScriptedFailure)
+    }
+}
+
+struct RecordedSearch {
+    vector_store_id: String,
+    query: String,
+}
+
+struct FakeSearches {
+    results: Vec<VectorStoreSearchResult>,
+    seen: Mutex<Vec<RecordedSearch>>,
+}
+
+impl FakeSearches {
+    fn returning(results: Vec<VectorStoreSearchResult>) -> Self {
+        Self {
+            results,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn seen(&self) -> Vec<RecordedSearch> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl VectorStoreSearches for FakeSearches {
+    type Error = ScriptedFailure;
+
+    async fn asearch(
+        &self,
+        request: SearchRequest<'_>,
+    ) -> Result<VectorStoreSearchResponse, ScriptedFailure> {
+        self.seen.lock().unwrap().push(RecordedSearch {
+            vector_store_id: String::from(request.vector_store_id),
+            query: String::from(request.query),
+        });
+        Ok(VectorStoreSearchResponse {
+            object: None,
+            search_query: None,
+            data: Some(self.results.clone()),
+            extra: BTreeMap::new(),
+        })
+    }
+}
+
+struct FakeProvider {
+    answer: Mutex<Option<InitialAnswer>>,
+    params: Mutex<Vec<ParameterMap>>,
+}
+
+impl FakeProvider {
+    fn complete(response: ResponsesApiResponse) -> Self {
+        Self {
+            answer: Mutex::new(Some(InitialAnswer::Complete(Box::new(response)))),
+            params: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn params(&self) -> Vec<ParameterMap> {
+        self.params.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl InitialProvider for FakeProvider {
+    async fn create_initial(&self, params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
+        self.params.lock().unwrap().push(params.clone());
+        self.answer.lock().unwrap().take().ok_or(StreamError {
+            status_code: None,
+            message: String::from("the scripted provider ran out of answers"),
+        })
+    }
+}
+
+struct FakeLog(Mutex<Vec<RoundDiagnostic>>);
+
+impl FakeLog {
+    fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn messages(&self) -> Vec<(RoundLevel, String)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry.level, entry.message.clone()))
+            .collect()
+    }
+}
+
+impl RoundLog for FakeLog {
+    fn record(&self, diagnostic: RoundDiagnostic) {
+        self.0.lock().unwrap().push(diagnostic);
+    }
+}
+
+struct Fakes {
+    create: FakeCreate,
+    executor: FakeExecutor,
+    follow_up: FakeFollowUp,
+    searches: FakeSearches,
+    provider: Arc<FakeProvider>,
+    log: Arc<FakeLog>,
+    ids: IdSource,
+}
+
+fn dispatch(
+    ports: &Fakes,
+) -> ResponsesMcpDispatch<'_, FakeCreate, FakeExecutor, FakeFollowUp, FakeSearches> {
+    ResponsesMcpDispatch {
+        create: &ports.create,
+        executor: &ports.executor,
+        follow_up: &ports.follow_up,
+        searches: &ports.searches,
+        provider: Arc::clone(&ports.provider),
+        round_log: Arc::clone(&ports.log),
+        ids: Arc::clone(&ports.ids),
+        clock: clock(),
+        limits: ApiLimits::default(),
+        settings: DispatchSettings {
+            client_side_auth_header_name: String::from("x-mcp-auth"),
+        },
+    }
+}
+
+fn handled(result: ResponsesMcpDispatchResult) -> ResponsesMcpHandled {
+    match result {
+        ResponsesMcpDispatchResult::Handled(handled) => *handled,
+        ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::FileSearch(_) => {
+            panic!("the dispatch had to handle the call")
+        }
+    }
+}
+
+fn debug(message: String) -> DispatchDiagnostic {
+    DispatchDiagnostic {
+        level: String::from("debug"),
+        message,
+    }
+}
+
+fn tools_value(tools: Option<Vec<ResponsesTool>>) -> Json {
+    parse(&serde_json::to_string(&tools).unwrap())
+}
+
+fn ports(
+    create: FakeCreate,
+    executor: FakeExecutor,
+    follow_up: FakeFollowUp,
+    searches: FakeSearches,
+    ids: IdSource,
+) -> Fakes {
+    Fakes {
+        create,
+        executor,
+        follow_up,
+        searches,
+        provider: Arc::new(FakeProvider::complete(
+            mock_responses_api_response(Some("hi")).unwrap(),
+        )),
+        log: Arc::new(FakeLog::new()),
+        ids,
+    }
+}
+
+#[tokio::test]
+async fn native_mcp_forward() {
+    let tools = format!("[{GATEWAY_TOOL},{NATIVE_TOOL},{FUNCTION_TOOL}]");
+    let call = input(
+        Some(&tools),
+        vec![tool("get_weather")],
+        &[("weather", "litellm_proxy/mcp/weather")],
+    );
+    let answer = mock_responses_api_response(Some("hi")).unwrap();
+    let expected_id = answer.id.clone();
+    let ports = ports(
+        FakeCreate::answering(vec![stamped(answer)]),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Created(Created::Responses(answer)) = handled.answer else {
+        panic!("a non-streaming gateway call answers with a response");
+    };
+    assert_eq!(answer.response.id, expected_id);
+    let mut calls = ports.create.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(ports.executor.seen().is_empty());
+    assert!(ports.follow_up.calls().is_empty());
+    let only = calls.remove(0);
+    assert_eq!(only.model, MODEL);
+    assert_eq!(
+        only.previous_response_id,
+        Some(String::from("resp_previous"))
+    );
+    assert_eq!(
+        only.params.get("_skip_mcp_handler"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(only.params.get("stream"), Some(&JsonValue::Null));
+    let expected_tools: Json = parse(&format!(
+        r#"[{TRANSFORMED_TOOL},{NATIVE_TOOL},{FUNCTION_TOOL}]"#
+    ));
+    assert_eq!(tools_value(only.tools), expected_tools);
+    assert_eq!(
+        handled.diagnostics,
+        vec![debug(format!("Initial response {expected_id}"))]
+    );
+}
+
+#[rstest]
+#[case::store_disabled(Some(false))]
+#[case::store_enabled(None)]
+#[tokio::test]
+async fn gateway_mcp_round(#[case] store: Option<bool>) {
+    let tools = format!("[{AUTO_GATEWAY_TOOL},{FUNCTION_TOOL}]");
+    let mut call = input(
+        Some(&tools),
+        vec![tool("get_weather")],
+        &[("weather", "litellm_proxy/mcp/weather")],
+    );
+    call.call.store = store;
+    call.call.tool_choice = Some(Json::Text(String::from("auto")));
+    call.refetched_tools = vec![tool("get_weather")];
+    let initial = response(
+        "resp_initial",
+        r#"{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}","status":"completed"}"#,
+    );
+    let final_answer = response("resp_final", &message_output("sunny"));
+    let ports = ports(
+        FakeCreate::answering(vec![stamped(initial), stamped(final_answer)]),
+        FakeExecutor::returning(vec![McpToolResult {
+            tool_call_id: Some(String::from("call_1")),
+            result: String::from("sunny"),
+            name: Some(String::from("get_weather")),
+        }]),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[SHORT_ID, OTHER_ID]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Created(Created::Responses(answer)) = handled.answer else {
+        panic!("an auto-executed gateway call answers with a response");
+    };
+    assert_eq!(answer.response.id, "resp_final");
+    assert_eq!(answer.response.output.len(), 3);
+    let calls = ports.create.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].params.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        calls[0].params.get("_skip_mcp_handler"),
+        Some(&JsonValue::Bool(true))
+    );
+    let executed = ports.executor.seen().remove(0);
+    assert_eq!(executed.calls.len(), 1);
+    assert_eq!(
+        executed.tool_server_map["weather"],
+        "litellm_proxy/mcp/weather"
+    );
+    assert!(!executed.auth);
+    let expected_previous = match store {
+        Some(false) => Some(String::from("resp_previous")),
+        Some(true) | None => Some(String::from("resp_initial")),
+    };
+    assert_eq!(calls[1].previous_response_id, expected_previous);
+    assert_eq!(calls[1].params.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        calls[1].params.get("_skip_mcp_handler"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(calls[1].params.get("tool_choice"), None);
+    assert_eq!(calls[1].tools, calls[0].tools);
+    let follow_up_input: Json = parse(&serde_json::to_string(&calls[1].input).unwrap());
+    let expected_input: Json = parse(
+        r#"[{"type":"message","role":"user","content":"what is the weather"},{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}"},{"type":"function_call_output","call_id":"call_1","output":"sunny"}]"#,
+    );
+    assert_eq!(follow_up_input, expected_input);
+    assert_eq!(
+        handled.diagnostics,
+        vec![debug(String::from("Initial response resp_initial"))]
+    );
+}
+
+#[tokio::test]
+async fn file_search_dispatch() {
+    let tools = r#"[{"type":"file_search","vector_store_ids":["vs_1"]}]"#;
+    let mut call = input(Some(tools), Vec::new(), &[]);
+    call.call.stream = Some(true);
+    call.file_search = FileSearchDispatch {
+        has_file_search_tool: true,
+        provider: None,
+        use_chat_completions_api: false,
+        call: FileSearchCallParams::default(),
+    };
+    let first = response(
+        "resp_first",
+        r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
+    );
+    let final_answer = response("resp_final", &message_output("around $20"));
+    let ports = ports(
+        FakeCreate::answering(Vec::new()),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(vec![first, final_answer]),
+        FakeSearches::returning(vec![parse(
+            r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
+        )]),
+        ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let ResponsesMcpDispatchResult::FileSearch(found) = result else {
+        panic!("a file_search tool without native support runs the emulated loop");
+    };
+    assert!(ports.create.calls().is_empty());
+    let calls = ports.follow_up.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].model, MODEL);
+    assert_eq!(
+        calls[0].input,
+        Json::Text(String::from("what is the weather"))
+    );
+    let text = serde_json::to_string(&calls[0].tools).unwrap();
+    assert!(text.contains(r#""name":"litellm_file_search""#));
+    assert!(!text.contains("vector_store_ids"));
+    assert_eq!(calls[0].kwargs.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(calls[1].tools, None);
+    let searches = ports.searches.seen();
+    assert_eq!(searches.len(), 1);
+    assert_eq!(searches[0].vector_store_id, "vs_1");
+    assert_eq!(searches[0].query, "pricing");
+    assert_eq!(found.response.id, "resp_final");
+    assert_eq!(found.searches.len(), 1);
+    assert_eq!(found.searches[0].result_count, 1);
+    assert!(!found.searches[0].failed);
+}
+
+#[rstest]
+#[case::without_tools(false)]
+#[case::skip_mcp_handler(true)]
+#[tokio::test]
+async fn no_tools_direct_call(#[case] gateway: bool) {
+    let mut call = input(None, Vec::new(), &[]);
+    if gateway {
+        call.tools = Some(parse(&format!("[{GATEWAY_TOOL}]")));
+        call.skip_mcp_handler = true;
+    }
+    let ports = ports(
+        FakeCreate::answering(Vec::new()),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    assert!(matches!(result, ResponsesMcpDispatchResult::Direct));
+    assert!(ports.create.calls().is_empty());
+    assert!(ports.executor.seen().is_empty());
+    assert!(ports.follow_up.calls().is_empty());
+    assert!(ports.provider.params().is_empty());
+}
+
+#[tokio::test]
+async fn streaming_mcp_dispatch() {
+    let tools = format!("[{AUTO_GATEWAY_TOOL}]");
+    let mut call = input(
+        Some(&tools),
+        vec![tool("get_weather")],
+        &[("weather", "litellm_proxy/mcp/weather")],
+    );
+    call.call.stream = Some(true);
+    let ports = ports(
+        FakeCreate::answering(Vec::new()),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(Vec::new()),
+        FakeSearches::returning(Vec::new()),
+        ids(&[SHORT_ID, OTHER_ID]),
+    );
+    let result = dispatch(&ports).run(&call).await.unwrap();
+    let handled = handled(result);
+    let ResponsesMcpAnswer::Streaming(streaming) = handled.answer else {
+        panic!("a streamed gateway call answers with the round's iterator");
+    };
+    assert!(ports.create.calls().is_empty());
+    let sent = ports.provider.params();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].get("stream"), Some(&JsonValue::Bool(true)));
+    assert_eq!(
+        sent[0].get("model"),
+        Some(&JsonValue::Text(String::from(MODEL)))
+    );
+    assert!(matches!(
+        sent[0].get("input"),
+        Some(JsonValue::Text(text)) if text == "what is the weather"
+    ));
+    assert_eq!(streaming.round.mcp_tools_with_litellm_proxy.len(), 1);
+    assert_eq!(streaming.round.mcp_discovery_events.len(), 3);
+    assert_eq!(
+        streaming.round.original_request_params.get("stream"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        handled.diagnostics,
+        vec![debug(String::from("Created 3 MCP discovery events"))]
+    );
+    assert_eq!(
+        ports.log.messages(),
+        vec![
+            (
+                RoundLevel::Debug,
+                String::from("Making LLM call with 1 tools")
+            ),
+            (
+                RoundLevel::Warning,
+                String::from("Got non-streaming response: ResponsesAPIResponse")
+            ),
+        ]
+    );
+}
