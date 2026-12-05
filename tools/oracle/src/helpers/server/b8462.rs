@@ -80,7 +80,7 @@ impl Helper for Op {
                 &mut owners,
             )
             .or_value_error()?;
-            output.names = tools.into_iter().map(|tool| tool.name).collect();
+            output.names = tools.into_iter().map(|entry| entry.name).collect();
             output.owners = owners.mapping;
         } else {
             let source = failure(input)?;

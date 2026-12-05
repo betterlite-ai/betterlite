@@ -8,7 +8,7 @@ use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use std::collections::BTreeMap;
-use std::future::{Ready, ready};
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 struct Hook;
@@ -16,7 +16,8 @@ impl GuardrailHook for Hook {
     fn pre_call_hook(
         &self,
         context: GuardrailCallContext<'_>,
-    ) -> Ready<Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> {
+    ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
+    {
         assert_eq!(context.description, "override");
         ready(Err(GuardrailFailure {
             exception_type: "Blocked".to_owned(),
