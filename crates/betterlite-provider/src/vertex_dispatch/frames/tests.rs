@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use betterlite_core::api::response_chat_dispatch::error::BridgeStreamError;
 use betterlite_core::api::response_chat_dispatch::port::{BridgeStream, TypedChunkStream};
+use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::usage_sum::{CompletionTokensDetails, PromptTokensDetails, Usage};
@@ -23,7 +24,7 @@ use indexmap::IndexMap;
 use url::Url;
 use uuid::Uuid;
 
-use super::{GeminiState, bridge};
+use super::{GeminiState, bridge, fake};
 
 // The state tests never read the source; the one that does asks this idle source and gets a refused URL.
 struct Idle {
@@ -477,6 +478,33 @@ async fn a_failed_source_ends_the_stream_with_a_timeout() {
     assert!(matches!(failure, Err(HttpError::Timeout)));
     assert!(state.closed);
     assert!(state.next_frame().await.is_none());
+}
+
+// a fake response whose content is an empty string contributes no content frame, only the wrapper's stop
+#[tokio::test]
+async fn an_empty_fake_content_writes_only_the_stop_frame() {
+    let response: Json = serde_json::from_str(r#"{"choices":[{"message":{"content":""}}]}"#)
+        .expect("the fake response parses");
+    let source = ModelResponseIterator::new(response, None).expect("the iterator builds");
+    let mut frames = fake(source, "code-bison");
+    let only = frames
+        .next()
+        .await
+        .expect("the stop frame answers")
+        .expect("the frame encodes");
+    let text = String::from_utf8(only).expect("the frame is utf-8");
+    let body = text
+        .strip_prefix("data: ")
+        .and_then(|rest| rest.strip_suffix("\n\n"))
+        .expect("the frame is an SSE data line");
+    let chunk: Chunk = serde_json::from_str(body).expect("the frame is a chat chunk");
+    let choice = chunk
+        .choices
+        .first()
+        .expect("the stop frame carries a choice");
+    assert_eq!(choice.delta.content, None);
+    assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+    assert!(frames.next().await.is_none());
 }
 
 #[test]

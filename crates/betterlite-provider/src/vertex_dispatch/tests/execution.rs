@@ -30,7 +30,7 @@ use betterlite_vertex::legacy_prediction::client::{
 };
 use betterlite_vertex::legacy_prediction::error::PredictionError;
 use betterlite_vertex::legacy_prediction::records::{
-    LegacyChunk, PredictionsReply, ReplyMeta, TextReply,
+    LegacyChunk, PredictionsReply, ReplyMeta, TextReply, UsageMetadata,
 };
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
@@ -77,6 +77,14 @@ struct Fields {
 #[derive(Deserialize)]
 struct Completed {
     choices: Vec<CompletedChoice>,
+    usage: CompletedUsage,
+}
+
+#[derive(Deserialize)]
+struct CompletedUsage {
+    completion_tokens: i64,
+    prompt_tokens: i64,
+    total_tokens: i64,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +162,7 @@ impl StreamTransport for FakeTransport {
 struct FakePredictions {
     text: String,
     chunks: Vec<LegacyChunk>,
+    meta: ReplyMeta,
     seen: Mutex<Vec<PublisherPredictRequest>>,
 }
 
@@ -164,9 +173,18 @@ impl FakePredictions {
             text: reply.clone(),
         }];
         let seen = Mutex::new(Vec::new());
+        let meta = ReplyMeta {
+            candidates: None,
+            usage_metadata: Some(UsageMetadata {
+                prompt_token_count: Some(7),
+                candidates_token_count: Some(5),
+                total_token_count: Some(12),
+            }),
+        };
         Self {
             text: reply,
             chunks,
+            meta,
             seen,
         }
     }
@@ -202,7 +220,7 @@ impl PredictionClient for FakePredictions {
         self.record(request);
         ready(Ok(TextReply {
             text: self.text.clone(),
-            meta: ReplyMeta::default(),
+            meta: self.meta.clone(),
         }))
     }
 
@@ -213,7 +231,7 @@ impl PredictionClient for FakePredictions {
         self.record(request);
         ready(Ok(TextReply {
             text: self.text.clone(),
-            meta: ReplyMeta::default(),
+            meta: self.meta.clone(),
         }))
     }
 
@@ -419,6 +437,53 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
     assert_eq!(
         completed.choices[0].message.content.as_deref(),
         Some("hello")
+    );
+    assert_eq!(completed.usage.prompt_tokens, 7);
+    assert_eq!(completed.usage.completion_tokens, 5);
+    assert_eq!(completed.usage.total_tokens, 12);
+}
+
+// a chunk whose text is empty is dropped, and only the first text chunk names the assistant role
+#[tokio::test]
+async fn a_legacy_stream_skips_an_empty_chunk_and_names_the_role_once() {
+    let mut predictions = FakePredictions::new("hello");
+    predictions.chunks = vec![
+        LegacyChunk {
+            text: String::new(),
+        },
+        LegacyChunk {
+            text: String::from("hel"),
+        },
+        LegacyChunk {
+            text: String::from("lo"),
+        },
+    ];
+    let answer = legacy_with(
+        &composed(),
+        &request("text-bison", true),
+        &resolution(Route::Legacy, true),
+        &predictions,
+    )
+    .await
+    .expect("the legacy answer streams");
+    let VertexChatAnswer::Stream { mut frames, .. } = answer else {
+        panic!("a legacy stream answers with frames");
+    };
+    let published = all_frames(&mut frames).await;
+    assert_eq!(published.len(), 3);
+    assert_eq!(
+        published[0].choices[0].delta.role.as_deref(),
+        Some("assistant")
+    );
+    assert_eq!(
+        published[0].choices[0].delta.content.as_deref(),
+        Some("hel")
+    );
+    assert_eq!(published[1].choices[0].delta.role, None);
+    assert_eq!(published[1].choices[0].delta.content.as_deref(), Some("lo"));
+    assert_eq!(
+        published[2].choices[0].finish_reason.as_deref(),
+        Some("stop")
     );
 }
 

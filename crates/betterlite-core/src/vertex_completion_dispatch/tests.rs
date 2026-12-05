@@ -480,6 +480,7 @@ fn debug_redacts_credential_values() {
     case.optional_params = params(
         r#"{"vertex_credentials": "hunter2-document", "vertex_ai_credentials": "second-secret"}"#,
     );
+    case.litellm_params = params(r#"{"custom_llm_provider": "visible-provider"}"#);
     let resolution = case.resolve(&configured());
     assert_eq!(
         resolution.litellm_params.get("vertex_credentials"),
@@ -489,6 +490,8 @@ fn debug_redacts_credential_values() {
     assert!(!shown.contains("hunter2-document"));
     assert!(!shown.contains("second-secret"));
     assert!(shown.contains("redacted"));
+    // a name no marker matches keeps its value, so the params lists are shown and each entry is masked on its own
+    assert!(shown.contains("visible-provider"));
 }
 
 #[test]

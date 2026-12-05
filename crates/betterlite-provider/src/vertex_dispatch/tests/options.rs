@@ -115,6 +115,46 @@ fn extra_body_survives_the_mapping() {
     assert_eq!(labels.get("team").and_then(Json::as_str), Some("oracle"));
 }
 
+// LiteLLM's is_explicitly_disabled_factory reads supports_min_reasoning_effort, so the catalog decides the minimal level
+#[test]
+fn the_catalog_flag_decides_whether_minimal_effort_is_a_level() {
+    let catalog = ModelCatalog::parse(
+        br#"{
+            "gemini-3-flash": {"supports_minimal_reasoning_effort": true},
+            "gemini-3-flash-optout": {"supports_minimal_reasoning_effort": false}
+        }"#,
+        UnknownFields::Reject,
+    )
+    .expect("the catalog parses");
+    let settings = VertexDispatchSettings::default();
+    let supported = mapped_options(
+        &options(br#"{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}"#),
+        "gemini-3-flash",
+        &settings,
+        &catalog,
+    )
+    .expect("the supported model maps");
+    assert_eq!(thinking_level(&supported).as_deref(), Some("minimal"));
+    let opted_out = mapped_options(
+        &options(br#"{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}"#),
+        "gemini-3-flash-optout",
+        &settings,
+        &catalog,
+    )
+    .expect("the opted-out model maps");
+    assert_eq!(thinking_level(&opted_out).as_deref(), Some("low"));
+}
+
+fn thinking_level(mapped: &Object) -> Option<String> {
+    let Some(Json::Object(thinking)) = mapped.get("thinkingConfig") else {
+        return None;
+    };
+    thinking
+        .get("thinkingLevel")
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+}
+
 // LiteLLM raises UnsupportedParamsError for a mode it cannot map, and the seam keeps the cause typed
 #[test]
 fn an_unsupported_tool_choice_is_the_callers_400() {

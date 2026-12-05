@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod aliases;
+mod body;
+mod errors;
 mod execution;
 mod options;
 mod seam_errors;
