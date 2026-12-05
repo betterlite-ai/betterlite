@@ -67,15 +67,18 @@ pub mod trusted_network;
 pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
+use crate::api::responses_routes::polling;
 use crate::routing::routing_state::RoutingState;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
+use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 pub struct ServerState {
+    pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
@@ -157,6 +160,7 @@ impl ServerState {
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         Self {
             config: config.clone(),
+            responses_polling: polling::store(config),
             executor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state

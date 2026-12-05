@@ -1,0 +1,250 @@
+use super::provider_exchange;
+use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::routes::{router, tests::state_for};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_context::agentic_loop_plan::FollowupMessage;
+use betterlite_core::api::responses_agentic_execution::executor::{
+    ContinuationExecutor as _, ResponsesContinuation,
+};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
+use indexmap::IndexMap;
+use rstest::rstest;
+use serde_json::value::RawValue;
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+use tower::ServiceExt as _;
+#[rstest]
+#[case::versioned("/v1/responses")]
+#[case::bare("/responses")]
+#[case::openai_alias("/openai/v1/responses")]
+#[tokio::test]
+async fn create_route_aliases(#[case] path: &str) {
+    provider_exchange("openai/gpt-4o", path, Some("sk-provider")).await;
+}
+
+#[rstest]
+#[case::body(false)]
+#[case::stream(true)]
+#[tokio::test]
+async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
+    let upstream = chat_fixture(streaming);
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    assert_chat_exchange(app, streaming).await;
+    let captured = upstream.finish().unwrap();
+    assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(captured.body.contains("hello"));
+    assert!(!captured.body.contains("_skip_responses_api_bridge"));
+}
+
+#[rstest]
+#[case::gateway(
+    r#""tools":[{"type":"mcp","server_label":"gateway","server_url":"litellm_proxy/tool"}]"#,
+    "responses_mcp_gateway"
+)]
+#[case::emulated(r#""tools":[{"type":"file_search","vector_store_ids":["vs_a"]}],"use_chat_completions_api":true"#, "responses_emulated_file_search")]
+#[tokio::test]
+async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &str) {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n"
+    ).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello",{fields}}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains(entry), "{text}");
+    assert!(!text.contains("connect"));
+}
+
+#[tokio::test]
+async fn continuation_uses_the_responses_dispatcher() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            super::RESPONSE,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let continuation = continuation_for(upstream.address);
+    assert_uninstalled_ports(&continuation).await;
+    let answer = continuation
+        .responses(&ResponsesContinuation {
+            model: String::from("gpt-4o"),
+            input: vec![FollowupMessage(
+                RawValue::from_string(String::from(r#"{"role":"user","content":"follow-up"}"#))
+                    .unwrap(),
+            )],
+            params: IndexMap::new(),
+            kwargs: IndexMap::new(),
+        })
+        .await
+        .unwrap();
+    assert!(answer.get().contains("msg_a"));
+    let captured = upstream.finish().unwrap();
+    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
+    assert!(captured.body.contains("follow-up"));
+}
+
+#[rstest]
+#[case::disabled(false, 400)]
+#[case::enabled(true, 200)]
+#[tokio::test]
+async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status: u16) {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: {allowed}\n"
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked","mock_delay":0}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), 0x0001_0000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    if allowed {
+        assert!(body.contains("mocked"));
+    } else {
+        assert!(body.contains("mock_delay"));
+    }
+}
+
+fn chat_fixture(streaming: bool) -> Serving {
+    let completion = r#"{"id":"chat_a","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let chunks = concat!(
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (content_type, body) = if streaming {
+        ("text/event-stream", chunks)
+    } else {
+        ("application/json", completion)
+    };
+    serve(
+        reply("200 OK", &[("content-type", content_type)], body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+async fn assert_chat_exchange(app: Router, streaming: bool) {
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"stream":{streaming}}}"#,
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("bridged"));
+    assert!(text.contains("output_text"));
+    if streaming {
+        assert!(text.contains("response.completed"));
+        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
+    }
+}
+
+fn continuation_for(address: SocketAddr) -> Continuation {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
+    )).unwrap();
+    let server = state_for(&config);
+    let deployment = server.executor.deployments.first().unwrap().clone();
+    Continuation {
+        provider: Provider { server, deployment },
+        call_id: String::from("recursive-a"),
+    }
+}
+
+async fn assert_uninstalled_ports(continuation: &Continuation) {
+    use betterlite_core::api::responses_agentic_execution::executor::AnthropicContinuation;
+    use betterlite_core::api::responses_hook_policy::callbacks::{
+        DeploymentHookDispatcher as _, NamedCallbackResolver as _,
+    };
+    assert!(continuation.provider.resolve("uninstalled").is_none());
+    assert!(
+        continuation
+            .provider
+            .pre_call_deployment_hook(IndexMap::new(), "aresponses")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let unsupported = continuation
+        .anthropic_messages(&AnthropicContinuation {
+            model: String::from("claude"),
+            messages: Vec::new(),
+            max_tokens: 16,
+            stream: false,
+            params: IndexMap::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unsupported.to_string(),
+        "an Anthropic continuation requires the messages executor"
+    );
+}

@@ -1,0 +1,56 @@
+kind: http_scenario
+name: polling-admission-and-owner
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test-master
+  router_settings:
+    redis_url: "{{redis}}"
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      url: "{{redis}}"
+    responses:
+      background_mode: {polling_via_cache: all, ttl: 17}
+env: {REDIS_PROTOCOL: "2"}
+steps:
+  - name: missing-input-is-rejected-before-polling-allocation
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: gpt-4o, background: true}
+  - name: admitted-background-preserves-client-metadata
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: gpt-4o, input: hello, background: true, metadata: {trace: a, owner: forged}}
+    capture:
+      - name: polling_id
+        pointer: /body/id
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /id, why: The polling response ID is generated per request.}
+        - {pointer: /created_at, why: The polling creation timestamp is generated per request.}
+  - name: admitted-background-is-polled-by-id
+    request:
+      method: GET
+      path: /v1/responses/${capture.polling_id}
+      headers: {authorization: Bearer sk-test-master}
