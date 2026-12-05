@@ -22,10 +22,12 @@ use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_prompts::arguments::json::Object;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::sync::Arc;
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
@@ -51,7 +53,7 @@ impl<Store: CredentialRead, Instructions: ServerInstructions + Sync>
             request.mcp_auth_header.as_ref(),
         )
         .await?;
-        let hook = precheck(self, &request, server, access).await?;
+        let hook = precheck(self.lookup.policy, &request, server, access).await?;
         if let Some(arguments) = hook.arguments {
             request.arguments = arguments;
         }
@@ -81,7 +83,17 @@ where
     let oauth =
         stored_oauth_headers(calls.oauth, server, request.oauth2_headers, request.auth).await?;
     if server.fields.spec_path.is_some() {
-        let operation = openapi(calls, request, server, context);
+        let operation = async {
+            let resolved =
+                context_values((calls.clients, calls.oauth), request, server, context).await?;
+            openapi(
+                (calls.registry, calls.limits, calls.lookup.policy),
+                request,
+                server,
+                &resolved,
+            )
+            .await
+        };
         let seconds = server
             .fields
             .timeout
@@ -105,15 +117,13 @@ where
         Ok(result)
     }
 }
-async fn precheck<Store, Instructions, Host, Access>(
-    calls: &ToolCalls<'_, Store, Instructions>,
+async fn precheck<Host, Access>(
+    policy: &PrefixPolicy,
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     access: &dyn KeyTeamToolAccess<Error = Access>,
 ) -> Result<PreCallHookResult, DispatchError<Access>>
 where
-    Store: Sync,
-    Instructions: Sync,
     Host: ProgressHost + Sync,
     Access: StdError + Send + Sync + 'static,
 {
@@ -130,7 +140,7 @@ where
         hooks: request.hooks.as_deref(),
         access,
         server,
-        prefix_policy: calls.lookup.policy.clone(),
+        prefix_policy: policy.clone(),
         raw_headers: &raw,
         header_context: request.header_context,
         logging: request.logging.as_deref(),
@@ -162,42 +172,25 @@ where
     )?;
     Ok(Some(AbortOnDropHandle::new(task)))
 }
-async fn openapi<Store, Instructions, Host>(
-    calls: &ToolCalls<'_, Store, Instructions>,
+async fn openapi<Host>(
+    services: (&ToolRegistry, &CallLimits, &PrefixPolicy),
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
-    context: &mut McpContext,
+    context: &OpenApiCallContext,
 ) -> Result<ToolCallResult, CallError>
 where
-    Store: Sync,
-    Instructions: Sync,
     Host: ProgressHost + Sync,
 {
-    let (authorization, forwarded, resolved) =
-        context_values((calls.clients, calls.oauth), request, server, context).await?;
-    let call_context = OpenApiCallContext {
-        auth_header: authorization.map(|value| value.expose_secret().to_owned()),
-        extra_headers: forwarded
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| (name, value.expose_secret().to_owned()))
-            .collect(),
-        resolved_auth_headers: resolved
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| (name, value.expose_secret().to_owned()))
-            .collect(),
-    };
     let arguments: Object = serde_json::from_slice(&serde_json::to_vec(&request.arguments)?)?;
     invoke_openapi(
-        calls.registry,
-        calls.limits,
+        services.0,
+        services.1,
         ManagedOpenApiCall {
             server,
             tool_name: request.name,
             arguments: &arguments,
-            context: &call_context,
-            prefix_policy: calls.lookup.policy,
+            context,
+            prefix_policy: services.2,
         },
         request.wire_compat,
     )
@@ -224,7 +217,7 @@ async fn context_values<Host>(
     request: &ToolCall<'_, Host>,
     server: &MCPServer,
     context: &mut McpContext,
-) -> Result<(Option<SecretString>, Option<Headers>, Option<Headers>), CallError>
+) -> Result<OpenApiCallContext, CallError>
 where
     Host: ProgressHost + Sync,
 {
@@ -256,5 +249,18 @@ where
         context,
     )
     .await?;
-    Ok((auth.authorization, forwarded, resolved))
+    Ok(OpenApiCallContext {
+        auth_header: auth
+            .authorization
+            .map(|value| value.expose_secret().to_owned()),
+        extra_headers: expose_headers(forwarded),
+        resolved_auth_headers: expose_headers(resolved),
+    })
+}
+fn expose_headers(headers: Option<Headers>) -> BTreeMap<String, String> {
+    headers
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value)| (name, value.expose_secret().to_owned()))
+        .collect()
 }

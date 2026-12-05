@@ -1,5 +1,6 @@
 use super::error::CallError;
 use super::headers::{HeaderInput, prepare_headers, select_credential};
+use super::limits::CallLimits;
 use super::retry::{Mode, execute};
 use super::session::{Factory, Instructions as InstructionSource, SessionAttempt, start};
 use super::tasks::{DuringTask, gather, timed};
@@ -48,17 +49,23 @@ where
         cancelled: &request.cancelled,
     };
     let mut attempt = start(factory, request).await?;
-    finish(calls, server, &mut attempt, extra.2).await
+    let result = finish(calls.limits, server, &mut attempt, extra.2).await?;
+    let instructions = match &attempt.instructions {
+        InstructionSource::Original(value) => value,
+        InstructionSource::Current => &attempt.client.last_initialize_instructions,
+    };
+    calls
+        .instructions
+        .remember_instructions(&server.fields.server_id, instructions.as_deref());
+    Ok(result)
 }
-async fn finish<Store, Instructions, Host>(
-    calls: &ToolCalls<'_, Store, Instructions>,
+async fn finish<Host>(
+    limits: &CallLimits,
     server: &MCPServer,
     attempt: &mut SessionAttempt<'_, '_, Host>,
     during: Option<DuringTask>,
 ) -> Result<ToolCallResult, CallError>
 where
-    Store: Sync,
-    Instructions: ServerInstructions + Sync,
     Host: ProgressHost + Sync,
 {
     let mode = if obo_retry_applies(server, attempt.factory.request.subject_token.as_ref()) {
@@ -71,9 +78,9 @@ where
     let seconds = server
         .fields
         .timeout
-        .unwrap_or(calls.clients.settings.timeout.as_secs_f64());
+        .unwrap_or(attempt.factory.clients.settings.timeout.as_secs_f64());
     let operation = async {
-        let semaphore = calls.limits.semaphore(
+        let semaphore = limits.semaphore(
             &server.fields.server_id,
             server.fields.max_concurrent_requests,
         )?;
@@ -83,15 +90,7 @@ where
         };
         execute(attempt, mode).await
     };
-    let result = timed(seconds, gather(during, operation)).await?;
-    let instructions = match &attempt.instructions {
-        InstructionSource::Original(value) => value,
-        InstructionSource::Current => &attempt.client.last_initialize_instructions,
-    };
-    calls
-        .instructions
-        .remember_instructions(&server.fields.server_id, instructions.as_deref());
-    Ok(result)
+    timed(seconds, gather(during, operation)).await
 }
 async fn prepare_request<'call, Host>(
     clients: &UpstreamClients,
