@@ -63,8 +63,8 @@ fn decode(
     )
 }
 
-fn token_files() -> BTreeMap<String, String> {
-    BTreeMap::from([
+fn decode_token_case() -> Case {
+    let files = BTreeMap::from([
         ("chatgpt/auth.json".to_owned(), CHATGPT_AUTH.to_owned()),
         (
             "copilot/access-token".to_owned(),
@@ -74,11 +74,8 @@ fn token_files() -> BTreeMap<String, String> {
             "copilot/api-key.json".to_owned(),
             COPILOT_API_KEY.to_owned(),
         ),
-    ])
-}
-
-fn files_environment() -> BTreeMap<String, String> {
-    BTreeMap::from([
+    ]);
+    let environment = BTreeMap::from([
         (
             "CHATGPT_TOKEN_DIR".to_owned(),
             "{{files}}/chatgpt".to_owned(),
@@ -88,7 +85,8 @@ fn files_environment() -> BTreeMap<String, String> {
             "{{files}}/copilot".to_owned(),
         ),
         ("MOCK_BASE".to_owned(), "{{upstream}}/v1".to_owned()),
-    ])
+    ]);
+    decode(files, BTreeMap::new(), environment).unwrap()
 }
 
 fn rejected_message(outcome: Result<Case, OracleError>) -> String {
@@ -160,7 +158,7 @@ fn assert_token_tree(directory: &Path) {
 
 #[test]
 fn writes_each_gateways_files_with_the_mock_url() {
-    let case = decode(token_files(), BTreeMap::new(), files_environment()).unwrap();
+    let case = decode_token_case();
     let root = tempfile::tempdir().unwrap();
     let gateway_files = write(root.path(), &case, UPSTREAM).unwrap();
     assert_eq!(gateway_files.litellm, root.path().join("litellm-files"));
@@ -174,7 +172,7 @@ fn writes_each_gateways_files_with_the_mock_url() {
 
 #[test]
 fn keeps_litellm_writes_out_of_the_betterlite_copy() {
-    let case = decode(token_files(), BTreeMap::new(), files_environment()).unwrap();
+    let case = decode_token_case();
     let root = tempfile::tempdir().unwrap();
     let gateway_files = write(root.path(), &case, UPSTREAM).unwrap();
     let refreshed = gateway_files.litellm.join("copilot/access-token");
@@ -187,7 +185,7 @@ fn keeps_litellm_writes_out_of_the_betterlite_copy() {
 
 #[test]
 fn hands_each_gateway_its_own_files_directory() {
-    let case = decode(token_files(), BTreeMap::new(), files_environment()).unwrap();
+    let case = decode_token_case();
     let root = tempfile::tempdir().unwrap();
     let gateway_files = write(root.path(), &case, UPSTREAM).unwrap();
     let litellm_env = child_environment(&case, true, UPSTREAM, &gateway_files.litellm).unwrap();
@@ -219,7 +217,7 @@ fn hands_each_gateway_its_own_files_directory() {
 
 #[test]
 fn replaces_the_upstream_placeholder_in_the_env_as_before() {
-    let case = decode(token_files(), BTreeMap::new(), files_environment()).unwrap();
+    let case = decode_token_case();
     let root = tempfile::tempdir().unwrap();
     let gateway_files = write(root.path(), &case, UPSTREAM).unwrap();
     let environment = child_environment(&case, true, UPSTREAM, &gateway_files.litellm).unwrap();
@@ -228,15 +226,14 @@ fn replaces_the_upstream_placeholder_in_the_env_as_before() {
 
 #[test]
 fn groups_cases_with_different_files_apart() {
-    let env = files_environment();
-    let first = decode(token_files(), BTreeMap::new(), env.clone()).unwrap();
-    let repeated = decode(token_files(), BTreeMap::new(), env.clone()).unwrap();
-    let mut other_files = token_files();
+    let first = decode_token_case();
+    let repeated = decode_token_case();
+    let mut other_files = first.files.clone();
     other_files.insert(
         "copilot/access-token".to_owned(),
         "another-token".to_owned(),
     );
-    let other = decode(other_files, BTreeMap::new(), env).unwrap();
+    let other = decode(other_files, BTreeMap::new(), first.env.clone()).unwrap();
     assert_eq!(group_key(&first), group_key(&repeated));
     assert_ne!(group_key(&first), group_key(&other));
 }
