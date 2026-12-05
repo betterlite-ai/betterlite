@@ -1,19 +1,54 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::mcp_env_values::PayloadRules;
+use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings, error::McpSigV4Error};
+use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
+use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
+use betterlite_mcp::discovery_slots::clock::TokioClock;
+use betterlite_mcp::discovery_slots::error::DiscoveryUnavailable;
+use betterlite_mcp::outbound_credentials::collaborators::BoxFuture;
+use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
+use betterlite_mcp::server_health::instructions::ServerInstructions;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_mcp::tool_registry::registry::ToolRegistry;
+use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
+use betterlite_prompts::arguments::json::Object;
+use betterlite_redact::secret::Redactor;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
-use tokio::sync::Barrier;
+use chrono::{DateTime, Utc};
+use secrecy::SecretString;
+use tokio::sync::{Barrier, RwLock};
 
+use crate::mcp::oauth_caches::MCPOAuth2TokenCache;
+use crate::mcp::outbound_credentials::WallClock;
+use crate::mcp::outbound_credentials::client_credentials::token_post::{
+    M2mTokenEndpointPost, TokenEndpointOutcome,
+};
 use crate::mcp::search_handlers::ports::RouterEmbedders;
 use crate::mcp::semantic_filter::SemanticFilterSettings;
 use crate::mcp::semantic_filter::SemanticMCPToolFilter;
 use crate::mcp::semantic_filter::catalog::ToolCatalog;
 use crate::mcp::semantic_filter::tool::SemanticTool;
+use crate::mcp::tool_listing::ToolListing;
+use crate::mcp::tool_listing::error::Failure;
+use crate::mcp::tool_listing::fetch::{FetchedTools, ToolFetcher};
+use crate::mcp::upstream_client::PreparedClient;
+use crate::mcp::upstream_client::ports::{AwsSigner, CallbackFactory, Discovery};
+use crate::mcp::upstream_client::{Services, Settings, UpstreamClients};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ReplayFailure {
@@ -218,5 +253,163 @@ impl ToolCatalog for BarrierCatalog {
     async fn tools_for_server(&self, server_id: &str) -> Vec<GatewayTool> {
         self.barrier.wait().await;
         vec![gateway_tool(server_id, "a tool on this server")]
+    }
+}
+
+struct DemoDiscovery;
+
+impl Discovery for DemoDiscovery {
+    fn resolve<'call>(
+        &'call self,
+        server: &'call MCPServer,
+    ) -> BoxFuture<'call, Result<MCPServer, DiscoveryUnavailable>> {
+        let resolved = server.clone();
+        Box::pin(async move { Ok(resolved) })
+    }
+}
+
+struct DemoAws;
+
+impl AwsSigner for DemoAws {
+    fn signer(
+        &self,
+        _settings: McpSigV4Settings,
+    ) -> BoxFuture<'_, Result<McpSigV4Auth, McpSigV4Error>> {
+        Box::pin(async { Err(McpSigV4Error::NoCredentials) })
+    }
+}
+
+struct DemoCallbacks;
+
+impl CallbackFactory for DemoCallbacks {
+    fn handlers(
+        &self,
+        _caller: CallerCapture<UserAPIKeyAuth>,
+        _enabled: ClientCapabilities,
+    ) -> ServerRequestHandlers {
+        ServerRequestHandlers::default()
+    }
+}
+
+struct DemoClock;
+
+impl WallClock for DemoClock {
+    fn now(&self) -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH
+    }
+}
+
+struct DemoPost;
+
+#[async_trait]
+impl M2mTokenEndpointPost for DemoPost {
+    async fn post(
+        &self,
+        _url: &str,
+        _form: &[(String, SecretString)],
+        _headers: &[(String, SecretString)],
+    ) -> TokenEndpointOutcome {
+        TokenEndpointOutcome::Unreachable {
+            detail: "test has no token endpoint".to_owned(),
+        }
+    }
+}
+
+fn demo_clients() -> UpstreamClients {
+    let services = Services {
+        credentials: UpstreamCredentialProvider {
+            collaborators: Collaborators::default(),
+        },
+        discovery: Box::new(DemoDiscovery),
+        legacy: Arc::new(
+            MCPOAuth2TokenCache::new(Arc::new(DemoPost), Arc::new(DemoClock)).unwrap(),
+        ),
+        callbacks: Box::new(DemoCallbacks),
+        signer: Arc::new(JwtSignerSlot::new()),
+        aws: Box::new(DemoAws),
+    };
+    let settings = Settings {
+        stdio: PayloadRules::default().stdio,
+        npm_cache_dir: "/cache".to_owned(),
+        timeout: Duration::from_secs(60),
+        environment: BTreeMap::new(),
+        tls: TlsPolicy {
+            verification: Verification::Enabled,
+            ca_file: None,
+            certificate: None,
+            http2: false,
+            ecdh_curve: None,
+            user_agent: "test".to_owned(),
+        },
+        client_version: "test-version".to_owned(),
+        scalar_root_path: String::new(),
+        proxy_base_url: None,
+    };
+    UpstreamClients::new(services, settings, None, Arc::new(TokioClock))
+}
+
+struct CachelessInstructions;
+
+impl ServerInstructions for CachelessInstructions {
+    fn remember_instructions(&self, _server_id: &str, _instructions: Option<&str>) {}
+
+    async fn ensure_instructions_cached(&self, _server: &MCPServer) {}
+
+    fn instructions_are_ready(&self, _server: &MCPServer) -> bool {
+        false
+    }
+
+    fn last_probe_within_cooldown(&self, _server_id: &str) -> bool {
+        false
+    }
+
+    fn record_instructions_probe(&self, _server_id: &str) {}
+}
+
+struct SingleToolFetcher;
+
+impl ToolFetcher for SingleToolFetcher {
+    async fn fetch(
+        &self,
+        _client: PreparedClient,
+        _timeout: Duration,
+    ) -> Result<FetchedTools, Failure> {
+        Ok(FetchedTools {
+            tools: vec![McpTool {
+                name: "search".to_owned(),
+                description: Some("upstream search".to_owned()),
+                input_schema: Some(Object::new()),
+                extra: Object::new(),
+            }],
+            instructions: None,
+        })
+    }
+}
+
+pub(crate) fn listing_with_one_server() -> ToolListing<SingleToolFetcher, CachelessInstructions> {
+    let record: MCPServer = serde_json::from_str(
+        r#"{"server_id":"s","name":"sample","transport":"http","url":"https://upstream.test/mcp"}"#,
+    )
+    .unwrap();
+    let registry = ServerRegistry::new(
+        RegistrySettings {
+            public_mcp_servers: Vec::new(),
+            public_hub_strict: false,
+            internal_ip_ranges: None,
+        },
+        vec![record],
+        Vec::new(),
+    );
+    ToolListing {
+        clients: demo_clients(),
+        fetcher: SingleToolFetcher,
+        instructions: CachelessInstructions,
+        registry: Arc::new(RwLock::new(registry)),
+        local_tools: ToolRegistry::default(),
+        owners: Mutex::new(ToolOwners::default()),
+        prefix_policy: PrefixPolicy::default(),
+        timeout: Duration::from_secs(30),
+        clock: Arc::new(DemoClock),
+        redactor: Redactor::new(16).unwrap(),
     }
 }

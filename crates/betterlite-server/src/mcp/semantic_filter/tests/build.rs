@@ -264,6 +264,16 @@ async fn build_failure_forgets_the_previous_index() {
     assert!(filter.status().await.router_built);
 }
 
+#[test]
+fn debug_lists_the_configured_filter_fields() {
+    let filter = filter_with(FixedEmbedder::new(&[]), settings());
+    let shown = format!("{filter:?}");
+    assert!(shown.contains("SemanticMCPToolFilter"));
+    assert!(shown.contains("embedding_model: \"test-embedding\""));
+    assert!(shown.contains("top_k: 10"));
+    assert!(shown.contains("prefix_separator: \"-\""));
+}
+
 #[tokio::test]
 async fn build_rejects_a_response_with_the_wrong_vector_count() {
     let embedder = FixedEmbedder::dropping(

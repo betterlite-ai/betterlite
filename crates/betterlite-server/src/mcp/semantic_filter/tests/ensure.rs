@@ -206,6 +206,21 @@ async fn ensure_keeps_the_existing_router_after_a_failed_add() {
 }
 
 #[tokio::test]
+async fn ensure_returns_before_the_lock_when_nothing_is_missing() {
+    let embedder = FixedEmbedder::new(&[("first tool", &[1.0_f64, 0.0_f64])]);
+    let filter = filter_with(embedder.clone(), settings());
+    let available = vec![
+        DemoTool::new("one", "first tool"),
+        DemoTool::new("", "nameless tool"),
+    ];
+    ensure_tools_indexed(&filter, &available).await.unwrap();
+    let guard = filter.index_sync_lock.lock().await;
+    let mut call = Box::pin(ensure_tools_indexed(&filter, &available));
+    assert!(!poll_pending_once(call.as_mut()).await);
+    drop(guard);
+}
+
+#[tokio::test]
 async fn ensure_rejects_a_response_with_the_wrong_vector_count() {
     let embedder = FixedEmbedder::dropping(
         &[

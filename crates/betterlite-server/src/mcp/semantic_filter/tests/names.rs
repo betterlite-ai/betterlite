@@ -33,6 +33,13 @@ fn suffix_matches_prefer_the_shortest_client_name() {
 }
 
 #[test]
+fn suffix_matches_keep_the_first_of_two_equal_length_names() {
+    let tools = available(&["aa_server-tool", "bb_server-tool"]);
+    let matched = tools_by_names(&requested(&["server-tool"]), &tools, "-");
+    assert_eq!(matched_names(&matched), vec!["aa_server-tool"]);
+}
+
+#[test]
 fn suffix_matches_accept_a_dash_before_the_canonical_name() {
     let tools = available(&["client-server-tool"]);
     let matched = tools_by_names(&requested(&["server-tool"]), &tools, "-");
@@ -111,6 +118,7 @@ fn names_without_a_tool_are_skipped() {
 #[case::underscore_prefix("client_server-tool", "server-tool", "-", true)]
 #[case::dash_prefix("client-server-tool", "server-tool", "-", true)]
 #[case::no_boundary_separator("xserver-tool", "server-tool", "-", false)]
+#[case::separator_without_the_suffix("x_zzzz", "ab-c", "-", false)]
 #[case::not_a_suffix("server-tool-extra", "server-tool", "-", false)]
 #[case::different_canonical("client-server", "server-tool", "-", false)]
 #[case::canonical_without_a_separator("my_search", "search", "-", false)]
