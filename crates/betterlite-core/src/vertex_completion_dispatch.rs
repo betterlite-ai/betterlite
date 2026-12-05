@@ -192,7 +192,7 @@ fn resolve_api_base(
         Entry::Normal => settings.vertex_api_base.clone(),
         Entry::Beta => settings.gemini_api_base.clone(),
     };
-    written.or(fallback.filter(|base| !base.is_empty()))
+    written.or_else(|| fallback.filter(|base| !base.is_empty()))
 }
 
 fn beta_key(

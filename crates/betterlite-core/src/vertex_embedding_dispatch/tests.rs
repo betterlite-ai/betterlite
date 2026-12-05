@@ -22,6 +22,7 @@ use super::{Defaults, MULTIMODAL_EMBEDDING_MODELS, Native, SelectionRequest, pin
 const MODEL: &str = "text-embedding-005";
 const EMBED_CONTENT_MODEL: &str = "gemini-embedding-2";
 const ACCOUNT: &str = r#"{"type": "service_account", "client_email": "sa@example.iam", "private_key": "key", "project_id": "object-project"}"#;
+const OPTION_CREDENTIALS: &str = r#"{"vertex_credentials": "{\"type\": \"service_account\", \"client_email\": \"sa@example.iam\", \"private_key\": \"key\"}", "vertex_location": "option-location"}"#;
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -366,9 +367,7 @@ fn an_explicit_api_base_and_option_credentials_win() {
         default_thinking_level_low: None,
         deployments: Vec::new(),
     };
-    let optional_params = params(
-        r#"{"vertex_credentials": "{\"type\": \"service_account\", \"client_email\": \"sa@example.iam\", \"private_key\": \"key\"}", "vertex_location": "option-location"}"#,
-    );
+    let optional_params = params(OPTION_CREDENTIALS);
     let resolved = select(
         SelectionRequest {
             model: MODEL,

@@ -6,7 +6,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::{
 use betterlite_config::vertex::{GeminiThinkingSettings, VertexDispatchSettings};
 use betterlite_models::decisions::{Extra, Json};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 use super::aliases::keeps;
 use super::{Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select};
@@ -370,7 +370,7 @@ fn beta_reads_the_key_chain_in_order() {
     with_explicit.api_key = Some(SecretString::from("explicit-key"));
     let explicit = with_explicit.resolve(&configured());
     assert_eq!(
-        explicit.api_key.as_ref().map(|key| key.expose_secret()),
+        explicit.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some("explicit-key")
     );
 
@@ -378,7 +378,7 @@ fn beta_reads_the_key_chain_in_order() {
     without_explicit.entry = Entry::Beta;
     let chained = without_explicit.resolve(&configured());
     assert_eq!(
-        chained.api_key.as_ref().map(|key| key.expose_secret()),
+        chained.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some("environment-key")
     );
 }
@@ -403,7 +403,7 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
         case.resolve(&palm_only)
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some("palm-key")
     );
 
@@ -423,7 +423,7 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
         case.resolve(&module_only)
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some("settings-key")
     );
 }
@@ -449,7 +449,7 @@ fn beta_skips_an_empty_key_in_the_chain() {
         case.resolve(&settings)
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some("palm-key")
     );
 }
