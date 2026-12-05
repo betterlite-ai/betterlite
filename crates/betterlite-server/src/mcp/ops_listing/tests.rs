@@ -104,6 +104,7 @@ fn duplicate_tools_keep_order() {
     );
 }
 
+mod access;
 mod credentials;
 #[path = "tests/fixtures/support.rs"]
 mod fixtures;
