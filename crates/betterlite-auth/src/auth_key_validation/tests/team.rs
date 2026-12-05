@@ -4,7 +4,7 @@ use rstest::rstest;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::ports::{ProjectSnapshot, TeamSnapshot};
-use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_key_validation::validate_with_state;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::support::{DepsOptions, Harness, TeamScript, key, payload, validation_request};
@@ -40,7 +40,7 @@ async fn ui_team_fields() {
     let token = key(&format!(
         r#"{{"token":"sk-team","team_id":"{UI_TEAM_ID}","team_metadata":{{"kept":1}},"team_object_permission_id":"perm-token"}}"#
     ));
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -73,7 +73,7 @@ async fn http_team_failure_fields() {
     let token = key(
         r#"{"token":"sk-team","team_id":"team-1","team_metadata":{"kept":1},"team_object_permission_id":"perm-token"}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -97,12 +97,12 @@ async fn team_nonhttp_failure_propagates() {
         .unwrap()
         .script(TeamScript::Failure("the team read failed".to_owned()));
     let token = key(r#"{"token":"sk-team","team_id":"team-1"}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::Other { message, .. } = error else {
         panic!("a non-HTTP team failure is a plain exception");
@@ -136,7 +136,7 @@ async fn team_metadata_and_permission_refresh() {
     let token = key(
         r#"{"token":"sk-team","team_id":"team-1","team_metadata":{"stale":1},"team_object_permission_id":"perm-old"}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -166,7 +166,7 @@ async fn missing_team_clears_only_permission() {
     let token = key(
         r#"{"token":"sk-team","team_metadata":{"kept":1},"team_object_permission":{"object_permission_id":"old"}}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -218,7 +218,7 @@ async fn project_metadata_alias_refresh(
     let mut token =
         key(r#"{"token":"sk-project","project_metadata":{"stale":1},"project_alias":"old"}"#);
     token.view.token.project_id = project_id.map(str::to_owned);
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))

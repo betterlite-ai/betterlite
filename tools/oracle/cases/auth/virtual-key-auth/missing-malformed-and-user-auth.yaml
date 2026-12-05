@@ -1,0 +1,82 @@
+kind: helper
+name: virtual-key-auth-missing-malformed-and-user-auth
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers: {}
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: 'Bearer '
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: 'Basic '
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: ''
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /user/auth
+        headers:
+          authorization: Bearer sk-master
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /user/auth
+        headers:
+          authorization: Bearer sk-master
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /user/auth
+        headers: {}
+        body: '{}'
+        model: null
+env: {}
+compare: {ignore: []}

@@ -35,6 +35,16 @@ fn config() -> Config {
     .expect("the test config loads")
 }
 
+// The store's reader stands in for the database the master_and_database stage requires.
+fn state_with_database() -> Arc<ServerState> {
+    let mut state = state_for(&config());
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .auth_key_validation
+        .has_database = true;
+    state
+}
+
 async fn mark_called(
     Extension(reached): Extension<Arc<AtomicBool>>,
     Extension(context): Extension<AuthContext>,
@@ -120,29 +130,37 @@ fn required_ports_missing() {
 #[tokio::test]
 async fn failure_stops_downstream() {
     missing_key_refused().await;
-    empty_key_is_a_missing_key().await;
+    empty_key_is_malformed().await;
     no_database_refused().await;
     valid_key_reaches_handler().await;
     master_key_wins_before_the_store().await;
 }
 
-// the empty key becomes AuthenticationFailure::Missing, and the shared auth stage answers it with its own 500 (B757's split) where LiteLLM returns a 401 auth_error
-async fn empty_key_is_a_missing_key() {
-    let state = state_for(&config());
+// the builder answers the empty key before the identity store runs, so the older 500 becomes LiteLLM's 401 auth_error
+async fn empty_key_is_malformed() {
+    let state = state_with_database();
     let (port_set, writer) = ports(Some(reader(None)));
     state
         .identity_store
         .install(port_set)
         .expect("the ports install");
     let (status, body, reached) = run(state, "").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body, "Internal Server Error");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(body.contains("\"type\":\"auth_error\""), "{body}");
+    assert!(body.contains("\"param\":\"None\""), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
+    assert!(
+        body.contains(
+            "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix."
+        ),
+        "{body}"
+    );
     assert!(!reached);
     assert!(writer.writes().is_empty());
 }
 
 async fn missing_key_refused() {
-    let state = state_for(&config());
+    let state = state_with_database();
     let (port_set, writer) = ports(Some(reader(None)));
     state
         .identity_store
@@ -161,7 +179,7 @@ async fn missing_key_refused() {
 }
 
 async fn no_database_refused() {
-    let state = state_for(&config());
+    let state = state_with_database();
     let (port_set, writer) = ports(None);
     state
         .identity_store
@@ -181,7 +199,7 @@ async fn no_database_refused() {
 }
 
 async fn valid_key_reaches_handler() {
-    let state = state_for(&config());
+    let state = state_with_database();
     let (port_set, writer) = ports(Some(reader(Some(view_from_text(KEY_ROW)))));
     state
         .identity_store
@@ -197,7 +215,7 @@ async fn valid_key_reaches_handler() {
 }
 
 async fn master_key_wins_before_the_store() {
-    let state = state_for(&config());
+    let state = state_with_database();
     let (port_set, writer) = ports(Some(reader(None)));
     state
         .identity_store

@@ -154,7 +154,7 @@ fn after_stages(
 }
 
 // a per-model budget fallback rewrites the buffered body, which every downstream handler parses in place of the client's
-fn rewritten_body(request: &mut Request<Body>, body: Option<Bytes>) -> Option<Bytes> {
+pub(crate) fn rewritten_body(request: &mut Request<Body>, body: Option<Bytes>) -> Option<Bytes> {
     let snapshots = request
         .extensions()
         .get::<SharedViews>()

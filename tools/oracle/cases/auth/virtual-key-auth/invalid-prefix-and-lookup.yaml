@@ -1,0 +1,73 @@
+kind: helper
+name: virtual-key-auth-invalid-prefix-and-lookup
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer not-sk
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer not-sk
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-unknown
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-unknown
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer SK-unknown
+        body: '{"model": "test"}'
+        model: null
+env: {}
+compare: {ignore: []}

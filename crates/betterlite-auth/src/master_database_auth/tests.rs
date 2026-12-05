@@ -13,6 +13,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_validation::ValidationFailure;
 use crate::auth_key_validation::tests::support::{
     DepsOptions, Harness as ValidationHarness, START, dec, instant, key, payload,
 };
@@ -24,7 +25,7 @@ use super::ports::{
     ConfiguredMaster, MasterDatabaseDependencies, MasterKeyCacheSink, MasterKeyResolver,
     PresentedCredential,
 };
-use super::{MasterDatabaseRequest, MasterOutcome, master_database_auth};
+use super::{MasterDatabaseRequest, MasterOutcome, is_master_record, resolve_with_state};
 
 const HINT: &str = " This key has the structure of a JWT, but JWT auth is not enabled on this proxy, so it was treated as a virtual key. Set `enable_jwt_auth: true` under `general_settings` in your proxy config to authenticate with JWTs.";
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
@@ -148,7 +149,10 @@ impl MasterHarness {
         Self::new(ConfiguredMaster::Text(secret("sk-master")))
     }
 
-    async fn run(&self, request: MasterDatabaseRequest) -> Result<MasterOutcome, Box<AuthFailure>> {
+    async fn run(
+        &self,
+        request: MasterDatabaseRequest,
+    ) -> Result<MasterOutcome, Box<ValidationFailure>> {
         let validation = self.validation.deps(self.options);
         let deps = MasterDatabaseDependencies {
             master_key: &self.master,
@@ -157,7 +161,7 @@ impl MasterHarness {
             cache: &self.cache,
             validation: &validation,
         };
-        Box::pin(master_database_auth(&deps, request)).await
+        Box::pin(resolve_with_state(&deps, request)).await
     }
 }
 
@@ -166,7 +170,7 @@ async fn master_wrong_type500() {
     let harness = MasterHarness::new(ConfiguredMaster::NonString("int".to_owned()));
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("sk-user")))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -274,7 +278,7 @@ async fn nonmaster_master_only_error() {
     request.route = "/global/spend/reset".to_owned();
     let error = Box::pin(harness.run(request))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -294,7 +298,7 @@ async fn missing_db400_before_supplied_token() {
     request.resolved_token = Some(key(r#"{"token":"sk-supplied"}"#));
     let error = Box::pin(harness.run(request))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("no database is a ProxyException");
@@ -344,7 +348,7 @@ async fn invalid_prefix_mask_length8_boundary(#[case] presented: &str, #[case] m
     let harness = MasterHarness::text_master();
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(presented)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -382,7 +386,7 @@ async fn jwt_hint_only_when_disabled_and_structural(
     harness.enable_jwt_auth = enable_jwt_auth;
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(presented)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Http { detail, .. } = error else {
         panic!("a key without the prefix is an HTTPException");
@@ -402,7 +406,7 @@ async fn invalid_prefix_provenance() {
     let harness = MasterHarness::text_master();
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("abcdefgh")))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -441,7 +445,7 @@ async fn hash_once_identity_trace() {
     ));
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let expected = hash_token(LONG_KEY);
     assert_eq!(harness.resolver.hashed(), vec![expected.clone()]);
@@ -463,7 +467,7 @@ async fn numeric_and_string401_rewrite(#[case] code: ExceptionCode) {
         .fails(proxy_failure(ProxyErrorTypes::TokenNotFoundInDb, code));
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Proxy {
         exception,
@@ -495,7 +499,7 @@ async fn identity_proxy_failure() {
     ));
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("a non-401 ProxyException stays a ProxyException");
@@ -512,7 +516,7 @@ async fn identity_other_failure() {
     });
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     assert_eq!(error.to_string(), "db down");
 }
@@ -579,7 +583,7 @@ async fn validate_after_identity_mutation() {
     };
     let error = Box::pin(harness.run(request))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -597,7 +601,7 @@ async fn native_invalid_token_omits_hash() {
     ));
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("the lookup failure is a ProxyException");
@@ -612,7 +616,7 @@ async fn native_invalid_prefix_names_betterlite() {
     let harness = MasterHarness::text_master();
     let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("abcdefgh")))))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err();
     let AuthFailure::Http { detail, .. } = error else {
         panic!("a key without the prefix is an HTTPException");
@@ -630,7 +634,7 @@ async fn supplied_expired_token_keeps_presented_mask() {
     ));
     let AuthFailure::Proxy { exception, .. } = Box::pin(harness.run(supplied))
         .await
-        .map_err(|failure| *failure)
+        .map_err(|failure| *failure.source)
         .unwrap_err()
     else {
         panic!("a supplied expired token still returns the expiry failure");
@@ -639,3 +643,45 @@ async fn supplied_expired_token_keeps_presented_mask() {
     assert_eq!(exception.param.as_deref(), Some("sk-...1234"));
     assert!(harness.resolver.hashed().is_empty());
 }
+
+#[tokio::test]
+async fn failure_keeps_resolved_overlay() {
+    let harness = MasterHarness::text_master();
+    harness
+        .resolver
+        .returns(key(r#"{"token":"sk-blocked","blocked":true}"#));
+    let mut input = request(PresentedCredential::Text(secret(LONG_KEY)));
+    input.end_user_params.end_user_id = Some("current-user".to_owned());
+    let validation = harness.validation.deps(harness.options);
+    let deps = MasterDatabaseDependencies {
+        master_key: &harness.master,
+        enable_jwt_auth: false,
+        resolver: &harness.resolver,
+        cache: &harness.cache,
+        validation: &validation,
+    };
+    let failed = Box::pin(resolve_with_state(&deps, input))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failed.identity.unwrap().view.end_user_id.as_deref(),
+        Some("current-user")
+    );
+    assert_eq!(
+        failed.source.to_string(),
+        "Key is blocked. Update via `/key/unblock` if you're an admin."
+    );
+    assert_eq!(harness.resolver.hashed().len(), 1_usize);
+}
+
+// the master branch writes the stable alias into the token field, which is how the server recognizes a master record
+#[test]
+fn master_alias_marks_the_master_record() {
+    assert!(is_master_record(&key(
+        r#"{"token":"litellm_proxy_master_key"}"#
+    )));
+    assert!(!is_master_record(&key(r#"{"token":"sk-user"}"#)));
+    assert!(!is_master_record(&key("{}")));
+}
+
+mod failure_state;
