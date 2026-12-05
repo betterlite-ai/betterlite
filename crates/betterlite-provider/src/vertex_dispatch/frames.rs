@@ -13,8 +13,11 @@ use futures_util::stream;
 use uuid::Uuid;
 
 mod bridge;
+#[rustfmt::skip]
+mod streams;
 
 pub(crate) use self::bridge::bridge;
+pub(crate) use self::streams::{agent, fake, legacy};
 
 const OBJECT: &str = "chat.completion.chunk";
 

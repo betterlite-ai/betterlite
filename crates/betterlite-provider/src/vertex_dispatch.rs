@@ -18,6 +18,8 @@ use crate::provider::Adapter;
 mod body;
 mod convert;
 mod error;
+#[rustfmt::skip]
+mod execution;
 mod frames;
 pub mod gemini;
 mod options;
@@ -26,6 +28,7 @@ mod route;
 pub mod runtime;
 mod tests;
 
+pub use execution::{LegacyEncodingError, LegacyState};
 pub use runtime::VertexChatRuntime;
 
 // B010 registered the unit adapter; the installed operation carries the call, the startup settings and the composition.

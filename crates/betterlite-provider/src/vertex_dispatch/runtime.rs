@@ -22,7 +22,8 @@ use crate::vertex_partner_dispatch::ProductionHandlers;
 
 use super::convert;
 use super::error::warn_rejection;
-use super::{gemini, partner, route};
+use super::execution::LegacyState;
+use super::{execution, gemini, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup {
@@ -63,6 +64,7 @@ pub struct VertexChatRuntime<Fetch> {
     pub counter: Arc<Counter>,
     pub hooks: VerboseHooks<SilentLogger, SilentConsole>,
     pub partner: ProductionHandlers,
+    pub legacy: LegacyState,
 }
 
 impl<Fetch> VertexChatDispatch for VertexChatRuntime<Fetch>
@@ -91,12 +93,8 @@ where
         Route::Partner | Route::Gemma | Route::ModelGarden => {
             partner::dispatch(runtime, request, resolution, call.client).await
         }
-        Route::AgentEngine => Err(VertexChatFailure::Unsupported {
-            operation: "agent_engine",
-        }),
-        Route::Legacy => Err(VertexChatFailure::Unsupported {
-            operation: "vertex_ai legacy completion",
-        }),
+        Route::AgentEngine => execution::agent(runtime, request, &resolution, call.client).await,
+        Route::Legacy => execution::legacy(runtime, request, &resolution, call.client).await,
     }
 }
 

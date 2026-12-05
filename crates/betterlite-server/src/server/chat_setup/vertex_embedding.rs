@@ -9,21 +9,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError, pin};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
+use betterlite_provider::vertex_dispatch::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
 use betterlite_provider::vertex_partner_dispatch::ProductionHandlers;
 use betterlite_redact::error::RedactionError;
@@ -51,6 +48,7 @@ pub enum VertexEmbeddingSetupError {
     #[error("model_list entry {model_name} pins a Vertex option that cannot be read: {source}")] Pinned { model_name: String, #[source] source: VertexEmbeddingDispatchError },
     #[error("the token counter limits are invalid: {source}")] Limits { #[source] source: CountError },
     #[error("the image fetcher could not be built: {source}")] Fetch { #[source] source: CacheError },
+    #[error("the vertex cl100k tokenizer could not be built: {source}")] Tokenizer { #[source] source: LegacyEncodingError },
     #[error("the vertex logging redactor could not be built: {source}")] Redactor { #[source] source: RedactionError },
 }
 
@@ -113,8 +111,9 @@ fn chat_composition(
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
-        transport: chat.client.clone(), fetcher: chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
+        legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
     });
     Ok(runtime)
 }
@@ -258,28 +257,6 @@ fn credential_parts(
         aws: Arc::new(aws.clone()),
     });
     (clock, executor)
-}
-
-fn chat_fetcher(
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
-    Fetcher::new(
-        client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
-        config.sections.image_url_download.max_download_size_mb,
-        media_clock(),
-    )
-    .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
 }
 
 // the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock

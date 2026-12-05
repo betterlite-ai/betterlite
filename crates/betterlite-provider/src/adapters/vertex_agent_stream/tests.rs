@@ -227,6 +227,7 @@ fn stream_request<'request>(
         data,
         messages,
         kind,
+        timeout: TransportLimits::DEFAULT.read_timeout,
     }
 }
 
