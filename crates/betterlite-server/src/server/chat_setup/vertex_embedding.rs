@@ -160,31 +160,23 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
         let Some(entry) = pinned.get(&chat.model_id) else {
             continue;
         };
-        let (project, project_alias) =
-            first_text(&entry.pins.options, ["vertex_project", "vertex_ai_project"]);
+        let (project, project_alias, project_secondary) =
+            aliased_text(&entry.pins.options, ["vertex_project", "vertex_ai_project"]);
         chat.vertex_project = project;
         chat.vertex_project_alias = project_alias;
-        let (location, location_alias) = first_text(
+        chat.vertex_project_secondary = project_secondary;
+        let (location, location_alias, location_secondary) = aliased_text(
             &entry.pins.options,
             ["vertex_location", "vertex_ai_location"],
         );
         chat.vertex_location = location;
         chat.vertex_location_alias = location_alias;
-        let credentials = entry
-            .pins
-            .credentials
-            .iter()
-            .find(|(name, _)| *name == "vertex_credentials")
-            .or_else(|| {
-                entry
-                    .pins
-                    .credentials
-                    .iter()
-                    .find(|(name, _)| *name == "vertex_ai_credentials")
-            });
-        chat.vertex_credentials =
-            credentials.map(|(_, found)| SecretString::from(credential_text(found)));
-        chat.vertex_credentials_alias = credentials.map(|(name, _)| *name);
+        chat.vertex_location_secondary = location_secondary;
+        let (credentials, credentials_alias, credentials_secondary) =
+            aliased_credentials(&entry.pins.credentials);
+        chat.vertex_credentials = credentials;
+        chat.vertex_credentials_alias = credentials_alias;
+        chat.vertex_credentials_secondary = credentials_secondary;
         chat.base_model = entry
             .params
             .get("base_model")
@@ -193,14 +185,45 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
     }
 }
 
-// the first alias the deployment wrote, keeping its own name for the provider's merged options
-fn first_text(options: &Extra, names: [&'static str; 2]) -> (Option<String>, Option<&'static str>) {
-    for name in names {
-        if let Some(text) = options.get(name).and_then(option_text) {
-            return (Some(text), Some(name));
-        }
+// both values of a pinned pair stay reachable: the first is the one the handler reads, the second the pop leaves in the options
+fn aliased_text(
+    options: &Extra,
+    [primary, secondary]: [&'static str; 2],
+) -> (Option<String>, Option<&'static str>, Option<String>) {
+    let first = options.get(primary).and_then(option_text);
+    let other = options.get(secondary).and_then(option_text);
+    match (first, other) {
+        (Some(text), other) => (Some(text), Some(primary), other),
+        (None, Some(text)) => (Some(text), Some(secondary), None),
+        (None, None) => (None, None, None),
     }
-    (None, None)
+}
+
+// the primary credential is the one the handler reads, and the secondary is the one a truthy primary leaves behind
+fn aliased_credentials(
+    credentials: &[(&'static str, ConfiguredCredentials)],
+) -> (
+    Option<SecretString>,
+    Option<&'static str>,
+    Option<SecretString>,
+) {
+    let first = credential_value(credentials, "vertex_credentials");
+    let other = credential_value(credentials, "vertex_ai_credentials");
+    match (first, other) {
+        (Some(value), other) => (Some(value), Some("vertex_credentials"), other),
+        (None, Some(value)) => (Some(value), Some("vertex_ai_credentials"), None),
+        (None, None) => (None, None, None),
+    }
+}
+
+fn credential_value(
+    credentials: &[(&'static str, ConfiguredCredentials)],
+    name: &str,
+) -> Option<SecretString> {
+    credentials
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map(|(_, found)| SecretString::from(credential_text(found)))
 }
 
 fn option_text(value: &Json) -> Option<String> {

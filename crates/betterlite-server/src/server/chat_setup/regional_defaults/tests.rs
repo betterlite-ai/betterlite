@@ -132,7 +132,9 @@ fn the_pins_fill_the_matching_deployment_fields() {
         deployments: vec![
             pins(&[
                 ("vertex_project", text("proj-a")),
+                ("vertex_ai_project", text("proj-a-secondary")),
                 ("vertex_location", text("loc-a")),
+                ("vertex_ai_location", text("loc-a-secondary")),
                 ("vertex_credentials", text("primary-creds")),
                 ("vertex_ai_credentials", text("secondary-creds")),
                 ("base_model", text("vertex_ai/gemini-2.5-pro")),
@@ -148,15 +150,30 @@ fn the_pins_fill_the_matching_deployment_fields() {
     apply_pins(&mut deployments, &embedding);
     assert_eq!(deployments[0].vertex_project.as_deref(), Some("proj-a"));
     assert_eq!(deployments[0].vertex_project_alias, Some("vertex_project"));
+    assert_eq!(
+        deployments[0].vertex_project_secondary,
+        Some(("vertex_ai_project", String::from("proj-a-secondary")))
+    );
     assert_eq!(deployments[0].vertex_location.as_deref(), Some("loc-a"));
     assert_eq!(
         deployments[0].vertex_location_alias,
         Some("vertex_location")
     );
+    assert_eq!(
+        deployments[0].vertex_location_secondary,
+        Some(("vertex_ai_location", String::from("loc-a-secondary")))
+    );
     assert_eq!(credential(&deployments[0]), Some("primary-creds"));
     assert_eq!(
         deployments[0].vertex_credentials_alias,
         Some("vertex_credentials")
+    );
+    assert_eq!(
+        deployments[0]
+            .vertex_credentials_secondary
+            .as_ref()
+            .map(|(name, value)| (*name, value.expose_secret().as_str())),
+        Some(("vertex_ai_credentials", "secondary-creds"))
     );
     assert_eq!(
         deployments[0].base_model,
@@ -167,12 +184,15 @@ fn the_pins_fill_the_matching_deployment_fields() {
         deployments[1].vertex_project_alias,
         Some("vertex_ai_project")
     );
+    assert!(deployments[1].vertex_project_secondary.is_none());
     assert_eq!(credential(&deployments[1]), Some("beta-creds"));
     assert_eq!(
         deployments[1].vertex_credentials_alias,
         Some("vertex_ai_credentials")
     );
+    assert!(deployments[1].vertex_credentials_secondary.is_none());
     assert!(deployments[2].vertex_project.is_none());
+    assert!(deployments[2].vertex_project_secondary.is_none());
     assert!(credential(&deployments[2]).is_none());
 }
 

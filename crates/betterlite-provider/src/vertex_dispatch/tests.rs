@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod aliases;
 mod seam_errors;
 mod timeout;
 
@@ -141,6 +142,9 @@ fn request(reply: Option<Reply>) -> OperationRequest {
         project_alias: None,
         location_alias: None,
         credentials_alias: None,
+        project_secondary: None,
+        location_secondary: None,
+        credentials_secondary: None,
         base_model: None,
         api_base: Some(String::from("https://vertex.example")),
         api_key: None,
@@ -556,6 +560,9 @@ fn call() -> VertexChatRequest {
         project_alias: None,
         location_alias: None,
         credentials_alias: None,
+        project_secondary: None,
+        location_secondary: None,
+        credentials_secondary: None,
         base_model: None,
         api_base: Some(String::from("https://vertex.example")),
         api_key: None,

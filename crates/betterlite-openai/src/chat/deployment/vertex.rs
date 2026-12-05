@@ -33,6 +33,10 @@ pub struct VertexChatRequest {
     pub project_alias: Option<&'static str>,
     pub location_alias: Option<&'static str>,
     pub credentials_alias: Option<&'static str>,
+    // the other pinned name of each pair, which a truthy first alias leaves in the provider's options
+    pub project_secondary: Option<(&'static str, String)>,
+    pub location_secondary: Option<(&'static str, String)>,
+    pub credentials_secondary: Option<(&'static str, SecretString)>,
     // the deployment's litellm_params.base_model, which the Gemini route reads before the model name
     pub base_model: Option<Json>,
     pub api_base: Option<String>,
