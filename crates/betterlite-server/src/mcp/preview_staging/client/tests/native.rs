@@ -34,11 +34,11 @@ impl ErrorCapture for NoCapture {
 }
 
 fn client() -> SessionClient<SdkRuntime> {
-    let tls = tls_policy();
+    let settings = session_settings();
     let proxy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let runtime = SdkRuntime::new(
         HttpBase {
-            tls: tls.clone(),
+            tls: settings.tls.clone(),
             proxy,
         },
         Arc::new(NoCapture),
@@ -57,7 +57,7 @@ fn client() -> SessionClient<SdkRuntime> {
             None,
             None,
         ),
-        settings: settings(tls),
+        settings,
         tracker: TaskTracker::new(),
         caller_cancelled: CancellationToken::new(),
         last_initialize_instructions: None,
@@ -82,24 +82,20 @@ async fn native_client_runs_and_raises() {
     );
 }
 
-fn tls_policy() -> TlsPolicy {
-    TlsPolicy {
-        verification: Verification::Enabled,
-        ca_file: None,
-        certificate: None,
-        http2: false,
-        ecdh_curve: None,
-        user_agent: "test-preview".to_owned(),
-    }
-}
-
-fn settings(tls: TlsPolicy) -> SessionSettings {
+fn session_settings() -> SessionSettings {
     SessionSettings {
         transport_type: TransportType::Stdio,
         stdio: None,
         environment: BTreeMap::new(),
         npm_cache_dir: String::new(),
-        tls,
+        tls: TlsPolicy {
+            verification: Verification::Enabled,
+            ca_file: None,
+            certificate: None,
+            http2: false,
+            ecdh_curve: None,
+            user_agent: "test-preview".to_owned(),
+        },
         protocol_version: ProtocolVersion::Auto,
         client_version: "test-preview".to_owned(),
         callbacks: Callbacks::default(),
