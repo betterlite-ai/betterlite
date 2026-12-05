@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_core::api::chat_response_stream::source::AsyncChunkStream as _;
+use betterlite_http::error::HttpError;
 use betterlite_openai::compatible_line_stream::Mode;
 use futures_util::StreamExt as _;
 
@@ -21,7 +22,8 @@ const SSE: &str = concat!(
 
 #[tokio::test]
 async fn llama_stream_drops_blank_chunks_and_repairs_the_first() {
-    let body: Bytes = futures_util::stream::iter([Ok(SSE.as_bytes().to_vec())]).boxed();
+    let body: Bytes =
+        futures_util::stream::iter([Ok::<Vec<u8>, HttpError>(SSE.as_bytes().to_vec())]).boxed();
     let mut bridge =
         CompatibleStreamBridge::new(lines(body, BODY_LIMIT, Mode::Async), Some(MODEL.to_owned()));
     let mut replied = Vec::new();
