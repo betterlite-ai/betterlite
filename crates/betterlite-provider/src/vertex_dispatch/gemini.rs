@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::body;
 use super::error::{envelope, warn_rejection};
-use super::execution::read_failure;
+use super::execution::{read_failure, rejected};
 use super::frames;
 use super::options::mapped_options;
 use super::runtime::VertexChatRuntime;
@@ -172,31 +172,16 @@ fn call_mode(optional_params: &Object) -> CallMode {
 // a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
 pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
     match error {
-        GeminiCallError::Request(RequestError::Cache(error)) => {
-            warn_rejection(&error);
-            VertexChatFailure::Rejected {
-                status: error.status_code(),
-                kind: VertexRejection::Cache,
-                message: error.to_string(),
-            }
-        }
-        GeminiCallError::Request(RequestError::Body(error)) => {
-            warn_rejection(&error);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::Body,
-                message: error.to_string(),
-            }
-        }
-        GeminiCallError::Request(RequestError::Inline(error)) => {
-            warn_rejection(&error);
-            VertexChatFailure::Rejected {
-                status: 400,
-                kind: VertexRejection::InlineMedia,
-                message: error.to_string(),
-            }
-        }
+        GeminiCallError::Request(request) => request_failure(request),
         GeminiCallError::Http(http) => http_failure(http),
+    }
+}
+
+fn request_failure(error: RequestError) -> VertexChatFailure {
+    match error {
+        RequestError::Cache(error) => rejected(error.status_code(), VertexRejection::Cache, &error),
+        RequestError::Body(error) => rejected(400, VertexRejection::Body, &error),
+        RequestError::Inline(error) => rejected(400, VertexRejection::InlineMedia, &error),
     }
 }
 
@@ -208,14 +193,7 @@ pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
         GeminiStreamError::Body { source } => read_failure(source),
         other @ (GeminiStreamError::Line { .. }
         | GeminiStreamError::TooLarge { .. }
-        | GeminiStreamError::Chunk(_)) => {
-            warn_rejection(&other);
-            VertexChatFailure::Rejected {
-                status: 500,
-                kind: VertexRejection::Body,
-                message: other.to_string(),
-            }
-        }
+        | GeminiStreamError::Chunk(_)) => rejected(500, VertexRejection::Body, &other),
     }
 }
 

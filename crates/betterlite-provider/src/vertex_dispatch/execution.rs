@@ -168,7 +168,7 @@ where
         refused @ (HttpError::Required { .. } | HttpError::DotSegment { .. } | HttpError::UnsupportedProxyScheme { .. } | HttpError::InvalidProxyUrl { .. } | HttpError::Client(_) | HttpError::Request(_) | HttpError::TooLarge { .. }) => VertexChatFailure::Transport { source: TransportError::Rejected(refused) },
     }
 }
-#[rustfmt::skip] fn rejected(status: u16, kind: VertexRejection, error: &(dyn std::error::Error + 'static)) -> VertexChatFailure {
+#[rustfmt::skip] pub(super) fn rejected(status: u16, kind: VertexRejection, error: &(dyn std::error::Error + 'static)) -> VertexChatFailure {
     warn_rejection(error);
     VertexChatFailure::Rejected { status, kind, message: error.to_string() }
 }
