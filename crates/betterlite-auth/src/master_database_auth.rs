@@ -5,13 +5,15 @@ pub mod ports;
 mod tests;
 
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
-use secrecy::SecretString;
+use secrecy::ExposeSecret as _;
+use std::mem;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::errors as validation_errors;
-use crate::auth_key_validation::{ValidationRequest, validate_resolved_virtual_key};
+use crate::auth_key_validation::{ValidationFailure, ValidationRequest, validate_with_state};
 use crate::auth_model_budgets::end_user::EndUserParams;
 use crate::management_routes::MASTER_KEY_ONLY_ROUTES;
 use crate::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
@@ -37,43 +39,56 @@ pub struct MasterOutcome {
     pub request_data: JsonObject,
 }
 
+// The master record the master branch assembles carries the stable alias as its api_key, never the raw key.
+#[must_use]
+pub fn is_master_record(token: &UserAPIKeyAuth) -> bool {
+    let Some(alias) = token.view.token.token.as_ref() else {
+        return false;
+    };
+    alias.expose_secret() == LITELLM_PROXY_MASTER_KEY_ALIAS
+}
+
 pub async fn master_database_auth(
     deps: &MasterDatabaseDependencies<'_>,
     request: MasterDatabaseRequest,
 ) -> Result<MasterOutcome, Box<AuthFailure>> {
-    let master = match deps.master_key {
-        ConfiguredMaster::Text(key) => key,
-        ConfiguredMaster::NonString(kind) => {
-            return Err(Box::new(errors::invalid_master_type(kind)));
-        }
-    };
-    if request.is_master_key_valid {
-        return master_outcome(deps, master, request);
+    match resolve_with_state(deps, request).await {
+        Ok(outcome) => Ok(outcome),
+        Err(failure) => Err(failure.source),
     }
-    Box::pin(nonmaster_outcome(deps, request)).await
 }
 
-fn master_outcome(
+pub async fn resolve_with_state(
     deps: &MasterDatabaseDependencies<'_>,
-    master: &SecretString,
-    request: MasterDatabaseRequest,
-) -> Result<MasterOutcome, Box<AuthFailure>> {
-    identity::master_identity(
-        deps,
-        identity::MasterIdentityRequest {
-            master,
-            route: &request.route,
-            start_time: request.start_time,
-            parent_otel_span: request.parent_otel_span,
-            end_user_params: request.end_user_params,
+    mut request: MasterDatabaseRequest,
+) -> Result<MasterOutcome, Box<ValidationFailure>> {
+    let outcome = match deps.master_key {
+        ConfiguredMaster::Text(master) if request.is_master_key_valid => identity::master_identity(
+            deps,
+            identity::MasterIdentityRequest {
+                master,
+                route: &request.route,
+                start_time: request.start_time,
+                parent_otel_span: request.parent_otel_span.clone(),
+                end_user_params: request.end_user_params.clone(),
+                request_data: request.request_data.clone(),
+            },
+        ),
+        ConfiguredMaster::Text(_) => Box::pin(nonmaster_outcome(deps, &mut request)).await,
+        ConfiguredMaster::NonString(kind) => Err(Box::new(errors::invalid_master_type(kind))),
+    };
+    outcome.map_err(|source| {
+        Box::new(ValidationFailure {
+            source,
+            identity: request.resolved_token,
             request_data: request.request_data,
-        },
-    )
+        })
+    })
 }
 
 async fn nonmaster_outcome(
     deps: &MasterDatabaseDependencies<'_>,
-    request: MasterDatabaseRequest,
+    request: &mut MasterDatabaseRequest,
 ) -> Result<MasterOutcome, Box<AuthFailure>> {
     if MASTER_KEY_ONLY_ROUTES.contains(&request.route.as_str()) {
         return Err(Box::new(errors::master_only_route(&request.route)));
@@ -81,47 +96,37 @@ async fn nonmaster_outcome(
     if !deps.validation.has_database {
         return Err(Box::new(validation_errors::no_database()));
     }
-    let end_user_params = request.end_user_params;
-    let (token, presented_key) = resolved_or_fetched(
-        deps,
-        request.presented,
-        request.resolved_token,
-        &end_user_params,
-    )
-    .await?;
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    if request.resolved_token.is_none() {
+        let resolved = key_text::resolve_key(deps, &request.presented).await?;
+        let mut fetched = resolved.token;
+        assign_end_user_fields(&mut fetched, &request.end_user_params);
+        request.resolved_token = Some(fetched);
+        request.presented = PresentedCredential::Text(resolved.presented);
+    }
+    let checked = Box::pin(validate_with_state(
         deps.validation,
         ValidationRequest {
-            token: Some(token),
-            presented_key,
-            request_data: request.request_data,
-            route: request.route,
+            token: request.resolved_token.take(),
+            presented_key: request.presented.text().cloned(),
+            request_data: mem::take(&mut request.request_data),
+            route: request.route.clone(),
             start_time: request.start_time,
-            parent_otel_span: request.parent_otel_span,
-            end_user_params,
-            end_user_object: request.end_user_object,
+            parent_otel_span: request.parent_otel_span.clone(),
+            end_user_params: request.end_user_params.clone(),
+            end_user_object: request.end_user_object.clone(),
         },
     ))
-    .await?;
-    Ok(MasterOutcome {
-        token: outcome.token,
-        request_data: outcome.request_data,
-    })
-}
-
-async fn resolved_or_fetched(
-    deps: &MasterDatabaseDependencies<'_>,
-    presented: PresentedCredential,
-    resolved_token: Option<UserAPIKeyAuth>,
-    end_user_params: &EndUserParams,
-) -> Result<(UserAPIKeyAuth, Option<SecretString>), Box<AuthFailure>> {
-    if let Some(token) = resolved_token {
-        Ok((token, presented.text().cloned()))
-    } else {
-        let resolved = key_text::resolve_key(deps, &presented).await?;
-        let mut fetched = resolved.token;
-        assign_end_user_fields(&mut fetched, end_user_params);
-        Ok((fetched, Some(resolved.presented)))
+    .await;
+    match checked {
+        Ok(outcome) => Ok(MasterOutcome {
+            token: outcome.token,
+            request_data: outcome.request_data,
+        }),
+        Err(failed) => {
+            request.resolved_token = failed.identity;
+            request.request_data = failed.request_data;
+            Err(failed.source)
+        }
     }
 }
 

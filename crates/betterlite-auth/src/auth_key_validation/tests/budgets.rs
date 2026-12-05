@@ -4,7 +4,7 @@ use rstest::rstest;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::alerts::BudgetAlertKind;
 use crate::auth_key_validation::ports::Dependencies;
-use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_key_validation::validate_with_state;
 use crate::auth_request_models::RequestedModels;
 
 use super::support::{DepsOptions, Harness, dec, dec_text, key, validation_request};
@@ -30,12 +30,9 @@ async fn absent_stage_ports_preserve_validation() {
     let token = key(
         r#"{"token":"sk-optional","user_id":"user-1","model_max_budget":{"m":5},"end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
-        &deps,
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
+    let outcome = Box::pin(validate_with_state(&deps, validation_request(Some(token))))
+        .await
+        .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);
     assert_eq!(harness.log.events(), vec!["prefetch", "user"]);
     assert!(budgets.key_budget.calls.lock().unwrap().is_empty());
@@ -53,13 +50,10 @@ async fn absent_stage_ports_preserve_validation() {
 
 async fn absent_ports_still_expire(deps: &Dependencies<'_>) {
     let expired = key(r#"{"token":"sk-expired","expires":"2020-01-01T00:00:00Z"}"#);
-    let failure = Box::pin(validate_resolved_virtual_key(
-        deps,
-        validation_request(Some(expired)),
-    ))
-    .await
-    .map_err(|failure| *failure)
-    .unwrap_err();
+    let failure = Box::pin(validate_with_state(deps, validation_request(Some(expired))))
+        .await
+        .map_err(|failure| *failure.source)
+        .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = failure else {
         panic!("expiry still returns its typed failure without the stage ports");
     };
@@ -74,12 +68,12 @@ async fn threshold_hard_soft_budget_order() {
     let token = key(
         r#"{"token":"sk-order","key_alias":"alias","spend":4.5,"max_budget":5,"soft_budget":4}"#,
     );
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::BudgetExceeded {
         message,
@@ -119,7 +113,7 @@ async fn management_route_skips_hard_budget() {
     let token = key(r#"{"token":"sk-route","spend":6,"max_budget":5,"soft_budget":4}"#);
     let mut request = validation_request(Some(token));
     request.route = "/key/info".to_owned();
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         request,
     ))
@@ -135,12 +129,12 @@ async fn llm_route_enforces_hard_budget() {
     let harness = Harness::new();
     harness.budgets.spend.script(dec(6));
     let token = key(r#"{"token":"sk-route","spend":6,"max_budget":5,"soft_budget":4}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     assert!(matches!(error, AuthFailure::BudgetExceeded { .. }));
 }
@@ -166,7 +160,7 @@ async fn key_budget_prerequisites(
         has_database,
         has_router: false,
     };
-    let result = Box::pin(validate_resolved_virtual_key(
+    let result = Box::pin(validate_with_state(
         &harness.deps(options),
         validation_request(Some(key(fields))),
     ))
@@ -203,7 +197,7 @@ async fn fallback_recomputed_for_user_and_end_user() {
     let token = key(
         r#"{"token":"sk-fallback","user_id":"user-1","team_id":"team-fallback","model_max_budget":{"a":5},"end_user_id":"eu","end_user_model_max_budget":{"b":100}}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -239,7 +233,7 @@ async fn limiter_false_returns_ignored() {
     let token = key(
         r#"{"token":"sk-limiter","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -287,12 +281,12 @@ async fn user_limiter_error_maps_through_auth_failure() {
             body_code: None,
         })));
     let token = key(r#"{"token":"sk-user-error","user_id":"user-1"}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::Other { message, param } = error else {
         panic!("a plain limiter error maps through the handler's 401");
@@ -333,12 +327,12 @@ async fn end_user_limiter_error_maps_through_auth_failure() {
     let token = key(
         r#"{"token":"sk-end-user-error","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
     );
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::Other { message, param } = error else {
         panic!("a plain limiter error maps through the handler's 401");

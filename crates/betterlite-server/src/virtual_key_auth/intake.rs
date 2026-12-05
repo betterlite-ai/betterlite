@@ -1,0 +1,93 @@
+use crate::api::request_body::read_request_body;
+use crate::auth::auth_headers::lowercased_headers;
+use crate::auth::request_body_safety::request_object;
+use crate::state::ServerState;
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::http::request::Parts;
+use betterlite_auth::auth_errors::request_state::{
+    BodyReadError, BodySource, PathParamsError, RequestState, StateRejected,
+};
+use betterlite_auth::resolved_key::auth::ParentOtelSpan;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::model_registration::JsonObject;
+use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+pub(crate) type Headers = BTreeMap<String, String>;
+#[derive(Clone, Default)]
+pub(crate) struct Received {
+    pub at: Option<DateTime<Utc>>,
+    pub span: Option<ParentOtelSpan>,
+}
+impl RequestState for Received {
+    fn received_at(&self) -> Option<DateTime<Utc>> {
+        self.at
+    }
+    fn set_received_at(&mut self, at: DateTime<Utc>) -> Result<(), StateRejected> {
+        self.at = Some(at);
+        Ok(())
+    }
+    fn has_parent_span(&self) -> bool {
+        self.span.is_some()
+    }
+    fn set_parent_span(&mut self, span: ParentOtelSpan) {
+        self.span = Some(span);
+    }
+}
+pub(crate) struct Source<'request> {
+    pub parts: &'request Parts,
+    pub bytes: &'request Bytes,
+    pub state: &'request ServerState,
+}
+#[async_trait]
+impl BodySource for Source<'_> {
+    fn is_opaque_audio(&self) -> bool {
+        false
+    }
+    fn cache_parsed_body(&mut self, _body: JsonObject) {}
+    async fn read_body(&mut self) -> Result<JsonObject, BodyReadError> {
+        let input = RequestBodyInput {
+            method: self.parts.method.to_string(),
+            route_path: self.parts.uri.path().to_owned(),
+            headers: lowercased_headers(&self.parts.headers),
+            query_params: BTreeMap::new(),
+            body: self.bytes.to_vec(),
+            client_requested_model: None,
+            cached_body: None,
+            form_fields: None,
+        };
+        let parsed = match read_request_body(
+            &input,
+            &self.state.config.sections.request_body,
+            &ApiLimits::default(),
+        ) {
+            Ok(parsed) => parsed,
+            // B750 hands the form's request.form() fields to the auth path, so a broken one is no body error
+            Err(RequestBodyError::UndecodedForm | RequestBodyError::InvalidFormMetadata) => {
+                let content_type = input.headers.get("content-type").map_or("", String::as_str);
+                return Ok(request_object(self.bytes, content_type).unwrap_or_default());
+            }
+            Err(error) => return Err(BodyReadError::Proxy(Box::new(parse_exception(&error)))),
+        };
+        serde_json::to_vec(&parsed.body)
+            .and_then(|bytes| serde_json::from_slice(&bytes))
+            .map_err(|_error| BodyReadError::Unreadable)
+    }
+    fn populate_path_params(&self, body: JsonObject) -> Result<JsonObject, PathParamsError> {
+        Ok(body)
+    }
+}
+fn parse_exception(error: &RequestBodyError) -> ProxyException {
+    let facts = error.facts();
+    ProxyException::new(ProxyExceptionInit {
+        message: error.to_string(),
+        error_type: facts.error_type.to_owned(),
+        param: Some(facts.param.to_owned()),
+        code: ExceptionCode::Text(facts.code.to_owned()),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
