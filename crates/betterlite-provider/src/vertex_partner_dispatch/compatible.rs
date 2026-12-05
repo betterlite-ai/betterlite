@@ -1,6 +1,7 @@
 use super::logging::PartnerLogging;
 use crate::compatible_chat_call::execution::CompatibleChatExecution;
 use crate::compatible_chat_call::send::CompatibleChatOutcome;
+use crate::compatible_chat_call::stream::CompatibleChatStream::{Decoder, Fake, Lines};
 use crate::compatible_chat_call::stream::{CompatibleChatStream, LineChunks};
 use betterlite_openai::compatible_line_stream::CompatibleLineChunk;
 use betterlite_openai::compatible_wire::system_clock;
@@ -83,12 +84,9 @@ impl CompatibleStreamBridge {
     pub(super) fn new(upstream: CompatibleChatStream, llama_model: Option<String>) -> Self {
         let llama = llama_model.as_ref().map(|_| LlamaStreamState::default());
         let stream = match upstream {
-            CompatibleChatStream::Lines(lines) if llama_model.is_some() => {
-                CompatibleChatStream::Lines(without_blank_followers(lines))
-            }
-            CompatibleChatStream::Lines(lines) => CompatibleChatStream::Lines(lines),
-            CompatibleChatStream::Fake(fake) => CompatibleChatStream::Fake(fake),
-            CompatibleChatStream::Decoder(decoder) => CompatibleChatStream::Decoder(decoder),
+            Lines(lines) if llama_model.is_some() => Lines(without_blank_followers(lines)),
+            Lines(lines) => Lines(lines),
+            other @ (Fake(_) | Decoder(_)) => other,
         };
         Self {
             stream,
