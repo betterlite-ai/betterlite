@@ -25,7 +25,7 @@ use std::io::{Error as IoError, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Builder;
-use tokio::time::timeout;
+use tokio::time::{error::Elapsed, timeout};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,8 +96,26 @@ impl Helper for Op {
 }
 
 fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
+    let response = HttpException {
+        status_code: input.status,
+        detail: String::new(),
+        headers: input
+            .challenge
+            .iter()
+            .map(|value| (input.header.clone(), value.clone()))
+            .collect(),
+    };
     Ok(match input.kind {
-        Kind::Http | Kind::Credential => http_failure(input),
+        Kind::Http => Failure::Http(response),
+        Kind::Credential => Failure::Client(ClientError::Credential {
+            response,
+            source: Box::new(CredError::Unauthorized(Unauthorized {
+                detail: String::new(),
+                www_authenticate: input.challenge.clone(),
+                body: None,
+                claims: None,
+            })),
+        }),
         Kind::Signer => Failure::Sign(signer_error(input.status)?),
         Kind::Discovery => Failure::Client(ClientError::Discovery(
             DiscoveryUnavailable::ChangedRepeatedly,
@@ -108,46 +126,19 @@ fn failure(input: &Input) -> Result<Failure, Box<HelperError>> {
             server_name: "original".to_owned(),
         }),
         Kind::Connection => Failure::Connection(IoError::from(ErrorKind::ConnectionReset)),
-        Kind::Timeout => {
-            let runtime = Builder::new_current_thread().enable_all().build()?;
-            let result = runtime.block_on(async { timeout(Duration::ZERO, pending::<()>()).await });
-            let elapsed = result
-                .err()
-                .ok_or_else(|| IoError::other("timer did not expire"))?;
-            Failure::Timeout(elapsed)
-        }
+        Kind::Timeout => Failure::Timeout(expired_timeout()?),
         Kind::Other => Failure::Session(SessionError::Runtime(Arc::new(SdkError::SessionClosed))),
-        Kind::Names => {
-            return Err(Box::<HelperError>::from(IoError::other(
-                "names cannot produce a failure",
-            )));
-        }
+        Kind::Names => return Err(Box::<HelperError>::from(IoError::other("not a failure"))),
     })
 }
 
-fn http_failure(input: &Input) -> Failure {
-    let response = HttpException {
-        status_code: input.status,
-        detail: String::new(),
-        headers: input
-            .challenge
-            .iter()
-            .map(|value| (input.header.clone(), value.clone()))
-            .collect(),
-    };
-    if matches!(input.kind, Kind::Credential) {
-        Failure::Client(ClientError::Credential {
-            response,
-            source: Box::new(CredError::Unauthorized(Unauthorized {
-                detail: String::new(),
-                www_authenticate: input.challenge.clone(),
-                body: None,
-                claims: None,
-            })),
-        })
-    } else {
-        Failure::Http(response)
-    }
+fn expired_timeout() -> Result<Elapsed, Box<HelperError>> {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let result = runtime.block_on(async { timeout(Duration::ZERO, pending::<()>()).await });
+    let elapsed = result
+        .err()
+        .ok_or_else(|| IoError::other("timer did not expire"))?;
+    Ok(elapsed)
 }
 
 fn signer_error(status: u16) -> Result<SignError, Box<HelperError>> {
