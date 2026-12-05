@@ -1,1 +1,25 @@
+use axum::http::{Extensions, HeaderMap};
+use betterlite_auth::auth_headers::mode;
 
+use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::oauth_tokens::{self, PreStage};
+use crate::state::ServerState;
+mod tests;
+pub(crate) async fn run(
+    state: &ServerState,
+    headers: &HeaderMap,
+    path: &str,
+    extensions: &Extensions,
+) -> Result<Option<AuthContext>, StageFailure> {
+    let flags = mode::flags(&state.config.sections.auth_headers);
+    let enabled =
+        flags.enable_oauth2_auth.0 || flags.enable_oauth2_proxy_auth.0 || flags.enable_jwt_auth.0;
+    if !enabled {
+        return Ok(None);
+    }
+    match oauth_tokens::pre_stage(headers, path, extensions).await {
+        PreStage::Skipped => Ok(None),
+        PreStage::Authenticated(context) => Ok(Some(*context)),
+        PreStage::Rejected(failure) => Err(failure),
+    }
+}

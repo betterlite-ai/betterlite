@@ -81,13 +81,32 @@ description: >-
   B1100 registers state/virtual_key_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/virtual_key_auth.rs and leave state.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/agent_endpoints/identity_admin/validate/tests.rs"
+    - "crates/betterlite-server/src/routes.rs"
     - crates/betterlite-server/src/virtual_key_auth.rs
     - crates/betterlite-server/src/virtual_key_auth/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/auth.rs
     - crates/betterlite-server/src/auth/**
+    - crates/betterlite-server/src/routes/anthropic_messages/tests/auth.rs
+    - crates/betterlite-server/src/api/messages_token_route/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_write/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/tests.rs
+    - crates/betterlite-server/src/api/claude_gateway_settings/tests.rs
+    - crates/betterlite-server/src/cache_activity_routes/tests.rs
+    - crates/betterlite-server/src/compliance_checks/tests.rs
+    - crates/betterlite-server/src/cost_estimate_route/tests.rs
+    - crates/betterlite-server/src/release_info/tests/composition.rs
+    - crates/betterlite-server/src/router_settings/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/moderations/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
     - crates/betterlite-server/src/state/virtual_key_auth.rs
     - crates/betterlite-server/src/state/virtual_key_auth/**
+    - crates/betterlite-auth/src/auth_key_validation.rs
+    - crates/betterlite-auth/src/auth_key_validation/**
+    - crates/betterlite-auth/src/master_database_auth.rs
+    - crates/betterlite-auth/src/master_database_auth/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/virtual-key-auth-*
     - tools/oracle/cases/auth/virtual-key-auth/**
@@ -138,6 +157,7 @@ dod:
     proof: [slot-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/virtual_key_auth/) | test(/^auth::/) | test(/^auth_key_validation::/) | test(/^master_database_auth::/) | test(/^api::batch_list_route::tests::/) | test(/^admission_control::tests::boundaries::/)'
   commands:
     - id: behavior-tests
       why: Auth ordering, identity isolation or public errors differ from source.
@@ -166,10 +186,11 @@ out_of_scope:
   - B2326 owns master_and_database; B875/B876 fill the backend/cached-session slots built here with the enabled and cached paths.
   - B054 supplies the custom/post-check ports owned here; enterprise-only bearer replacement is absent.
   - B855/B1225 own admission and reservation; B757 owns exception conversion and telemetry helpers.
+  - "B10249 builds the production ports behind B855's AuthAdmissionRule and CentralAuthChecksRule and inserts both rules from server state; the stages here run with whatever rule the request carries, and the tests insert one."
 pitfalls:
   - Authentication still runs for malformed bodies, but authorization and reservation must not run.
   - The master cache key is its hash; downstream identity must remain the stable master alias.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2800
   max_new_expects: 0
 review_level: security

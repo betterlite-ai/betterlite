@@ -15,7 +15,7 @@ use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
 
-use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth::auth_identity::{AuthContext, PipelineCredential, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
@@ -54,6 +54,9 @@ pub(crate) fn stage_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
+    if request.extensions().get::<PipelineCredential>().is_some() {
+        return Ok(StageInput::Authenticated(Box::new(context)));
+    }
     let slot = request
         .extensions()
         .get::<Arc<ServerState>>()
@@ -113,7 +116,7 @@ fn run_stage(
 }
 
 // Starlette lowercases header names and keeps the first value of a repeated header, which B003's extraction reads.
-fn lowercased_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+pub(crate) fn lowercased_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     for (name, value) in headers {
         let text: String = value

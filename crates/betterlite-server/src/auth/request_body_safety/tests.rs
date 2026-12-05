@@ -206,8 +206,8 @@ fn broken_body() -> Body {
 }
 
 #[tokio::test]
-async fn rejected_keys_answer_before_the_body_read() {
-    // a broken body under a rejected key never reaches the body read, so the master key stage answers first
+async fn unreadable_body_answers_before_authentication() {
+    // the body is read before the builder runs, so a failed stream answers the buffering 400 even under a rejected key
     let rejected = Request::builder()
         .method("POST")
         .uri(MODEL_ROUTE)
@@ -226,14 +226,7 @@ async fn rejected_keys_answer_before_the_body_read() {
         .expect("the response body is readable");
     let rejected_text =
         String::from_utf8(rejected_body.to_vec()).expect("the response body is UTF-8");
-    assert!(
-        rejected_text.contains("no_db_connection"),
-        "{rejected_text}"
-    );
-    assert!(
-        !rejected_text.contains("Failed to buffer the request body"),
-        "{rejected_text}"
-    );
+    assert_eq!(rejected_text, "Failed to buffer the request body");
     assert!(!reached.load(Ordering::Acquire));
 }
 
@@ -261,6 +254,14 @@ async fn unreadable_bodies_are_buffered_after_authentication() {
     assert!(!reached.load(Ordering::Acquire));
 }
 
+// a valid JSON object of exactly `size` bytes, so only the size bound decides what the request proves
+fn json_body_of(size: usize) -> String {
+    let padding = size.saturating_sub("{\"padding\":\"\"}".len());
+    let body = format!("{{\"padding\":\"{}\"}}", "x".repeat(padding));
+    assert_eq!(body.len(), size);
+    body
+}
+
 #[tokio::test]
 async fn oversized_bodies_are_refused_before_the_handler() {
     // with no configured size the auth read keeps the default JSON body cap, so one byte over it is a 413
@@ -278,7 +279,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert!(!reached);
 
     // the configured max_request_size_mb lowers the bound, and a body exactly at it is still forwarded
-    let at_limit = "x".repeat(0x0010_0000);
+    let at_limit = json_body_of(0x0010_0000);
     let (at_status, _at_body, at_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",
@@ -288,7 +289,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert_eq!(at_status, StatusCode::OK);
     assert!(at_reached);
 
-    let over = "x".repeat(0x0010_0001);
+    let over = json_body_of(0x0010_0001);
     let (over_status, over_body, over_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",

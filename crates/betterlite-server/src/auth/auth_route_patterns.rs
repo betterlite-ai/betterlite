@@ -29,6 +29,7 @@ use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
+use crate::virtual_key_auth::authenticate as virtual_key_authenticate;
 
 mod tests;
 
@@ -64,6 +65,16 @@ pub(crate) async fn stage(
         next.run(request).await
     } else {
         let failure_response: fn(&StageFailure) -> Response = failure_response_for(&path);
+        if let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() {
+            return Box::pin(virtual_key_authenticate(
+                state,
+                settings.master_key,
+                request,
+                next,
+                failure_response,
+            ))
+            .await;
+        }
         Box::pin(super::authenticate(
             State(settings.master_key),
             request,

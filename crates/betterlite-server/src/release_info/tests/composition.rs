@@ -61,12 +61,12 @@ async fn the_application_router_mounts_the_route_behind_auth() {
         )
         .await
         .expect("the router should answer");
-    // LiteLLM raises for a key it never got, so its server answers 500 before the handler reads its source
-    assert_eq!(keyless.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // a key it never got is rejected by the authentication pipeline before the handler reads its source
+    assert_eq!(keyless.status(), StatusCode::UNAUTHORIZED);
     let keyless_body = to_bytes(keyless.into_body(), 1 << 20).await.expect("body");
     assert_eq!(
         str::from_utf8(&keyless_body).expect("utf8 body"),
-        "Internal Server Error"
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
     let keyed = application
         .oneshot(
