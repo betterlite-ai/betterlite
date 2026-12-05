@@ -78,6 +78,7 @@ steps:
         - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/2/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity, and a selector can ignore only the whole provider body"}
       body: error
   - name: absent-cached-contents-key
     request:
@@ -116,6 +117,7 @@ steps:
         - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/2/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity, and a selector can ignore only the whole provider body"}
       body: error
   - name: one-hundred-pages-then-create
     request:
@@ -750,6 +752,7 @@ steps:
         - {pointer: /upstream/99/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/100/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/101/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/100/body, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity, and a selector can ignore only the whole provider body"}
       body: error
   - name: non-403-list-failure
     request:
@@ -805,4 +808,5 @@ steps:
       ignore:
         - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
         - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity, and a selector can ignore only the whole provider body"}
       body: error

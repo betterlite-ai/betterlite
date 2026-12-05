@@ -35,7 +35,9 @@ upstream:
     headers: {content-type: application/json}
     body:
       cachedContents:
+        # each peer derives the displayName from the message dict text that docs/compatibility.md leaves out of parity, so both keys name the same cache
         - {name: projects/oracle-project/locations/us-central1/cachedContents/oracle-hit, displayName: ba23125cba047220bb2cdde9c92ccf6a89cc06aa65464d9cf61f152f5f8605c6}
+        - {name: projects/oracle-project/locations/us-central1/cachedContents/oracle-hit, displayName: 3106d9bb6715398ef4027949e86c6d176c95ed46c6bba6ce6c88c353b04e314b}
   - status: 200
     headers: {content-type: application/json}
     body:
