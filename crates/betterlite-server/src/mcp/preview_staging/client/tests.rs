@@ -87,18 +87,16 @@ impl PreviewClient for Pending<'_> {
 #[tokio::test(start_paused = true)]
 async fn deadline_cancels_the_call() {
     let mut dropped = false;
-    {
+    let result = {
         let mut client = Pending(&mut dropped);
-        assert_eq!(
-            list_tools_within(
-                &mut client,
-                Duration::from_millis(100),
-                Duration::from_secs(30)
-            )
-            .await
-            .unwrap(),
-            None
+        list_tools_within(
+            &mut client,
+            Duration::from_millis(100),
+            Duration::from_secs(30),
         )
+        .await
+        .unwrap()
     };
+    assert_eq!(result, None);
     assert!(dropped);
 }
