@@ -1,0 +1,149 @@
+#![cfg(test)]
+
+use super::support::{DiscoveryRecord, clients, record, request};
+use crate::mcp::upstream_client::callbacks::LegacyCallbacks;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_mcp::client::sdk_runtime::handler::{ElicitationRequest, SamplingRequest};
+use betterlite_mcp::request_context::McpContext;
+use betterlite_mcp::request_context::elicitation::{
+    DownstreamElicitSession, ElicitAction, ElicitRequestParams, ElicitResult,
+};
+use betterlite_mcp::request_context::legacy_callbacks::{
+    CallerCapture, SamplingCall, SamplingHandler,
+};
+use betterlite_mcp::sampling_convert::response::SamplingResponse;
+use rmcp::model::{ElicitationAction, ErrorData};
+use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::{Future, ready};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct Sampling {
+    seen: Arc<Mutex<Vec<CallerCapture<UserAPIKeyAuth>>>>,
+}
+impl SamplingHandler<UserAPIKeyAuth> for Sampling {
+    type Context = ();
+    type Params = SamplingRequest;
+    type Response = Result<SamplingResponse, ErrorData>;
+    fn handle<'handler, 'call>(
+        &'handler self,
+        call: SamplingCall<'call, UserAPIKeyAuth, (), SamplingRequest>,
+    ) -> impl Future<Output = Self::Response> + Send + 'handler + 'call {
+        self.seen.lock().unwrap().push(call.caller.clone());
+        ready(Err(ErrorData::invalid_request(
+            "sampling reached caller",
+            None,
+        )))
+    }
+}
+#[derive(Clone)]
+struct Downstream;
+impl DownstreamElicitSession for Downstream {
+    type Error = Infallible;
+    async fn elicit(&self, _params: &ElicitRequestParams) -> Result<ElicitResult, Self::Error> {
+        Ok(ElicitResult {
+            action: ElicitAction::Accept,
+            content: None,
+            meta: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn callbacks_capture_caller_and_relay_elicitation() {
+    let server = record(r#","allow_sampling":true,"allow_elicitation":true"#);
+    let sampling = Sampling::default();
+    let seen = Arc::clone(&sampling.seen);
+    let mut manager = clients(&server);
+    manager.services.callbacks = Box::new(LegacyCallbacks {
+        sampling,
+        downstream: Some(Downstream),
+        capabilities: None,
+    });
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let raw = [("X-Test".to_owned(), SecretString::from("captured"))];
+    let mut input = request(&server);
+    input.caller.auth = Some(&principal);
+    input.caller.raw_headers = &raw;
+    input.caller.client_ip = Some("127.0.0.1");
+    let prepared = manager
+        .create_client(&mut input, &mut McpContext::default())
+        .await
+        .unwrap();
+    let capabilities = prepared.settings.callbacks.capabilities();
+    assert!(capabilities.sampling);
+    assert!(capabilities.elicitation);
+    let sampling_request =
+        serde_json::from_str::<SamplingRequest>(r#"{"messages":[],"maxTokens":1}"#).unwrap();
+    prepared
+        .settings
+        .handlers
+        .sampling
+        .unwrap()
+        .respond(sampling_request)
+        .await
+        .unwrap_err();
+    {
+        let records = seen.lock().unwrap();
+        let caller = records.first().unwrap();
+        assert!(caller.user_api_key_auth.is_some());
+        assert_eq!(caller.client_ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            caller.raw_headers.as_ref().unwrap().get("X-Test").unwrap(),
+            "captured"
+        );
+    }
+    let result = prepared
+        .settings
+        .handlers
+        .elicitation
+        .unwrap()
+        .respond(ElicitationRequest::Url {
+            message: "login".to_owned(),
+            url: "https://idp.test/".to_owned(),
+            elicitation_id: Some("id".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.action, ElicitationAction::Accept);
+    assert!(result.content.is_none());
+}
+
+#[tokio::test]
+async fn callbacks_are_absent_when_disabled_and_decline_without_peer() {
+    let server = record("");
+    let mut manager = clients(&server);
+    manager.services.callbacks = Box::new(LegacyCallbacks::<Sampling, Downstream> {
+        sampling: Sampling::default(),
+        downstream: None,
+        capabilities: None,
+    });
+    let prepared = manager
+        .create_client(&mut request(&server), &mut McpContext::default())
+        .await
+        .unwrap();
+    assert!(prepared.settings.handlers.sampling.is_none());
+    assert!(prepared.settings.handlers.elicitation.is_none());
+    let mut enabled = server.clone();
+    enabled.fields.allow_elicitation = true;
+    manager.services.discovery = Box::new(DiscoveryRecord(enabled.clone()));
+    let client = manager
+        .create_client(&mut request(&enabled), &mut McpContext::default())
+        .await
+        .unwrap();
+    let elicitation = serde_json::from_str::<ElicitationRequest>(
+        r#"{"mode":"form","message":"value","requestedSchema":{"type":"object"}}"#,
+    )
+    .unwrap();
+    let result = client
+        .settings
+        .handlers
+        .elicitation
+        .unwrap()
+        .respond(elicitation)
+        .await
+        .unwrap();
+    assert_eq!(result.action, ElicitationAction::Decline);
+}
