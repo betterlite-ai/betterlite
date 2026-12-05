@@ -18,6 +18,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 
 use super::records::{
     CallFlag, DispatchCall, DispatchCallParams, DispatchDiagnostic, DispatchDiscovery,
@@ -148,32 +149,6 @@ fn discovery(tools: Vec<McpTool>, servers: &[(&str, &str)]) -> DispatchDiscovery
     }
 }
 
-fn empty_call_params() -> DispatchCallParams {
-    DispatchCallParams {
-        include: None,
-        instructions: None,
-        max_output_tokens: None,
-        prompt: None,
-        metadata: None,
-        parallel_tool_calls: None,
-        reasoning: None,
-        store: None,
-        background: None,
-        stream: None,
-        temperature: None,
-        text: None,
-        tool_choice: None,
-        top_p: None,
-        truncation: None,
-        user: None,
-        extra_headers: None,
-        extra_query: None,
-        extra_body: None,
-        timeout: None,
-        custom_llm_provider: None,
-    }
-}
-
 fn input(
     tools: Option<&str>,
     discovered: Vec<McpTool>,
@@ -184,7 +159,7 @@ fn input(
         model: String::from(MODEL),
         previous_response_id: Some(String::from("resp_previous")),
     };
-    let call = empty_call_params();
+    let call = DispatchCallParams::default();
     let kwargs = params(&[("litellm_trace_id", "\"trace-1\"")]);
     let parsed = tools.map(parse);
     let discovery_input = discovery(discovered, servers);
@@ -766,6 +741,14 @@ fn prepare_tools_without_tools_keeps_all_absent() {
     assert!(prepared.all.is_none());
     assert!(prepared.gateway_fields.is_empty());
     assert!(!prepared.uses_gateway);
+}
+
+// a create answer that is not a Responses response still records the bare debug line (main.py:317)
+#[test]
+fn initial_diagnostic_without_a_response_keeps_the_bare_message() {
+    let raw = RawValue::from_string(String::from("{}")).unwrap();
+    let diagnostic = super::execute::initial_diagnostic(&Created::Raw(raw));
+    assert_eq!(diagnostic, debug(String::from("Initial response")));
 }
 
 #[tokio::test]
