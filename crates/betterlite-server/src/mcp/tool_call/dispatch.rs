@@ -1,0 +1,234 @@
+use super::credentials::{
+    OpenApiAuthInput, byok_header, identity, resolve_openapi_upstream_auth, stored_oauth_headers,
+};
+use super::error::{CallError, DispatchError};
+use super::regular::regular;
+use super::resolve::resolve_server;
+use super::tasks::{DuringTask, gather, timed};
+use super::{ToolCall, ToolCalls};
+use crate::mcp::managed_openapi::{ManagedOpenApiCall, call};
+use crate::mcp::ops_auth::byok::CredentialRead;
+use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
+use crate::mcp::tool_precheck::during::{DuringHookCall, spawn_during_hook_task};
+use crate::mcp::tool_precheck::{PreCallCheck, PreCallHookResult, pre_call_check};
+use crate::mcp::upstream_auth::Headers;
+use crate::mcp::upstream_auth::openapi::{ServerAuth, resolve_openapi_tool_auth};
+use crate::mcp::upstream_client::Caller;
+use betterlite_mcp::client::tools::progress::ProgressHost;
+use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
+use betterlite_mcp::request_context::McpContext;
+use betterlite_mcp::server_health::instructions::ServerInstructions;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_prompts::arguments::json::Object;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::error::Error as StdError;
+use std::sync::Arc;
+use tokio_util::task::AbortOnDropHandle;
+impl<Store: CredentialRead, Instructions: ServerInstructions> ToolCalls<'_, Store, Instructions> {
+    pub async fn call_tool<Host: ProgressHost + Sync, Access: StdError + Send + Sync + 'static>(
+        &self,
+        mut request: ToolCall<'_, Host>,
+        access: &dyn KeyTeamToolAccess<Error = Access>,
+        context: &mut McpContext,
+    ) -> Result<ToolCallResult, DispatchError<Access>> {
+        let server = resolve_server(&self.lookup, request.server_name, request.name)?;
+        let principal = identity(request.auth)?;
+        request.mcp_auth_header = byok_header(
+            &self.byok,
+            server,
+            principal.user_id.as_deref(),
+            request.mcp_auth_header.as_ref(),
+        )
+        .await?;
+        let hook = precheck(self, &request, server, access).await?;
+        if let Some(arguments) = hook.arguments {
+            request.arguments = arguments;
+        }
+        let during = during_task(self, &request)?;
+        Ok(dispatch_ready(
+            self,
+            &request,
+            server,
+            (hook.extra_headers.as_ref(), during),
+            context,
+        )
+        .await?)
+    }
+}
+async fn dispatch_ready<Store, Instructions: ServerInstructions, Host: ProgressHost + Sync>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+    server: &MCPServer,
+    extra: (Option<&Headers>, Option<DuringTask>),
+    context: &mut McpContext,
+) -> Result<ToolCallResult, CallError> {
+    let oauth =
+        stored_oauth_headers(calls.oauth, server, request.oauth2_headers, request.auth).await?;
+    if server.fields.spec_path.is_some() {
+        let operation = openapi(calls, request, server, context);
+        let seconds = server
+            .fields
+            .timeout
+            .unwrap_or(calls.clients.settings.timeout.as_secs_f64());
+        if extra.0.is_some_and(|headers| !headers.is_empty()) {
+            tracing::warn!(
+                "pre_mcp_call hook returned extra_headers for OpenAPI-backed MCP server '{}' — header injection is not supported for OpenAPI servers; headers will be ignored. Use SSE/HTTP transport to enable hook header injection.",
+                request.server_name
+            );
+        }
+        Ok(timed(seconds, gather(extra.1, operation)).await?)
+    } else {
+        let result = regular(
+            calls,
+            request,
+            server,
+            (oauth.as_ref(), extra.0, extra.1),
+            context,
+        )
+        .await?;
+        Ok(result)
+    }
+}
+async fn precheck<
+    Store,
+    Instructions,
+    Host: ProgressHost,
+    Access: StdError + Send + Sync + 'static,
+>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+    server: &MCPServer,
+    access: &dyn KeyTeamToolAccess<Error = Access>,
+) -> Result<PreCallHookResult, DispatchError<Access>> {
+    let raw = request
+        .raw_headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        .collect();
+    Ok(pre_call_check(PreCallCheck {
+        name: request.name,
+        arguments: &request.arguments,
+        server_name: request.server_name,
+        auth: request.auth,
+        hooks: request.hooks.as_deref(),
+        access,
+        server,
+        prefix_policy: calls.lookup.policy.clone(),
+        raw_headers: &raw,
+        header_context: request.header_context,
+        logging: request.logging.as_deref(),
+        guardrail_context: request.guardrail_context,
+    })
+    .await?)
+}
+fn during_task<Store, Instructions, Host: ProgressHost>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+) -> Result<Option<DuringTask>, CallError> {
+    let Some(hooks) = &request.hooks else {
+        return Ok(None);
+    };
+    let task = spawn_during_hook_task(
+        DuringHookCall {
+            name: request.name,
+            arguments: &request.arguments,
+            server_name: request.server_name,
+            auth: request.auth,
+            hooks: Arc::clone(hooks),
+            logging: request.logging.as_ref().map(Arc::clone),
+            guardrail_context: request.guardrail_context,
+        },
+        &calls.tasks,
+    )?;
+    Ok(Some(AbortOnDropHandle::new(task)))
+}
+async fn openapi<Store, Instructions, Host: ProgressHost>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+    server: &MCPServer,
+    context: &mut McpContext,
+) -> Result<ToolCallResult, CallError> {
+    let (authorization, forwarded, resolved) =
+        context_values(calls, request, server, context).await?;
+    let call_context = OpenApiCallContext {
+        auth_header: authorization.map(|value| value.expose_secret().to_owned()),
+        extra_headers: forwarded
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect(),
+        resolved_auth_headers: resolved
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| (name, value.expose_secret().to_owned()))
+            .collect(),
+    };
+    invoke_openapi(calls, request, server, &call_context).await
+}
+async fn invoke_openapi<Store, Instructions, Host: ProgressHost>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+    server: &MCPServer,
+    call_context: &OpenApiCallContext,
+) -> Result<ToolCallResult, CallError> {
+    let arguments: Object = serde_json::from_slice(&serde_json::to_vec(&request.arguments)?)?;
+    let semaphore = calls.limits.semaphore(
+        &server.fields.server_id,
+        server.fields.max_concurrent_requests,
+    )?;
+    let _permit = match semaphore {
+        Some(value) => Some(value.acquire_owned().await?),
+        None => None,
+    };
+    Ok(ToolCallResult::Complete(
+        call(
+            calls.registry,
+            ManagedOpenApiCall {
+                server,
+                tool_name: request.name,
+                arguments: &arguments,
+                context: call_context,
+                prefix_policy: calls.lookup.policy,
+            },
+            request.wire_compat,
+        )
+        .await?,
+    ))
+}
+async fn context_values<Store, Instructions, Host: ProgressHost>(
+    calls: &ToolCalls<'_, Store, Instructions>,
+    request: &ToolCall<'_, Host>,
+    server: &MCPServer,
+    context: &mut McpContext,
+) -> Result<(Option<SecretString>, Option<Headers>, Option<Headers>), CallError> {
+    let selected = request
+        .server_auth_headers
+        .map_or(ServerAuth::Selected(None), ServerAuth::ByAlias);
+    let auth = resolve_openapi_tool_auth(
+        server,
+        request.mcp_auth_header.as_ref(),
+        selected,
+        request.raw_headers,
+        request.auth,
+    )?;
+    let (resolved, forwarded) = resolve_openapi_upstream_auth(
+        calls.clients,
+        calls.oauth,
+        OpenApiAuthInput {
+            server,
+            oauth: request.oauth2_headers,
+            credential: auth.credential.as_ref(),
+            forwarded: auth.forwarded,
+            caller: Caller {
+                auth: request.auth,
+                raw_headers: request.raw_headers,
+                client_ip: request.client_ip,
+                root_path: request.root_path,
+            },
+        },
+        context,
+    )
+    .await?;
+    Ok((auth.authorization, forwarded, resolved))
+}
