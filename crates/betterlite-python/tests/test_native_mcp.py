@@ -318,6 +318,10 @@ class ToolResult(TypedDict):
     isError: bool
 
 
+class HttpErrorData(TypedDict):
+    status: int
+
+
 def settings_for(server: Server, *, timeout: float = DEFAULT_TIMEOUT) -> str:
     settings: dict[str, JsonValue] = {
         "server_url": server.url,
@@ -596,7 +600,7 @@ def test_errors_unauthorized() -> None:
     payload = error_of(text)
     assert payload["type"] == "HTTPStatusError"
     assert payload["code"] is None
-    data = TypeAdapter(dict[str, JsonValue]).validate_python(payload["data"])
+    data = TypeAdapter(HttpErrorData).validate_python(payload["data"])
     assert data["status"] == UNAUTHORIZED
 
 
