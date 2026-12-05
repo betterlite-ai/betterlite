@@ -60,17 +60,6 @@ pub struct ByokChecks<'deps, Store> {
 }
 
 impl<Store: CredentialRead> ByokChecks<'_, Store> {
-    pub async fn get(
-        &self,
-        server: &MCPServer,
-        user: Option<&str>,
-    ) -> Result<Option<SecretString>, ByokError> {
-        match self.lookup(server, user).await? {
-            Lookup::Credential(value) => Ok(value),
-            Lookup::NotRequired | Lookup::IdentityMissing | Lookup::Unavailable => Ok(None),
-        }
-    }
-
     pub async fn check(&self, server: &MCPServer, user: Option<&str>) -> Result<(), ByokError> {
         let failure = match self.lookup(server, user).await? {
             Lookup::NotRequired | Lookup::Credential(Some(_)) => return Ok(()),
@@ -81,7 +70,11 @@ impl<Store: CredentialRead> ByokChecks<'_, Store> {
         Err(self.challenge(server, failure))
     }
 
-    async fn lookup(&self, server: &MCPServer, user: Option<&str>) -> Result<Lookup, ByokError> {
+    pub async fn lookup(
+        &self,
+        server: &MCPServer,
+        user: Option<&str>,
+    ) -> Result<Lookup, ByokError> {
         if !server.fields.is_byok {
             return Ok(Lookup::NotRequired);
         }
@@ -144,7 +137,7 @@ enum Failure {
     Database,
 }
 
-enum Lookup {
+pub enum Lookup {
     NotRequired,
     IdentityMissing,
     Unavailable,

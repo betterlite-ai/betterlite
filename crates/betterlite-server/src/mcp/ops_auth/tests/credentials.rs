@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::byok::{ByokChecks, ByokError, CredentialRead};
+use super::super::byok::{ByokChecks, ByokError, CredentialRead, Lookup};
 use super::server;
 use betterlite_db::mcp_user_credentials::types::CredentialError;
 use betterlite_mcp::credential_contracts::byok_cache::{ByokCredentialCache, SystemClock};
@@ -52,15 +52,10 @@ async fn byok_cache_and_challenge(#[case] value: Option<&'static str>) {
         root_path: "/edge",
     };
     let target = server(r#""is_byok":true,"server_name":"Display""#);
-    assert_eq!(
-        checks
-            .get(&target, Some("user"))
-            .await
-            .unwrap()
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        value
-    );
+    let Lookup::Credential(credential) = checks.lookup(&target, Some("user")).await.unwrap() else {
+        panic!("expected a credential lookup result")
+    };
+    assert_eq!(credential.as_ref().map(ExposeSecret::expose_secret), value);
     let result = checks.check(&target, Some("user")).await;
     if value.is_some() {
         result.unwrap();
@@ -125,7 +120,10 @@ async fn byok_fails_closed(
         root_path: "/edge",
     };
     let target = server(r#""is_byok":true""#);
-    assert!(checks.get(&target, user).await.unwrap().is_none());
+    assert!(matches!(
+        checks.lookup(&target, user).await.unwrap(),
+        Lookup::IdentityMissing | Lookup::Unavailable
+    ));
     let ByokError::Challenge {
         status: actual,
         detail,
@@ -146,7 +144,10 @@ async fn byok_fails_closed(
     );
     let ordinary = server(r#""is_byok":false""#);
     checks.check(&ordinary, user).await.unwrap();
-    assert!(checks.get(&ordinary, user).await.unwrap().is_none());
+    assert!(matches!(
+        checks.lookup(&ordinary, user).await.unwrap(),
+        Lookup::NotRequired
+    ));
 }
 
 #[rstest]
