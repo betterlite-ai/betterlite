@@ -45,6 +45,11 @@ pub struct Operations<Source, Tokens, Access, Log> {
     pub timeout: Duration,
 }
 
+struct Collected {
+    listing: AggregateToolListing<MCPTool>,
+    server_count: usize,
+}
+
 impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     Operations<Source, Tokens, Access, Log>
 {
@@ -71,10 +76,8 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     ) -> Result<AggregateToolListing<MCPTool>, Error<Access::Error>> {
         let logging = self.log.begin(request).await;
         let collected = self.collect_tools(request).await;
-        let (result, server_count) = match collected {
-            Ok((listing, count)) => (Ok(listing), count),
-            Err(error) => (Err(error), 0),
-        };
+        let server_count = collected.as_ref().map_or(0, |entry| entry.server_count);
+        let result = collected.map(|entry| entry.listing);
         self.log
             .finish(logging, request, &result, server_count)
             .await;
@@ -84,7 +87,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
     async fn collect_tools(
         &self,
         request: &Request<'_>,
-    ) -> Result<(AggregateToolListing<MCPTool>, usize), Error<Access::Error>> {
+    ) -> Result<Collected, Error<Access::Error>> {
         let servers = self.access.servers(request).await?;
         let prefetched = self
             .credentials
@@ -96,10 +99,11 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
                 .map(|server| self.server_tools(server, &servers, request, &prefetched)),
         )
         .await;
-        Ok((
-            merge_tools(results.into_iter().collect::<Result<Vec<_>, _>>()?),
-            servers.len(),
-        ))
+        let collected = results.into_iter().collect::<Result<Vec<_>, _>>()?;
+        Ok(Collected {
+            server_count: servers.len(),
+            listing: merge_tools(collected),
+        })
     }
 
     async fn server_tools(
@@ -175,9 +179,9 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
         kind: DiscoveryKind,
         request: &Request<'_>,
     ) -> Result<DiscoveryItems, Error<Access::Error>> {
-        let servers = self.access.servers(request).await?;
+        let scope_servers: Vec<MCPServer> = self.access.servers(request).await?;
         let input = HeaderInput {
-            scope: Some(&servers),
+            scope: Some(&scope_servers),
             per_server: request.headers.per_server,
             fallback: request.headers.fallback,
             oauth: request.headers.oauth,
@@ -185,7 +189,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
             auth: request.headers.auth,
         };
         let mut items = DiscoveryItems::default();
-        for server in &servers {
+        for server in &scope_servers {
             let mut context = McpContext::default();
             let headers = prepare_headers(server, &input, &mut context)?;
             let pending = self.source.discover(
