@@ -61,6 +61,7 @@ pub(crate) struct FixedEmbedder {
     vectors: Arc<HashMap<String, Vector>>,
     failure: Option<(String, ReplayFailure)>,
     drop_vectors: usize,
+    duplicate: Option<String>,
     pub(crate) batches: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
@@ -74,6 +75,7 @@ impl FixedEmbedder {
             vectors: Arc::new(vectors),
             failure: None,
             drop_vectors: 0,
+            duplicate: None,
             batches: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -81,6 +83,12 @@ impl FixedEmbedder {
     pub(crate) fn dropping(vectors: &[(&str, &[f64])], drop_vectors: usize) -> Self {
         let mut embedder = Self::new(vectors);
         embedder.drop_vectors = drop_vectors;
+        embedder
+    }
+
+    pub(crate) fn duplicating(vectors: &[(&str, &[f64])], duplicate: &str) -> Self {
+        let mut embedder = Self::new(vectors);
+        embedder.duplicate = Some(duplicate.to_owned());
         embedder
     }
 
@@ -126,6 +134,12 @@ impl Embedder for FixedEmbedder {
                 .cloned()
                 .ok_or_else(|| EmbedError::Other(format!("no replay vector for {text}")))?;
             vectors.push(vector);
+        }
+        if let Some(duplicate) = &self.duplicate
+            && texts.iter().any(|text| text == duplicate)
+            && let Some(extra) = self.vectors.get(duplicate)
+        {
+            vectors.push(extra.clone());
         }
         vectors.truncate(vectors.len().saturating_sub(self.drop_vectors));
         Ok(vectors)

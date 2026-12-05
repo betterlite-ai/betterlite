@@ -312,6 +312,15 @@ async fn filter_returns_all_tools_on_a_non_context_query_failure() {
 }
 
 #[tokio::test]
+async fn filter_rejects_a_query_embedding_response_with_the_wrong_vector_count() {
+    let embedder = FixedEmbedder::duplicating(&vectors(), QUERY);
+    let filter = filter_with(embedder, settings());
+    let tools = available();
+    let result = filter.filter_tools(QUERY, &tools, None).await.unwrap();
+    assert_eq!(result, tools);
+}
+
+#[tokio::test]
 async fn filter_keeps_the_index_when_a_later_tool_fails_to_index() {
     let embedder = FixedEmbedder::new(&[
         (WEATHER, &[1.0_f64, 0.0_f64]),

@@ -274,6 +274,16 @@ fn debug_lists_the_configured_filter_fields() {
     assert!(shown.contains("prefix_separator: \"-\""));
 }
 
+#[test]
+fn settings_returns_the_configured_values() {
+    let mut configured = settings();
+    configured.top_k = 3;
+    configured.similarity_threshold = 0.7_f64;
+    configured.enabled = false;
+    let filter = filter_with(FixedEmbedder::new(&[]), configured.clone());
+    assert_eq!(filter.settings(), configured);
+}
+
 #[tokio::test]
 async fn build_rejects_a_response_with_the_wrong_vector_count() {
     let embedder = FixedEmbedder::dropping(
