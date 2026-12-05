@@ -1,4 +1,4 @@
-use super::{ClientRequest, Error, UpstreamClients};
+use super::{ClientError, ClientRequest, UpstreamClients};
 use crate::mcp::upstream_auth::Headers;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport, MCPUpstreamProtocol};
 use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
@@ -17,7 +17,7 @@ pub(super) fn base_client(
     clients: &UpstreamClients,
     server: &MCPServer,
     headers: Headers,
-) -> Result<McpClient, Error> {
+) -> Result<McpClient, ClientError> {
     let timeout = server
         .fields
         .timeout

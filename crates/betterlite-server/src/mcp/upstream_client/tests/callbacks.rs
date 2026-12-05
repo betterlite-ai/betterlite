@@ -4,7 +4,9 @@ use super::support::{DiscoveryRecord, clients, record, request};
 use crate::mcp::upstream_client::callbacks::LegacyCallbacks;
 use crate::mcp::upstream_client::ports::CallbackFactory as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_mcp::client::sdk_runtime::handler::{ElicitationRequest, SamplingRequest};
+use betterlite_mcp::client::sdk_runtime::handler::{
+    ElicitationRequest, SamplingRequest, ServerRequestHandlers,
+};
 use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::request_context::elicitation::{
@@ -44,12 +46,15 @@ impl SamplingHandler<UserAPIKeyAuth> for Sampling {
 struct Downstream;
 impl DownstreamElicitSession for Downstream {
     type Error = Infallible;
-    async fn elicit(&self, _params: &ElicitRequestParams) -> Result<ElicitResult, Self::Error> {
-        Ok(ElicitResult {
+    fn elicit(
+        &self,
+        _params: &ElicitRequestParams,
+    ) -> impl Future<Output = Result<ElicitResult, Self::Error>> + Send {
+        ready(Ok(ElicitResult {
             action: ElicitAction::Accept,
             content: None,
             meta: None,
-        })
+        }))
     }
 }
 
@@ -79,40 +84,11 @@ async fn callbacks_capture_caller_and_relay_elicitation() {
     let capabilities = prepared.settings.callbacks.capabilities();
     assert!(capabilities.sampling);
     assert!(capabilities.elicitation);
-    let sampling_request =
-        serde_json::from_str::<SamplingRequest>(r#"{"messages":[],"maxTokens":1}"#).unwrap();
-    prepared
-        .settings
-        .handlers
-        .sampling
-        .unwrap()
-        .respond(sampling_request)
-        .await
-        .unwrap_err();
-    {
-        let records = seen.lock().unwrap();
-        let caller = records.first().unwrap();
-        assert!(caller.user_api_key_auth.is_some());
-        assert_eq!(caller.client_ip.as_deref(), Some("127.0.0.1"));
-        assert_eq!(
-            caller.raw_headers.as_ref().unwrap().get("X-Test").unwrap(),
-            "captured"
-        );
-    }
-    let result = prepared
-        .settings
-        .handlers
-        .elicitation
-        .unwrap()
-        .respond(ElicitationRequest::Url {
-            message: "login".to_owned(),
-            url: "https://idp.test/".to_owned(),
-            elicitation_id: Some("id".to_owned()),
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.action, ElicitationAction::Accept);
-    assert!(result.content.is_none());
+    assert_callbacks(prepared.settings.handlers).await;
+    let caller = seen.lock().unwrap().pop().unwrap();
+    assert!(caller.user_api_key_auth.is_some());
+    assert_eq!(caller.client_ip.as_deref(), Some("127.0.0.1"));
+    assert_eq!(caller.raw_headers.as_ref().unwrap()["X-Test"], "captured");
 }
 
 #[tokio::test]
@@ -216,6 +192,28 @@ async fn repeated_handlers_preserve_downstream_capabilities(
         )
         .await
         .unwrap();
-    assert_eq!(url.action, url_action);
-    assert_eq!(form.action, form_action);
+    assert_eq!((url.action, form.action), (url_action, form_action));
+}
+
+async fn assert_callbacks(handlers: ServerRequestHandlers) {
+    let sampling_request =
+        serde_json::from_str::<SamplingRequest>(r#"{"messages":[],"maxTokens":1}"#).unwrap();
+    handlers
+        .sampling
+        .unwrap()
+        .respond(sampling_request)
+        .await
+        .unwrap_err();
+    let result = handlers
+        .elicitation
+        .unwrap()
+        .respond(ElicitationRequest::Url {
+            message: "login".to_owned(),
+            url: "https://idp.test/".to_owned(),
+            elicitation_id: Some("id".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.action, ElicitationAction::Accept);
+    assert!(result.content.is_none());
 }

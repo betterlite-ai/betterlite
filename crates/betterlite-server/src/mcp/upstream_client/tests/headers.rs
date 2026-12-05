@@ -31,13 +31,7 @@ async fn legacy_header_shapes(#[case] kind: &str, #[case] header: &str, #[case] 
         .await
         .unwrap();
     assert_eq!(
-        prepared
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get(header)
-            .unwrap(),
+        prepared.auth.prepare_request_auth().unwrap().headers[header],
         expected
     );
 }
@@ -56,13 +50,7 @@ async fn legacy_custom_slot_and_header_map_override() {
         .unwrap();
     assert_eq!(prepared.auth.credential_slot.as_deref(), Some("X-Cred"));
     assert_eq!(
-        prepared
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("X-Cred")
-            .unwrap(),
+        prepared.auth.prepare_request_auth().unwrap().headers["X-Cred"],
         "Bearer stored"
     );
     let supplied = AuthValue::Headers(Headers::from([(
@@ -77,13 +65,7 @@ async fn legacy_custom_slot_and_header_map_override() {
         .unwrap();
     assert!(overridden.auth.auth_header_name.is_none());
     assert_eq!(
-        overridden
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("X-Cred")
-            .unwrap(),
+        overridden.auth.prepare_request_auth().unwrap().headers["X-Cred"],
         "map-value"
     );
 }
@@ -116,13 +98,7 @@ async fn caller_headers_win_over_static_credentials(
         .unwrap();
     assert_eq!(prepared.auth.resolved_auth.is_some(), keeps_credential);
     assert_eq!(
-        prepared
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("Authorization")
-            .unwrap(),
+        prepared.auth.prepare_request_auth().unwrap().headers["Authorization"],
         "Bearer caller"
     );
     assert_eq!(

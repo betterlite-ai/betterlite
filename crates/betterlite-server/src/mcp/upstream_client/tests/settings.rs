@@ -79,18 +79,15 @@ async fn protocol_and_session_defaults(
         .await
         .unwrap();
     assert_eq!(prepared.settings.protocol_version, expected);
-    assert_eq!(
-        prepared.settings.environment.get("MARKER").unwrap(),
-        "value"
-    );
+    assert_eq!(prepared.settings.environment["MARKER"], "value");
     assert!(prepared.settings.tls.http2);
     assert!(prepared.settings.stdio.is_none());
     assert_eq!(prepared.auth.timeout, Duration::from_secs(60));
 }
 
 #[rstest]
-#[case(0.0, Some(Duration::ZERO))]
-#[case(-1.0, None)]
+#[case(0.0_f64, Some(Duration::ZERO))]
+#[case(-1.0_f64, None)]
 #[tokio::test]
 async fn timeout_preserves_zero_and_rejects_negative(
     #[case] timeout: f64,

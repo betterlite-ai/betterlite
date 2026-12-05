@@ -72,7 +72,7 @@ where
                         url,
                         elicitation_id,
                     });
-                    return reply(self.0.answer(&params).await);
+                    return reply(&self.0.answer(&params).await);
                 }
             }
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
@@ -83,12 +83,12 @@ where
                 message,
                 requested_schema,
             });
-            reply(self.0.answer(&params).await)
+            reply(&self.0.answer(&params).await)
         })
     }
 }
 
-fn reply(result: ElicitResult) -> Result<ElicitationResult, ErrorData> {
+fn reply(result: &ElicitResult) -> Result<ElicitationResult, ErrorData> {
     let action = match result.action {
         ElicitAction::Accept => ElicitationAction::Accept,
         ElicitAction::Decline => ElicitationAction::Decline,

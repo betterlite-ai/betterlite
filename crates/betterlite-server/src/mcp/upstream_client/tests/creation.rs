@@ -39,13 +39,7 @@ async fn discovered_record_drives_client_settings() {
     assert_eq!(prepared.settings.npm_cache_dir, "/cache");
     assert_eq!(prepared.settings.client_version, "test-version");
     assert_eq!(
-        prepared
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("Authorization")
-            .unwrap(),
+        prepared.auth.prepare_request_auth().unwrap().headers["Authorization"],
         "Bearer static"
     );
     assert_eq!(
@@ -55,16 +49,6 @@ async fn discovered_record_drives_client_settings() {
             .unwrap()
             .resolution(),
         AuthResolution::StaticToken
-    );
-    input.protocol_override = Some(MCPUpstreamProtocol::Jun2025);
-    assert_eq!(
-        manager
-            .create_client(&mut input, &mut context)
-            .await
-            .unwrap()
-            .settings
-            .protocol_version,
-        ProtocolVersion::Legacy(LegacyVersion::Jun2025)
     );
 }
 
@@ -138,13 +122,7 @@ async fn passthrough_consumes_forwarded_authorization_and_honors_override() {
         .await
         .unwrap();
     assert_eq!(
-        first
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("Authorization")
-            .unwrap(),
+        first.auth.prepare_request_auth().unwrap().headers["Authorization"],
         "Bearer forwarded"
     );
     assert!(!first.auth.extra_headers.contains_key("aUtHoRiZaTiOn"));
@@ -155,16 +133,10 @@ async fn passthrough_consumes_forwarded_authorization_and_honors_override() {
         .await
         .unwrap();
     assert_eq!(
-        second
-            .auth
-            .prepare_request_auth()
-            .unwrap()
-            .headers
-            .get("Authorization")
-            .unwrap(),
+        second.auth.prepare_request_auth().unwrap().headers["Authorization"],
         "Bearer selected"
     );
-    assert_eq!(second.auth.extra_headers.get("Other").unwrap(), "keep");
+    assert_eq!(second.auth.extra_headers["Other"], "keep");
 }
 
 #[tokio::test]
@@ -226,5 +198,23 @@ async fn invalid_id_jag_never_falls_back_to_caller_override() {
             .response()
             .status_code,
         500
+    );
+}
+
+#[tokio::test]
+async fn protocol_override_wins_over_discovery() {
+    let server = record(r#","protocol_version":"2025-03-26""#);
+    let manager = clients(&server);
+    let mut input = request(&server);
+    let mut context = McpContext::default();
+    input.protocol_override = Some(MCPUpstreamProtocol::Jun2025);
+    assert_eq!(
+        manager
+            .create_client(&mut input, &mut context)
+            .await
+            .unwrap()
+            .settings
+            .protocol_version,
+        ProtocolVersion::Legacy(LegacyVersion::Jun2025)
     );
 }

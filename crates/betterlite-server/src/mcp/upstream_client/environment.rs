@@ -46,7 +46,7 @@ impl UserEnvironment {
         auth: Option<&UserAPIKeyAuth>,
         force_refresh: bool,
     ) -> Result<Headers, EnvError> {
-        let Some(user_id) = identity(auth)?.user_id.filter(|value| !value.is_empty()) else {
+        let Some(user_id) = identity(auth)?.user.filter(|value| !value.is_empty()) else {
             return Ok(Headers::new());
         };
         let key = (user_id, server.fields.server_id.clone());
@@ -70,6 +70,7 @@ impl UserEnvironment {
             cache.shift_remove_index(0);
         }
         cache.insert(key, (self.clock.now(), values.clone()));
+        drop(cache);
         Ok(values)
     }
 

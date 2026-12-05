@@ -74,7 +74,7 @@ impl AwsSigner for NativeSources {
         &self,
         settings: McpSigV4Settings,
     ) -> Pin<Box<dyn Future<Output = Result<McpSigV4Auth, McpSigV4Error>> + Send + '_>> {
-        let sources = NativeSources {
+        let sources = Self {
             environment: self.environment.clone(),
             filesystem: self.filesystem.clone(),
             client: self.client.clone(),

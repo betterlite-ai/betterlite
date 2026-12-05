@@ -1,7 +1,7 @@
 mod tests;
 
 use betterlite_config::sections::mcp_env_values::PayloadRules;
-use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport};
+use betterlite_db::mcp_stored_contracts::MCPTransport;
 use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::outbound_credentials::{
     adapter::{to_server_spec, to_subject},
@@ -112,7 +112,7 @@ fn v2(input: &Input) -> Result<Output, Box<HelperError>> {
 
 fn legacy(input: &Input) -> AuthResolution {
     let state = LegacyState {
-        aws: input.server.fields.auth_type == Some(MCPAuth::AwsSigv4),
+        auth_type: input.server.fields.auth_type,
         supplied: input.supplied.is_some(),
         value: input.server.fields.authentication_token.is_some(),
     };

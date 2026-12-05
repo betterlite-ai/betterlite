@@ -1,7 +1,6 @@
-use super::{Error, UpstreamClients};
+use super::ClientError;
 use crate::mcp::upstream_auth::Headers;
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
-use betterlite_db::mcp_stored_contracts::MCPTransport;
 use betterlite_mcp::client::sessions::transport::StdioConfig;
 use betterlite_mcp::server_payload::rules::MCP_STDIO_DISABLED_MESSAGE;
 use betterlite_mcp::server_record::MCPServer;
@@ -12,9 +11,11 @@ pub fn stdio_config(
     policy: &StdioPolicy,
     env: &mut Option<Headers>,
     cache_dir: &str,
-) -> Result<Option<StdioConfig>, Error> {
+) -> Result<Option<StdioConfig>, ClientError> {
     if !policy.enabled {
-        return Err(Error::Forbidden(MCP_STDIO_DISABLED_MESSAGE.to_owned()));
+        return Err(ClientError::Forbidden(
+            MCP_STDIO_DISABLED_MESSAGE.to_owned(),
+        ));
     }
     if env.is_none() {
         *env = server.fields.env.as_ref().map(|values| {
@@ -49,7 +50,7 @@ pub fn stdio_config(
         }))
 }
 
-fn check_command(command: &str, policy: &StdioPolicy) -> Result<(), Error> {
+fn check_command(command: &str, policy: &StdioPolicy) -> Result<(), ClientError> {
     let base = command
         .rsplit('/')
         .next()
@@ -68,21 +69,7 @@ fn check_command(command: &str, policy: &StdioPolicy) -> Result<(), Error> {
         .map(|name| format!("'{name}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    Err(Error::Forbidden(format!(
+    Err(ClientError::Forbidden(format!(
         "MCP stdio command '{command}' is not in the allowlist ([{allowed}]). Add it to LITELLM_MCP_STDIO_EXTRA_COMMANDS to allow this command."
     )))
-}
-
-impl UpstreamClients {
-    #[must_use]
-    pub fn skip_blocked_stdio(&self, server: &MCPServer, listing: &str) -> bool {
-        if server.fields.transport != MCPTransport::Stdio || self.settings.stdio.enabled {
-            return false;
-        }
-        tracing::debug!(
-            "Skipping {listing} listing for MCP server {}: {MCP_STDIO_DISABLED_MESSAGE}",
-            server.fields.name
-        );
-        true
-    }
 }

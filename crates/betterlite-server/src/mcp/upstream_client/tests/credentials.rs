@@ -101,13 +101,10 @@ async fn resolver_keeps_minted_header_and_records_source(
     let server = record(fields);
     let minted = tokens();
     let mut manager = clients(&server);
-    manager.services.credentials.collaborators.oauth_token_store = Arc::<Tokens>::clone(&minted);
-    manager.services.credentials.collaborators.token_exchanger = Arc::<Tokens>::clone(&minted);
-    manager
-        .services
-        .credentials
-        .collaborators
-        .client_credentials_source = minted;
+    let collaborators = &mut manager.services.credentials.collaborators;
+    collaborators.oauth_token_store = Arc::<Tokens>::clone(&minted);
+    collaborators.token_exchanger = Arc::<Tokens>::clone(&minted);
+    collaborators.client_credentials_source = minted;
     let spec = to_server_spec(&server).unwrap().unwrap();
     let input = Resolution {
         server: &server,
@@ -168,7 +165,7 @@ async fn unauthorized_exchange_carries_claims_and_failed_diagnostic() {
         .unwrap()
         .response();
     assert_eq!(failure.status_code, 401);
-    let challenge = failure.headers.get("www-authenticate").unwrap();
+    let challenge = &failure.headers["www-authenticate"];
     assert!(challenge.contains("/proxy/.well-known/oauth-protected-resource/mcp/sample"));
     assert!(challenge.contains("insufficient_claims"));
     assert!(challenge.contains("claims=\"Y2xhaW1z\""));
@@ -203,7 +200,7 @@ async fn stored_token_challenge_and_existence_check_share_provider() {
         .response();
     assert_eq!(response.status_code, 401);
     assert_eq!(
-        response.headers.get("www-authenticate").unwrap(),
+        response.headers["www-authenticate"],
         "Bearer resource_metadata=\"/.well-known/oauth-protected-resource/mcp/sample\""
     );
     manager.services.credentials.collaborators.oauth_token_store = tokens();
@@ -257,6 +254,34 @@ async fn preflight_obeys_subject_gates_and_resolves_once() {
         401
     );
     assert_eq!(minted.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn id_jag_without_assertion_is_a_public_precondition_error() {
+    let server = record(
+        r#","auth_type":"oauth2_id_jag","client_id":"id","client_secret":"secret","token_exchange_endpoint":"https://idp.test/token","id_jag_resource_token_endpoint":"https://resource.test/token""#,
+    );
+    let manager = clients(&server);
+    let principal = user();
+    let mut input = request(&server);
+    input.caller.auth = Some(&principal);
+    let error = manager
+        .preflight_token_exchange(&server, None, &input.caller)
+        .await
+        .unwrap_err();
+    assert_eq!(error.response().status_code, 412);
+    assert!(error.response().headers.is_empty());
+}
+
+#[tokio::test]
+async fn preflight_skips_discovery_for_inapplicable_auth() {
+    let server = record(r#","auth_type":"oauth2_token_exchange""#);
+    let mut manager = clients(&server);
+    let input = request(&server);
+    let headers = Headers::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer subject"),
+    )]);
     manager.services.discovery = Box::new(FailingDiscovery);
     assert_eq!(
         manager
@@ -276,21 +301,4 @@ async fn preflight_obeys_subject_gates_and_resolves_once() {
         .preflight_token_exchange(&jag, Some(&headers), &input.caller)
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn id_jag_without_assertion_is_a_public_precondition_error() {
-    let server = record(
-        r#","auth_type":"oauth2_id_jag","client_id":"id","client_secret":"secret","token_exchange_endpoint":"https://idp.test/token","id_jag_resource_token_endpoint":"https://resource.test/token""#,
-    );
-    let manager = clients(&server);
-    let principal = user();
-    let mut input = request(&server);
-    input.caller.auth = Some(&principal);
-    let error = manager
-        .preflight_token_exchange(&server, None, &input.caller)
-        .await
-        .unwrap_err();
-    assert_eq!(error.response().status_code, 412);
-    assert!(error.response().headers.is_empty());
 }

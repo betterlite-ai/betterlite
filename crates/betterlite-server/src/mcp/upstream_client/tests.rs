@@ -1,10 +1,11 @@
 #![cfg(test)]
 
-use super::Error;
+use super::ClientError;
 use super::resolution::{LegacyState, choose_headers, legacy_source};
 use super::stdio::stdio_config;
 use crate::mcp::upstream_auth::Headers;
 use betterlite_config::sections::mcp_env_values::PayloadRules;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::credential_contracts::auth_spec::{AuthResolution, AuthSpecKind};
 use betterlite_mcp::server_payload::rules::MCP_STDIO_DISABLED_MESSAGE;
 use betterlite_mcp::server_record::MCPServer;
@@ -33,10 +34,7 @@ fn stdio_accepts_basename(#[case] command: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(config.command, command);
-    assert_eq!(
-        config.env.unwrap().get("NPM_CONFIG_CACHE").unwrap(),
-        "/cache"
-    );
+    assert_eq!(config.env.unwrap()["NPM_CONFIG_CACHE"], "/cache");
     assert!(env.unwrap().contains_key("NPM_CONFIG_CACHE"));
 }
 
@@ -44,7 +42,7 @@ fn stdio_accepts_basename(#[case] command: &str) {
 fn stdio_rejects_disabled_and_unlisted_commands() {
     let mut policy = PayloadRules::default().stdio;
     let disabled = stdio_config(&server("npx"), &policy, &mut None, "/cache").unwrap_err();
-    assert!(matches!(disabled, Error::Forbidden(_)));
+    assert!(matches!(disabled, ClientError::Forbidden(_)));
     assert_eq!(disabled.response().status_code, 403);
     assert_eq!(disabled.to_string(), MCP_STDIO_DISABLED_MESSAGE);
     policy.enabled = true;
@@ -67,10 +65,7 @@ fn stdio_preserves_cache_and_optional_configuration() {
     let config = stdio_config(&record, &policy, &mut env, "/cache")
         .unwrap()
         .unwrap();
-    assert_eq!(
-        config.env.unwrap().get("NPM_CONFIG_CACHE").unwrap(),
-        "custom"
-    );
+    assert_eq!(config.env.unwrap()["NPM_CONFIG_CACHE"], "custom");
     assert!(
         stdio_config(&record, &policy, &mut None, "/cache")
             .unwrap()
@@ -107,7 +102,7 @@ fn legacy_precedence(#[case] state: (bool, bool, bool), #[case] expected: AuthRe
     assert_eq!(
         legacy_source(
             LegacyState {
-                aws,
+                auth_type: aws.then_some(MCPAuth::AwsSigv4),
                 supplied,
                 value: true
             },
@@ -116,25 +111,18 @@ fn legacy_precedence(#[case] state: (bool, bool, bool), #[case] expected: AuthRe
         ),
         expected
     );
+    let empty = LegacyState {
+        auth_type: None,
+        supplied: false,
+        value: false,
+    };
     assert_eq!(
-        legacy_source(
-            LegacyState {
-                aws: false,
-                supplied: false,
-                value: false
-            },
-            &Headers::new(),
-            None
-        ),
+        legacy_source(empty, &Headers::new(), None),
         AuthResolution::NoAuth
     );
     assert_eq!(
         legacy_source(
-            LegacyState {
-                aws: false,
-                supplied: false,
-                value: false
-            },
+            empty,
             &Headers::from([("Other".to_owned(), SecretString::from("v"))]),
             None
         ),

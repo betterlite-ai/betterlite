@@ -1,7 +1,5 @@
 use super::resolution::{LegacyState, Resolution, legacy_source, subject};
-use super::session::{base_client, session_settings};
-use super::stdio::stdio_config;
-use super::{ClientRequest, Error, PreparedClient, UpstreamClients};
+use super::{ClientError, ClientRequest, UpstreamClients};
 use crate::mcp::debug::auth_diagnostics::record_auth_resolution;
 use crate::mcp::oauth_caches::auth::{McpAuthOverride, McpAuthValue};
 use crate::mcp::oauth_caches::{resolve_mcp_auth, resolved_token_header};
@@ -10,63 +8,21 @@ use crate::mcp::upstream_auth::openapi::passthrough_token;
 use crate::mcp::upstream_auth::take_forwarded_authorization;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport};
 use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings};
-use betterlite_mcp::credential_contracts::auth_spec::{AuthResolution, AuthSpecKind};
+use betterlite_mcp::credential_contracts::auth_spec::AuthSpecKind;
 use betterlite_mcp::credential_contracts::server_spec::ServerSpec;
 use betterlite_mcp::credentials::{AuthValue, McpClient};
-use betterlite_mcp::outbound_credentials::adapter::prepare::prepare_mcp_client;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 
-impl UpstreamClients {
-    pub async fn create_client(
-        &self,
-        request: &mut ClientRequest<'_>,
-        context: &mut McpContext,
-    ) -> Result<PreparedClient, Error> {
-        record_auth_resolution(
-            context,
-            &request.server.fields.server_id,
-            AuthResolution::Unresolved,
-        );
-        let server = self.services.discovery.resolve(request.server).await?;
-        let spec = credential_spec(self, &server, request)?;
-        let mut auth = base_client(self, &server, request.extra_headers.clone())?;
-        if let Some(value) = spec {
-            auth = resolve(self, (&server, &value), request, auth, context).await?;
-        } else {
-            legacy(self, &server, request, &mut auth, context).await?;
-        }
-        let mut settings = session_settings(self, &server, request);
-        if server.fields.transport == MCPTransport::Stdio {
-            settings.stdio = stdio_config(
-                &server,
-                &self.settings.stdio,
-                &mut request.stdio_env,
-                &self.settings.npm_cache_dir,
-            )?;
-            record_auth_resolution(
-                context,
-                &request.server.fields.server_id,
-                AuthResolution::NotApplicable,
-            );
-        } else {
-            prepare_mcp_client(&server, &auth).map_err(|error| {
-                self.credential_error(&server, AuthSpecKind::None, request.caller.root_path, error)
-            })?;
-        }
-        Ok(PreparedClient { auth, settings })
-    }
-}
-
-async fn resolve(
+pub(super) async fn resolve(
     clients: &UpstreamClients,
     target: (&MCPServer, &ServerSpec),
     request: &ClientRequest<'_>,
     mut auth: McpClient,
     context: &mut McpContext,
-) -> Result<McpClient, Error> {
+) -> Result<McpClient, ClientError> {
     let (server, spec) = target;
     let (token, mut headers) = if spec.config.kind() == AuthSpecKind::Passthrough {
         let (forwarded, rest) = take_forwarded_authorization(Some(&request.extra_headers));
@@ -93,13 +49,13 @@ async fn resolve(
     Ok(auth.with_shared_auth(credential, None))
 }
 
-async fn legacy(
+pub(super) async fn legacy(
     clients: &UpstreamClients,
     server: &MCPServer,
     request: &ClientRequest<'_>,
     auth: &mut McpClient,
     context: &mut McpContext,
-) -> Result<(), Error> {
+) -> Result<(), ClientError> {
     let supplied = request.mcp_auth_header.map(|value| match value {
         AuthValue::Text(text) => McpAuthOverride::Text(text.clone()),
         AuthValue::Headers(headers) => McpAuthOverride::Headers(headers.clone()),
@@ -121,7 +77,7 @@ async fn legacy(
     }
     let source = legacy_source(
         LegacyState {
-            aws: auth.aws_auth.is_some(),
+            auth_type: server.fields.auth_type,
             supplied: request.mcp_auth_header.is_some(),
             value: auth.auth_value.is_some(),
         },
@@ -132,7 +88,10 @@ async fn legacy(
     Ok(())
 }
 
-async fn signer(clients: &UpstreamClients, server: &MCPServer) -> Result<McpSigV4Auth, Error> {
+async fn signer(
+    clients: &UpstreamClients,
+    server: &MCPServer,
+) -> Result<McpSigV4Auth, ClientError> {
     let fields = &server.fields;
     let settings = McpSigV4Settings {
         aws_access_key_id: fields
@@ -155,11 +114,11 @@ async fn signer(clients: &UpstreamClients, server: &MCPServer) -> Result<McpSigV
     Ok(clients.services.aws.signer(settings).await?)
 }
 
-fn credential_spec(
+pub(super) fn credential_spec(
     clients: &UpstreamClients,
     server: &MCPServer,
     request: &ClientRequest<'_>,
-) -> Result<Option<ServerSpec>, Error> {
+) -> Result<Option<ServerSpec>, ClientError> {
     let mut spec = if server.fields.transport == MCPTransport::Stdio {
         None
     } else {

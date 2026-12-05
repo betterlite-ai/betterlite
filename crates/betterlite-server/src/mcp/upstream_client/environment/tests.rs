@@ -93,21 +93,6 @@ async fn cache_ttl_refresh_and_invalidation() {
         .await
         .unwrap();
     assert_eq!(reader.calls.lock().unwrap().len(), 4);
-    assert!(
-        cache
-            .load_user_env(&record, None, true)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        cache
-            .load_user_env(&record, Some(&auth("")), true)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(reader.calls.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -131,9 +116,9 @@ async fn globals_override_users_and_missing_values_refresh() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(headers.get("A").unwrap().expose_secret(), "fresh");
-    assert_eq!(headers.get("B").unwrap().expose_secret(), "admin");
-    assert_eq!(headers.get("C").unwrap().expose_secret(), "${STALE}");
+    assert_eq!(headers["A"].expose_secret(), "fresh");
+    assert_eq!(headers["B"].expose_secret(), "admin");
+    assert_eq!(headers["C"].expose_secret(), "${STALE}");
     assert_eq!(reader.calls.lock().unwrap().len(), 2);
 }
 
@@ -175,21 +160,6 @@ async fn missing_values_and_database_errors_are_distinct() {
             .unwrap_err(),
         EnvError::Database(UserEnvVarsError::MissingValues)
     ));
-    let unavailable = cache_for(None, Arc::new(TokioClock), None);
-    assert!(matches!(
-        unavailable
-            .static_headers(&record, Some(&user), true)
-            .await
-            .unwrap_err(),
-        EnvError::NoDatabase
-    ));
-    let listed = unavailable
-        .static_headers(&record, Some(&user), false)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(listed.get("A").unwrap().expose_secret(), "${USER}");
-    assert_eq!(listed.get("B").unwrap().expose_secret(), "admin");
 }
 
 #[tokio::test]
@@ -202,9 +172,7 @@ async fn global_coverage_avoids_user_reads() {
             .static_headers(&record, Some(&auth("alice")), true)
             .await
             .unwrap()
-            .unwrap()
-            .get("A")
-            .unwrap()
+            .unwrap()["A"]
             .expose_secret(),
         "admin"
     );
@@ -305,7 +273,7 @@ async fn empty_globals_fall_back_to_users_and_missing_names_sort() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(headers.get("A").unwrap().expose_secret(), "zulu alpha");
+    assert_eq!(headers["A"].expose_secret(), "zulu alpha");
     assert_eq!(reader.calls.lock().unwrap().len(), 3);
 }
 
@@ -321,4 +289,51 @@ async fn fill_cache_to_capacity(
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn absent_users_do_not_read_database() {
+    let reader = Arc::new(Reader::default());
+    let cache = cache_for(
+        Some(Arc::<Reader>::clone(&reader)),
+        Arc::new(TokioClock),
+        None,
+    );
+    let record = server();
+    assert!(
+        cache
+            .load_user_env(&record, None, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        cache
+            .load_user_env(&record, Some(&auth("")), true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(reader.calls.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn unavailable_database_is_best_effort_only_for_listing() {
+    let record = server();
+    let user = auth("alice");
+    let unavailable = cache_for(None, Arc::new(TokioClock), None);
+    assert!(matches!(
+        unavailable
+            .static_headers(&record, Some(&user), true)
+            .await
+            .unwrap_err(),
+        EnvError::NoDatabase
+    ));
+    let listed = unavailable
+        .static_headers(&record, Some(&user), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["A"].expose_secret(), "${USER}");
+    assert_eq!(listed["B"].expose_secret(), "admin");
 }
