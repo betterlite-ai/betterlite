@@ -5,11 +5,11 @@ use betterlite_http::error::HttpError;
 use betterlite_openai::compatible_line_stream::Mode;
 use futures_util::StreamExt as _;
 
-use crate::compatible_chat_call::stream::{Bytes, lines};
+use crate::compatible_chat_call::stream::{Bytes, CompatibleChatStream, lines};
 use crate::vertex_partner_dispatch::compatible::CompatibleStreamBridge;
 
 const MODEL: &str = "meta/llama-3.3-70b-instruct-maas";
-const BODY_LIMIT: usize = 1_048_576;
+const BODY_LIMIT: usize = 0x0010_0000;
 
 // The role event and the blank separators decode to the same empty chunk; LiteLLM yields neither as content.
 const SSE: &str = concat!(
@@ -24,8 +24,10 @@ const SSE: &str = concat!(
 async fn llama_stream_drops_blank_chunks_and_repairs_the_first() {
     let body: Bytes =
         futures_util::stream::iter([Ok::<Vec<u8>, HttpError>(SSE.as_bytes().to_vec())]).boxed();
-    let mut bridge =
-        CompatibleStreamBridge::new(lines(body, BODY_LIMIT, Mode::Async), Some(MODEL.to_owned()));
+    let mut bridge = CompatibleStreamBridge::new(
+        CompatibleChatStream::Lines(lines(body, BODY_LIMIT, Mode::Async)),
+        Some(MODEL.to_owned()),
+    );
     let mut replied = Vec::new();
     while let Some(chunk) = bridge
         .next_chunk()
