@@ -2,6 +2,7 @@ mod tests;
 use super::error::SessionError;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, GeneralSettings, LiteLlmSettings, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -10,6 +11,7 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::completion_request::args::CompletionSettings;
+use betterlite_sdk::mcp_loop::service::McpTransports;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use secrecy::SecretString;
 use std::collections::BTreeMap;
@@ -50,6 +52,19 @@ pub(crate) fn outbound_client(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
         .map_err(|source| SessionError::Proxy { source })?;
     ProxiedClient::outbound(&Arc::new(policy)).map_err(|source| SessionError::Client { source })
+}
+// The MCP client shares the session's proxy and TLS settings; a Python session has no config file.
+pub(crate) fn mcp_transports(
+    environment: &BTreeMap<String, String>,
+) -> Result<McpTransports, SessionError> {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
+        .map_err(|source| SessionError::Proxy { source })?;
+    let tls = TlsPolicy::resolve(&runtime_config(), environment, None)
+        .map_err(|source| SessionError::Tls { source })?;
+    Ok(McpTransports {
+        proxy: Arc::new(policy),
+        tls,
+    })
 }
 // the module-level credentials a session's settings carry, read the way main.py reads them
 pub(crate) trait ModuleCredentials {

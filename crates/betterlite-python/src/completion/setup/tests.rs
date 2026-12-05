@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{global_credentials, session_composition};
+use super::{global_credentials, mcp_transports, session_composition};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::controls::optional_params::OptionalParams;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -54,4 +54,10 @@ fn the_composition_carries_the_module_key_and_base() {
         Some("http://module")
     );
     assert!(composition.globals.azure_key.is_none());
+}
+
+#[test]
+fn mcp_transports_reject_an_invalid_proxy_setting() {
+    let environment = BTreeMap::from([(String::from("AIOHTTP_TRUST_ENV"), String::from("maybe"))]);
+    assert!(mcp_transports(&environment).is_err());
 }

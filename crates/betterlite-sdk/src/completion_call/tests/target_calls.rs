@@ -99,7 +99,7 @@ async fn target_model_list_skips_a_failed_deployment() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap();
     let Some(answer) = body_text(&outcome) else {
@@ -123,7 +123,7 @@ async fn target_model_list_without_an_answer_names_the_failure() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let error = Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    let error = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap_err();
     assert!(matches!(&error, CompletionCallError::Call(_)));
@@ -141,7 +141,7 @@ async fn target_model_list_at_the_deployment_cap_runs_the_race() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    let outcome = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap();
     assert!(body_text(&outcome).is_some());
@@ -159,7 +159,7 @@ async fn target_model_list_over_the_deployment_cap_is_refused() {
         deployments,
         args: args_from(&format!(r#"{{"model":"gpt-4o","messages":[{USER}]}}"#)),
     };
-    let error = Box::pin(target.run(PreparedCompletion::ModelList(call), false, None))
+    let error = Box::pin(target.run(PreparedCompletion::ModelList(call), &target, false, None))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -189,7 +189,7 @@ async fn target_mock_answers_from_the_mock_response() {
         mock_delay: None,
         prompt_tokens: None,
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), false, None))
+    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
         .await
         .unwrap();
     let Some(answer) = body_text(&outcome) else {
@@ -228,7 +228,7 @@ async fn target_mock_stream_is_a_chat_stream() {
         mock_delay: None,
         prompt_tokens: None,
     };
-    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), true, None))
+    let outcome = Box::pin(target.run(PreparedCompletion::Mock(call), &target, true, None))
         .await
         .unwrap();
     let CallOutcome::ChatStream(stream) = outcome else {
@@ -247,7 +247,7 @@ async fn target_palm_raises_its_value_error() {
     let target = harness.target();
     let mut call = prepared_call("palm");
     call.custom_llm_provider = Some(String::from("palm"));
-    let error = Box::pin(target.run(PreparedCompletion::Dispatch(call), false, None))
+    let error = Box::pin(target.run(PreparedCompletion::Dispatch(call), &target, false, None))
         .await
         .unwrap_err();
     assert!(matches!(&error, CompletionCallError::Palm));
@@ -264,7 +264,7 @@ async fn target_mcp_loop_without_a_runner_fails_by_name() {
     let harness = Harness::new();
     let target = harness.target();
     let prepared = PreparedCompletion::McpLoop(PreparedCall::default());
-    let error = Box::pin(target.run(prepared, false, None))
+    let error = Box::pin(target.run(prepared, &target, false, None))
         .await
         .unwrap_err();
     assert!(matches!(&error, CompletionCallError::NoMcpLoop));
@@ -275,7 +275,7 @@ async fn target_responses_bridge_reaches_the_responses_entry() {
     let harness = Harness::new();
     let target = harness.target();
     let prepared = PreparedCompletion::ResponsesBridge(PreparedCall::default());
-    let error = Box::pin(target.run(prepared, false, None))
+    let error = Box::pin(target.run(prepared, &target, false, None))
         .await
         .unwrap_err();
     let CompletionCallError::Dispatch(DispatchError::NotBuilt { entry }) = error else {
@@ -290,7 +290,7 @@ async fn target_prepared_timeout_bounds_the_call() {
     let target = harness.target();
     let mut call = prepared_call("gpt-4o");
     call.timeout = Some(PreparedTimeout::Seconds(0.0));
-    let error = Box::pin(target.run(PreparedCompletion::Dispatch(call), false, None))
+    let error = Box::pin(target.run(PreparedCompletion::Dispatch(call), &target, false, None))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -339,10 +339,14 @@ async fn target_stream_over_the_body_limit_fails_typed() {
     fits.chat.streams(&[frame]);
     fits.stream_bytes = frame.len();
     let fitting = fits.target();
-    let outcome =
-        Box::pin(fitting.run(PreparedCompletion::Dispatch(streaming_call()), false, None))
-            .await
-            .unwrap();
+    let outcome = Box::pin(fitting.run(
+        PreparedCompletion::Dispatch(streaming_call()),
+        &fitting,
+        false,
+        None,
+    ))
+    .await
+    .unwrap();
     let CallOutcome::ChatStream(stream) = outcome else {
         panic!("a stream within the limit answers a chat stream");
     };
@@ -355,9 +359,14 @@ async fn target_stream_over_the_body_limit_fails_typed() {
     let room = frame.len().saturating_sub(1);
     over.stream_bytes = room;
     let bounded = over.target();
-    let error = Box::pin(bounded.run(PreparedCompletion::Dispatch(streaming_call()), false, None))
-        .await
-        .unwrap_err();
+    let error = Box::pin(bounded.run(
+        PreparedCompletion::Dispatch(streaming_call()),
+        &bounded,
+        false,
+        None,
+    ))
+    .await
+    .unwrap_err();
     assert!(matches!(
         error,
         CompletionCallError::Http(HttpError::TooLarge { limit }) if limit == room
