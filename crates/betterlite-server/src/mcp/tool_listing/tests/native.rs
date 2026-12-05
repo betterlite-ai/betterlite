@@ -17,11 +17,11 @@ use betterlite_mcp::client::sessions::error::SessionError;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
 use betterlite_mcp::outbound_credentials::collaborators::BoxFuture;
 use betterlite_mcp::request_context::McpContext;
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 struct Capture;
@@ -45,10 +45,9 @@ impl ErrorCapture for Capture {
 #[case::cancel(true)]
 #[tokio::test]
 async fn native_failures_propagate(#[case] cancelled: bool) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refused = RefusedPort::bind().unwrap();
     let mut server = record("");
-    server.fields.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
-    drop(listener);
+    server.fields.url = Some(format!("http://{}/mcp", refused.address));
     let service = listing(vec![server.clone()]);
     let client = prepare(
         &service.clients,

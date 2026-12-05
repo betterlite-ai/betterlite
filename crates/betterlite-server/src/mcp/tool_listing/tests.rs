@@ -44,12 +44,22 @@ use betterlite_mcp::wire_compat::errors::{HttpException, ServerListError, Upstre
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
+use tokio::sync::Notify;
 
-struct Sender {
-    messages: Mutex<Vec<String>>,
-    fail: bool,
+enum Delivery<'call> {
+    Success,
+    Failed,
+    Delayed {
+        started: &'call Notify,
+        release: &'call Notify,
+    },
 }
-impl AlertSender for Sender {
+
+struct Sender<'call> {
+    messages: Mutex<Vec<String>>,
+    delivery: Delivery<'call>,
+}
+impl AlertSender for Sender<'_> {
     type Error = io::Error;
     async fn send(&self, request: AlertRequest<'_>) -> Result<(), io::Error> {
         assert_eq!(request.level, "Medium");
@@ -58,10 +68,14 @@ impl AlertSender for Sender {
             .lock()
             .unwrap()
             .push(request.message.to_owned());
-        if self.fail {
-            Err(io::Error::other("offline"))
-        } else {
-            Ok(())
+        match &self.delivery {
+            Delivery::Failed => Err(io::Error::other("offline")),
+            Delivery::Delayed { started, release } if request.message == "old" => {
+                started.notify_one();
+                release.notified().await;
+                Err(io::Error::other("delayed failure"))
+            }
+            Delivery::Success | Delivery::Delayed { .. } => Ok(()),
         }
     }
 }
@@ -71,7 +85,7 @@ async fn alerts_deduplicate_and_forget() {
     let alerts = CatalogAlerts::default();
     let sender = Sender {
         messages: Mutex::new(Vec::new()),
-        fail: false,
+        delivery: Delivery::Success,
     };
     let old = CatalogAlert {
         signature: "old".to_owned(),
@@ -122,7 +136,7 @@ async fn alert_failure_is_retried() {
     let alerts = CatalogAlerts::default();
     let sender = Sender {
         messages: Mutex::new(Vec::new()),
-        fail: true,
+        delivery: Delivery::Failed,
     };
     let alert = CatalogAlert {
         signature: "drift".to_owned(),
@@ -323,34 +337,16 @@ fn classified_failures(#[case] source: Failure, #[case] tag: ListFaultCategory) 
 mod pipeline;
 mod support;
 
-use tokio::sync::Notify;
-struct RacingSender {
-    started: Notify,
-    release: Notify,
-    messages: Mutex<Vec<String>>,
-}
-impl AlertSender for RacingSender {
-    type Error = io::Error;
-    async fn send(&self, request: AlertRequest<'_>) -> Result<(), io::Error> {
-        self.messages
-            .lock()
-            .unwrap()
-            .push(request.message.to_owned());
-        if request.message == "old" {
-            self.started.notify_one();
-            self.release.notified().await;
-            return Err(io::Error::other("delayed failure"));
-        }
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn old_failure_keeps_new_alert() {
     let alerts = CatalogAlerts::default();
-    let sender = RacingSender {
-        started: Notify::new(),
-        release: Notify::new(),
+    let started = Notify::new();
+    let release = Notify::new();
+    let sender = Sender {
+        delivery: Delivery::Delayed {
+            started: &started,
+            release: &release,
+        },
         messages: Mutex::new(Vec::new()),
     };
     let old = CatalogAlert {
@@ -363,11 +359,11 @@ async fn old_failure_keeps_new_alert() {
     };
     let kind = AlertType::PinnedToolsChanged;
     let replace = async {
-        sender.started.notified().await;
+        started.notified().await;
         alerts
             .report(("id", "name"), kind, Some(&new), &sender)
             .await;
-        sender.release.notify_one();
+        release.notify_one();
     };
     tokio::join!(
         alerts.report(("id", "name"), kind, Some(&old), &sender),

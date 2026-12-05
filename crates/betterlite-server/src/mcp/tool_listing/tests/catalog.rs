@@ -1,8 +1,8 @@
 #![cfg(test)]
 use super::super::alerts::CatalogAlerts;
 use super::super::catalog::{Logging, guard_catalog};
-use super::Sender;
 use super::support::record;
+use super::{Delivery, Sender};
 use crate::mcp::catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, GuardrailHook};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -33,7 +33,7 @@ async fn logged_catalog_reports_and_scans() {
     );
     let sender = Sender {
         messages: Mutex::new(Vec::new()),
-        fail: false,
+        delivery: Delivery::Success,
     };
     let alerts = CatalogAlerts::default();
     let headers = BTreeMap::new();

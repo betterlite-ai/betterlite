@@ -43,14 +43,16 @@ class Input(TypedDict):
     header: str
 
 
-class Probe(MCPClient):
-    input_value: ClassVar[Input]
+class Scenario:
+    value: ClassVar[Input]
 
+
+class Probe(MCPClient):
     @override
     async def list_tools(self, raise_on_error: bool = False) -> list[Tool]:
         if not raise_on_error:
             raise ValueError("listing must propagate errors")
-        value = self.input_value
+        value = Scenario.value
         if value["kind"] == "timeout":
             raise TimeoutError
         if value["kind"] == "connection":
@@ -61,18 +63,18 @@ class Probe(MCPClient):
 
 
 def classify(
-    error: BaseException,
+    exc: BaseException,
     server_name: str,
     suppress_challenge: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/faults/list_outcomes.py#L96-L100
 ) -> Never:
-    value = Probe.input_value
+    value = Scenario.value
     if value["kind"] == "auth":
         raise MCPUpstreamAuthError(value["status"], value["challenge"], "original")
     if value["kind"] == "http":
         challenge = value["challenge"]
         headers = {} if challenge is None else {value["header"]: challenge}
         raise HTTPException(value["status"], headers=headers)
-    raise_classified_list_failure(error, server_name, suppress_challenge)
+    raise_classified_list_failure(exc, server_name, suppress_challenge)
 
 
 class Fault(TypedDict):
@@ -107,9 +109,10 @@ async def evaluate(value: Input, instance: manager.MCPServerManager, server: MCP
             tools = await instance.get_tools_for_server(server.server_id)
             names = [tool.name for tool in tools]
         else:
-            request = Request(
-                {"type": "http", "headers": [], "path": "/mcp", "client": ("127.0.0.1", 1)}
-            )
+            scope: dict[str, str | list[tuple[bytes, bytes]] | tuple[str, int]] = {
+                "type": "http", "headers": [], "path": "/mcp", "client": ("127.0.0.1", 1),
+            }
+            request = Request(scope)
             catalog = await rest_endpoints.fetch_pinnable_tool_catalog(
                 server, request, UserAPIKeyAuth()
             )
@@ -135,7 +138,7 @@ def run(value: Input) -> JsonValue:
     server = TypeAdapter(MCPServer).validate_python(value["server"])
     instance = manager.MCPServerManager()
     instance.config_mcp_servers[server.server_id] = server
-    Probe.input_value = value
+    Scenario.value = value
     saved_client = manager.MCPClient  # type: ignore[attr-defined, misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L66
     saved_manager = rest_endpoints.global_mcp_server_manager  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L226
     saved_classify = manager.raise_classified_list_failure  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L87
