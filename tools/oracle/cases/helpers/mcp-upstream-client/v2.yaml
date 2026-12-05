@@ -1,0 +1,73 @@
+{
+  "kind": "helper",
+  "env": {
+    "LITELLM_ENABLE_MCP_STDIO": "true"
+  },
+  "compare": {
+    "ignore": []
+  },
+  "call": {
+    "b8461": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "auth_type": "bearer_token",
+        "authentication_token": "stored"
+      },
+      "enabled": true,
+      "override": null,
+      "headers": {
+        "authorization": "caller",
+        "Other": "kept"
+      }
+    }
+  },
+  "calls": [
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "auth_type": "bearer_token",
+          "authentication_token": "stored"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {
+          "Other": "kept"
+        }
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "auth_type": "none"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {
+          "Other": "kept"
+        }
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "auth_type": "none"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    }
+  ],
+  "name": "mcp-upstream-client-v2"
+}

@@ -1,0 +1,121 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-client-legacy",
+  "call": {
+    "b8461": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "is_byok": true
+      },
+      "enabled": true,
+      "override": null,
+      "headers": {}
+    }
+  },
+  "calls": [
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {
+          "Other": "value"
+        }
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true,
+          "auth_type": "bearer_token",
+          "authentication_token": "stored"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true,
+          "auth_type": "bearer_token",
+          "authentication_token": "stored"
+        },
+        "enabled": true,
+        "override": "override",
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true,
+          "auth_type": "bearer_token",
+          "authentication_token": "stored"
+        },
+        "enabled": true,
+        "override": "override",
+        "headers": {
+          "authorization": "Bearer caller"
+        }
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true,
+          "auth_type": "bearer_token",
+          "authentication_token": "stored",
+          "upstream_token_header": "X-Cred"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {
+          "x-cred": "caller"
+        }
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "http",
+          "is_byok": true,
+          "auth_type": "aws_sigv4",
+          "aws_access_key_id": "fake",
+          "aws_secret_access_key": "fake"
+        },
+        "enabled": true,
+        "override": "override",
+        "headers": {
+          "Authorization": "caller"
+        }
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
