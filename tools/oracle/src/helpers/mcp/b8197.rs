@@ -56,7 +56,7 @@ fn operations(input: &Input) -> Operations<Replay<'_>, Replay<'_>, Replay<'_>, D
     }
 }
 
-fn empty_request() -> Request<'static> {
+const fn empty_request() -> Request<'static> {
     Request {
         headers: HeaderInput {
             per_server: None,
