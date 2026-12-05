@@ -116,10 +116,10 @@ fn create_call_view(call: &DispatchCall) -> Result<Value, Box<HelperError>> {
 // the stream branch's provider call as aresponses received it, minus the four forwarded names
 fn provider_call_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> {
     let mut fields = params_view(params)?;
-    let input = take(&mut fields, "input");
-    let model = take(&mut fields, "model");
-    let tools = take(&mut fields, "tools");
-    let previous_response_id = take(&mut fields, "previous_response_id");
+    let input = fields.remove("input").unwrap_or(Value::Null);
+    let model = fields.remove("model").unwrap_or(Value::Null);
+    let tools = fields.remove("tools").unwrap_or(Value::Null);
+    let previous_response_id = fields.remove("previous_response_id").unwrap_or(Value::Null);
     Ok(json!({
         "input": input,
         "model": model,
@@ -127,10 +127,6 @@ fn provider_call_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> 
         "previous_response_id": previous_response_id,
         "params": fields,
     }))
-}
-
-fn take(fields: &mut Map<String, Value>, name: &str) -> Value {
-    fields.remove(name).unwrap_or(Value::Null)
 }
 
 fn params_view(params: &ParameterMap) -> Result<Map<String, Value>, Box<HelperError>> {
@@ -173,7 +169,7 @@ fn follow_up_call_view(call: &FollowUpCall) -> Result<Value, Box<HelperError>> {
             serde_json::to_value(value).map_err(|error| helper_error(&error.to_string()))?,
         );
     }
-    let previous_response_id = take(&mut fields, "previous_response_id");
+    let previous_response_id = fields.remove("previous_response_id").unwrap_or(Value::Null);
     Ok(json!({
         "input": input,
         "model": call.model.clone(),

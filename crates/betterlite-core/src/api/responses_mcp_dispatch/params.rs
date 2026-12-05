@@ -1,39 +1,91 @@
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
 use serde_json::Number;
 
 use crate::api::responses_json::{decision_json, json_value};
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_tool_namespaces::values::Fields;
 
-use super::records::{CallFlag, DispatchCallParams, ResponsesMcpDispatchInput};
+use super::records::{DispatchCallParams, ResponsesMcpDispatchInput};
 
 // the two kwargs the file search arm drops before its provider calls (main.py:1086-L1087)
 const LITELLM_CALL_ID: &str = "litellm_call_id";
 const ASYNC_ENTRY: &str = "aresponses";
 
 // the named parameters aresponses_api_with_mcp builds its call_params from (main.py:215-L237)
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row per key of LiteLLM's call_params dict"
+)]
 pub(crate) fn named_params(call: &DispatchCallParams) -> ParameterMap {
     [
-        ("include", optional_json(call.include.as_ref())),
+        (
+            "include",
+            call.include.as_ref().map_or(JsonValue::Null, json_value),
+        ),
         ("instructions", optional_text(call.instructions.as_deref())),
         ("max_output_tokens", count_value(call.max_output_tokens)),
-        ("prompt", optional_json(call.prompt.as_ref())),
-        ("metadata", optional_json(call.metadata.as_ref())),
-        ("parallel_tool_calls", bool_value(call.parallel_tool_calls)),
-        ("reasoning", optional_json(call.reasoning.as_ref())),
-        ("store", bool_value(call.store)),
-        ("background", bool_value(call.background)),
-        ("stream", bool_value(call.stream)),
+        (
+            "prompt",
+            call.prompt.as_ref().map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "metadata",
+            call.metadata.as_ref().map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "parallel_tool_calls",
+            call.parallel_tool_calls
+                .map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0)),
+        ),
+        (
+            "reasoning",
+            call.reasoning.as_ref().map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "store",
+            call.store
+                .map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0)),
+        ),
+        (
+            "background",
+            call.background
+                .map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0)),
+        ),
+        (
+            "stream",
+            call.stream
+                .map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0)),
+        ),
         ("temperature", float_value(call.temperature)),
-        ("text", optional_json(call.text.as_ref())),
-        ("tool_choice", optional_json(call.tool_choice.as_ref())),
+        (
+            "text",
+            call.text.as_ref().map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "tool_choice",
+            call.tool_choice
+                .as_ref()
+                .map_or(JsonValue::Null, json_value),
+        ),
         ("top_p", float_value(call.top_p)),
         ("truncation", optional_text(call.truncation.as_deref())),
         ("user", optional_text(call.user.as_deref())),
-        ("extra_headers", optional_json(call.extra_headers.as_ref())),
-        ("extra_query", optional_json(call.extra_query.as_ref())),
-        ("extra_body", optional_json(call.extra_body.as_ref())),
+        (
+            "extra_headers",
+            call.extra_headers
+                .as_ref()
+                .map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "extra_query",
+            call.extra_query
+                .as_ref()
+                .map_or(JsonValue::Null, json_value),
+        ),
+        (
+            "extra_body",
+            call.extra_body.as_ref().map_or(JsonValue::Null, json_value),
+        ),
         ("timeout", float_value(call.timeout)),
         (
             "custom_llm_provider",
@@ -43,14 +95,6 @@ pub(crate) fn named_params(call: &DispatchCallParams) -> ParameterMap {
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
     .collect()
-}
-
-fn optional_json(value: Option<&Json>) -> JsonValue {
-    value.map_or(JsonValue::Null, json_value)
-}
-
-fn bool_value(value: Option<CallFlag>) -> JsonValue {
-    value.map_or(JsonValue::Null, |flag| JsonValue::Bool(flag.0))
 }
 
 fn optional_text(value: Option<&str>) -> JsonValue {
