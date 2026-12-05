@@ -880,13 +880,13 @@ async fn the_cache_activity_route_is_mounted_before_authentication() {
         .body(Body::empty())
         .unwrap();
     let response = application.oneshot(request).await.unwrap();
-    // without a master key the pipeline authenticates an anonymous caller, so the mounted route answers its own missing-dates 422 where an unmounted path would answer 404
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // without a master key the pipeline authenticates the request but projects no caller, so the mounted route's own guard answers 401 where an unmounted path would answer 404
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    // the handler's own body proves the query check ran, not just some middleware answer
+    // the guard's own body proves the mounted handler ran, not just some middleware answer
     assert_eq!(
         &*body,
-        br#"{"detail":[{"type":"missing","loc":["query","start_date"],"msg":"Field required"},{"type":"missing","loc":["query","end_date"],"msg":"Field required"}]}"#
+        br#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 
