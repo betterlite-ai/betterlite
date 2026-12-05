@@ -1,0 +1,196 @@
+id: B10254
+title: Native Responses for ChatGPT and GitHub Copilot through the Responses routes, with the Copilot capability gate
+description: >-
+  B080 mounted POST /v1/responses, /responses and /openai/v1/responses, and B045 gave the server one
+  SubscriptionRuntime (crates/betterlite-core/src/api/subscription_dispatch.rs, held as ServerState.subscription_runtime).
+  The Responses routes still can't reach either subscription provider natively. ResponsesConfigs::create_config in
+  crates/betterlite-core/src/api/responses_routes/configs.rs (L236-L248) builds a provider config for openai and
+  hosted_vllm only, and ConfigLookup::responses_api_config (L250-L264) answers None for every other provider, so
+  responses_provider_selection/provider_config.rs (L35-L43) bridges chatgpt and github_copilot to chat. LiteLLM answers a
+  native config for chatgpt always, and for github_copilot when the request has no model or B1515's
+  supports_responses_api says the model takes /v1/responses (utils.py L9187-L9197). This task adds both natives, the
+  gate, the per-stream Copilot item ids, and moves the chat bridge onto the provider adapters so a Copilot model the gate
+  refuses reaches B045's Subscription adapter.
+
+
+  CreateConfig goes async where the tokens are read. CreateConfig in crates/betterlite-core/src/api/responses_create_http/config.rs
+  (L126-L134) declares validate_environment and complete_url synchronous, and both subscription configs need an await
+  there: chatgpt_responses::ResponsesConfig::validate_environment (betterlite-core api/chatgpt_responses.rs L128) reads
+  the access token, and copilot_responses::ResponsesConfig::validate_environment and get_complete_url (copilot_responses.rs
+  L36, L73) read api-key.json. Change both trait methods in place to `fn ...(&self, ...) -> impl Future<Output =
+  Result<..., ConfigFailure>> + Send`, the form transform_request_off_loop already uses, rather than adding off-loop twins
+  that the subscription kinds could only answer with a dead arm. validated_environment in service/request.rs (L57-L83)
+  becomes async and service.rs L201 awaits it. Every implementor changes with it; the plain ones wrap their current body
+  in std::future::ready: ResponsesProviderConfig in responses_routes/configs.rs, TestConfig in responses_create/tests/support.rs,
+  Config in responses_create_http/tests/support.rs, and the OpenAiCreateConfig fixtures in
+  tools/oracle/src/sdk_http/responses_create_transport/config.rs, responses_async_create/config.rs,
+  response_chat_dispatch/fixtures/config.rs, responses_create/config.rs and
+  tools/oracle/src/helpers/core_ops/responses_ws_managed/fixtures/config.rs. The direct calls in
+  responses_routes/tests/configs.rs (L185-L215) await.
+
+
+  The two kinds. Kind in configs.rs gains Chatgpt and GithubCopilot, create_config answers them for chatgpt and
+  github_copilot, and ResponsesConfigs gains `subscription: &'env SubscriptionRuntime` and `copilot_native: bool`.
+  configs.rs is 265 lines, so the subscription arms live in a new module
+  crates/betterlite-core/src/api/responses_routes/configs/subscription.rs, declared in configs.rs, and the trait methods
+  of ResponsesProviderConfig call into it for the two kinds. Each async method builds its leaf config per call from the
+  runtime (chatgpt_login() and copilot_authenticator() from B045), so no lock is held across an await and no token
+  outlives its call: ChatGPT uses chatgpt_responses::ResponsesConfig (transform_request forces store false and stream
+  true, get_complete_url lets an explicit base win, transform_reply turns a buffered SSE body into one response), and
+  Copilot uses copilot_responses::ResponsesConfig (validate_environment answers MissingKey for an empty stored key,
+  get_complete_url takes an explicit base, then the cached endpoint, then GITHUB_COPILOT_API_BASE). responses_api_config
+  answers Some(NativeConfig { encrypted_agent_messages: false }) for chatgpt, and for github_copilot only when
+  copilot_native is set.
+
+
+  The gate. B1515's supports_responses_api (copilot_responses/model_gate.rs L23) runs over the MergedModelInfo trait,
+  which has no production implementation. Add one in crates/betterlite-core/src/api/subscription_dispatch/model_info.rs,
+  declared in subscription_dispatch.rs: it looks the model up with
+  betterlite_models::full_model_metadata::get_model_info_helper_cached over HelperSources and a ModelInfoCache, built from
+  the bundled catalog the way the Messages gateway's host.rs builds its metadata environment (anthropic_host and
+  capabilities, crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs L115-L137 and L174-L207), and
+  lays the deployment's own model_info from the config's model_list entry over the entry it finds, so a deployment that
+  names mode responses or mode chat decides. Provider::invoke in crates/betterlite-server/src/api/responses_routes/provider.rs
+  (L98-L126) computes copilot_native once per request before it builds ResponsesConfigs: supports_responses_api over that source
+  for a github_copilot deployment, false for every other provider without asking the gate. LiteLLM also goes native for
+  a request with no model, but prepare_call in responses_routes/handler.rs (L137) picks the deployment by the request
+  model before Provider exists, so a request without one never gets here and needs no branch.
+
+
+  Copilot stream item ids. LiteLLM's Copilot config rewrites item ids in each streamed event with a map that lives for
+  one stream, and B1515 built it as copilot_responses::stream::StreamItemIds. CreateConfig has no stream hook, so add
+  `fn stream_item_ids(&self) -> Option<StreamItemIds>` with a None default, answered Some(StreamItemIds::default()) by
+  the GithubCopilot kind. checked in service/finish.rs (L46-L60) already holds the config and the streamed
+  PayloadSource, so when the config answers Some it wraps that source in a small one from a new module
+  service/item_ids.rs (declared in service.rs) whose next_payload runs each JSON payload through normalize. The
+  transport and WireSource stay as they are, and a new stream gets a new map.
+
+
+  The chat bridge. B080's CompletionClient for Provider (crates/betterlite-server/src/api/responses_routes/chat.rs
+  L147-L170) calls self.server.executor.send and stream, the plain OpenAI executor, so a bridged github_copilot model
+  never reaches the Subscription adapter and gets no token. Route it through ChatCalls (routes/chat/streaming.rs), as the
+  Messages gateway's chat bridge does (routes/anthropic_messages/gateway/chat.rs L90-L136): CreateState in
+  responses_routes/handler.rs gains `chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>`, built once in
+  crates/betterlite-server/src/routes/responses.rs with ChatCalls::new(&state.config, Arc::clone(&state.executor), state),
+  Provider carries it from the handler, and completion calls prepare, then complete or stream with a ChatCallInput. A
+  setup error becomes the bridge's error at request time, the way GatewayParts keeps its chat as a Result. This moves
+  every bridged provider onto its adapter, which is the fix B080 left open.
+
+
+  Tests. crates/betterlite-core/src/api/responses_routes/tests/subscription.rs (declared in responses_routes/tests.rs)
+  drives ResponsesProviderConfig for both kinds over token files in a temp directory and a betterlite_http_fixture
+  upstream: the URL, the headers with the account id or Copilot defaults under caller headers, store false and stream
+  true in the ChatGPT body, an SSE body buffered into one response, MissingKey for an empty Copilot key, the lookup
+  answering chatgpt always and github_copilot only with copilot_native, and stream_item_ids giving each stream its own
+  map. subscription_dispatch/model_info/tests.rs checks the merged source: a deployment's mode responses or chat wins
+  over the catalog, and a model with no entry answers false. crates/betterlite-server/src/api/responses_routes/tests/subscription.rs
+  (declared in responses_routes/tests.rs) boots the routes with the token directories in the environment and checks a
+  native ChatGPT call, a native Copilot call, a Copilot model the gate refuses reaching the Subscription adapter through
+  the bridge, and a missing chat setup answering an error instead of panicking.
+
+
+  Oracle. HTTP cases under tools/oracle/cases/providers/subscription-responses/ seed the token files through B10253's
+  files map (api-key.json's endpoints.api and CHATGPT_API_BASE at {{upstream}}) and cover /v1/responses, /responses and
+  /openai/v1/responses, one aliases case per provider with a step per path, plus ChatGPT with stream false answered as JSON from an
+  SSE upstream, ChatGPT streamed, a Copilot model whose model_info names mode responses (native) and one whose mode is
+  chat (bridged to /chat/completions), Copilot stream item ids, an empty stored Copilot key and a missing proxy key
+  refused before any upstream request. Each case compares proxy auth, the exact upstream path, model, headers and body,
+  status, error.type, param and code and the returned headers. Run them with --self-check first: if LiteLLM's
+  get_model_info does not see a model_list model_info, pick a github_copilot catalog model whose own entry decides.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/responses_create_http/config.rs
+    - crates/betterlite-core/src/api/responses_create_http/service.rs
+    - crates/betterlite-core/src/api/responses_create_http/service/request.rs
+    - crates/betterlite-core/src/api/responses_create_http/service/finish.rs
+    - crates/betterlite-core/src/api/responses_create_http/service/item_ids.rs
+    - crates/betterlite-core/src/api/responses_create_http/service/item_ids/**
+    - crates/betterlite-core/src/api/responses_create_http/tests/support.rs
+    - crates/betterlite-core/src/api/responses_create/tests/support.rs
+    - crates/betterlite-core/src/api/responses_routes/configs.rs
+    - crates/betterlite-core/src/api/responses_routes/configs/subscription.rs
+    - crates/betterlite-core/src/api/responses_routes/configs/subscription/**
+    - crates/betterlite-core/src/api/responses_routes/tests.rs
+    - crates/betterlite-core/src/api/responses_routes/tests/configs.rs
+    - crates/betterlite-core/src/api/responses_routes/tests/subscription.rs
+    - crates/betterlite-core/src/api/subscription_dispatch.rs
+    - crates/betterlite-core/src/api/subscription_dispatch/model_info.rs
+    - crates/betterlite-core/src/api/subscription_dispatch/model_info/**
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/blocked_create_body_and_stream.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/create_route_aliases.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/subscription.rs
+    - crates/betterlite-server/src/routes/responses.rs
+    - tools/oracle/src/sdk_http/responses_create_transport/config.rs
+    - tools/oracle/src/sdk_http/responses_async_create/config.rs
+    - tools/oracle/src/sdk_http/response_chat_dispatch/fixtures/config.rs
+    - tools/oracle/src/sdk_http/responses_create/config.rs
+    - tools/oracle/src/helpers/core_ops/responses_ws_managed/fixtures/config.rs
+    - tools/oracle/cases/providers/subscription-responses/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9187-L9197
+    why: Native Responses selection for github_copilot, including a request without a model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L194-L212
+    why: The three Responses paths B080 mounted, which the cases cover.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/chatgpt/responses/transformation.py#L39-L250
+    why: B1511's ChatGPT Responses config, the forced stream and the SSE body read back as one response.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/github_copilot/responses/transformation.py#L43-L414
+    why: B1515's Copilot Responses config, its headers, URL and the per-stream item id rewrite.
+dod:
+  - text: CreateConfig's validate_environment and complete_url are async, every implementor and caller follows, and existing Responses create, route and SDK fixture tests still pass.
+    proof: [async-config, regressions]
+  - text: chatgpt answers natively on all three Responses paths with the login's token, base and account id, and a buffered request gets the SSE upstream back as one JSON response.
+    proof: [subscription-configs, route, oracle]
+  - text: github_copilot answers natively when the merged model info says the model takes /v1/responses, and otherwise goes through the chat bridge to the Subscription adapter.
+    proof: [model-gate, subscription-configs, route, oracle]
+  - text: Copilot rewrites streamed item ids with a map per stream, and an empty stored key answers 401 before any upstream request; a missing proxy key is refused on every path.
+    proof: [subscription-configs, oracle]
+  - text: The Responses chat bridge sends through ChatCalls built once per mount, so every bridged provider reaches its adapter.
+    proof: [route, regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: async-config
+      why: CreateConfig still validates or builds the URL synchronously, so the subscription kinds can't read their tokens.
+      run: grep -A6 'fn validate_environment' crates/betterlite-core/src/api/responses_create_http/config.rs | grep -q 'impl Future' && grep -A3 'fn complete_url' crates/betterlite-core/src/api/responses_create_http/config.rs | grep -q 'impl Future' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_create_http::/) | test(/^api::responses_create::/)'
+    - id: subscription-configs
+      why: A subscription kind has the wrong URL, headers, body, reply buffering, key check, lookup answer or a stream map shared across streams.
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::tests::subscription::/)'
+    - id: model-gate
+      why: The Copilot gate has no production model info, or the deployment's own model_info does not decide.
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::subscription_dispatch::model_info::/)'
+    - id: route
+      why: A Responses route does not reach a subscription native config, the gate, or the adapter through the bridge.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::subscription::/)'
+    - id: regressions
+      why: The async trait, the new ResponsesConfigs fields, the CreateState field or the bridge change broke an existing Responses test or SDK fixture.
+      run: grep -q 'Arc<ChatCalls>' crates/betterlite-server/src/api/responses_routes/handler.rs && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^api::responses_create_call::/) | test(/^api::responses_provider_selection::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/)' && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^sdk_http::/)' && cargo nextest run --locked -p betterlite-oracle-core-ops --no-tests=fail -E 'test(/^responses_ws_managed::/)'
+oracle_cases:
+  - tools/oracle/cases/providers/subscription-responses/chatgpt-responses-aliases.yaml
+  - tools/oracle/cases/providers/subscription-responses/chatgpt-buffered-sse.yaml
+  - tools/oracle/cases/providers/subscription-responses/chatgpt-stream.yaml
+  - tools/oracle/cases/providers/subscription-responses/copilot-native-aliases.yaml
+  - tools/oracle/cases/providers/subscription-responses/copilot-chat-model-bridged.yaml
+  - tools/oracle/cases/providers/subscription-responses/copilot-stream-item-ids.yaml
+  - tools/oracle/cases/providers/subscription-responses/copilot-empty-key.yaml
+  - tools/oracle/cases/providers/subscription-responses/proxy-key-required.yaml
+deviations: []
+out_of_scope:
+  - The SubscriptionRuntime, the Subscription adapter for chat and embeddings and main.py's Copilot stanzas are B045.
+  - Copilot Anthropic Messages is B10255.
+  - The Responses routes, their auth staging and the generic bridge machinery are B080's; this task only changes where the bridge sends.
+  - B1511 and B1515 own the leaf ChatGPT and Copilot Responses transforms this task composes.
+pitfalls:
+  - LiteLLM sends a Copilot Responses request with no model native without the capability check (utils.py L9187-L9197); betterlite resolves the deployment from the model first, so the gate runs on every Copilot request that reaches Provider::invoke.
+  - stream_flags in service/request.rs (L137-L151) reads data's stream after transform_request, so ChatGPT's forced stream true makes a client's stream false look like a stream request; the chatgpt-buffered-sse case decides how LiteLLM answers it.
+  - Holding a leaf config with its authenticator in ResponsesProviderConfig behind a Mutex across awaits breaks async-hygiene; build it inside each async method.
+  - Mounting a second copy of any Responses path makes axum panic at startup, so routes/responses.rs keeps its three routes and only builds the chat calls.
+  - configs.rs is 265 lines against the 300-line file limit, so the two kinds go in configs/subscription.rs and configs.rs only matches Kind and calls them.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

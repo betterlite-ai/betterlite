@@ -1,0 +1,167 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-call-lookup",
+  "call": {
+    "b8465": {
+      "servers": [
+        {
+          "server_id": "one",
+          "name": "My Server",
+          "alias": "alias",
+          "transport": "http"
+        }
+      ],
+      "owners": {
+        "alias-work": "alias"
+      },
+      "server_name": "alias",
+      "name": "work",
+      "global_header": null,
+      "per_server": null,
+      "oauth": null,
+      "raw": {},
+      "hook": null
+    }
+  },
+  "calls": [
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "My_Server",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "unknown",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "unknown",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "",
+        "name": "alias-work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "server_name": "Display"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "Display",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "stdio"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "unknown",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": null
+      }
+    }
+  ],
+  "env": {
+    "LITELLM_ENABLE_MCP_STDIO": "false"
+  },
+  "compare": {
+    "ignore": []
+  }
+}
