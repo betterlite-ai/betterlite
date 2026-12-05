@@ -51,8 +51,7 @@ async fn claude_config_preserves_prepared_body_and_headers() {
     assert_eq!(asynchronous.headers.values, headers.values);
 }
 
-#[test]
-fn claude_reply_keeps_only_the_vertex_usage_details() {
+fn partner_envelope() -> ResponseEnvelope {
     let mut envelope = ResponseEnvelope::new(String::from("msg_partner_claude"));
     envelope.model = Some(String::from("claude-sonnet-4-6"));
     envelope.usage = Some(AnthropicUsage {
@@ -86,6 +85,12 @@ fn claude_reply_keeps_only_the_vertex_usage_details() {
         service_tier: None,
         server_tool_use: None,
     });
+    envelope
+}
+
+#[test]
+fn claude_reply_keeps_only_the_vertex_usage_details() {
+    let envelope = partner_envelope();
     let result = super::finish(ChatOutcome::Reply(Box::new(envelope))).expect("the reply converts");
     let VertexPartnerResult::Chat(response) = result else {
         panic!("a reply outcome becomes a chat response");

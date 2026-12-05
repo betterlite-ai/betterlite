@@ -4,6 +4,7 @@ use betterlite_core::api::chat_response_stream::source::AsyncChunkStream as _;
 use betterlite_http::error::HttpError;
 use betterlite_openai::compatible_line_stream::Mode;
 use futures_util::StreamExt as _;
+use futures_util::stream::iter;
 
 use crate::compatible_chat_call::stream::{Bytes, CompatibleChatStream, lines};
 use crate::vertex_partner_dispatch::compatible::CompatibleStreamBridge;
@@ -22,8 +23,7 @@ const SSE: &str = concat!(
 
 #[tokio::test]
 async fn llama_stream_drops_blank_chunks_and_repairs_the_first() {
-    let body: Bytes =
-        futures_util::stream::iter([Ok::<Vec<u8>, HttpError>(SSE.as_bytes().to_vec())]).boxed();
+    let body: Bytes = iter([Ok::<Vec<u8>, HttpError>(SSE.as_bytes().to_vec())]).boxed();
     let mut bridge = CompatibleStreamBridge::new(
         CompatibleChatStream::Lines(lines(body, BODY_LIMIT, Mode::Async)),
         Some(MODEL.to_owned()),
@@ -41,10 +41,10 @@ async fn llama_stream_drops_blank_chunks_and_repairs_the_first() {
         replied[0].pointer("/choices/0/delta/role"),
         Some(&serde_json::json!("assistant"))
     );
-    assert_eq!(
-        replied[0].pointer("/choices/0/delta/provider_specific_fields"),
-        Some(&serde_json::json!({}))
-    );
+    let provider = replied[0]
+        .pointer("/choices/0/delta/provider_specific_fields")
+        .expect("the repaired delta carries the provider specifics");
+    assert_eq!(provider.to_string(), "{}");
     assert_eq!(
         replied[1].pointer("/choices/0/delta/content"),
         Some(&serde_json::json!("Hello!"))
