@@ -1,10 +1,11 @@
 #[rustfmt::skip] use async_trait::async_trait;
-#[rustfmt::skip] use std::{collections::BTreeMap, fmt::Display, future::Future, pin::Pin, sync::Arc, time::Duration};
+#[rustfmt::skip] use std::{collections::BTreeMap, error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
 #[rustfmt::skip] use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
+#[rustfmt::skip] use betterlite_config::vertex::VertexDispatchSettings;
 #[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
 #[rustfmt::skip] use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
-#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::ProviderModelSets, usage_sum::Usage, utf8_text::decode_replacing_invalid};
-#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection};
+#[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::{ProviderModelSet, ProviderModelSets}, usage_sum::Usage, utf8_text::decode_replacing_invalid};
+#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexFrameFailure, VertexRejection};
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
 #[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
@@ -21,7 +22,7 @@
 #[rustfmt::skip] use url::Url;
 #[rustfmt::skip] use uuid::Uuid;
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
-#[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, runtime::VertexChatRuntime};
+#[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, options::mapped_options, runtime::VertexChatRuntime};
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
 #[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
@@ -99,10 +100,16 @@
     }
     Ok((status, body))
 }
+// LiteLLM maps these six publisher sets with VertexGeminiConfig before the non-Gemini handler builds its predict call.
+#[rustfmt::skip] const PUBLISHER_SETS: [ProviderModelSet; 6] = [ProviderModelSet::VertexChat, ProviderModelSet::VertexCodeChat, ProviderModelSet::VertexText, ProviderModelSet::VertexCodeText, ProviderModelSet::VertexLanguage, ProviderModelSet::VertexVision];
+
 // LiteLLM's non-Gemini completion: B1320's selection, projection and prediction binders answer the request through the seam the request tests drive.
-#[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client) -> Result<VertexChatAnswer, VertexChatFailure>
+#[rustfmt::skip] pub(super) async fn legacy_with<Fetch, Client>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, prediction: &Client, settings: &VertexDispatchSettings) -> Result<VertexChatAnswer, VertexChatFailure>
 where Client: PredictionClient {
-    let options: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
+    let given: Object = serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
+    #[rustfmt::skip]
+    let publisher = PUBLISHER_SETS.into_iter().any(|set| runtime.legacy.sets.sets.get(&set).is_some_and(|models| models.contains(&request.model)));
+    let options = if publisher { mapped_options(&given, &request.model, settings, runtime.catalog.as_ref())? } else { given };
     let services = ProjectionServices { now: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), encoding: &runtime.legacy.encoding, finish_reason: map_finish_reason };
     let defaults = GenerationDefaults::default();
     let deps = LegacyDeps { sets: &runtime.legacy.sets, defaults: &defaults, services: &services, identifier: Uuid::new_v4, credentials: resolution.credentials.as_ref(), project: resolution.project.as_deref(), location: resolution.location.as_deref() };
@@ -113,10 +120,10 @@ where Client: PredictionClient {
 // The binder answers with a ModelResponse, a text stream or the code model's one-shot fake stream.
 #[rustfmt::skip] fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer, VertexChatFailure> {
     match completion {
-        LegacyCompletion::Response(result) => Ok(VertexChatAnswer::Complete { body: serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4()))?, headers: HeaderMap::new() }),
+        LegacyCompletion::Response(result) => Ok(VertexChatAnswer::Complete { body: serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4))?, headers: HeaderMap::new() }),
         LegacyCompletion::Chunks(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source), model), headers: HeaderMap::new() }),
         LegacyCompletion::Prediction(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source), model), headers: HeaderMap::new() }),
-        LegacyCompletion::Words(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(stream::iter(source).map(|word| Ok::<String, HttpError>(word)), model), headers: HeaderMap::new() }),
+        LegacyCompletion::Words(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(stream::iter(source).map(|word| Ok::<String, VertexFrameFailure>(word)), model), headers: HeaderMap::new() }),
         LegacyCompletion::FakeStream(source) => Ok(VertexChatAnswer::Stream { frames: frames::fake(source, model), headers: HeaderMap::new() }),
     }
 }
@@ -127,17 +134,14 @@ where Client: PredictionClient {
     }
 }
 // a legacy stream chunk is the text CustomStreamWrapper reads as the delta content
-#[rustfmt::skip] fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static
+#[rustfmt::skip] fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, VertexFrameFailure>> + Send + Unpin + 'static
 where
     S: Stream<Item = Result<LegacyChunk, E>> + Send + Unpin + 'static,
-    E: Display + Send,
+    E: Error + Send + Sync + 'static,
 {
     source.map(|item| match item {
         Ok(chunk) => Ok(chunk.text),
-        Err(error) => {
-            tracing::warn!(message = %error, "the vertex legacy stream failed");
-            Err(HttpError::Timeout)
-        }
+        Err(error) => Err(VertexFrameFailure::from(error)),
     })
 }
 #[rustfmt::skip] pub(super) const fn request_deadline(timeout: Duration) -> Duration {

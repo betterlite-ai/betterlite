@@ -99,6 +99,23 @@ fn the_configured_thinking_budget_reaches_the_mapped_options() {
     assert_eq!(thinking.get("includeThoughts"), Some(&Json::Bool(true)));
 }
 
+// LiteLLM's add_provider_specific_params_to_optional_params forwards every option its OpenAI mapper does not know
+#[test]
+fn provider_specific_options_survive_the_mapping() {
+    let mapped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"cached_content":"","safety_settings":[{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"}]}"#,
+        &VertexDispatchSettings::default(),
+    );
+    assert_eq!(
+        mapped.get("cached_content"),
+        Some(&Json::Text(String::new()))
+    );
+    let Some(Json::List(safety)) = mapped.get("safety_settings") else {
+        panic!("the caller's safety settings stay a list");
+    };
+    assert_eq!(safety.len(), 1);
+}
+
 // LiteLLM's request builder pops extra_body out of the options and merges it into the body, so the mapping keeps it
 #[test]
 fn extra_body_survives_the_mapping() {

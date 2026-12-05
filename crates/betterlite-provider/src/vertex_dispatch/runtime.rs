@@ -105,7 +105,7 @@ where
                 transport: call.client.clone(),
                 deadline: execution::request_deadline(request.timeout),
             };
-            execution::legacy_with(runtime, request, &resolution, &prediction).await
+            execution::legacy_with(runtime, request, &resolution, &prediction, call.settings).await
         }
     }
 }

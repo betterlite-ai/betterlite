@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::{Entry, Resolution, Route};
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
@@ -18,7 +19,8 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
-    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexFrameStream,
+    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry, VertexFrameFailure,
+    VertexFrameStream,
 };
 use betterlite_openai::chat_content::RefuseDownloads;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
@@ -27,6 +29,7 @@ use betterlite_vertex::credential_sources::sdk::SystemClock;
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
 use betterlite_vertex::legacy_prediction::client::{
     EndpointPredictRequest, PredictionClient, PredictionStream, PublisherPredictRequest,
+    chat_streaming_body,
 };
 use betterlite_vertex::legacy_prediction::error::PredictionError;
 use betterlite_vertex::legacy_prediction::records::{
@@ -39,6 +42,7 @@ use futures_util::{StreamExt as _, stream};
 use http::header::AUTHORIZATION;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::vertex_agent_stream::transport::{StreamHead, StreamTransport};
@@ -164,6 +168,7 @@ struct FakePredictions {
     chunks: Vec<LegacyChunk>,
     meta: ReplyMeta,
     seen: Mutex<Vec<PublisherPredictRequest>>,
+    endpoints: Mutex<Vec<EndpointPredictRequest>>,
 }
 
 impl FakePredictions {
@@ -186,6 +191,7 @@ impl FakePredictions {
             chunks,
             meta,
             seen,
+            endpoints: Mutex::new(Vec::new()),
         }
     }
 
@@ -198,6 +204,13 @@ impl FakePredictions {
 
     fn seen(&self) -> Vec<PublisherPredictRequest> {
         self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn endpoints(&self) -> Vec<EndpointPredictRequest> {
+        self.endpoints
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -233,7 +246,8 @@ impl PredictionClient for FakePredictions {
 
     // the endpoint RPC answers an empty prediction list
     #[rustfmt::skip]
-    fn predict_endpoint(&self, _request: &EndpointPredictRequest) -> impl Future<Output = Result<PredictionsReply, PredictionError>> + Send {
+    fn predict_endpoint(&self, request: &EndpointPredictRequest) -> impl Future<Output = Result<PredictionsReply, PredictionError>> + Send {
+        self.endpoints.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
         ready(Ok(PredictionsReply { predictions: Vec::new(), meta: ReplyMeta::default() }))
     }
 
@@ -344,7 +358,28 @@ fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     }
 }
 
-fn frame_of(frame: Result<Vec<u8>, HttpError>) -> Frame {
+// the resolution with the caller's own optional params, which the option mapping reads
+fn resolution_with_options(route: Route, optional_params: Extra) -> Resolution {
+    let mut resolution = resolution(route, false);
+    resolution.optional_params = optional_params;
+    resolution
+}
+
+// the startup snapshot the server passes beside each call
+fn dispatch_settings() -> VertexDispatchSettings {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load("{}")
+    .expect("an empty config loads");
+    config
+        .sections
+        .vertex_dispatch_settings(&lookup)
+        .expect("the vertex settings resolve")
+}
+
+fn frame_of(frame: Result<Vec<u8>, VertexFrameFailure>) -> Frame {
     let bytes = frame.expect("the frame encodes");
     let text = String::from_utf8(bytes).expect("the frame is text");
     let payload = text
@@ -377,6 +412,7 @@ async fn a_legacy_sync_stream_is_wrapped_by_the_sync_binder() {
         &request("text-bison", true),
         &resolution(Route::Legacy, true),
         &predictions,
+        &dispatch_settings(),
     )
     .await
     .expect("the legacy answer streams");
@@ -414,6 +450,7 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
         &request("text-bison", false),
         &resolution(Route::Legacy, false),
         &predictions,
+        &dispatch_settings(),
     )
     .await
     .expect("the legacy answer completes");
@@ -433,6 +470,73 @@ async fn a_legacy_buffered_call_answers_a_model_response() {
     assert_eq!(completed.usage.prompt_tokens, 7);
     assert_eq!(completed.usage.completion_tokens, 5);
     assert_eq!(completed.usage.total_tokens, 12);
+}
+
+// LiteLLM maps a publisher model's options with VertexGeminiConfig before the non-Gemini handler builds its predict call
+#[tokio::test]
+async fn a_publisher_model_maps_max_tokens_and_drops_stream_options() {
+    let predictions = FakePredictions::new("hello");
+    let mut optional_params = Extra::new();
+    optional_params.insert(
+        String::from("max_tokens"),
+        Json::Number(Number::from(5_i64)),
+    );
+    optional_params.insert(String::from("stream"), Json::Bool(true));
+    optional_params.insert(String::from("stream_options"), Json::Object(Extra::new()));
+    let answer = legacy_with(
+        &composed(),
+        &request("chat-bison", true),
+        &resolution_with_options(Route::Legacy, optional_params),
+        &predictions,
+        &dispatch_settings(),
+    )
+    .await
+    .expect("the chat model streams");
+    let VertexChatAnswer::Stream { mut frames, .. } = answer else {
+        panic!("a chat stream answers with frames");
+    };
+    let _published = all_frames(&mut frames).await;
+    let seen = predictions.seen();
+    assert!(matches!(
+        seen[0].options.get("max_output_tokens"),
+        Some(Json::Number(number)) if number.as_i64() == Some(5)
+    ));
+    assert_eq!(seen[0].options.get("max_tokens"), None);
+    assert_eq!(seen[0].options.get("stream_options"), None);
+    assert_eq!(seen[0].options.get("stream"), None);
+    chat_streaming_body("hi", &seen[0].options)
+        .expect("the mapped options fit the prediction binder");
+}
+
+// a model outside the publisher sets copies the caller's OpenAI names into its custom endpoint instance
+#[tokio::test]
+async fn a_custom_endpoint_keeps_the_caller_openai_names() {
+    let predictions = FakePredictions::new("hello");
+    let mut optional_params = Extra::new();
+    optional_params.insert(
+        String::from("max_tokens"),
+        Json::Number(Number::from(5_i64)),
+    );
+    let failed = legacy_with(
+        &composed(),
+        &request("my-endpoint", false),
+        &resolution_with_options(Route::Legacy, optional_params),
+        &predictions,
+        &dispatch_settings(),
+    )
+    .await;
+    let Err(_failure) = failed else {
+        panic!("the empty prediction list fails");
+    };
+    let endpoints = predictions.endpoints();
+    assert_eq!(endpoints.len(), 1);
+    let Some(Json::Object(instance)) = endpoints[0].instances.first() else {
+        panic!("the custom call sends one instance");
+    };
+    assert!(matches!(
+        instance.get("max_tokens"),
+        Some(Json::Number(number)) if number.as_i64() == Some(5)
+    ));
 }
 
 // a chunk whose text is empty is dropped, and only the first text chunk names the assistant role
@@ -455,6 +559,7 @@ async fn a_legacy_stream_skips_an_empty_chunk_and_names_the_role_once() {
         &request("text-bison", true),
         &resolution(Route::Legacy, true),
         &predictions,
+        &dispatch_settings(),
     )
     .await
     .expect("the legacy answer streams");
@@ -488,6 +593,7 @@ async fn a_code_model_fake_stream_keeps_its_text() {
         &request("code-bison", true),
         &resolution(Route::Legacy, true),
         &predictions,
+        &dispatch_settings(),
     )
     .await
     .expect("the code model streams its one response");

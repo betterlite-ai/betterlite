@@ -2,7 +2,7 @@ use betterlite_config::sections::vertex_schema_shaping::Settings as SchemaSettin
 use betterlite_config::vertex::{GeminiThinkingSettings, VertexDispatchSettings};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_vertex::gemini_options::assembly::{OptionsContext, map_options};
 use betterlite_vertex::gemini_options::defaults::OptionSettings;
 use betterlite_vertex::gemini_options::error::GeminiOptionsError;
@@ -33,12 +33,13 @@ pub(crate) fn mapped_options(
     };
     let mut optional = Object::new();
     map_options(non_default, &mut optional, &context).map_err(rejection)?;
-    // LiteLLM's request builder pops extra_body out of the options and merges it into the body
-    if let Some(extra) = non_default.get("extra_body") {
-        optional.insert(String::from("extra_body"), extra.clone());
-    }
+    // LiteLLM's add_provider_specific_params_to_optional_params copies every option outside the OpenAI set as given
+    #[rustfmt::skip]
+    for (name, value) in non_default { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) { optional.insert(name.clone(), value.clone()); } }
     Ok(optional)
 }
+
+#[rustfmt::skip] const OPENAI_PARAMS: [&str; 45] = ["functions", "function_call", "temperature", "top_p", "n", "stream", "stream_options", "stop", "max_tokens", "max_completion_tokens", "modalities", "prediction", "audio", "presence_penalty", "frequency_penalty", "logit_bias", "user", "model", "custom_llm_provider", "response_format", "seed", "tools", "tool_choice", "max_retries", "logprobs", "top_logprobs", "extra_headers", "api_version", "parallel_tool_calls", "drop_params", "allowed_openai_params", "additional_drop_params", "messages", "reasoning_effort", "verbosity", "thinking", "web_search_options", "include_server_side_tool_invocations", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "store", "metadata", "context_management"];
 
 // a bad option is the caller's own refusal, answered before any provider request goes out
 fn rejection(error: GeminiOptionsError) -> VertexChatFailure {
