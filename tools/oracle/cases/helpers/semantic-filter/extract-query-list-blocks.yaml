@@ -1,0 +1,31 @@
+{
+  "kind": "helper",
+  "name": "semantic-filter-extract-query-list-blocks",
+  "call": {
+    "b4685": {
+      "operation": "extract_query",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {"type": "text", "text": "hello"},
+            {"type": "text", "text": "world"}
+          ]
+        },
+        {"role": "assistant", "content": "not a user message"},
+        {
+          "role": "user",
+          "content": [
+            {"type": "text", "text": "what"},
+            {"type": "text", "text": "is the weather"}
+          ]
+        }
+      ]
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
