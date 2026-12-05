@@ -13,6 +13,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
+use std::future::{Future, ready};
 use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -44,7 +45,7 @@ fn check_metadata(data: &RequestData<'_>) {
 impl Sink for Capture {
     type State = Uuid;
     type Error = io::Error;
-    async fn start(&self, data: RequestData<'_>) -> Result<Uuid, io::Error> {
+    fn start(&self, data: RequestData<'_>) -> impl Future<Output = Result<Uuid, io::Error>> + Send {
         check_metadata(&data);
         assert!(!data.call_id.is_nil());
         assert!(data.started_at <= chrono::Utc::now());
@@ -69,12 +70,16 @@ impl Sink for Capture {
             .unwrap()
             .push(format!("start:{}", data.trace_id.unwrap()));
         if self.fail_start {
-            Err(io::Error::other("log initialization failed"))
+            ready(Err(io::Error::other("log initialization failed")))
         } else {
-            Ok(data.call_id)
+            ready(Ok(data.call_id))
         }
     }
-    async fn success(&self, state: Uuid, counts: Counts<'_>) -> Result<(), io::Error> {
+    fn success(
+        &self,
+        state: Uuid,
+        counts: Counts<'_>,
+    ) -> impl Future<Output = Result<(), io::Error>> + Send {
         assert!(!state.is_nil());
         assert_eq!(counts.allowed_server_count, 2);
         assert_eq!(counts.tool_count_total, 4);
@@ -89,14 +94,14 @@ impl Sink for Capture {
             r#"{"team-one":{"status":"ok","tool_count":2}}"#
         );
         self.events.lock().unwrap().push("success".to_owned());
-        Err(io::Error::other("log delivery failed"))
+        ready(Err(io::Error::other("log delivery failed")))
     }
-    async fn failure<Policy>(
+    fn failure<Policy>(
         &self,
         data: RequestData<'_>,
         error: &Error<Policy>,
         route: &'static str,
-    ) -> Result<(), io::Error>
+    ) -> impl Future<Output = Result<(), io::Error>> + Send
     where
         Policy: StdError + Send + Sync + 'static,
     {
@@ -104,7 +109,7 @@ impl Sink for Capture {
         assert_eq!(route, "/mcp/list_tools");
         assert!(matches!(error, Error::Scope(_)));
         self.events.lock().unwrap().push("failure".to_owned());
-        Err(io::Error::other("log delivery failed"))
+        ready(Err(io::Error::other("log delivery failed")))
     }
 }
 fn caller(end_user: Option<&str>) -> UserAPIKeyAuth {

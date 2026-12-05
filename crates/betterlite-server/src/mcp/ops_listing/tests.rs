@@ -119,6 +119,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::credential_contracts::errors::CredError;
 use betterlite_mcp::faults::list_outcomes::{ListFaultCategory, ServerListFault};
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -126,16 +127,16 @@ struct FailingCredentials;
 impl Credentials for FailingCredentials {
     type Prefetched = ();
     async fn prefetch(&self, _servers: &[MCPServer], _auth: Option<&UserAPIKeyAuth>) {}
-    async fn resolve(
+    fn resolve(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
         _prefetched: &(),
         _headers: &mut PreparedHeaders,
-    ) -> Result<(), CredentialError> {
-        Err(CredentialError::Spec(CredError::UnsupportedMode(
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send {
+        ready(Err(CredentialError::Spec(CredError::UnsupportedMode(
             "fixture credential failure".to_owned(),
-        )))
+        ))))
     }
 }
 

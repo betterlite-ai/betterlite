@@ -16,6 +16,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::errors::HttpException;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::io::{Error, ErrorKind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,34 +89,44 @@ impl Backend for Fake {
             )),
         ])
     }
-    async fn discover(&self, kind: DiscoveryKind, call: ServerCall<'_, '_>) -> DiscoveryItems {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(call.server.fields.server_id.clone());
-        if matches!(
-            self.modes.get(&call.server.fields.server_id),
-            Some(Mode::Panic)
-        ) {
-            panic!("fixture discovery failure");
-        }
-        let mut result = DiscoveryItems::default();
-        match kind {
-            DiscoveryKind::Prompts => {
-                result.prompts =
-                    serde_json::from_str(r#"[{"name":"prefixed","arguments":[]}]"#).unwrap()
+    fn discover(
+        &self,
+        kind: DiscoveryKind,
+        call: ServerCall<'_, '_>,
+    ) -> impl Future<Output = DiscoveryItems> + Send {
+        // Boxed so a fixture panic happens when polled, inside the caller's catch_unwind.
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(call.server.fields.server_id.clone());
+            assert!(
+                !matches!(
+                    self.modes.get(&call.server.fields.server_id),
+                    Some(Mode::Panic)
+                ),
+                "fixture discovery failure"
+            );
+            let mut result = DiscoveryItems::default();
+            match kind {
+                DiscoveryKind::Prompts => {
+                    result.prompts =
+                        serde_json::from_str(r#"[{"name":"prefixed","arguments":[]}]"#).unwrap()
+                }
+                DiscoveryKind::Resources => {
+                    result.resources =
+                        serde_json::from_str(r#"[{"name":"prefixed","uri":"file:///item"}]"#)
+                            .unwrap()
+                }
+                DiscoveryKind::Templates => {
+                    result.templates = serde_json::from_str(
+                        r#"[{"name":"prefixed","uriTemplate":"file:///{item}"}]"#,
+                    )
+                    .unwrap()
+                }
             }
-            DiscoveryKind::Resources => {
-                result.resources =
-                    serde_json::from_str(r#"[{"name":"prefixed","uri":"file:///item"}]"#).unwrap()
-            }
-            DiscoveryKind::Templates => {
-                result.templates =
-                    serde_json::from_str(r#"[{"name":"prefixed","uriTemplate":"file:///{item}"}]"#)
-                        .unwrap()
-            }
-        }
-        result
+            result
+        })
     }
     fn exposes(&self, record: &MCPServer, name: &str) -> bool {
         name == "read"
@@ -129,32 +140,35 @@ impl Backend for Fake {
 impl Credentials for Fake {
     type Prefetched = ();
     async fn prefetch(&self, _servers: &[MCPServer], _auth: Option<&UserAPIKeyAuth>) {}
-    async fn resolve(
+    fn resolve(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
         _prefetched: &(),
         _headers: &mut PreparedHeaders,
-    ) -> Result<(), CredentialError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send {
+        ready(Ok(()))
     }
 }
 impl Scope for Fake {
     type Error = Error;
-    async fn servers(&self, request: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
+    fn servers(
+        &self,
+        request: &Request<'_>,
+    ) -> impl Future<Output = Result<Vec<MCPServer>, Denial>> + Send {
         if self.scope_status == 403 {
-            return Err(Denial::Forbidden {
+            return ready(Err(Denial::Forbidden {
                 detail: ErrorDetail {
                     error: "denied".to_owned(),
                 },
-            });
+            }));
         }
         if self.scope_status == 500 {
-            return Err(Denial::Probe(ScopeError::Permissions(UnionError::Failed(
-                "offline".to_owned(),
+            return ready(Err(Denial::Probe(ScopeError::Permissions(
+                UnionError::Failed("offline".to_owned()),
             ))));
         }
-        Ok(self
+        ready(Ok(self
             .servers
             .iter()
             .filter(|record| {
@@ -163,20 +177,20 @@ impl Scope for Fake {
                     .is_none_or(|names| names.contains(&record.fields.server_id))
             })
             .cloned()
-            .collect())
+            .collect()))
     }
-    async fn tools(
+    fn tools(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<Option<Vec<String>>, Error> {
+    ) -> impl Future<Output = Result<Option<Vec<String>>, Error>> + Send {
         if self.scope_status == 503 {
-            return Err(Error::new(
+            return ready(Err(Error::new(
                 ErrorKind::ConnectionRefused,
                 "permission read failed",
-            ));
+            )));
         }
-        Ok(self.allowed.clone())
+        ready(Ok(self.allowed.clone()))
     }
 }
 

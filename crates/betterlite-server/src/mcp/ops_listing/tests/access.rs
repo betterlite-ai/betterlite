@@ -140,10 +140,8 @@ async fn scoped_access_lists_and_denies() {
     let all = access.servers(&request(&auth, None)).await.unwrap();
     assert_eq!(all.len(), 1);
     assert_eq!(all.first().unwrap().fields.server_id, "internal");
-    let named = access
-        .servers(&request(&auth, Some(&internal)))
-        .await
-        .unwrap();
+    let internal_request = request(&auth, Some(&internal));
+    let named = access.servers(&internal_request).await.unwrap();
     assert_eq!(named.len(), 1);
     assert!(matches!(
         access.servers(&request(&auth, Some(&missing))).await,
