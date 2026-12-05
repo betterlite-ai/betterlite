@@ -21,11 +21,10 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_core::vertex_completion_dispatch::Route;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
-use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -50,7 +49,6 @@ use futures_util::stream;
 use http::HeaderMap;
 use http::header::RETRY_AFTER;
 use indexmap::IndexMap;
-use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
@@ -61,7 +59,6 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::gemini;
-use crate::vertex_dispatch::route::select_route;
 use crate::vertex_dispatch::runtime::CatalogLookup;
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
