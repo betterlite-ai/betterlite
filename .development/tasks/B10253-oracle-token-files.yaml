@@ -1,5 +1,5 @@
 id: B10253
-title: Oracle HTTP cases write provider token files that each gateway reads from its own directory
+title: "test: oracle HTTP cases write provider token files that each gateway reads from its own directory"
 description: >-
   ChatGPT and GitHub Copilot read their tokens from files, and an HTTP case can't give both gateways the same files
   yet. The token directories come only from the environment: CHATGPT_TOKEN_DIR with CHATGPT_AUTH_FILE (default
