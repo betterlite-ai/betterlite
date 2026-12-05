@@ -1,52 +1,163 @@
 id: B045
-title: Connect ChatGPT and Copilot subscription operations to the gateway
+title: ChatGPT and GitHub Copilot chat and embeddings through the gateway, on one subscription runtime the server builds
 description: >-
-  Install chatgpt and github_copilot in B010's closed provider dispatcher through an upper-layer
-  api::subscription_dispatch service in betterlite-core. Compose B1507-B1516 without moving their
-  core-dependent adapters into a lower provider crate. B174 and B2230 select the subscription identity;
-  B024 supplies common OpenAI completion dispatch. Own main.py's Copilot authorization stanza inside
-  _complete_custom_openai at 2635-2646 and its embedding branch at 6488-6503. The chat stanza obtains
-  a subscription key, builds defaults and then overlays extra_headers; preserve B024's normal versus
-  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER=false dispatch semantics. The embedding branch forwards
-  the common call context to B1516, whose authentication supersedes the forwarded key.
+  B1507-B1516 built the ChatGPT and GitHub Copilot pieces, and no route reaches them. A proxy request for a chatgpt/ or
+  github_copilot/ deployment goes through provider_chat in crates/betterlite-server/src/server/chat_setup/provider_call.rs,
+  or provider_embedding in provider_call/embedding.rs, to Provider::from_deployment in
+  crates/betterlite-provider/src/provider.rs. Its fallback asks Subscription::from_slug (provider.rs L203), the stub in
+  provider/subscription.rs answers None, and the route renders UnavailableAdapter as a 501. This task builds the runtime
+  that carries the four subscription config sections, threads it to the adapter the way B10233 threaded the self-hosted
+  runtime, and fills the adapter for chat, streamed chat and embeddings. It owns main.py's Copilot authorization stanza
+  inside _complete_custom_openai (L2635-L2646) and its embedding branch (L6488-L6503). B10254 adds native Responses and
+  B10255 adds Copilot Anthropic Messages on the same runtime; B10253 gives the oracle the token files.
 
-  Install ChatGPT chat normalization and forced-stream Responses buffering, Copilot native-reply chat
-  repair, embedding and Messages policy, and the Copilot Responses capability predicate. Model=None
-  permits native Copilot Responses; otherwise B1515 decides native versus the existing chat bridge.
-  Allocate all stream maps per call. Share the configured token stores and operator login sink without
-  exposing token/device-code values to client errors or logs. Retain the resolved base and settings
-  from the leaf services; there are no new environment variables in this composition layer.
 
-  Exercise the booted proxy using temporary subscription token files and a mock upstream. Existing
-  factories remain the sole route registrars. Cover POST /v1/chat/completions, /chat/completions,
-  /engines/{model}/chat/completions and /openai/deployments/{model}/chat/completions; /v1/embeddings,
-  /embeddings, /engines/{model}/embeddings and /openai/deployments/{model}/embeddings; /v1/responses,
-  /responses and /openai/v1/responses; /v1/messages and /claude_code_gateway/v1/messages with the
-  gateway enabled. Parameterize alias cases within the named fixtures. Assert proxy auth, exact
-  upstream model/headers/body, status, error.type/param/code and returned headers. Include chatgpt
-  repeated tool IDs, ChatGPT SSE returned as JSON, Copilot extra-header precedence under both handlers,
-  native-versus-chat Responses models, embedding prefix removal, Messages trusted-host enforcement,
-  empty-key 401 and missing proxy-key rejection before upstream I/O. Do not use helper calls for routes.
+  No seam change. Adapter::prepare is synchronous and execute gets no OperationRequest (provider.rs L74-L94), while every
+  token call is async: ChatGptLogin::get_access_token (betterlite-openai chatgpt/login.rs L94), Authenticator::get_api_key
+  and get_api_base (copilot/api_key.rs L30, L60), GithubCopilotConfig::provider_info and validate_environment
+  (betterlite-core api/copilot_chat.rs L92, L121) and EmbeddingConfig::validate_environment (api/copilot_embedding.rs
+  L26). The Anthropic adapter already handles that shape: prepare boxes the ChatOperation into its prepared variant and
+  execute does the async work with the runtime it reads from the Deployment (anthropic_dispatch.rs L42-L86,
+  gateway/call.rs L67-L80). Do the same. crates/betterlite-provider/src/prepared.rs gains
+  PreparedRequest::Subscription(SubscriptionPrepared) and the same name in kind()'s Other arm, as B10230 and B10240
+  added theirs; the Adapter trait and provider.rs stay as they are.
 
-  The two owned dispatch spans contain 26 nonblank/non-comment lines; composition adds about 150
-  Rust lines and 260 test/fixture lines. Test subscription_dispatch in both betterlite-core and
-  betterlite-server. Reuse operation parsers and their fuzz corpora; cap the complete change at 550.
 
-  B010 registers Provider::Subscription as a stub in crates/betterlite-provider/src/provider/subscription.rs. Fill it there, with
-  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
-  answers unavailable.
+  The runtime. `pub struct SubscriptionRuntime` in crates/betterlite-core/src/api/subscription_dispatch.rs, where the
+  empty module already sits. It lives in core because betterlite-provider depends on betterlite-core and not the other
+  way round, and B10254's Responses configs in core and B10255's Messages port read the same runtime. It holds clones of
+  config.sections.chatgpt_token_store, chatgpt_headers, copilot_device and copilot_chat,
+  config.sections.openai_provider.experimental_handler (EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER), and the ProxiedClient
+  the token requests use. `SubscriptionRuntime::new(config: &Config, client: &ProxiedClient) -> Self` only clones, so it
+  can't fail and touches no file at startup. LiteLLM builds its Authenticator on every call (main.py L2641), and both
+  constructors here create the token directory (ChatGptTokenStore::new, copilot Authenticator::new), so the runtime holds
+  no authenticator: `chatgpt_login(&self)` builds ChatGptLogin over chatgpt token_store::files::LocalFiles and
+  ProxiedTransport::new(client), and `copilot_authenticator(&self)` builds Authenticator over copilot
+  device_auth::files::LocalFiles, TokioSleeper, HttpTransport and StdoutOutput, both per call. HttpTransport's deadline
+  is Duration::from_mins(10), the 600 seconds the ChatGPT transport already uses (chatgpt/login/http.rs L14). Building
+  per call keeps every lock off the await points, and a token directory that can't be created fails the request as it
+  does in LiteLLM. ChatGPT has no production token_store::Clock, login::Pause or login::DeviceDisplay yet; add them in
+  this module: seconds since the epoch as a Decimal, tokio's sleep for the pause, and a display that prints LiteLLM's
+  verification URL and user code to stdout through the same StreamOutput writer Copilot uses. No token, device code or
+  user code goes to tracing, an error body or a Debug impl. The runtime reads no environment variable; every value comes
+  from the sections.
+
+
+  The deployment and the server. Deployment in crates/betterlite-provider/src/prepared/deployment.rs gains
+  `pub subscription: Option<Arc<SubscriptionRuntime>>`, None in from_chat and from_params, beside self_hosted. The server
+  builds the runtime once: ServerState in crates/betterlite-server/src/state.rs gains `pub subscription_runtime:
+  Arc<SubscriptionRuntime>`, built in ServerState::new from config and shared.client next to self_hosted_runtime. Since
+  it can't fail it needs no slot module and no new server file. Runtimes in server/chat_setup/provider_call.rs,
+  StreamRoute in routes/completions/streaming.rs, ChatCalls in routes/chat/streaming.rs and EmbeddingCalls in
+  routes/embeddings/vertex.rs carry the runtime where they carry self_hosted; provider_chat, provider_embedding and the
+  completions stream set inputs.subscription, and server.rs builds its Runtimes from the state. ChatCalls::new takes it
+  from the state, so the Messages gateway's chat bridge (routes/anthropic_messages/gateway/chat.rs L96) gets it too.
+  Every test that builds a Deployment, Runtimes, StreamRoute, ChatCalls or EmbeddingCalls literal gets the new field;
+  those files are in scope.
+
+
+  The adapter. Replace the unit struct with `pub enum Subscription { Chatgpt, GithubCopilot }` (Debug, Clone, Copy,
+  PartialEq, Eq) and override Adapter::from_slug to answer chatgpt and github_copilot and None for every other slug. No
+  other adapter's from_slug claims either slug, and NAME stays "subscription". Keep the family in
+  provider/subscription.rs and provider/subscription/ (chat, embedding, headers, reply and stream files, the layout of
+  hosted_platform_dispatch/gateway/). prepare answers UnavailableAdapter for a Deployment without the runtime,
+  UnsupportedOperation for a ChatGPT embedding and for every Other request, and otherwise stores the member, the
+  operation and the stream flag in SubscriptionPrepared. execute builds the authenticator from deployment.subscription
+  and sends a PreparedChat:
+
+  - github_copilot chat and stream follow main.py L2635-L2646. GithubCopilotConfig (B1514) over the per-call
+    authenticator gives the key and base through provider_info; the deployment's own key is ignored, as LiteLLM ignores
+    the supplied key. The Copilot default headers built from that key take the request's extra_headers over them, and
+    that merged map is what B024's common OpenAI path receives as the extra headers, under both values of the
+    experimental handler flag: openai_dispatch::headers::chat_headers(deployment, supplied, experimental) already
+    places supplied headers for each handler, so pass the merged map there and add no second insertion. The body is
+    B024's OpenAI chat body (crate::prepared::body::chat_fields) with B1514's message transform, unless
+    copilot_chat.disable_system_to_assistant, and its parameter list.
+
+  - chatgpt chat and stream use ChatGptConfig (B1510) over the per-call login: provider_info gives the access token and
+    the login's base, never the deployment's; validate_environment puts the ChatGPT defaults with the account id and
+    session id under the parent's headers; map_openai_params sets stream to false when the request leaves it out.
+
+  - github_copilot embedding follows main.py L6488-L6503: the call context goes to EmbeddingConfig (B1516), whose
+    authentication supersedes the forwarded key. validate_environment answers MissingKey for an absent or empty stored
+    key before any upstream request, get_complete_url picks the URL, and transform_embedding_request drops the
+    github_copilot/ prefix.
+
+  decode runs Copilot chat replies through copilot_chat::reply::transform_response and native_reply's repair (B1514,
+  whose decoder the copilot_chat_reply fuzz target already covers), wraps every ChatGPT stream in a fresh
+  ChatGptToolCallNormalizer so no tool-call map outlives its call (hosted_platform_dispatch/gateway/stream.rs is the
+  shape for an adapter that rewrites a stream), and decodes embeddings through copilot_embedding::reply. A token failure
+  becomes OperationError::Provider with an UpstreamResponse that carries the leaf error's status() and Display text, as
+  anthropic_dispatch/gateway/error.rs L43-L65 renders its typed errors: 401 for an authentication failure or empty key,
+  the login error's own status otherwise.
+
+
+  Tests. crates/betterlite-core/src/api/subscription_dispatch/tests.rs builds the runtime from a Config whose
+  environment map points CHATGPT_TOKEN_DIR and GITHUB_COPILOT_TOKEN_DIR at a temp directory, and checks that each call
+  reads the files fresh (rewrite api-key.json between two calls), that a directory that can't be created fails the call
+  and not new(), and that no Debug text carries a token. provider/subscription/tests.rs drives the adapter with a
+  hand-built Deployment and a betterlite_http_fixture upstream, in rstest groups whose names the checks filter on:
+  slugs (both slugs resolve, others don't), no_runtime (UnavailableAdapter), copilot_chat (URL from api-key.json's
+  endpoints.api, Bearer from the stored key, Copilot defaults under extra headers for both handler values, the system
+  to assistant transform, a native reply repaired), chatgpt_chat (the login's base, the account id header, repeated
+  tool ids normalized per stream) and copilot_embedding (prefix dropped, empty key 401 with no upstream request).
+  routes/chat/tests/subscription.rs and routes/embeddings/tests/subscription.rs boot the router with the token
+  directories in its environment, as routes/chat/tests/self_hosted.rs does for B10233, and check that buffered chat,
+  streamed chat and embeddings reach the adapter with the state's runtime.
+
+
+  Oracle. HTTP cases under tools/oracle/cases/providers/subscription-chat/ seed auth.json, access-token and api-key.json
+  through B10253's files map, with api-key.json's endpoints.api at {{upstream}} and expires_at far ahead, set
+  CHATGPT_TOKEN_DIR to {{files}}/chatgpt, GITHUB_COPILOT_TOKEN_DIR to {{files}}/copilot and CHATGPT_API_BASE to
+  {{upstream}}, so neither gateway logs in or leaves the mock. They cover POST /v1/chat/completions, /chat/completions,
+  /engines/{model}/chat/completions and /openai/deployments/{model}/chat/completions, and /v1/embeddings, /embeddings,
+  /engines/{model}/embeddings and /openai/deployments/{model}/embeddings, one case file per path, and compare proxy auth,
+  the exact upstream model, headers and body, status, error.type, param and code, and the returned headers. They include
+  ChatGPT's repeated tool ids in a stream, Copilot extra-header precedence under both handler values, the embedding
+  prefix removal, an empty stored key answering 401 and a missing proxy key refused before any upstream request. No
+  helper calls stand in for routes.
 scope:
   paths:
     - crates/betterlite-core/src/api/subscription_dispatch.rs
     - crates/betterlite-core/src/api/subscription_dispatch/**
     - crates/betterlite-provider/src/provider/subscription.rs
     - crates/betterlite-provider/src/provider/subscription/**
-    - crates/betterlite-provider/src/dispatch.rs
-    - crates/betterlite-provider/src/dispatch/**
-    - crates/betterlite-server-ops/src/subscription_dispatch.rs
-    - crates/betterlite-server-ops/src/subscription_dispatch/**
-    - tools/oracle/cases/providers/subscriptions/**
-    - tools/oracle/fixtures/subscriptions/**
+    - crates/betterlite-provider/src/prepared.rs
+    - crates/betterlite-provider/src/prepared/deployment.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+    - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/streaming/recovery/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests/anthropic.rs
+    - crates/betterlite-server/src/routes/chat/tests/self_hosted.rs
+    - crates/betterlite-server/src/routes/chat/tests/subscription.rs
+    - crates/betterlite-server/src/routes/completions/streaming.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions/bridge.rs
+    - crates/betterlite-server/src/routes/embeddings/vertex.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/subscription.rs
+    - tools/oracle/cases/providers/subscription-chat/**
     - tools/oracle/helpers/b045.py
     - tools/oracle/helpers/b045/**
     - tools/oracle/src/helpers/core_ops/b045.rs
@@ -54,52 +165,88 @@ scope:
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2634-L2651
-    why: Copilot header insertion before common OpenAI dispatch.
+    why: Copilot key, default headers and the extra_headers overlay before the common OpenAI dispatch, and the handler flag that decides where extra_headers go.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6488-L6503
-    why: Copilot embedding operation and forwarded context.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9187-L9197
-    why: Native Responses selection including a missing model.
+    why: The Copilot embedding branch and the call context it forwards.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11930-L11952
-    why: Four existing chat aliases used by the subscription tests.
+    why: The four chat paths the cases cover.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12275-L12299
-    why: Embedding decorators and authentication dependencies.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L194-L212
-    why: Responses paths already mounted by B080.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/endpoints.py#L120-L125
-    why: Authenticated native Messages route owned by B081.
+    why: The four embedding paths and their authentication dependency.
 dod:
-  - text: Both subscription names execute their supported operations through existing routes with the correct upstream credentials and transformations.
-    proof: [subscription-tests, oracle]
-  - text: Token failures, proxy authentication and Messages host restriction remain observable at the HTTP boundary.
-    proof: [subscription-tests, oracle]
+  - text: A chatgpt/ or github_copilot/ deployment's chat, streamed chat and embedding calls reach the Subscription adapter through the existing routes with the server's one runtime, and a Deployment without it answers UnavailableAdapter.
+    proof: [slugs, route, built-once, oracle]
+  - text: Copilot chat sends the authenticator's key and base, with the Copilot defaults under the caller's extra headers in both handler modes, and repairs native replies.
+    proof: [copilot-chat, oracle]
+  - text: ChatGPT chat sends the login's token, base and account id, and normalizes repeated tool ids with a map per stream.
+    proof: [chatgpt-chat, oracle]
+  - text: Copilot embeddings drop the provider prefix, use the authenticator's key over the forwarded one, and answer 401 for an empty stored key before any upstream request; a missing proxy key is refused before upstream I/O on every path.
+    proof: [copilot-embedding, oracle]
+  - text: The runtime is built once from the four config sections, builds each authenticator per call, reads no environment and writes no token or device code to logs or errors.
+    proof: [runtime, built-once]
+  - text: Every provider, chat, completions and embeddings test still passes with the new Deployment, Runtimes, StreamRoute, ChatCalls and EmbeddingCalls fields.
+    proof: [regressions]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
-    - id: subscription-tests
-      why: subscription composition or its booted gateway coverage is missing
-      run: cargo nextest run --locked -p betterlite-core -p betterlite-server-ops --no-tests=fail -E 'test(/subscription_dispatch::/)'
+    - id: runtime
+      why: The runtime is missing, keeps an authenticator across calls, fails at startup, reads the environment or prints a token.
+      run: grep -q 'pub struct SubscriptionRuntime' crates/betterlite-core/src/api/subscription_dispatch.rs && test -z "$(grep -rn -e 'std::env' -e 'env::var' -e 'process_environment' crates/betterlite-core/src/api/subscription_dispatch.rs crates/betterlite-core/src/api/subscription_dispatch | grep -v -e '/tests' -e 'tests.rs')" &&cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::subscription_dispatch::/)'
+    - id: slugs
+      why: A subscription slug does not reach its member, another slug does, or a Deployment without the runtime builds a request.
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::subscription::/) & (test(/slugs/) | test(/no_runtime/))'
+    - id: copilot-chat
+      why: Copilot chat has the wrong URL, key, header order for either handler, message transform or reply repair.
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::subscription::/) & test(/copilot_chat/)'
+    - id: chatgpt-chat
+      why: ChatGPT chat uses the deployment's base, drops the account id, or shares a tool id map across streams.
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::subscription::/) & test(/chatgpt_chat/)'
+    - id: copilot-embedding
+      why: Copilot embeddings keep the prefix, send the forwarded key, or reach the upstream with an empty key.
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::subscription::/) & test(/copilot_embedding/)'
+    - id: route
+      why: The chat, streamed chat or embedding route does not hand the server's runtime to the adapter.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::subscription::/) | test(/^routes::embeddings::tests::subscription::/)'
+    - id: built-once
+      why: SubscriptionRuntime::new runs outside ServerState::new, or more than once in the server.
+      run: test "$(grep -rn 'SubscriptionRuntime::new(' crates/betterlite-server/src --include=*.rs | grep -c -v -e '/tests' -e 'tests.rs')" -eq 1 && grep -q 'SubscriptionRuntime::new(' crates/betterlite-server/src/state.rs
+    - id: regressions
+      why: The new prepared variant, Deployment field or runtime arguments broke a provider adapter, chat setup, chat, completions or embeddings test.
+      run: grep -q 'pub subscription:' crates/betterlite-provider/src/prepared/deployment.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::anthropic_messages::/)'
 oracle_cases:
-  - tools/oracle/cases/providers/subscriptions/chat-aliases.yaml
-  - tools/oracle/cases/providers/subscriptions/chatgpt-tools.yaml
-  - tools/oracle/cases/providers/subscriptions/chatgpt-buffered-response.yaml
-  - tools/oracle/cases/providers/subscriptions/copilot-handler-headers.yaml
-  - tools/oracle/cases/providers/subscriptions/copilot-response-selection.yaml
-  - tools/oracle/cases/providers/subscriptions/copilot-embedding-aliases.yaml
-  - tools/oracle/cases/providers/subscriptions/copilot-messages-host.yaml
-  - tools/oracle/cases/providers/subscriptions/empty-subscription-key.yaml
-  - tools/oracle/cases/providers/subscriptions/proxy-key-required.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-chat-v1.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-chat-plain-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-chat-engines-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-chat-deployments-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-extra-headers.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-extra-headers-experimental.yaml
+  - tools/oracle/cases/providers/subscription-chat/chatgpt-chat.yaml
+  - tools/oracle/cases/providers/subscription-chat/chatgpt-tool-ids-stream.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-v1.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-plain-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-engines-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-deployments-path.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-embedding-empty-key.yaml
+  - tools/oracle/cases/providers/subscription-chat/proxy-key-required.yaml
 deviations: []
 out_of_scope:
-  - The remaining bodies of _complete_custom_openai and _complete_text_completion_openai are B024; _complete_aiohttp_openai, _complete_aleph_alpha, _custom_api_first_output, _complete_custom, _complete_custom_providers and the custom/proxy embedding branches are B044.
-  - Provider-specific main.py completion functions retain their owners by suffix — azure/azure_text B025; azure_ai B026; anthropic/anthropic_text B027; bedrock/bedrock_mantle B028; vertex_ai/vertex_ai_beta B031; xai/mistral/text_completion_codestral B036; cohere_chat B037.
-  - The remaining _complete_ suffix groups are deepseek/heroku/cometapi/bytez/compactifai/datarobot/text_completion_inception/gradient_ai/gdc B038; amazon_nova B028; maritalk/nadir/ovhcloud B039; hosted_vllm/oobabooga/vllm/ollama/ollama_chat/triton/petals/lemonade B8157; fireworks_ai/together_ai/groq/cloudflare B8310; openrouter/vercel_ai_gateway/edenai B8311; minimax/gigachat/nlp_cloud B8312; oci/databricks/snowflake B8330; sap/sagemaker_chat/sagemaker/watsonx/watsonx_text B8331; replicate/huggingface/predibase B8332; fal_ai B046; ragflow B049; a2a/langgraph/langflow B050.
-  - Shared main.py helper ownership is B500 for _is_openai_backed_api_base and _resolve_openai_api_base, B195 for _load_default_encoding, B196 for _load_module_encoding/_get_encoding, B198 for _provider_config_items/_locals_snapshot/_dispatch_metadata and the three _dispatch_client helpers, and B2239 for print_verbose.
-  - B2227 retains all main.py stream assembly and cost helpers from stream_chunk_builder through _simple_text_part; all other main.py facade, mock, bridge, pricing-registration, retry and adapter callables remain B158, including completion/embedding outside the explicitly owned stanzas.
+  - Native Responses for chatgpt and github_copilot, the Copilot Responses capability gate, ChatGPT's buffered Responses stream and the Responses chat bridge are B10254.
+  - Copilot Anthropic Messages and its trusted host are B10255.
+  - The oracle files map and the {{files}} placeholder are B10253.
+  - The remaining bodies of _complete_custom_openai and _complete_text_completion_openai are B024; _complete_aiohttp_openai, _complete_aleph_alpha, _custom_api_first_output, _complete_custom, _complete_custom_providers and the custom and proxy embedding branches are B044.
+  - Provider-specific main.py completion functions keep their owners by suffix; azure and azure_text B025, azure_ai B026, anthropic and anthropic_text B027, bedrock and bedrock_mantle B028, vertex_ai and vertex_ai_beta B031, xai, mistral and text_completion_codestral B036, cohere_chat B037.
+  - The remaining _complete_ suffix groups are deepseek, heroku, cometapi, bytez, compactifai, datarobot, text_completion_inception, gradient_ai and gdc B038; amazon_nova B028; maritalk, nadir and ovhcloud B039; hosted_vllm, oobabooga, vllm, ollama, ollama_chat, triton, petals and lemonade B8157; fireworks_ai, together_ai, groq and cloudflare B8310; openrouter, vercel_ai_gateway and edenai B8311; minimax, gigachat and nlp_cloud B8312; oci, databricks and snowflake B8330; sap, sagemaker_chat, sagemaker, watsonx and watsonx_text B8331; replicate, huggingface and predibase B8332; fal_ai B046; ragflow B049; a2a, langgraph and langflow B050.
+  - Shared main.py helpers keep their owners; _is_openai_backed_api_base and _resolve_openai_api_base B500, _load_default_encoding B195, _load_module_encoding and _get_encoding B196, _provider_config_items, _locals_snapshot, _dispatch_metadata and the three _dispatch_client helpers B198, print_verbose B2239.
+  - B2227 keeps main.py's stream assembly and cost helpers from stream_chunk_builder through _simple_text_part; every other main.py facade, mock, bridge, pricing registration, retry and adapter callable stays B158, including completion and embedding outside the two owned stanzas.
+  - The empty modules crates/betterlite-server-ops/src/subscription_dispatch.rs and crates/betterlite-provider/src/dispatch.rs stay untouched; the routes and the runtime field live in betterlite-server, and dispatch.rs is shared with B046 and B047.
 pitfalls:
-  - A Copilot Responses request with no model bypasses the per-model capability check.
-  - The common OpenAI handler already inserts extra_headers and must not receive a second independent insertion path.
-  - Mounting an additional copy of an API family route would panic before any subscription request can run.
-review_level: standard
+  - Holding one ChatGptLogin or Copilot Authenticator behind a Mutex across their awaits breaks async-hygiene; build each per call from the runtime, as main.py L2641 does.
+  - ChatGptTokenStore::new and copilot Authenticator::new create the token directory, so calling either in SubscriptionRuntime::new moves a request-time failure to server startup.
+  - main.py L2643-L2645 updates the Copilot defaults with extra_headers, so a caller header of the same name wins over Copilot's.
+  - B1510's provider_info ignores the supplied base, so ChatGPT always posts to chatgpt_token_store.api_base (CHATGPT_API_BASE, then OPENAI_CHATGPT_API_BASE, then https://chatgpt.com/backend-api/codex), while Copilot takes an explicit base first, then the cached api-key.json endpoints.api, then GITHUB_COPILOT_API_BASE, then https://api.githubcopilot.com (copilot_chat.rs L77).
+  - Deployment.api_base is an empty string when the model_list entry names no base (betterlite-openai chat/deployment.rs L127-L135), so treat an empty base as absent before a get_complete_url that lets an explicit base win.
+  - token_store::Clock::sleep is synchronous and only wait_for_access_token calls it, which nothing on the request path reaches; keep any blocking sleep off the async path.
+  - provider/tests.rs L101 names the unit struct Subscription in its NAME case, so the enum change has to update it.
+review_level: security
 budget:
   max_changed_lines: 1500
   max_new_expects: 0
