@@ -1,0 +1,58 @@
+{
+  "tools": [
+    {
+      "name": "test_duplicate_",
+      "description": "GET /test-z",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "test-id": {
+            "type": "integer",
+            "description": ""
+          }
+        },
+        "required": [
+          "test-id"
+        ]
+      }
+    },
+    {
+      "name": "test_duplicate__2",
+      "description": "post summary",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "put__test-z",
+      "description": "put description",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "patch__test-z",
+      "description": "patch summary",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "test_duplicate__3",
+      "description": "DELETE /test-a",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ],
+  "error": null,
+  "message": "Found 5 tools from OpenAPI spec"
+}
