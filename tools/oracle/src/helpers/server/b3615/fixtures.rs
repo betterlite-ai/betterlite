@@ -20,8 +20,8 @@ use betterlite_server::passthrough_route_factory::testing::Scripted;
 use betterlite_server::passthrough_route_factory::{
     EndpointDeps, FactoryParts, PassThroughEndpoint, PassThroughRouteParams, create_endpoint,
 };
-use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_management::pre_call::rewrites::CliOverrides;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use serde_json::{Value, json};
 
 use super::{CALL_ID, Input, PATH};

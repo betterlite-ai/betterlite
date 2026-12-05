@@ -7,7 +7,7 @@ description: >-
 
   Routing plugins. A complexity router config and router_settings can name routing and classifier plugins as Python
   dotted paths ("module.attr"). LiteLLM resolves them at config load with get_instance_fn, so a bad module refuses startup
-  instead of failing the first request. Build crates/betterlite-server/src/routing_plugins.rs (declared by the skeleton)
+  instead of failing the first request. Build crates/betterlite-server-inference/src/routing_plugins.rs (declared by the skeleton)
   with the error enum `PluginResolveError` (thiserror) and three functions over B165's `PythonHooks`:
   `resolve_routing_plugins(hooks: Option<&PythonHooks>, paths, config_path, label)` loads every string entry with
   `load_hook(HookSlot::RoutingPlugin, path)`, in order, and returns the handles. `resolve_classifier_plugin(hooks, path,
@@ -46,8 +46,8 @@ description: >-
   loading user modules.
 scope:
   paths:
-    - crates/betterlite-server/src/routing_plugins.rs
-    - crates/betterlite-server/src/routing_plugins/**
+    - crates/betterlite-server-inference/src/routing_plugins.rs
+    - crates/betterlite-server-inference/src/routing_plugins/**
     - crates/betterlite/src/startup_hooks_py.rs
     - crates/betterlite/src/startup_hooks_py/**
   lint_tables: false
@@ -71,7 +71,7 @@ checks:
     - id: routing-plugin-tests
       why: Plugin resolution, the interface check or PythonHostMissing is missing or differs from LiteLLM
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing_plugins::/)'
+        cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^routing_plugins::/)'
     - id: startup-hooks-tests
       why: The StartupHooks port is not dyn-compatible, or the adapter over PythonHooks is missing or does not forward a failure
       run: >-

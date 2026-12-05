@@ -6,7 +6,7 @@ description: 'Serve POST /fallback and GET/DELETE /fallback/{model} using B309''
   the write fails. Use B300 scenarios for create/read/replace/delete sequences and B301 adapters with
   a typed repository fixture when database setup is not expressible as an HTTP case. Keep the three fallback
   categories independent and include parser fuzzing for the management request body. Implement the owned
-  native service in crates/betterlite-server/src/fallback_management.rs. B301 registers ProbeOperation::FallbackManagement and its Python entry as stubs, so fill only tools/oracle/src/router_probes/fallback_management.rs and tools/oracle/litellm/probes/fallback_management.py and leave mod.rs and registry.py as they are; the adapters only call
+  native service in crates/betterlite-server-ops/src/fallback_management.rs. B301 registers ProbeOperation::FallbackManagement and its Python entry as stubs, so fill only tools/oracle/src/router_probes/fallback_management.rs and tools/oracle/litellm/probes/fallback_management.py and leave mod.rs and registry.py as they are; the adapters only call
   production services. Budget allocation: at
   most 360 implementation lines, 220 behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration
   lines (800 total); fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor
@@ -18,8 +18,8 @@ description: 'Serve POST /fallback and GET/DELETE /fallback/{model} using B309''
   path).'
 scope:
   paths:
-  - crates/betterlite-server/src/fallback_management.rs
-  - crates/betterlite-server/src/fallback_management/**
+  - crates/betterlite-server-ops/src/fallback_management.rs
+  - crates/betterlite-server-ops/src/fallback_management/**
   - crates/betterlite-server/src/routes.rs
   - crates/betterlite-server/src/routes/**
   - crates/betterlite-server/src/state.rs

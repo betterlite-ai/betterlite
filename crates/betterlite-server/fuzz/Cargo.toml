@@ -20,7 +20,6 @@ betterlite-server = { path = "..", features = ["testing"] }
 chrono.workspace = true
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
-rust_decimal.workspace = true
 secrecy.workspace = true
 serde_json = "1.0.154"
 
@@ -48,13 +47,6 @@ bench = false
 [[bin]]
 name = "ocr_multipart_form"
 path = "fuzz_targets/ocr_multipart_form.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "cache_settings_parser"
-path = "fuzz_targets/cache_settings_parser.rs"
 test = false
 doc = false
 bench = false
@@ -90,13 +82,6 @@ bench = false
 [[bin]]
 name = "vantage_export_body"
 path = "fuzz_targets/vantage_export_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "stream_usage_cost"
-path = "fuzz_targets/stream_usage_cost.rs"
 test = false
 doc = false
 bench = false
@@ -144,13 +129,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "gcp_iam_token"
-path = "fuzz_targets/gcp_iam_token.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "workflow_event_body"
 path = "fuzz_targets/workflow_event_body.rs"
 test = false
@@ -174,13 +152,6 @@ bench = false
 [[bin]]
 name = "spend_log_query"
 path = "fuzz_targets/spend_log_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "usage_tool_arguments"
-path = "fuzz_targets/usage_tool_arguments.rs"
 test = false
 doc = false
 bench = false
@@ -314,13 +285,6 @@ bench = false
 [[bin]]
 name = "tag_report_query"
 path = "fuzz_targets/tag_report_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "shadow_req"
-path = "fuzz_targets/shadow_req.rs"
 test = false
 doc = false
 bench = false

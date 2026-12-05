@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
-use betterlite_server::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server_mcp::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use tokio::sync::Mutex;
 
 use self::objects::sync_objects;

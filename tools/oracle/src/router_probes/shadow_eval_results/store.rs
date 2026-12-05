@@ -3,17 +3,17 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_server::shadow_eval_results::store::{ShadowLegReads, ShadowTargetFilter};
-use betterlite_server::shadow_result_aggregation::aggregation::{AttemptAggRow, GroupBy};
-use betterlite_server::shadow_result_aggregation::error::ShadowResultsError;
-use betterlite_server::shadow_result_aggregation::labels::{LabelKind, LabelRow};
-use betterlite_server::shadow_result_aggregation::legs::LegRow;
-use betterlite_server::shadow_result_aggregation::repository::{
+use betterlite_server_inference::shadow_result_aggregation::aggregation::{AttemptAggRow, GroupBy};
+use betterlite_server_inference::shadow_result_aggregation::error::ShadowResultsError;
+use betterlite_server_inference::shadow_result_aggregation::labels::{LabelKind, LabelRow};
+use betterlite_server_inference::shadow_result_aggregation::legs::LegRow;
+use betterlite_server_inference::shadow_result_aggregation::repository::{
     RepositoryResult, ShadowResultsRepository,
 };
-use betterlite_server::shadow_result_aggregation::responses::{
+use betterlite_server_inference::shadow_result_aggregation::responses::{
     AttemptTotals, ErrorAttempt, LegAttemptCount, latest_error,
 };
-use betterlite_server::shadow_result_aggregation::results::FunnelTotals;
+use betterlite_server_inference::shadow_result_aggregation::results::FunnelTotals;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;

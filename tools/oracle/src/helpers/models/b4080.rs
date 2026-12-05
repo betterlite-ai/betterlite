@@ -11,12 +11,12 @@ use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_server::judge_targets::call::JudgeCall;
-use betterlite_server::judge_targets::dispatcher::JudgeDispatcher;
-use betterlite_server::judge_targets::error::{JudgeCallError, JudgeDispatchError};
-use betterlite_server::judge_targets::router::JudgeRouter;
-use betterlite_server::judge_targets::sdk::JudgeSdk;
-use betterlite_server::judge_targets::{judge_acompletion, judge_target};
+use betterlite_server_inference::judge_targets::call::JudgeCall;
+use betterlite_server_inference::judge_targets::dispatcher::JudgeDispatcher;
+use betterlite_server_inference::judge_targets::error::{JudgeCallError, JudgeDispatchError};
+use betterlite_server_inference::judge_targets::router::JudgeRouter;
+use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
+use betterlite_server_inference::judge_targets::{judge_acompletion, judge_target};
 
 use betterlite_oracle_helper_api::error::HelperError;
 

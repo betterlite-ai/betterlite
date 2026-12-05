@@ -73,8 +73,8 @@ description: >-
   This task has unit tests only. Its routes answer over HTTP once B8482 mounts them, so B8482 owns their HTTP oracle cases (tools/oracle/cases/management/daily-activity-keys/) and proves the defaults, bounds, date errors, access errors and missing database over HTTP. Here native tests call the per-resolver routes on a test router with fake dependencies for the parameter bounds, the route set per prefix, the date check order, scope denials and the missing database, and cover row mapping and error paths.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_routes.rs
-    - crates/betterlite-server/src/daily_activity_routes/**
+    - crates/betterlite-server-spend/src/daily_activity_routes.rs
+    - crates/betterlite-server-spend/src/daily_activity_routes/**
     - tools/oracle/helpers/b3096.py
     - tools/oracle/helpers/b3096/**
     - tools/oracle/src/helpers/server/b3096.rs
@@ -130,16 +130,16 @@ checks:
   commands:
     - id: routes-tests
       why: the routes, their parameter bounds, route set per prefix, date check order, scope denial or database check are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_routes::tests::route_/)'
     - id: mapping-tests
       why: key_metadata, key_activity_row or key_activity_rows map rows wrongly or read metadata with the wrong keys or window
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_routes::tests::mapping_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_routes::tests::mapping_/)'
     - id: failure-tests
       why: repository errors are not turned into the 500 body and log line LiteLLM uses
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_routes::tests::failure_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_routes::tests::failure_/)'
     - id: wire-tests
       why: the response types serialize with other field names, order or null handling than LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_routes::tests::wire_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_routes::tests::wire_/)'
 oracle_cases: []
 deviations:
   - what: >-

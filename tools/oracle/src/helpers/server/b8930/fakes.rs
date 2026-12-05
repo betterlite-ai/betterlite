@@ -6,7 +6,7 @@ use betterlite_core::cost::usage::BillingUsage;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
-use betterlite_server::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder};
+use betterlite_server_spend::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Number;

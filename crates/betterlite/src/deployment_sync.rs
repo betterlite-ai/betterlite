@@ -22,7 +22,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
-use betterlite_server::router_preview_validation::catalog::{
+use betterlite_server_inference::router_preview_validation::catalog::{
     AutoRouterCatalog, AutoRouterCatalogEntry,
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;

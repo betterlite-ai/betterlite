@@ -8,7 +8,7 @@ use betterlite_config::sections::settings::{
     DbRow, FieldSource, JsonValue, Section, SettingsStore,
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 
 use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime, restore_oidc_tokens};
 use super::error::OverlayError;
