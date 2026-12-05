@@ -1,0 +1,198 @@
+use std::sync::Arc;
+
+pub(crate) use super::admission::create;
+use super::answer::{AnswerRequest, answer};
+use super::{blocked, dispatch, processing};
+use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
+use crate::data_generator_select::AsyncDataGenerator;
+use crate::first_byte_sse::ProducedResponse;
+use crate::sse_data_generator::types::StreamSource;
+use axum::response::Response;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::responses_create::call::ResponsesCreateCall;
+use betterlite_core::api::responses_id_security::ResponsesCall;
+use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_error::envelope::WireField;
+use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::openai_base_config::Object;
+use bytes::Bytes;
+use futures_util::stream::BoxStream;
+use indexmap::IndexMap;
+use std::io;
+
+use super::provider::Provider;
+use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
+use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::auth::auth_identity::AuthContext;
+use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_tokenizer::count::Counter;
+
+pub(crate) struct CreateState {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) read: ResponsesReadState,
+    pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) generator: Arc<
+        dyn AsyncDataGenerator<
+                (),
+                Response = StreamSource,
+                Stream = BoxStream<'static, Result<Bytes, io::Error>>,
+            > + Send
+            + Sync,
+    >,
+    pub(crate) guardrail: Option<Arc<dyn blocked::CreateGuardrail>>,
+    pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
+}
+
+pub(super) async fn execute(
+    state: &CreateState,
+    mut prepared: PreCallOutput,
+    context: Option<AuthContext>,
+    client_model: Option<String>,
+    counter: Option<Arc<Counter>>,
+) -> ProducedResponse {
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let mut headers = match processing::headers(&state.read.version, &prepared, source_key) {
+        Ok(headers) => headers,
+        Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+    };
+    let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
+        Ok(call) => call,
+        Err(mut response) => {
+            let target = response.headers_mut();
+            target.extend(custom_headers(&headers, state.read.detailed_timing));
+            return ProducedResponse::Plain(*response);
+        }
+    };
+    headers.api_base = Some(deployment.api_base.clone());
+    headers.model_id = Some(deployment.model_id.clone());
+    headers.timeout = Some(deployment.timeout_seconds);
+    let provider = Provider {
+        server: Arc::clone(&state.server),
+        deployment,
+    };
+    let request = AnswerRequest {
+        context: context.as_ref(),
+        background: call.background == Some(true),
+        request_data: &prepared.data,
+        client_model: client_model.as_deref(),
+        counter: counter.as_ref(),
+    };
+    let created = dispatch::execute(provider, call, prepared.logging).await;
+    let mut response = complete(state, created, &mut headers, &request).await;
+    let target = match &mut response {
+        ProducedResponse::Plain(plain) => plain.headers_mut(),
+        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
+    };
+    target.extend(custom_headers(&headers, state.read.detailed_timing));
+    response
+}
+
+async fn complete(
+    state: &CreateState,
+    result: Result<ResponsesResult, DispatchError>,
+    headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
+) -> ProducedResponse {
+    match result {
+        Ok(created) => {
+            if let ResponsesResult::Responses(stamped) = &created {
+                headers.hidden_params = match transcode(&stamped.hidden) {
+                    Ok(hidden) => hidden,
+                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+                };
+            }
+            answer(state, created, request, &headers.hidden_params).await
+        }
+        Err(error) => ProducedResponse::Plain(dispatch_failure(
+            error,
+            headers.call_id.as_deref().unwrap_or_default(),
+        )),
+    }
+}
+
+fn prepare_call(
+    state: &CreateState,
+    data: &mut Object,
+    context: Option<&AuthContext>,
+) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
+    authorize(state, data, context)?;
+    let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let projection = public_request(PublicSignature::Async, &[], &fields)
+        .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
+    let mut call = projection.create_call().map_err(|error| {
+        Box::new(failure_response(
+            &ProviderFailure::status(400, format!("{error:?}")),
+            None,
+        ))
+    })?;
+    let deployment = pick_deployment(&state.server.executor, &call.model).map_err(|_error| {
+        Box::new(failure_response(
+            &ProviderFailure::deployment(Some(&call.model)),
+            None,
+        ))
+    })?;
+    call.model.clone_from(&deployment.litellm_model);
+    call.api_base = Some(deployment.api_base.clone());
+    call.api_key.clone_from(&deployment.api_key);
+    call.timeout = Some(deployment.timeout_seconds);
+    Ok((call, deployment.clone()))
+}
+
+fn authorize(
+    state: &CreateState,
+    data: &mut Object,
+    context: Option<&AuthContext>,
+) -> Result<(), Box<Response>> {
+    if let Some(caller) = context {
+        let mut fields: IndexMap<String, DecisionJson> =
+            transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
+        state
+            .read
+            .policy
+            .authorize(ResponsesCall::Create, &mut fields, &caller.principal)
+            .map_err(|error| {
+                Box::new(denial_response(
+                    error.to_string(),
+                    error.status_code(),
+                    None,
+                ))
+            })?;
+        *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
+    }
+    Ok(())
+}
+
+fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {
+    let failure = if let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        code,
+        message,
+    } = error
+    {
+        ProviderFailure {
+            status,
+            message,
+            error_type: if error_type.is_empty() {
+                ProviderFailure::status(status, String::new()).error_type
+            } else {
+                WireField::Text(error_type)
+            },
+            param: param.map_or(WireField::Null, WireField::Text),
+            code: WireField::Text(code),
+        }
+    } else {
+        ProviderFailure::status(500, error.to_string())
+    };
+    failure_response(&failure, Some(call_id))
+}
