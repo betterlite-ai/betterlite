@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Extra;
-use betterlite_server::cache_settings::redact::redact_settings;
 use betterlite_server::cache_settings_update::manager::params_equal;
+use betterlite_server_ops::cache_settings::redact::redact_settings;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 

@@ -5,7 +5,7 @@ description: >-
   three daily activity route tasks run before their own work, plus the two records of the key search response. B3096
   (key page, model leaders, cache leakage), B3097 (aggregated report and key search) and B3098 (export) each call
   this module and none of them writes into it, so they no longer wait for each other. The file
-  crates/betterlite-server/src/daily_activity_common.rs is an empty stub that lib.rs already declares. Put each part in
+  crates/betterlite-server-spend/src/daily_activity_common.rs is an empty stub that lib.rs already declares. Put each part in
   its own file under daily_activity_common/ (for example scope.rs, dependencies.rs, search_records.rs and error.rs),
   re-export the public names from daily_activity_common.rs, and keep every test in daily_activity_common/tests.rs,
   declared there with `mod tests;`, so the test paths start with `daily_activity_common::tests::`.
@@ -70,8 +70,8 @@ description: >-
   the caller with UserAPIKeyAuth and the context the way B3095's dispatch tests do.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_common.rs
-    - crates/betterlite-server/src/daily_activity_common/**
+    - crates/betterlite-server-spend/src/daily_activity_common.rs
+    - crates/betterlite-server-spend/src/daily_activity_common/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L63-L94
@@ -106,16 +106,16 @@ checks:
   commands:
     - id: date-tests
       why: date_range_error picks the wrong check for the flag, retypes a message or lets a bad range through
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_common::tests::date_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_common::tests::date_/)'
     - id: scope-tests
       why: resolved_scope checks dates after the resolver, maps a denial wrongly or flattens a resolver error that is not a denial
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_common::tests::scope_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_common::tests::scope_/)'
     - id: lookup-tests
       why: the missing database is not the 500 with LiteLLM's text, or a repository is built without a handle
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_common::tests::lookup_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_common::tests::lookup_/)'
     - id: wire-tests
       why: the key search records serialize with other names, order or null handling than LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_common::tests::wire_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_common::tests::wire_/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

@@ -9,7 +9,7 @@ description: >-
   B3668 gives `process_output_response` (crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites.rs), the completed-response guardrail pass. Use their exact names as they exist when you start, and re-implement none of them. LiteLLM's `get_policy_registry()` global and
   the fresh `GuardrailRegistry()` it builds per call become handles passed in through constructors, with no module-level state.
 
-  Put it in crates/betterlite-server/src/policy_compliance_routes.rs and policy_compliance_routes/ with these files. `request.rs` holds `TestPoliciesRequest` and its decoder
+  Put it in crates/betterlite-server-ops/src/policy_compliance_routes.rs and policy_compliance_routes/ with these files. `request.rs` holds `TestPoliciesRequest` and its decoder
   `decode_test_request(bytes: &[u8]) -> Result<TestPoliciesRequest, ComplianceRequestError>`. Fields: `policy_names` (optional list of strings), `guardrail_names` (optional list of strings),
   `inputs_list` (list of `GuardrailApiInputs`, default empty), `request_data` (JSON object, default empty), `input_type` (`request` or `response`, default `request`) and `agent_id` (optional
   string). Any other body field is ignored. A wrong type, or an `input_type` other than the two values, is the shared 422 response. Each input is decoded as `GuardrailApiInputs`, which ignores
@@ -61,13 +61,13 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-ops/Cargo.toml
     - Cargo.lock
-    - crates/betterlite-server/src/policy_compliance_routes.rs
-    - crates/betterlite-server/src/policy_compliance_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/compliance_request.rs
-    - crates/betterlite-server/fuzz/corpus/compliance_request/**
+    - crates/betterlite-server-ops/src/policy_compliance_routes.rs
+    - crates/betterlite-server-ops/src/policy_compliance_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/compliance_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/compliance_request/**
     - tools/oracle/helpers/b3251.py
     - tools/oracle/helpers/b3251/**
     - tools/oracle/src/helpers/server/b3251.rs
@@ -137,16 +137,16 @@ checks:
   commands:
     - id: apply-tests
       why: the guardrail name set, the skip rules, the error capture or the input chaining of apply_policies is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::apply_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::apply_/)'
     - id: agent-tests
       why: the chat body, the agent_response shape or the response_rejection step is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::agent_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::agent_/)'
     - id: route-tests
       why: the route, its status mapping, its result order or the body decoder is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::(route_|decode_)/) - test(replays_the_compliance_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::(route_|decode_)/) - test(replays_the_compliance_request_corpus)'
     - id: request-corpus
       why: the request decoder has no committed malformed-input regressions or no replay test
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/compliance_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_compliance_request_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/compliance_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_compliance_request_corpus)'
 oracle_cases: []
 
 deviations:

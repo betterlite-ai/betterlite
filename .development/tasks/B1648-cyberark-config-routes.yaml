@@ -35,9 +35,9 @@ description: >-
   Mounting. B066's settings_api composition does not mount this task's routes, so add this router to settings_api's keyed or public router yourself, keeping its public or authenticated side, and extend B066's construction test so a duplicate or missing registration fails.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/cyberark_config_routes.rs
-    - crates/betterlite-server/src/cyberark_config_routes/**
+    - crates/betterlite-server-ops/Cargo.toml
+    - crates/betterlite-server-ops/src/cyberark_config_routes.rs
+    - crates/betterlite-server-ops/src/cyberark_config_routes/**
     - crates/betterlite-server-management/fuzz/corpus/config_override/cyberark-routes-*
     - tools/oracle/cases/management/cyberark-config/**
     - tools/oracle/fuzz/corpus/http_case/cyberark-config-*
@@ -45,8 +45,8 @@ scope:
     - tools/oracle/helpers/b1648/**
     - tools/oracle/src/helpers/server/b1648.rs
     - tools/oracle/src/helpers/server/b1648/**
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L651-L932
@@ -65,7 +65,7 @@ checks:
   commands:
     - id: cyberark-route-tests
       why: CyberArk override rollback, role checks or active-client probing changes observable state incorrectly.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cyberark_config_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^cyberark_config_routes::/)'
     - id: cyberark-route-corpora
       why: CyberArk override requests and route transcripts lack new decoder corpus inputs.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-server-management/fuzz/corpus/config_override/cyberark-routes-*')" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/http_case/cyberark-config-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-oracle -p betterlite-oracle-server --no-tests=fail -E 'test(replays_the_config_override_corpus) | test(replays_the_http_case_corpus)'

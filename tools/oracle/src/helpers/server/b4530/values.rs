@@ -1,5 +1,5 @@
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::memory_records::models::{
+use betterlite_server_ops::memory_records::models::{
     CreateRequest, DeleteResponse, ListResponse, MemoryRow, UpdateRequest,
 };
 use serde::Serialize;

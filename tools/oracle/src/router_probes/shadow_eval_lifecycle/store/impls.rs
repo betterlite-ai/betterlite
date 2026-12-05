@@ -1,13 +1,13 @@
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
-use betterlite_server::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use betterlite_server::shadow_eval_lifecycle::store::{
     ClaimedTarget, InsertRejection, NewLeg, ShadowLifecycleStore, TargetRows,
 };
-use betterlite_server::shadow_eval_models::ShadowEvalTargetType;
-use betterlite_server::shadow_result_aggregation::legs::LegRow;
-use betterlite_server::shadow_result_aggregation::responses::LegAttemptCount;
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ShadowEvalDirection;
+use betterlite_server_inference::shadow_eval_models::ShadowEvalTargetType;
+use betterlite_server_inference::shadow_result_aggregation::legs::LegRow;
+use betterlite_server_inference::shadow_result_aggregation::responses::LegAttemptCount;
 use chrono::{DateTime, Utc};
 
 use super::{ProbeStore, ProbeStoreError};

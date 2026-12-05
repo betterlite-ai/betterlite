@@ -9,7 +9,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::stream_usage_cost::StreamCostInjector;
+use betterlite_server_spend::stream_usage_cost::StreamCostInjector;
 use indexmap::IndexMap;
 
 use fakes::{FakeCalculator, FakeRecorder, price};
