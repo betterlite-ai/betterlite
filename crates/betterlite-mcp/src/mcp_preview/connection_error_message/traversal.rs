@@ -13,6 +13,7 @@ use crate::client::sdk_runtime::convert::protocol_failure;
 use crate::client::sdk_transport::error::SdkError;
 use crate::client::sessions::error::{McpFailure, SessionError};
 use crate::client::sessions::stream::StreamFailure;
+use crate::credential_contracts::errors::CredError;
 
 pub(super) fn causes(
     error: &(dyn Error + 'static),
@@ -36,6 +37,9 @@ fn next_source<'error>(
         return Some(source.as_ref());
     }
     if let Some(source) = error.downcast_ref::<Arc<StreamFailure<SdkError>>>() {
+        return Some(source.as_ref());
+    }
+    if let Some(source) = error.downcast_ref::<Box<CredError>>() {
         return Some(source.as_ref());
     }
     if let Some(source) = error.downcast_ref::<io::Error>() {

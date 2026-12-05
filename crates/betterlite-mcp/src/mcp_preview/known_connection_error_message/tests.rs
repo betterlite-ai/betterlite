@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::client::cleanup::failure::ReadTimeout;
+use crate::mcp_preview::connection_error_message::connection_error_message;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -16,6 +17,7 @@ use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::known_connection_error_message;
 use crate::client::cleanup::http_client::ResponseHead;
@@ -71,10 +73,9 @@ fn validates_protocol_without_arbitrary_json_classification() {
     );
     let unknown = io::Error::other("Unexpected content type: fake");
     assert!(known_connection_error_message(&unknown, None, Duration::ZERO).is_none());
-    let credentials = CredError::UrlCredentialsNotAllowed;
+    let credentials = Box::new(CredError::UrlCredentialsNotAllowed);
     assert!(
-        known_connection_error_message(&credentials, None, Duration::ZERO)
-            .unwrap()
+        connection_error_message(&credentials, None, Duration::ZERO, Uuid::nil())
             .contains("Basic authentication")
     );
 }
