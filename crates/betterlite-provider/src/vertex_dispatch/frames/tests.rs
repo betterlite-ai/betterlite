@@ -6,11 +6,11 @@ use std::sync::Arc;
 use betterlite_core::api::response_chat_dispatch::error::BridgeStreamError;
 use betterlite_core::api::response_chat_dispatch::port::{BridgeStream, TypedChunkStream};
 use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
-use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::usage_sum::{CompletionTokensDetails, PromptTokensDetails, Usage};
 use betterlite_openai::stream::chunk::{Chunk, Delta, Function, ToolCall};
 use betterlite_vertex::gemini_candidates::choice::{Delta as GeminiDelta, StreamChoice};
+use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_http::stream::{GeminiHttpStream, StreamSetup};
 use betterlite_vertex::gemini_metadata::extension::MetadataExtension;
@@ -472,10 +472,21 @@ async fn next_frame_returns_a_pending_frame_before_the_source() {
 }
 
 #[tokio::test]
-async fn a_failed_source_ends_the_stream_with_a_timeout() {
+async fn a_failed_source_ends_the_stream_with_its_typed_failure() {
     let mut state = state();
     let failure = state.next_frame().await.expect("the failure is a frame");
-    assert!(matches!(failure, Err(HttpError::Timeout)));
+    let Err(failure) = failure else {
+        panic!("the failed source answers a failure");
+    };
+    let typed = failure
+        .downcast_ref::<GeminiStreamError>()
+        .expect("the source keeps its typed failure");
+    assert!(matches!(
+        typed,
+        GeminiStreamError::Http(GeminiHttpError::Transport {
+            source: PostError::Url(_)
+        })
+    ));
     assert!(state.closed);
     assert!(state.next_frame().await.is_none());
 }
@@ -587,11 +598,19 @@ async fn the_bridge_writes_each_typed_value_as_a_data_frame() {
 }
 
 #[tokio::test]
-async fn a_failed_bridge_step_ends_the_stream_with_a_timeout() {
+async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
     let source = serde_json::from_str::<u8>("x").expect_err("the value is not a number");
     let stream = typed(vec![Err(BridgeStreamError::Json(source))]);
     let mut frames = bridge(stream);
     let failure = frames.next().await.expect("the failure is a frame");
-    assert!(matches!(failure, Err(HttpError::Timeout)));
+    let Err(failure) = failure else {
+        panic!("the failed bridge answers a failure");
+    };
+    assert!(matches!(
+        failure
+            .downcast_ref::<BridgeStreamError>()
+            .expect("the bridge keeps its typed failure"),
+        BridgeStreamError::Json(_)
+    ));
     assert!(frames.next().await.is_none());
 }

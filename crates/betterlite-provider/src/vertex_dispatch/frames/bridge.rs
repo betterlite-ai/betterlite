@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
-use betterlite_http::error::HttpError;
-use betterlite_openai::chat::deployment::vertex::VertexFrameStream;
+use betterlite_openai::chat::deployment::vertex::{VertexFrameFailure, VertexFrameStream};
 use futures_util::stream;
 
 // The partner operations already hand over ModelResponseStream values, so their frames pass through as sent
@@ -19,12 +18,12 @@ pub(crate) fn bridge(stream: BridgeStream) -> VertexFrameStream {
 
 struct BridgeState {
     stream: BridgeStream,
-    pending: VecDeque<Result<Vec<u8>, HttpError>>,
+    pending: VecDeque<Result<Vec<u8>, VertexFrameFailure>>,
     done: bool,
 }
 
 impl BridgeState {
-    async fn next_frame(&mut self) -> Option<Result<Vec<u8>, HttpError>> {
+    async fn next_frame(&mut self) -> Option<Result<Vec<u8>, VertexFrameFailure>> {
         loop {
             if let Some(item) = self.pending.pop_front() {
                 return Some(item);
@@ -38,9 +37,8 @@ impl BridgeState {
                         .pending
                         .push_back(Ok(format!("data: {text}\n\n").into_bytes())),
                     Err(error) => {
-                        tracing::warn!(message = %error, "the vertex partner chunk could not be written");
                         self.done = true;
-                        return Some(Err(HttpError::Timeout));
+                        return Some(Err(VertexFrameFailure::from(error)));
                     }
                 },
                 Ok(None) => {
@@ -48,9 +46,8 @@ impl BridgeState {
                     return None;
                 }
                 Err(error) => {
-                    tracing::warn!(message = %error, "the vertex partner stream failed");
                     self.done = true;
-                    return Some(Err(HttpError::Timeout));
+                    return Some(Err(VertexFrameFailure::from(error)));
                 }
             }
         }

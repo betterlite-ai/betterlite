@@ -1,7 +1,6 @@
 #[rustfmt::skip] use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
-#[rustfmt::skip] use betterlite_http::error::HttpError;
 #[rustfmt::skip] use betterlite_models::decisions::Json;
-#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::VertexFrameStream;
+#[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexFrameFailure, VertexFrameStream};
 #[rustfmt::skip] use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 #[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
 #[rustfmt::skip] use jiff::Timestamp;
@@ -13,7 +12,7 @@
 
 #[rustfmt::skip] const ASSISTANT: &str = "assistant";
 #[rustfmt::skip] const STOP: &str = "stop";
-#[rustfmt::skip] type Frame = Result<Vec<u8>, HttpError>;
+#[rustfmt::skip] type Frame = Result<Vec<u8>, VertexFrameFailure>;
 
 // LiteLLM's agent iterator answers each parsed chunk with that chunk, and a read failure ends the wrapper.
 #[rustfmt::skip] pub(crate) fn agent(mut source: VertexAgentStream) -> VertexFrameStream {
@@ -21,14 +20,14 @@
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((encode(&chunk), current)),
             Ok(None) => None,
-            Err(error) => { tracing::warn!(message = %error, "the vertex agent stream failed"); Some((Err(HttpError::Timeout), current)) }
+            Err(error) => Some((Err(VertexFrameFailure::from(error)), current)),
         }
     }))
 }
 
 // CustomStreamWrapper names the assistant on the first non-empty chunk and finishes a legacy stream with stop.
 #[rustfmt::skip] pub(crate) fn legacy<S>(source: S, model: &str) -> VertexFrameStream
-where S: Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static {
+where S: Stream<Item = Result<String, VertexFrameFailure>> + Send + Unpin + 'static {
     Box::pin(stream::unfold(
         TextState { source, identity: TextIdentity::new(model), started: false, done: false },
         |mut state| async move { state.next_frame().await.map(|frame| (frame, state)) },
@@ -50,7 +49,7 @@ where S: Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static {
 #[rustfmt::skip] struct TextState<S> { source: S, identity: TextIdentity, started: bool, done: bool }
 
 #[rustfmt::skip] impl<S> TextState<S>
-where S: Stream<Item = Result<String, HttpError>> + Unpin {
+where S: Stream<Item = Result<String, VertexFrameFailure>> + Unpin {
     // a chunk whose text is empty is not non-empty for LiteLLM, so its wrapper drops it
     async fn next_frame(&mut self) -> Option<Frame> {
         if self.done { return None; }

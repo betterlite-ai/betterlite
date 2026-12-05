@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use betterlite_http::error::HttpError;
 use betterlite_models::usage_sum::Usage;
-use betterlite_openai::chat::deployment::vertex::VertexFrameStream;
+use betterlite_openai::chat::deployment::vertex::{VertexFrameFailure, VertexFrameStream};
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta, Function, ToolCall};
 use betterlite_vertex::gemini_candidates::choice::{Delta as GeminiDelta, StreamChoice};
@@ -31,7 +30,7 @@ pub(crate) fn gemini(source: GeminiHttpStream) -> VertexFrameStream {
 
 struct GeminiState {
     source: GeminiHttpStream,
-    pending: VecDeque<Result<Vec<u8>, HttpError>>,
+    pending: VecDeque<Result<Vec<u8>, VertexFrameFailure>>,
     id: String,
     created: u64,
     model: String,
@@ -58,7 +57,7 @@ impl GeminiState {
         }
     }
 
-    async fn next_frame(&mut self) -> Option<Result<Vec<u8>, HttpError>> {
+    async fn next_frame(&mut self) -> Option<Result<Vec<u8>, VertexFrameFailure>> {
         loop {
             if let Some(item) = self.pending.pop_front() {
                 return Some(item);
@@ -69,9 +68,8 @@ impl GeminiState {
             match self.source.next_chunk().await {
                 Some(Ok(chunk)) => self.project(chunk),
                 Some(Err(error)) => {
-                    tracing::warn!(message = %error, "the vertex response stream failed");
                     self.closed = true;
-                    return Some(Err(HttpError::Timeout));
+                    return Some(Err(VertexFrameFailure::from(error)));
                 }
                 None => self.close(),
             }
@@ -178,11 +176,8 @@ impl GeminiState {
     }
 }
 
-fn encode(chunk: &Chunk) -> Result<Vec<u8>, HttpError> {
-    let text = serde_json::to_string(chunk).map_err(|error| {
-        tracing::warn!(message = %error, "the vertex chunk could not be written");
-        HttpError::Timeout
-    })?;
+fn encode(chunk: &Chunk) -> Result<Vec<u8>, VertexFrameFailure> {
+    let text = serde_json::to_string(chunk).map_err(VertexFrameFailure::from)?;
     Ok(format!("data: {text}\n\n").into_bytes())
 }
 

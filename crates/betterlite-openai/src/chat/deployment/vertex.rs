@@ -3,7 +3,6 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
@@ -52,7 +51,10 @@ pub struct VertexChatCall<'call> {
     pub client: &'call ProxiedClient,
 }
 
-pub type VertexFrameStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, HttpError>> + Send>>;
+// A frame failure keeps its own source chain until the relay renders the stream's abort.
+pub type VertexFrameFailure = Box<dyn std::error::Error + Send + Sync>;
+pub type VertexFrameStream =
+    Pin<Box<dyn Stream<Item = Result<Vec<u8>, VertexFrameFailure>> + Send>>;
 pub type VertexChatFuture<'call> =
     Pin<Box<dyn Future<Output = Result<VertexChatAnswer, VertexChatFailure>> + Send + 'call>>;
 
