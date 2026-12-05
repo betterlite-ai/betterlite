@@ -181,14 +181,11 @@ async fn oauth_precedence(
     assert_eq!(calls.lock().unwrap().len(), usize::from(called));
     assert_eq!(header_value(&headers), expected);
     if called {
-        let (seen_server, seen_auth) = {
-            let seen = calls.lock().unwrap();
-            let (stored_server, stored_auth, _) = seen.first().unwrap();
-            (
-                stored_server.fields.server_id.clone(),
-                stored_auth.is_some(),
-            )
-        };
+        let seen = calls.lock().unwrap();
+        let (stored_server, stored_auth, _) = seen.first().unwrap();
+        let seen_server = stored_server.fields.server_id.clone();
+        let seen_auth = stored_auth.is_some();
+        drop(seen);
         assert_eq!(seen_server, "internal");
         assert_eq!(seen_auth, caller.is_some());
     }
