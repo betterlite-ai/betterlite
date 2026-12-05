@@ -49,7 +49,7 @@ pub struct PreCallOutput {
 
 // routes hold the step as a trait object, so a test can swap in a fake
 #[async_trait]
-pub trait PreCall<K: PreCallKey>: Send + Sync {
+pub trait PreCall<K>: Send + Sync {
     async fn pre_call(&self, input: PreCallInput<'_, K>) -> Result<PreCallOutput, PreCallError>;
 }
 
