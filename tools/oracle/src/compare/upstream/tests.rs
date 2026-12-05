@@ -405,7 +405,7 @@ fn unused_selector_is_refused(
 #[test]
 fn body_field_selector_ignores_only_the_named_field() {
     let left = vec![request(value(
-        r#"{"contents": ["cached"], "displayName": "ba23125c", "model": "models/gemini-2.5-flash"}"#,
+        r#"{"contents": ["cached"], "displayName": "10293847", "model": "models/gemini-2.5-flash"}"#,
     ))];
     let right = vec![request(value(
         r#"{"contents": ["cached"], "displayName": "3106d9bb", "model": "models/gemini-2.5-flash"}"#,
@@ -417,7 +417,7 @@ fn body_field_selector_ignores_only_the_named_field() {
 #[test]
 fn body_field_selector_leaves_other_fields_compared() {
     let left = vec![request(value(
-        r#"{"contents": ["cached"], "displayName": "ba23125c", "model": "models/gemini-2.5-flash"}"#,
+        r#"{"contents": ["cached"], "displayName": "10293847", "model": "models/gemini-2.5-flash"}"#,
     ))];
     let right = vec![request(value(
         r#"{"contents": ["other"], "displayName": "3106d9bb", "model": "models/gemini-2.5-flash"}"#,
