@@ -215,9 +215,19 @@ fn preserves_yaml_and_mock_url() {
 
 fn replay_valid_seed(path: &Path) -> usize {
     let bytes = fs::read(path).expect("a valid seed reads");
-    let case = decode_case(path, &bytes).expect("a valid include seed decodes");
-    assert!(!case.config_files.is_empty());
+    let case = decode_case(path, &bytes).expect("a valid seed decodes");
+    assert!(!case.config_files.is_empty() || !case.files.is_empty());
     1
+}
+
+// a valid seed lives in its extension's folder, and the other extensions' replays skip folders
+fn replay_valid_seed_folder(path: &Path) -> usize {
+    let mut seeds = fs::read_dir(path)
+        .expect("the valid seed folder reads")
+        .map(|entry| entry.expect("a seed entry").path())
+        .collect::<Vec<_>>();
+    seeds.sort();
+    seeds.iter().map(|seed| replay_valid_seed(seed)).sum()
 }
 
 fn replay_entry(path: &Path) -> usize {
@@ -225,26 +235,16 @@ fn replay_entry(path: &Path) -> usize {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    if name == "config-includes" {
-        let mut seeds = fs::read_dir(path)
-            .expect("the include seed folder reads")
-            .map(|entry| entry.expect("a seed entry").path())
-            .collect::<Vec<_>>();
-        seeds.sort();
-        return seeds.iter().map(|seed| replay_valid_seed(seed)).sum();
+    if name == "config-includes" || name == "files" {
+        return replay_valid_seed_folder(path);
     }
     if name.starts_with("files-") && path.is_file() {
         let bytes = fs::read(path).expect("a files seed reads");
-        if name.starts_with("files-invalid-") {
-            assert!(
-                decode_case(path, &bytes).is_err(),
-                "{} should be rejected",
-                path.display()
-            );
-        } else {
-            let case = decode_case(path, &bytes).expect("a valid files seed decodes");
-            assert!(!case.files.is_empty());
-        }
+        assert!(
+            decode_case(path, &bytes).is_err(),
+            "{} should be rejected",
+            path.display()
+        );
         return 1;
     }
     if !name.starts_with("config-includes-") || !path.is_file() {
