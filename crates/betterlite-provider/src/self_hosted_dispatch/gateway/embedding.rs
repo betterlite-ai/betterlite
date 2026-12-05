@@ -44,16 +44,7 @@ pub(super) fn prepare(
     if member == SelfHosted::Llamafile || member == SelfHosted::LmStudio {
         return shared_prepared(member, operation, deployment);
     }
-    let call = embedding_call(member, operation, deployment)?;
-    let context = EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    };
-    let request = dispatch_arm(provider_id(member), &call, &context)
-        .ok_or_else(|| unsupported(member))?
-        .map_err(dispatch_error)?;
+    let (_, request) = resolved_values(member, operation, deployment, runtime)?;
     compatible_request(member, operation, deployment, request, runtime)
 }
 
@@ -90,6 +81,26 @@ fn compatible_request(
     }
 }
 
+// The arm's resolved call and request: the compatible path builds its wire from them, and the native path sends them itself.
+pub(crate) fn resolved_values(
+    member: SelfHosted,
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+    runtime: &SelfHostedRuntime,
+) -> Result<(EmbeddingCall, EmbeddingRequest), OperationError> {
+    let call = embedding_call(member, operation, deployment)?;
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
+    let request = dispatch_arm(provider_id(member), &call, &context)
+        .ok_or_else(|| unsupported(member))?
+        .map_err(dispatch_error)?;
+    Ok((call, request))
+}
+
 // The ready openai_like call that execute re-dispatches and sends over the shared embedding path.
 fn shared_prepared(
     member: SelfHosted,
@@ -97,17 +108,17 @@ fn shared_prepared(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let call = embedding_call(member, operation, deployment)?;
-    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared(
-        SharedCall { member, call },
+    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(
+        Box::new(SharedCall { member, call }),
     )))
 }
 
 pub(super) async fn execute(
-    inner: &SelfHostedPrepared,
+    inner: &SharedCall,
     client: &ProxiedClient,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let SharedCall { member, call } = &inner.0;
+    let SharedCall { member, call } = inner;
     let runtime = runtime_for(*member, deployment)?;
     let context = EmbeddingContext {
         settings: DispatchSettings::from(&runtime.settings),
@@ -136,7 +147,7 @@ pub(super) async fn execute(
 }
 
 pub(super) fn decode_shared(
-    _inner: &SelfHostedPrepared,
+    _inner: &SharedCall,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
     let Upstream::Buffered(response) = upstream else {
@@ -219,7 +230,7 @@ fn embedding_call(
     Ok(EmbeddingCall {
         model: deployment.model.clone(),
         input: operation.request.input.clone(),
-        optional_params: params::embedding_options(member, operation, deployment)?,
+        optional_params: params::embedding::embedding_options(member, operation, deployment)?,
         litellm_params: Object::new(),
         api_key: deployment.api_key.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),

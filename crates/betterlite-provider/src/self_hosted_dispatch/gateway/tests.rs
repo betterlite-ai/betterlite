@@ -8,6 +8,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingVector};
@@ -32,10 +33,9 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::self_hosted_dispatch::SelfHosted;
+use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::vllm::completion::ENGINE_ERROR;
-
-use super::SharedCall;
 
 mod member_edges;
 mod stream_usage;
@@ -67,7 +67,9 @@ fn server_runtime(source: &str, environment: &[(&str, &str)]) -> Arc<SelfHostedR
     }
     .load(source)
     .expect("the config");
-    Arc::new(SelfHostedRuntime::new(&config, variables).expect("the runtime"))
+    let client = Arc::new(client());
+    let catalog = Arc::new(ModelCatalog::default());
+    Arc::new(SelfHostedRuntime::new(&config, variables, &client, &catalog).expect("the runtime"))
 }
 
 fn deployment(
@@ -204,25 +206,6 @@ fn self_hosted_slugs(#[case] slug: &str, #[case] member: SelfHosted) {
     let provider = Provider::from_slug(slug, &composition).expect("a self-hosted slug");
     assert_eq!(provider, Provider::SelfHosted(member));
     assert_eq!(member.slug(), slug);
-}
-
-// The four native servers B10234 builds answer the slug's 501 until their arms exist.
-#[rstest]
-#[case::ollama(SelfHosted::Ollama)]
-#[case::ollama_chat(SelfHosted::OllamaChat)]
-#[case::triton(SelfHosted::Triton)]
-#[case::petals(SelfHosted::Petals)]
-fn native_members_wait(#[case] member: SelfHosted) {
-    let runtime = server_runtime(NO_SETTINGS, &[]);
-    let built = deployment("http://host:8000", Some("sk-key"), Some(&runtime));
-    let chat_error = Provider::SelfHosted(member)
-        .prepare(&chat(None, false), &built, &catalog())
-        .expect_err("the native member waits");
-    assert_unavailable(&chat_error, member.slug());
-    let embedding_error = Provider::SelfHosted(member)
-        .prepare(&embedding(), &built, &catalog())
-        .expect_err("the native member waits");
-    assert_unavailable(&embedding_error, member.slug());
 }
 
 // Every built member sends through the server's one runtime; a deployment without it keeps the slug's 501.
@@ -708,21 +691,18 @@ fn assert_shared_request(request: &str) {
 enum Refusal {
     VllmEngine,
     MissingBase,
-    OobaboogaStream,
     LemonadeEmbedding,
 }
 
 #[rstest]
 #[case::vllm_engine(Refusal::VllmEngine)]
 #[case::missing_base(Refusal::MissingBase)]
-#[case::oobabooga_stream(Refusal::OobaboogaStream)]
 #[case::lemonade_embedding(Refusal::LemonadeEmbedding)]
 fn refusals(#[case] refusal: Refusal) {
     let runtime = server_runtime(NO_SETTINGS, &[]);
     match refusal {
         Refusal::VllmEngine => vllm_engine(&runtime),
         Refusal::MissingBase => missing_base(&runtime),
-        Refusal::OobaboogaStream => oobabooga_stream(&runtime),
         Refusal::LemonadeEmbedding => lemonade_embedding(&runtime),
     }
 }
@@ -748,14 +728,6 @@ fn missing_base(runtime: &Arc<SelfHostedRuntime>) {
         message,
         "api_base is required for hosted_vllm. Please pass `api_base`"
     );
-}
-
-fn oobabooga_stream(runtime: &Arc<SelfHostedRuntime>) {
-    let built = deployment("http://host:5000", Some("sk-key"), Some(runtime));
-    let error = Provider::SelfHosted(SelfHosted::Oobabooga)
-        .prepare(&chat(None, true), &built, &catalog())
-        .expect_err("the raw stream waits for another task");
-    assert_unavailable(&error, "oobabooga");
 }
 
 fn lemonade_embedding(runtime: &Arc<SelfHostedRuntime>) {
@@ -922,10 +894,10 @@ fn embedding_drop_controls_follow_the_request(#[case] raw: &[u8]) {
     let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
         .prepare(&operation, &built, &catalog())
         .expect("the dropped dimensions still prepare");
-    let PreparedRequest::SelfHosted(inner) = &prepared else {
+    let PreparedRequest::SelfHosted(SelfHostedPrepared::Shared(shared)) = &prepared else {
         panic!("lm_studio prepares the shared embedding call");
     };
-    let SharedCall { call, .. } = &inner.0;
+    let call = &shared.call;
     assert!(
         call.optional_params.is_empty(),
         "{:?}",
