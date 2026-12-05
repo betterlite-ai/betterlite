@@ -26,7 +26,28 @@ use super::records::{
 // uuid.uuid4().hex[:8] behind the mcp_ item id (litellm_proxy_mcp_handler.py:1267)
 const SHORT_ID_LENGTH: usize = 8;
 
-impl<Create, Executor, FollowUp, Searches> Service<'_, Create, Executor, FollowUp, Searches>
+// the stream branch's round and the diagnostics its discovery emitted before any event
+type BuiltRound<CreateFailure, FollowFailure> = Result<
+    (ResponsesMcpStreamRound, Vec<DispatchDiagnostic>),
+    DispatchError<CreateFailure, FollowFailure>,
+>;
+
+pub(super) trait StreamingOps<CreateFailure, FollowFailure> {
+    async fn stream_round(
+        &self,
+        context: &RoundContext<'_>,
+    ) -> Result<ResponsesMcpDispatchResult, DispatchError<CreateFailure, FollowFailure>>;
+
+    fn build_round(&self, context: &RoundContext<'_>) -> BuiltRound<CreateFailure, FollowFailure>;
+
+    fn streaming_plan(
+        context: &RoundContext<'_>,
+        outcome: &ListToolsOutcome,
+    ) -> Result<McpStreamingPlan, DispatchError<CreateFailure, FollowFailure>>;
+}
+
+impl<Create, Executor, FollowUp, Searches> StreamingOps<Create::Error, FollowUp::Error>
+    for Service<'_, Create, Executor, FollowUp, Searches>
 where
     Create: GatewayCreate,
     Executor: ToolExecutor,
@@ -34,7 +55,7 @@ where
     Searches: VectorStoreSearches,
 {
     // the stream and gateway branch answers first with the round's iterator (main.py:244-L271)
-    pub(super) async fn stream_round(
+    async fn stream_round(
         &self,
         context: &RoundContext<'_>,
     ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
@@ -54,10 +75,7 @@ where
     fn build_round(
         &self,
         context: &RoundContext<'_>,
-    ) -> Result<
-        (ResponsesMcpStreamRound, Vec<DispatchDiagnostic>),
-        DispatchError<Create::Error, FollowUp::Error>,
-    > {
+    ) -> BuiltRound<Create::Error, FollowUp::Error> {
         let generated = (self.ids)();
         let short: String = generated.chars().take(SHORT_ID_LENGTH).collect();
         let base_item_id = format!("mcp_{short}");

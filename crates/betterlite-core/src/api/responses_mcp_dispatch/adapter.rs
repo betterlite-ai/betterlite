@@ -67,11 +67,10 @@ where
             };
             aresponses(self.deps, self.execution, &create, (), &mut log).await
         };
-        let mut restored = self
+        *self
             .state
             .lock()
-            .map_err(|_poison| FollowUpError::Logging)?;
-        *restored = Some(state);
+            .map_err(|_poison| FollowUpError::Logging)? = Some(state);
         match outcome.map_err(FollowUpError::Create)? {
             Created::Responses(stamped) => Ok(stamped.response),
             Created::Raw(_) | Created::Live(_) | Created::Synthetic(_) | Created::Chat(_) => {

@@ -18,7 +18,16 @@ use super::ResponsesMcpDispatch as Service;
 use super::error::DispatchError;
 use super::records::{DispatchDiagnostic, ResponsesMcpDispatchInput};
 
-impl<Create, Executor, FollowUp, Searches> Service<'_, Create, Executor, FollowUp, Searches>
+pub(super) trait ExecuteOps<CreateFailure, FollowFailure> {
+    async fn execute(
+        &self,
+        input: &ResponsesMcpDispatchInput,
+        tool_calls: &[McpToolCall],
+    ) -> Result<Vec<McpToolResult>, DispatchError<CreateFailure, FollowFailure>>;
+}
+
+impl<Create, Executor, FollowUp, Searches> ExecuteOps<Create::Error, FollowUp::Error>
+    for Service<'_, Create, Executor, FollowUp, Searches>
 where
     Create: GatewayCreate,
     Executor: ToolExecutor,
@@ -26,7 +35,7 @@ where
     Searches: VectorStoreSearches,
 {
     // _execute_tool_calls with the auth re-read for this round (main.py:324-L345)
-    pub(super) async fn execute(
+    async fn execute(
         &self,
         input: &ResponsesMcpDispatchInput,
         tool_calls: &[McpToolCall],

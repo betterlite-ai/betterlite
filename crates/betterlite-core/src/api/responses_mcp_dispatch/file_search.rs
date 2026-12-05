@@ -5,6 +5,7 @@ use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorSto
 use crate::api::responses_file_search_loop::{
     ResponsesFileSearchLoop, ResponsesFileSearchLoopInput,
 };
+use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 
 use super::GatewayCreate;
 use super::ResponsesMcpDispatch as Service;
@@ -13,14 +14,23 @@ use super::params::emulated_kwargs;
 use super::prepare::tools_json;
 use super::records::{ResponsesMcpDispatchInput, ResponsesMcpDispatchResult};
 
-impl<Create, Executor, FollowUp, Searches> Service<'_, Create, Executor, FollowUp, Searches>
+pub(super) trait FileSearchOps<CreateFailure, FollowFailure> {
+    async fn file_search(
+        &self,
+        input: &ResponsesMcpDispatchInput,
+    ) -> Result<ResponsesMcpDispatchResult, DispatchError<CreateFailure, FollowFailure>>;
+}
+
+impl<Create, Executor, FollowUp, Searches> FileSearchOps<Create::Error, FollowUp::Error>
+    for Service<'_, Create, Executor, FollowUp, Searches>
 where
     Create: GatewayCreate,
+    Executor: ToolExecutor,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
 {
     // _responses_try_dispatch_emulated_file_search runs the emulated loop over the base create call (main.py:1084-L1122)
-    pub(super) async fn file_search(
+    async fn file_search(
         &self,
         input: &ResponsesMcpDispatchInput,
     ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {

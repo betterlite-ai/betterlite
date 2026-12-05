@@ -172,7 +172,7 @@ impl InitialProvider for Fakes {
 
 pub(super) fn run(input: &Input) -> Result<serde_json::Value, Box<HelperError>> {
     let fakes = Arc::new(Fakes::new(&input.script)?);
-    let provider: Arc<dyn InitialProvider> = Arc::clone(&fakes);
+    let provider = Arc::clone(&fakes);
     let ids: IdSource = Arc::new(|| String::from("0123456789abcdef0123456789abcdef"));
     let clock: ClockSource = Arc::new(|| Decimal::from(1_700_000_000_i64));
     let service = ResponsesMcpDispatch {

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::take;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_mcp::tools::schemas::McpTool;
@@ -208,10 +208,13 @@ impl GatewayCreate for FakeCreate {
     type Error = ScriptedFailure;
 
     async fn create(&self, call: &DispatchCall) -> Result<Created<()>, ScriptedFailure> {
-        self.calls.lock().unwrap().push(call.clone());
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call.clone());
         self.answers
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .ok_or(ScriptedFailure)
     }
@@ -247,11 +250,14 @@ impl ToolExecutor for FakeExecutor {
         &self,
         input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError> {
-        self.seen.lock().unwrap().push(Executed {
-            calls: input.tool_calls.to_vec(),
-            tool_server_map: input.tool_server_map.clone(),
-            auth: input.context.auth.is_some(),
-        });
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Executed {
+                calls: input.tool_calls.to_vec(),
+                tool_server_map: input.tool_server_map.clone(),
+                auth: input.context.auth.is_some(),
+            });
         Ok(self.results.clone())
     }
 }
@@ -305,7 +311,7 @@ impl ResponsesFollowUp for FakeFollowUp {
         self.record(&request);
         self.answers
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .ok_or(ScriptedFailure)
     }
@@ -344,10 +350,13 @@ impl VectorStoreSearches for FakeSearches {
     ) -> Result<VectorStoreSearchResponse, ScriptedFailure> {
         let vector_store_id = String::from(request.vector_store_id);
         let query = String::from(request.query);
-        self.seen.lock().unwrap().push(RecordedSearch {
-            vector_store_id,
-            query,
-        });
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedSearch {
+                vector_store_id,
+                query,
+            });
         let data = Some(self.results.clone());
         Ok(VectorStoreSearchResponse {
             data,
@@ -379,11 +388,18 @@ impl FakeProvider {
 #[async_trait]
 impl InitialProvider for FakeProvider {
     async fn create_initial(&self, params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
-        self.params.lock().unwrap().push(params.clone());
-        self.answer.lock().unwrap().take().ok_or(StreamError {
-            status_code: None,
-            message: String::from("the scripted provider ran out of answers"),
-        })
+        self.params
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(params.clone());
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or(StreamError {
+                status_code: None,
+                message: String::from("the scripted provider ran out of answers"),
+            })
     }
 }
 
@@ -423,8 +439,8 @@ struct Fakes {
 fn dispatch(
     ports: &Fakes,
 ) -> ResponsesMcpDispatch<'_, FakeCreate, FakeExecutor, FakeFollowUp, FakeSearches> {
-    let provider: Arc<dyn InitialProvider> = Arc::clone(&ports.provider);
-    let round_log: Arc<dyn RoundLog> = Arc::clone(&ports.log);
+    let provider = Arc::clone(&ports.provider);
+    let round_log = Arc::clone(&ports.log);
     ResponsesMcpDispatch {
         create: &ports.create,
         executor: &ports.executor,

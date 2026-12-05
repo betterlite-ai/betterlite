@@ -1,6 +1,6 @@
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 
-use crate::api::responses_create::bridge::Created;
+use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorStoreSearches};
 use crate::api::responses_mcp_followup::output::append_mcp_output_items;
 use crate::api::responses_mcp_followup::params::{
@@ -19,13 +19,15 @@ use crate::api::responses_provider_selection::ParameterMap;
 use super::GatewayCreate;
 use super::ResponsesMcpDispatch as Service;
 use super::error::DispatchError;
-use super::execute::{initial_diagnostic, refetched_tools};
+use super::execute::{ExecuteOps as _, initial_diagnostic, refetched_tools};
+use super::file_search::FileSearchOps as _;
 use super::params::mcp_call_params;
 use super::prepare::{PreparedTools, create_call, file_search_runs, prepare_tools};
 use super::records::{
     DispatchCall, DispatchDiagnostic, ResponsesMcpAnswer, ResponsesMcpDispatchInput,
     ResponsesMcpDispatchResult, ResponsesMcpHandled,
 };
+use super::streaming::StreamingOps as _;
 
 // the request state every branch of one dispatch call reads
 pub(super) struct RoundContext<'call> {
@@ -111,9 +113,9 @@ where
             .await
             .map_err(DispatchError::InitialCall)?;
         diagnostics.push(initial_diagnostic(&created));
-        let stamped = match created {
-            Created::Responses(stamped) => stamped,
-            other => return Ok(other),
+        let stamped = match stamped_response(created) {
+            Ok(stamped) => stamped,
+            Err(other) => return Ok(other),
         };
         if !should_auto_execute {
             return Ok(Created::Responses(stamped));
@@ -149,9 +151,9 @@ where
             .create(&call)
             .await
             .map_err(DispatchError::FollowUpCall)?;
-        let stamped = match created {
-            Created::Responses(stamped) => stamped,
-            other => return Ok(other),
+        let stamped = match stamped_response(created) {
+            Ok(stamped) => stamped,
+            Err(other) => return Ok(other),
         };
         let mut final_response = stamped;
         append_mcp_output_items(
@@ -161,6 +163,16 @@ where
             &self.ids,
         );
         Ok(Created::Responses(final_response))
+    }
+}
+
+// a create answer that is not a Responses response goes back unchanged (main.py:327, main.py:413)
+fn stamped_response(created: Created<()>) -> Result<Box<StampedResponse>, Created<()>> {
+    match created {
+        Created::Responses(stamped) => Ok(stamped),
+        other @ (Created::Raw(_) | Created::Live(_) | Created::Synthetic(_) | Created::Chat(_)) => {
+            Err(other)
+        }
     }
 }
 

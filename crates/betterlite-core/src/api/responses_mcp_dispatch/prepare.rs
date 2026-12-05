@@ -82,10 +82,10 @@ pub(crate) fn discovered_tools(tools: &[McpTool]) -> Vec<DiscoveredTool> {
         .map(|tool| DiscoveredTool {
             name: ToolAttribute::Value(Some(tool.name.clone())),
             description: ToolAttribute::Value(tool.description.clone()),
-            input_schema: ToolAttribute::Value(match tool.input_schema.as_ref() {
-                Some(schema) => serde_json::to_value(schema).unwrap_or_default(),
-                None => serde_json::to_value(Json::Null).unwrap_or_default(),
-            }),
+            input_schema: ToolAttribute::Value(tool.input_schema.as_ref().map_or_else(
+                || serde_json::to_value(Json::Null).unwrap_or_default(),
+                |schema| serde_json::to_value(schema).unwrap_or_default(),
+            )),
         })
         .collect()
 }
@@ -95,10 +95,10 @@ pub(crate) fn server_entries(fields: &[Fields]) -> Vec<ServerEntry> {
     fields
         .iter()
         .map(|entries| ServerEntry {
-            server_label: match entries.get("server_label") {
-                Some(label) => serde_json::to_value(label).unwrap_or_default(),
-                None => serde_json::to_value(Json::Null).unwrap_or_default(),
-            },
+            server_label: entries.get("server_label").map_or_else(
+                || serde_json::to_value(Json::Null).unwrap_or_default(),
+                |label| serde_json::to_value(label).unwrap_or_default(),
+            ),
         })
         .collect()
 }
