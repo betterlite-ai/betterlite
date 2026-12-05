@@ -120,10 +120,10 @@ pub(super) async fn install_tools(
         .and_then(|vectors| ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold));
     match built {
         Ok(router) => {
-            let mut state = filter.state.lock().await;
-            state.tool_router = Some(router);
+            let mut installed = filter.state.lock().await;
+            installed.tool_router = Some(router);
             tracing::info!(
-                tool_count = state.tool_names.len(),
+                tool_count = installed.tool_names.len(),
                 "Built semantic router with tools"
             );
             Ok(())
