@@ -162,6 +162,39 @@ fn the_catalog_flag_decides_whether_minimal_effort_is_a_level() {
     assert_eq!(thinking_level(&opted_out).as_deref(), Some("low"));
 }
 
+// litellm_settings.enable_gemini_default_thinking_level_low turns explicit thinking into the Gemini 3 default level
+#[test]
+fn the_configured_default_low_flag_reaches_the_thinking_level() {
+    let catalog = ModelCatalog::parse(
+        br#"{"gemini-3-flash": {"supports_minimal_reasoning_effort": true}}"#,
+        UnknownFields::Reject,
+    )
+    .expect("the catalog parses");
+    let settings = VertexDispatchSettings {
+        thinking: GeminiThinkingSettings {
+            budgets: [128, 1, 128, 512, 1024, 2048, 4096, 0],
+            default_thinking_level_low: true,
+        },
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
+        gemini_api_base: None,
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
+    };
+    let mapped = mapped_options(
+        &options(br#"{"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}"#),
+        "gemini-3-flash",
+        &settings,
+        &catalog,
+    )
+    .expect("the thinking parameter maps");
+    assert_eq!(thinking_level(&mapped).as_deref(), Some("minimal"));
+}
+
 fn thinking_level(mapped: &Object) -> Option<String> {
     let Some(Json::Object(thinking)) = mapped.get("thinkingConfig") else {
         return None;

@@ -259,6 +259,7 @@ fn environment_aliases_fall_back_in_source_order() {
         project: Some("vertex-project".to_owned()),
         credentials: Some(Box::new(credentials("vertex-key"))),
         api_base: Some("https://vertex.example".to_owned()),
+        enable_gemini_default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     let vertex = VertexSettings {
@@ -340,6 +341,7 @@ fn the_section_input_is_the_last_fallback() {
         project: Some("vertex-project".to_owned()),
         credentials: None,
         api_base: Some("https://vertex.example".to_owned()),
+        enable_gemini_default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     let vertex = VertexSettings::default();
@@ -361,6 +363,7 @@ fn an_explicit_api_base_and_option_credentials_win() {
         project: None,
         credentials: None,
         api_base: Some("https://settings.example".to_owned()),
+        enable_gemini_default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     let optional_params = params(

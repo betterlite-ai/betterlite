@@ -86,8 +86,12 @@ impl Sections {
                 .lookup("PALM_API_KEY")
                 .filter(|text| !text.is_empty())
                 .map(SecretString::from),
-            // no section reads litellm_settings.enable_gemini_default_thinking_level_low, so the flag keeps LiteLLM's default
-            thinking: LiteLlmSettings::gemini_thinking_settings(None, lookup)?,
+            // litellm_settings.enable_gemini_default_thinking_level_low, the module global the Gemini 3 thinking map reads
+            thinking: LiteLlmSettings::gemini_thinking_settings(
+                self.vertex_embedding_dispatch
+                    .enable_gemini_default_thinking_level_low,
+                lookup,
+            )?,
         })
     }
 }

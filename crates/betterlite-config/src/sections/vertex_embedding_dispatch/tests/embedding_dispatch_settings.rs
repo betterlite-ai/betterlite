@@ -155,3 +155,27 @@ fn debug_output_of_a_deployment_pin_hides_its_values() {
     assert!(shown.contains("vertex_credentials"));
     assert!(!shown.contains("very-secret-document"));
 }
+
+// LiteLLM's litellm_settings copies this key onto the module, where the Gemini 3 thinking map reads it
+#[test]
+fn loads_the_gemini_default_thinking_level_low_flag() {
+    let enabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: true\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(enabled.enable_gemini_default_thinking_level_low, Some(true));
+
+    let disabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: false\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        disabled.enable_gemini_default_thinking_level_low,
+        Some(false)
+    );
+
+    let absent = load("", &[]).unwrap();
+    assert!(absent.enable_gemini_default_thinking_level_low.is_none());
+}

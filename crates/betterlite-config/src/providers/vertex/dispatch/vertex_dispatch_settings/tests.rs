@@ -57,6 +57,27 @@ fn reads_the_thinking_budgets_from_the_environment() {
     assert!(!settings.thinking.default_thinking_level_low);
 }
 
+// LiteLLM's litellm_settings sets the module global the Gemini 3 thinking map reads, and explicit false is a value
+#[test]
+fn reads_the_gemini_default_thinking_level_low_flag() {
+    let enabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: true\n",
+        &[],
+    )
+    .unwrap();
+    assert!(enabled.thinking.default_thinking_level_low);
+
+    let disabled = load(
+        "litellm_settings:\n  enable_gemini_default_thinking_level_low: false\n",
+        &[],
+    )
+    .unwrap();
+    assert!(!disabled.thinking.default_thinking_level_low);
+
+    let absent = load("", &[]).unwrap();
+    assert!(!absent.thinking.default_thinking_level_low);
+}
+
 // the thinking module's int(os.getenv(...)) fails the load on a value that is not a number
 #[test]
 fn rejects_a_non_numeric_thinking_budget() {
