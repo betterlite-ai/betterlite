@@ -1,0 +1,263 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
+use betterlite_auth::auth_model_lists::parameters::ModelParameters;
+use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use indexmap::IndexMap;
+use rstest::rstest;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use super::Slot;
+use crate::server::shared_state::shared;
+
+const CATALOG: &str = r#"{"ollama/llama3": {"litellm_provider": "ollama"}}"#;
+const TAGS: &str =
+    r#"{"models":[{"name":"qwen"},{"name":"llama3"},{"name":"llama3"},{"name":"ollama/qwen"}]}"#;
+const ONE_TAG: &str = r#"{"models":[{"name":"llama3"}]}"#;
+const LEMONADE_MODELS: &str = r#"{"data":[{"id":"test-model"}]}"#;
+const CHECKED: &str = "litellm_settings:\n  check_provider_endpoint: true\n";
+const OPENAI_KEY_SOURCE: &str = "litellm_settings:\n  check_provider_endpoint: true\n  openai_key: sk-openai\nmodel_list:\n  - model_name: 'ollama/*'\n    litellm_params: {model: ollama/llama3}\n";
+
+#[derive(Clone, Copy)]
+struct Reply {
+    status: u16,
+    body: &'static str,
+}
+
+// The listing call a scenario runs once its mock server is listening.
+enum Call<'listing> {
+    Authorized(&'listing IndexMap<String, Vec<String>>),
+    Valid(Option<&'listing str>, &'listing ModelParameters),
+}
+
+// The config the wildcard cases boot: one proxy model whose provider segment the listing expands.
+fn wildcard_source(proxy_model: &str, deployment_model: &str) -> String {
+    format!(
+        "{CHECKED}model_list:\n  - model_name: '{proxy_model}'\n    litellm_params: {{model: {deployment_model}}}\n"
+    )
+}
+
+fn slot(source: &str, environment: &BTreeMap<String, String>, catalog: &str) -> Slot {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .expect("the config");
+    let parsed_catalog =
+        ModelCatalog::parse(catalog.as_bytes(), UnknownFields::Warn).expect("the catalog");
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
+    let shared =
+        shared(Arc::new(parsed_catalog), client, environment.clone()).expect("the shared state");
+    Slot::new(&config, &shared)
+}
+
+fn env_map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn litellm_parameters(api_base: &str, api_key: Option<&str>) -> ModelParameters {
+    let mut fields = JsonObject::new();
+    fields.insert(
+        String::from("model"),
+        Json::Text(String::from("ollama/llama3")),
+    );
+    fields.insert(String::from("api_base"), Json::Text(api_base.to_owned()));
+    if let Some(key) = api_key {
+        fields.insert(String::from("api_key"), Json::Text(key.to_owned()));
+    }
+    ModelParameters::parse(&fields).expect("the parameters")
+}
+
+fn request(groups: &IndexMap<String, Vec<String>>) -> ListingRequest<'_> {
+    ListingRequest {
+        key_models: &[],
+        team_models: &[],
+        user_model: None,
+        team_id: None,
+        model_access_groups: groups,
+        flags: ListingFlags::default(),
+    }
+}
+
+async fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    (listener, base)
+}
+
+// The one loopback reply the listing's GET reaches, with the request head it read back.
+async fn serve_once(listener: TcpListener, reply: Reply) -> String {
+    let Ok(Ok((mut socket, _))) = timeout(Duration::from_secs(5), listener.accept()).await else {
+        return String::new();
+    };
+    let mut received = Vec::new();
+    while !received.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = socket.read_u8().await else {
+            return String::from_utf8(received).unwrap_or_default();
+        };
+        received.push(byte);
+    }
+    let head = format!(
+        "HTTP/1.1 {} Reason\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        reply.status,
+        reply.body.len(),
+        reply.body
+    );
+    let _written = socket.write_all(head.as_bytes()).await;
+    String::from_utf8(received).unwrap_or_default()
+}
+
+// The listing call blocks inside block_in_place, so the mock server runs as its own task.
+async fn listed(
+    listener: TcpListener,
+    reply: Reply,
+    slot: &Slot,
+    call: Call<'_>,
+) -> (Vec<String>, String) {
+    let mut server = JoinSet::new();
+    server.spawn(serve_once(listener, reply));
+    let models = match call {
+        Call::Authorized(groups) => slot
+            .authorized_models(&request(groups))
+            .expect("the listing"),
+        Call::Valid(provider, parameters) => slot
+            .providers
+            .valid_models(provider, Some(parameters))
+            .expect("the ollama listing"),
+    };
+    let wire = server
+        .join_next()
+        .await
+        .expect("the mock task")
+        .expect("the mock server");
+    (models, wire)
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    OllamaTags,
+    OllamaExplicitBase,
+    OllamaExplicitKey,
+    OllamaOpenaiKey,
+    OllamaUnreachable,
+    LemonadeModels,
+    OtherProvider,
+}
+
+// Every server's own model list endpoint, with the credentials the listing carries for it.
+#[rstest]
+#[case::ollama_tags(Scenario::OllamaTags, Reply { status: 200, body: TAGS }, &["ollama/llama3", "ollama/qwen"], "GET /api/tags ")]
+#[case::ollama_explicit_base(Scenario::OllamaExplicitBase, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_explicit_key(Scenario::OllamaExplicitKey, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_openai_key(Scenario::OllamaOpenaiKey, Reply { status: 200, body: ONE_TAG }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::ollama_unreachable(Scenario::OllamaUnreachable, Reply { status: 500, body: r#"{"error":"no tags"}"# }, &["ollama/llama3"], "GET /api/tags ")]
+#[case::lemonade_models(Scenario::LemonadeModels, Reply { status: 200, body: LEMONADE_MODELS }, &["lemonade/test-model"], "GET /models ")]
+#[case::other_provider(Scenario::OtherProvider, Reply { status: 200, body: ONE_TAG }, &[], "GET  ")]
+#[tokio::test(flavor = "multi_thread")]
+async fn endpoint_listing(
+    #[case] scenario: Scenario,
+    #[case] reply: Reply,
+    #[case] expected: &[&str],
+    #[case] path: &str,
+) {
+    if matches!(scenario, Scenario::OtherProvider) {
+        other_provider().await;
+        return;
+    }
+    let (listener, base) = loopback().await;
+    let (source, variables, key) = listing_setup(scenario, &base);
+    let slot = slot(&source, &variables, CATALOG);
+    let parameters = litellm_parameters(&base, key);
+    let groups = IndexMap::new();
+    let call = match scenario {
+        Scenario::OllamaExplicitBase | Scenario::OllamaExplicitKey => {
+            Call::Valid(Some("ollama"), &parameters)
+        }
+        Scenario::OllamaTags
+        | Scenario::OllamaOpenaiKey
+        | Scenario::OllamaUnreachable
+        | Scenario::LemonadeModels
+        | Scenario::OtherProvider => Call::Authorized(&groups),
+    };
+    let (models, wire) = listed(listener, reply, &slot, call).await;
+    assert_eq!(models, expected);
+    assert!(wire.starts_with(path), "{wire}");
+    match key {
+        Some(value) => assert!(
+            wire.to_lowercase()
+                .contains(&format!("authorization: bearer {value}")),
+            "{wire}"
+        ),
+        None => assert!(!wire.to_lowercase().contains("authorization:"), "{wire}"),
+    }
+}
+
+fn listing_setup(
+    scenario: Scenario,
+    base: &str,
+) -> (String, BTreeMap<String, String>, Option<&'static str>) {
+    match scenario {
+        Scenario::OllamaExplicitBase => (
+            CHECKED.to_owned(),
+            env_map(&[("OLLAMA_API_KEY", "env-ollama-key")]),
+            None,
+        ),
+        Scenario::OllamaExplicitKey => (CHECKED.to_owned(), BTreeMap::new(), Some("sk-explicit")),
+        Scenario::OllamaOpenaiKey => (
+            OPENAI_KEY_SOURCE.to_owned(),
+            env_map(&[("OLLAMA_API_BASE", base)]),
+            None,
+        ),
+        Scenario::LemonadeModels => (
+            wildcard_source("lemonade/*", "lemonade/test-model"),
+            env_map(&[("LEMONADE_API_BASE", base)]),
+            None,
+        ),
+        Scenario::OllamaTags | Scenario::OllamaUnreachable | Scenario::OtherProvider => (
+            wildcard_source("ollama/*", "ollama/llama3"),
+            env_map(&[("OLLAMA_API_BASE", base)]),
+            None,
+        ),
+    }
+}
+
+async fn other_provider() {
+    let (listener, _base) = loopback().await;
+    let slot = slot(
+        &wildcard_source("openai/*", "openai/gpt-4o"),
+        &BTreeMap::new(),
+        CATALOG,
+    );
+    let groups = IndexMap::new();
+    let models = slot
+        .authorized_models(&request(&groups))
+        .expect("the listing");
+    assert!(models.is_empty(), "{models:?}");
+    if timeout(Duration::from_millis(200), listener.accept())
+        .await
+        .is_ok()
+    {
+        panic!("the openai listing asked an endpoint");
+    }
+}
