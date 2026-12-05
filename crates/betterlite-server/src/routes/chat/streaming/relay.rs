@@ -31,12 +31,9 @@ use futures_util::stream::{self, BoxStream};
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
+use crate::server::chat_setup::provider_call::frame;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
-
-mod typed;
-
-use self::typed::frame;
 
 pub(super) struct RelaySource {
     pub(super) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,

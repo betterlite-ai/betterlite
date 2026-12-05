@@ -4,12 +4,15 @@ use betterlite_models::controls::control_options::{
     ControlOptions, InvalidControlOption, parse_control_options,
 };
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
+use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::{
@@ -133,6 +136,30 @@ fn completed_vertex(
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         response.for_client(client_model),
     ))))
+}
+
+// The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the chunk.
+#[rustfmt::skip]
+const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
+
+// The streaming counterpart of completed_vertex: one relayed event read as the chunk the client parses.
+pub(crate) fn frame(
+    event: &[u8],
+    model: &str,
+    include_usage: bool,
+) -> Result<Option<Chunk>, ChunkError> {
+    let mut body: JsonObject = serde_json::from_slice(event)?;
+    if let Some(Json::List(choices)) = body.get_mut("choices") {
+        for choice in choices {
+            let Json::Object(fields) = choice else {
+                continue;
+            };
+            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
+                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
+            }
+        }
+    }
+    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
 }
 
 // The provider slug and the model LiteLLM's get_llm_provider splits off a model_list entry's model.
