@@ -58,7 +58,7 @@ fn check_selectors(selectors: &[&str], rendered: &BTreeSet<String>) -> Result<()
         }
     }
     for pointer in selectors {
-        if !rendered.contains(*pointer) && !body_field(*pointer, rendered) {
+        if !rendered.contains(*pointer) && !body_field(pointer, rendered) {
             return Err(Difference {
                 pointer: (*pointer).to_owned(),
                 message: NO_CAPTURED_SELECTOR.to_owned(),
