@@ -178,7 +178,7 @@ fn run_group_capture(input: GroupCaptureInput<'_>) -> Result<Vec<bool>, OracleEr
     let (group_dir, first_config, second_config) =
         config::prepare_gateway_configs(root, first_case, fixtures, &mock.base_url)?;
     let gateway_files = files::write(&group_dir, first_case, &mock.base_url)?;
-    let (first_case_env, second_case_env) = native_feature_eligibility::gateway_environments(
+    let environments = native_feature_eligibility::gateway_environments(
         first_case,
         options.self_check,
         &mock.base_url,
@@ -188,13 +188,13 @@ fn run_group_capture(input: GroupCaptureInput<'_>) -> Result<Vec<bool>, OracleEr
         options,
         group_dir: &group_dir,
         config_path: &first_config,
-        case_env: &first_case_env,
+        case_env: &environments.litellm,
     };
     let second_input = GatewayInput {
         options,
         group_dir: &group_dir,
         config_path: &second_config,
-        case_env: &second_case_env,
+        case_env: &environments.betterlite,
     };
     let client = http::client()?;
     let captures = capture_gateways(

@@ -50,16 +50,24 @@ pub(super) fn child_environment(
     Ok(environment)
 }
 
+pub(super) struct GatewayEnvironments {
+    pub(super) litellm: BTreeMap<String, String>,
+    pub(super) betterlite: BTreeMap<String, String>,
+}
+
 // Both pipelines hand each gateway its own environment, one value per files tree.
 pub(super) fn gateway_environments(
     case: &Case,
     self_check: bool,
     upstream: &str,
     gateway_files: &GatewayFiles,
-) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), OracleError> {
+) -> Result<GatewayEnvironments, OracleError> {
     let litellm = child_environment(case, true, upstream, &gateway_files.litellm)?;
     let betterlite = child_environment(case, self_check, upstream, &gateway_files.betterlite)?;
-    Ok((litellm, betterlite))
+    Ok(GatewayEnvironments {
+        litellm,
+        betterlite,
+    })
 }
 
 pub(crate) fn write_marker(directory: &Path, eligible: bool) -> Result<(), OracleError> {
