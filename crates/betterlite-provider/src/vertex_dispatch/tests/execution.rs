@@ -228,21 +228,13 @@ impl PredictionClient for FakePredictions {
         &self,
         request: &PublisherPredictRequest,
     ) -> impl Future<Output = Result<TextReply, PredictionError>> + Send {
-        self.record(request);
-        ready(Ok(TextReply {
-            text: self.text.clone(),
-            meta: self.meta.clone(),
-        }))
+        self.send_message_async(request)
     }
 
-    fn predict_endpoint(
-        &self,
-        _request: &EndpointPredictRequest,
-    ) -> impl Future<Output = Result<PredictionsReply, PredictionError>> + Send {
-        ready(Ok(PredictionsReply {
-            predictions: Vec::new(),
-            meta: ReplyMeta::default(),
-        }))
+    // the endpoint RPC answers an empty prediction list
+    #[rustfmt::skip]
+    fn predict_endpoint(&self, _request: &EndpointPredictRequest) -> impl Future<Output = Result<PredictionsReply, PredictionError>> + Send {
+        ready(Ok(PredictionsReply { predictions: Vec::new(), meta: ReplyMeta::default() }))
     }
 
     fn send_message_streaming_async(
@@ -452,10 +444,10 @@ async fn a_legacy_stream_skips_an_empty_chunk_and_names_the_role_once() {
             text: String::new(),
         },
         LegacyChunk {
-            text: String::from("hel"),
+            text: String::from("hell"),
         },
         LegacyChunk {
-            text: String::from("lo"),
+            text: String::from("o"),
         },
     ];
     let answer = legacy_with(
@@ -477,10 +469,10 @@ async fn a_legacy_stream_skips_an_empty_chunk_and_names_the_role_once() {
     );
     assert_eq!(
         published[0].choices[0].delta.content.as_deref(),
-        Some("hel")
+        Some("hell")
     );
     assert_eq!(published[1].choices[0].delta.role, None);
-    assert_eq!(published[1].choices[0].delta.content.as_deref(), Some("lo"));
+    assert_eq!(published[1].choices[0].delta.content.as_deref(), Some("o"));
     assert_eq!(
         published[2].choices[0].finish_reason.as_deref(),
         Some("stop")
