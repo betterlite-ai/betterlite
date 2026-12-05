@@ -67,21 +67,15 @@ pub struct OpenAiDefaults {
 }
 
 #[derive(Debug, Clone)]
+#[rustfmt::skip]
 pub struct ChatDeployment {
     pub model_group: String,
     pub litellm_model: String,
     pub provider: Provider,
-    pub vertex_project: Option<String>,
-    pub vertex_location: Option<String>,
-    pub vertex_credentials: Option<SecretString>,
-    // the model_list parameter name each pinned value came from, so the dispatch merges under LiteLLM's own alias
-    pub vertex_project_alias: Option<&'static str>,
-    pub vertex_location_alias: Option<&'static str>,
-    pub vertex_credentials_alias: Option<&'static str>,
-    // the second pinned name of each pair, which a truthy first alias leaves in the provider's options
-    pub vertex_project_secondary: Option<(&'static str, String)>,
-    pub vertex_location_secondary: Option<(&'static str, String)>,
-    pub vertex_credentials_secondary: Option<(&'static str, SecretString)>,
+    // the alias each pinned value came from, and the second name a truthy first alias leaves in the options
+    pub vertex_project: Option<String>, pub vertex_location: Option<String>, pub vertex_credentials: Option<SecretString>,
+    pub vertex_project_alias: Option<&'static str>, pub vertex_location_alias: Option<&'static str>, pub vertex_credentials_alias: Option<&'static str>,
+    pub vertex_project_secondary: Option<(&'static str, String)>, pub vertex_location_secondary: Option<(&'static str, String)>, pub vertex_credentials_secondary: Option<(&'static str, SecretString)>,
     // the deployment's litellm_params.base_model, which the Gemini route reads before the model name
     pub base_model: Option<Json>,
     pub api_base: String,
@@ -122,6 +116,7 @@ impl ChatDeployment {
         Self::resolve_with(deployment, defaults, None, &context)
     }
 
+    #[rustfmt::skip]
     pub fn resolve_with(
         deployment: &ModelDeployment,
         defaults: &OpenAiDefaults,
@@ -141,15 +136,9 @@ impl ChatDeployment {
         let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
         Ok(Self {
             timeout: wait,
-            vertex_project: None,
-            vertex_location: None,
-            vertex_credentials: None,
-            vertex_project_alias: None,
-            vertex_location_alias: None,
-            vertex_credentials_alias: None,
-            vertex_project_secondary: None,
-            vertex_location_secondary: None,
-            vertex_credentials_secondary: None,
+            vertex_project: None, vertex_location: None, vertex_credentials: None,
+            vertex_project_alias: None, vertex_location_alias: None, vertex_credentials_alias: None,
+            vertex_project_secondary: None, vertex_location_secondary: None, vertex_credentials_secondary: None,
             base_model: None,
             model_group: model_name.clone(),
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
