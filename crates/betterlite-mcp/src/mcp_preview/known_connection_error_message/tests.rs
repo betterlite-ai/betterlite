@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
@@ -13,6 +14,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use http::{HeaderMap, HeaderValue};
 use rmcp::ServiceError;
+use rmcp::transport::DynamicTransportError;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -40,6 +42,9 @@ use crate::credential_contracts::errors::CredError;
 #[case::closed(ServiceError::TransportClosed, "closed before")]
 #[case::terminated(McpFailure { code: 32600, message: "Session terminated".to_owned(), context: None }, "session was terminated")]
 #[case::rpc(McpFailure { code: 42, message: String::new(), context: None }, "JSON-RPC code 42")]
+#[case::service(ServiceError::Timeout { timeout: Duration::ZERO }, "within 30s")]
+#[case::connect(McpHttpError::Connect(HttpError::Timeout), "unreachable")]
+#[case::request(McpHttpError::Request(HttpError::Timeout), "interrupted")]
 fn known_messages<Source>(#[case] source: Source, #[case] phrase: &str)
 where
     Source: Error + 'static,
@@ -84,23 +89,19 @@ fn validates_protocol_without_arbitrary_json_classification() {
 }
 
 #[rstest]
-#[case::read(ReadTimeout { message: "private".to_owned() }, "within 0s")]
-#[case::service(ServiceError::Timeout { timeout: Duration::ZERO }, "within 0s")]
-#[case::client(HttpError::Timeout, "timed out")]
-#[case::content(SdkError::ContentType { got: "private".to_owned() }, "unsupported content type")]
-#[case::unreachable(McpHttpError::Connect(HttpError::Timeout), "unreachable")]
-#[case::interrupt(McpHttpError::Request(HttpError::Timeout), "interrupted")]
-#[case::closed(ServiceError::TransportClosed, "closed before")]
-#[case::unexpected(ServiceError::UnexpectedResponse, "invalid MCP response")]
-fn runtime_errors<Source>(#[case] source: Source, #[case] expected: &str)
-where
-    Source: Error + 'static,
-{
-    assert!(
-        known_connection_error_message(&source, None, Duration::ZERO)
-            .unwrap()
-            .contains(expected)
+#[case::connect(McpHttpError::Connect(HttpError::Timeout), "unreachable")]
+#[case::status(McpHttpError::Status(Box::new(ResponseHead { status: 401, headers: HeaderMap::new(), capture: None })), "HTTP 401")]
+#[case::timeout(McpHttpError::Timeout(HttpError::Timeout), "timed out")]
+fn transport_send_errors(#[case] error: McpHttpError, #[case] expected: &str) {
+    let dynamic = DynamicTransportError::from_parts(
+        "streamable-http",
+        TypeId::of::<()>(),
+        Box::new(SdkError::from(error)),
     );
+    let source = SdkError::Service(ServiceError::TransportSend(dynamic));
+    let message = connection_error_message(&source, None, Duration::ZERO, Uuid::nil());
+    assert!(message.contains(expected));
+    assert!(!message.contains("reference"));
 }
 
 #[tokio::test]

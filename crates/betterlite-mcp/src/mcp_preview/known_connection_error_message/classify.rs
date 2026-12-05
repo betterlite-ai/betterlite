@@ -53,11 +53,11 @@ pub(super) fn classify(error: &(dyn Error + 'static)) -> Option<Kind> {
     if let Some(data) = error.downcast_ref::<ErrorData>() {
         return Some(rpc_kind(data.code.0, &data.message));
     }
-    error
-        .downcast_ref::<io::Error>()
-        .and_then(|source| transport_kind(Io(source.kind())))
+    let source = error.downcast_ref::<io::Error>()?;
+    transport_kind(Io(source.kind()))
 }
 
+#[derive(Clone, Copy)]
 enum Transport<'error> {
     Http(&'error McpHttpError),
     Sdk(&'error SdkError),
@@ -145,6 +145,9 @@ fn client_kind(error: &HttpError) -> Option<Kind> {
 }
 
 fn service_kind(error: &ServiceError) -> Option<Kind> {
+    if let ServiceError::TransportSend(send_error) = error {
+        return transport_kind(Sdk(send_error.error.downcast_ref::<SdkError>()?));
+    }
     if let ServiceError::McpError(data) = error {
         return Some(rpc_kind(data.code.0, &data.message));
     }

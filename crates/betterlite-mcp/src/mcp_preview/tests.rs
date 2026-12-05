@@ -11,6 +11,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport, MCPUpstreamProtocol};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::prepare::{PreparedPreview, prepare_client};
@@ -128,7 +129,7 @@ fn oauth_flow_and_headers(
 #[case::case_insensitive("bEaReR fresh", "fresh")]
 #[case::bare("fresh", "fresh")]
 #[case::other_scheme("Token longtoken", "Token longtoken")]
-#[case::unicode("Bearer é", "é")]
+#[case::unicode("Bearer \u{e9}", "\u{e9}")]
 #[case::empty("", "")]
 #[tokio::test]
 async fn presented_token_is_request_local(#[case] authorization: &str, #[case] token: &str) {
@@ -212,11 +213,11 @@ async fn whole_preview_deadline(#[case] discovery: u64, #[case] operation: u64) 
         TIMEOUTS,
         Uuid::nil(),
         |_prepared| async move {
-            tokio::time::sleep(Duration::from_secs(discovery)).await;
+            sleep(Duration::from_secs(discovery)).await;
             Ok::<_, Failure<io::Error>>(())
         },
         |()| async move {
-            tokio::time::sleep(Duration::from_secs(operation)).await;
+            sleep(Duration::from_secs(operation)).await;
             Ok(())
         },
     )
@@ -249,7 +250,7 @@ async fn cancellation_is_not_an_error_response() {
         |()| ready(Ok(())),
     )
     .await;
-    assert!(stopped.is_err());
+    assert_eq!(stopped.unwrap_err(), Cancelled);
 }
 
 #[tokio::test]
@@ -276,8 +277,9 @@ async fn dropping_runner_drops_creation() {
         TIMEOUTS,
         Uuid::nil(),
         |_prepared| async move {
-            let _owned = captured;
-            pending::<Result<(), Failure<io::Error>>>().await
+            let result = pending::<Result<(), Failure<io::Error>>>().await;
+            drop(captured);
+            result
         },
         |()| ready(Ok(())),
     ));
@@ -291,10 +293,10 @@ async fn dropping_runner_drops_creation() {
 }
 
 #[rstest]
-#[case::short(Some(4.0), 30, "within 4s")]
-#[case::long(Some(90.0), 30, "within 30s")]
+#[case::short(Some(4.0_f64), 30, "within 4s")]
+#[case::long(Some(90.0_f64), 30, "within 30s")]
 #[case::fallback(None, 90, "within 60s")]
-#[case::zero(Some(0.0), 30, "within 0s")]
+#[case::zero(Some(0.0_f64), 30, "within 0s")]
 #[tokio::test]
 async fn protocol_timeout_defaults(
     #[case] client: Option<f64>,
@@ -342,7 +344,7 @@ fn prepared_fixture() -> PreparedPreview {
 }
 
 #[test]
-fn prepared_fields_and_header_priority() {
+fn prepared_fields() {
     let prepared = prepared_fixture();
     let fields = &prepared.server.fields;
     assert_eq!(fields.name, "edited");
@@ -363,12 +365,13 @@ fn prepared_fields_and_header_priority() {
         Some("https://issuer/register")
     );
     assert_eq!(fields.instructions.as_deref(), Some("hello"));
-    let header = prepared.extra_headers.get("X-Test").unwrap();
-    assert_eq!(header.expose_secret(), "static");
-    assert_eq!(
-        prepared.raw_headers.get("X-Env").unwrap().expose_secret(),
-        "safe"
-    );
+}
+
+#[test]
+fn prepared_header_priority() {
+    let prepared = prepared_fixture();
+    assert_eq!(prepared.extra_headers["X-Test"].expose_secret(), "static");
+    assert_eq!(prepared.raw_headers["X-Env"].expose_secret(), "safe");
     let Some(AuthValue::Text(key)) = prepared.mcp_auth_header else {
         panic!("missing staged key")
     };
@@ -395,7 +398,7 @@ async fn accepts_operation_before_deadline() {
         Uuid::nil(),
         |_prepared| ready(Ok::<_, Failure<io::Error>>(())),
         |()| async {
-            tokio::time::sleep(Duration::from_secs(29)).await;
+            sleep(Duration::from_secs(29)).await;
             Ok(())
         },
     )
@@ -413,7 +416,7 @@ fn invalid_timeout_defaults_are_errors(#[case] source: &str) {
     }
     .load(source)
     .unwrap();
-    assert!(Timeouts::try_from(&config.sections.mcp_tool_helpers).is_err());
+    Timeouts::try_from(&config.sections.mcp_tool_helpers).unwrap_err();
 }
 
 #[rstest]

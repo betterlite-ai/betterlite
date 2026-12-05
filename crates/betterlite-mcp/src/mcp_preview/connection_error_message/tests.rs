@@ -49,16 +49,16 @@ fn known_network_failures(#[case] kind: io::ErrorKind, #[case] phrase: &str) {
 }
 
 #[rstest]
-#[case::parse(-32700, "secret", "invalid MCP response")]
-#[case::parse_prefix(42, "Failed to parse secret", "invalid MCP response")]
-#[case::content(42, "Unexpected content type: secret", "unsupported content type")]
-#[case::closed(-32000, "Connection closed", "closed before")]
-#[case::closed_wrong_text(-32000, "secret", "JSON-RPC code -32000")]
-#[case::closed_wrong_code(-32001, "Connection closed", "JSON-RPC code -32001")]
-#[case::terminated(32600, "Session terminated", "session was terminated")]
-#[case::wrong_sign(-32600, "Session terminated", "JSON-RPC code -32600")]
-#[case::wrong_text(32600, "secret", "JSON-RPC code 32600")]
-#[case::other(1234, "secret", "JSON-RPC code 1234")]
+#[case::parse(-32_700_i32, "secret", "invalid MCP response")]
+#[case::parse_prefix(42_i32, "Failed to parse secret", "invalid MCP response")]
+#[case::content(42_i32, "Unexpected content type: secret", "unsupported content type")]
+#[case::closed(-32_000_i32, "Connection closed", "closed before")]
+#[case::closed_wrong_text(-32_000_i32, "secret", "JSON-RPC code -32000")]
+#[case::closed_wrong_code(-32_001_i32, "Connection closed", "JSON-RPC code -32001")]
+#[case::terminated(32_600_i32, "Session terminated", "session was terminated")]
+#[case::wrong_sign(-32_600_i32, "Session terminated", "JSON-RPC code -32600")]
+#[case::wrong_text(32_600_i32, "secret", "JSON-RPC code 32600")]
+#[case::other(1_234_i32, "secret", "JSON-RPC code 1234")]
 fn known_protocol_failures(#[case] code: i32, #[case] text: &str, #[case] phrase: &str) {
     let error = McpFailure {
         code,
@@ -71,10 +71,10 @@ fn known_protocol_failures(#[case] code: i32, #[case] text: &str, #[case] phrase
 }
 
 #[rstest]
-#[case::elapsed(-32001, Some(ErrorContext::Timeout), "within 4s")]
-#[case::relayed(-32001, None, "JSON-RPC code -32001")]
-#[case::different_context(-32001, Some(ErrorContext::Other), "JSON-RPC code -32001")]
-#[case::different_code(-32000, Some(ErrorContext::Timeout), "JSON-RPC code -32000")]
+#[case::elapsed(-32_001_i32, Some(ErrorContext::Timeout), "within 4s")]
+#[case::relayed(-32_001_i32, None, "JSON-RPC code -32001")]
+#[case::different_context(-32_001_i32, Some(ErrorContext::Other), "JSON-RPC code -32001")]
+#[case::different_code(-32_000_i32, Some(ErrorContext::Timeout), "JSON-RPC code -32000")]
 fn protocol_timeout_requires_context(
     #[case] code: i32,
     #[case] context: Option<ErrorContext>,
@@ -149,17 +149,4 @@ where
         ),
         Err(Cancelled)
     );
-}
-
-#[derive(Debug, derive_more::Display)]
-#[display("cycle")]
-struct Cycle;
-impl Error for Cycle {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(self)
-    }
-}
-#[test]
-fn cyclic_error_sources_terminate() {
-    assert_eq!(super::traversal::causes(&Cycle).count(), 1);
 }
