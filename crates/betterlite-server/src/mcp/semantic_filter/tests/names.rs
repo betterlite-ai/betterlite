@@ -127,10 +127,10 @@ fn names_without_a_tool_are_skipped() {
 #[case::unicode_prefix("é_server-tool", "server-tool", "-", true)]
 #[case::equal_length_but_different("server-tools", "server-tool", "-", false)]
 fn name_matches_canonical_cases(
-    client_name: &str,
-    canonical_name: &str,
-    separator: &str,
-    expected: bool,
+    #[case] client_name: &str,
+    #[case] canonical_name: &str,
+    #[case] separator: &str,
+    #[case] expected: bool,
 ) {
     assert_eq!(
         name_matches_canonical(client_name, canonical_name, separator),

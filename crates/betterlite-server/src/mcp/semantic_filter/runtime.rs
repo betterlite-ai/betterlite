@@ -1,6 +1,5 @@
 use betterlite_mcp::wire_compat::result_conversion::GatewayTool;
 use betterlite_router::semantic_router::select::TOP_K;
-use betterlite_semantic::Embedder as _;
 use indexmap::IndexMap;
 
 use super::SemanticMCPToolFilter;
@@ -9,10 +8,13 @@ use super::filter_failed;
 use super::router::ToolRouter;
 use super::tool::{SemanticTool, tools_by_names};
 
-pub(super) async fn has_tools_missing_from_index<T: SemanticTool>(
+pub(super) async fn has_tools_missing_from_index<T>(
     filter: &SemanticMCPToolFilter,
     available: &[T],
-) -> bool {
+) -> bool
+where
+    T: SemanticTool + Send + Sync,
+{
     let state = filter.state.lock().await;
     available.iter().any(|tool| {
         let name = tool.name();
@@ -21,10 +23,13 @@ pub(super) async fn has_tools_missing_from_index<T: SemanticTool>(
 }
 
 // _tools_missing_from_index: a later tool with a name already seen replaces the earlier one in place, as the source's dict comprehension does
-async fn missing_tools<'a, T: SemanticTool>(
+async fn missing_tools<'tool, T>(
     filter: &SemanticMCPToolFilter,
-    available: &'a [T],
-) -> IndexMap<String, &'a T> {
+    available: &'tool [T],
+) -> IndexMap<String, &'tool T>
+where
+    T: SemanticTool + Send + Sync,
+{
     let state = filter.state.lock().await;
     let mut missing = IndexMap::new();
     for tool in available {
@@ -36,10 +41,13 @@ async fn missing_tools<'a, T: SemanticTool>(
     missing
 }
 
-pub(super) async fn ensure_tools_indexed<T: SemanticTool>(
+pub(super) async fn ensure_tools_indexed<T>(
     filter: &SemanticMCPToolFilter,
     available: &[T],
-) -> Result<(), SemanticFilterError> {
+) -> Result<(), SemanticFilterError>
+where
+    T: SemanticTool + Send + Sync,
+{
     if !has_tools_missing_from_index(filter, available).await {
         return Ok(());
     }
@@ -57,10 +65,13 @@ pub(super) async fn ensure_tools_indexed<T: SemanticTool>(
     index_missing(filter, &missing).await
 }
 
-async fn index_missing<T: SemanticTool>(
+async fn index_missing<T>(
     filter: &SemanticMCPToolFilter,
     missing: &IndexMap<String, &T>,
-) -> Result<(), SemanticFilterError> {
+) -> Result<(), SemanticFilterError>
+where
+    T: SemanticTool + Send + Sync,
+{
     let mut names = Vec::with_capacity(missing.len());
     let mut descriptions = Vec::with_capacity(missing.len());
     for (name, tool) in missing {
@@ -85,6 +96,7 @@ async fn index_missing<T: SemanticTool>(
         state.tool_router = Some(router);
     }
     state.tool_names.extend(names);
+    drop(state);
     tracing::info!(
         tool_count = descriptions.len(),
         "Semantic tool filter indexed request-time tools missing from the startup index"
@@ -102,8 +114,8 @@ pub(super) async fn install_tools(
         let mut state = filter.state.lock().await;
         state.context_window_error = None;
         // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
-        state.tool_names = names.iter().cloned().collect();
-    }
+        state.tool_names = names.iter().cloned().collect()
+    };
     let built = embed_texts(filter, &descriptions)
         .await
         .and_then(|vectors| ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold));
@@ -174,14 +186,17 @@ async fn matched_names(
     matched.map_err(SemanticFilterError::Math)
 }
 
-pub(super) async fn apply<T: SemanticTool + Clone>(
+pub(super) async fn apply<T>(
     filter: &SemanticMCPToolFilter,
     query: &str,
     available: &[T],
     limit: usize,
-) -> Result<Vec<T>, ToolFilterContextWindowError> {
+) -> Result<Vec<T>, ToolFilterContextWindowError>
+where
+    T: SemanticTool + Clone + Send + Sync,
+{
     if let Err(error) = ensure_tools_indexed(filter, available).await {
-        return filter_failed(filter, available, error);
+        return filter_failed(filter, available, &error);
     }
     if filter.state.lock().await.tool_router.is_none() {
         tracing::warn!("Semantic router could not be built from the request's tools");
@@ -197,7 +212,7 @@ pub(super) async fn apply<T: SemanticTool + Clone>(
     }
     let matched = match matched_names(filter, query, &available_names, limit).await {
         Ok(names) => names,
-        Err(error) => return filter_failed(filter, available, error),
+        Err(error) => return filter_failed(filter, available, &error),
     };
     let filtered = tools_by_names(&matched, available, &filter.prefix_separator);
     if filtered.is_empty() {

@@ -169,7 +169,10 @@ impl SemanticTool for DemoTool {
     }
 }
 
-pub(crate) async fn poll_pending_once<F: Future>(mut future: Pin<&mut F>) -> bool {
+pub(crate) async fn poll_pending_once<F>(mut future: Pin<&mut F>) -> bool
+where
+    F: Future + Send,
+{
     poll_fn(|context| Poll::Ready(future.as_mut().poll(context).is_pending())).await
 }
 

@@ -29,6 +29,6 @@ where
     }
 
     async fn tools_for_server(&self, server_id: &str) -> Vec<GatewayTool> {
-        ToolListing::get_tools_for_server(self, server_id).await
+        Self::get_tools_for_server(self, server_id).await
     }
 }

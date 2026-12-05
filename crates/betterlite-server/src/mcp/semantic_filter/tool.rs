@@ -40,11 +40,14 @@ pub fn name_matches_canonical(client_name: &str, canonical_name: &str, separator
 }
 
 // _get_tools_by_names: exact client-facing name first, then the shortest suffix match, in router order; the source deduplicates by object identity, and a borrowed slice holds each object at most once, so the source index is the identity here.
-pub(crate) fn tools_by_names<T: SemanticTool + Clone>(
+pub(crate) fn tools_by_names<T>(
     tool_names: &[String],
     available_tools: &[T],
     prefix_separator: &str,
-) -> Vec<T> {
+) -> Vec<T>
+where
+    T: SemanticTool + Clone,
+{
     let mut available_by_name: IndexMap<&str, usize> = IndexMap::new();
     for (index, tool) in available_tools.iter().enumerate() {
         let client_name = tool.name();
@@ -57,19 +60,7 @@ pub(crate) fn tools_by_names<T: SemanticTool + Clone>(
     for canonical in tool_names {
         let mut selected = available_by_name.get(canonical.as_str()).copied();
         if selected.is_none() {
-            let mut best: Option<(&str, usize)> = None;
-            for (client_name, index) in &available_by_name {
-                if !name_matches_canonical(client_name, canonical, prefix_separator) {
-                    continue;
-                }
-                let shorter = best.is_none_or(|(best_name, _)| {
-                    client_name.chars().count() < best_name.chars().count()
-                });
-                if shorter {
-                    best = Some((client_name, *index));
-                }
-            }
-            selected = best.map(|(_, index)| index);
+            selected = shortest_suffix_match(&available_by_name, canonical, prefix_separator);
         }
         if let Some(index) = selected
             && used.insert(index)
@@ -79,4 +70,23 @@ pub(crate) fn tools_by_names<T: SemanticTool + Clone>(
         }
     }
     matched
+}
+
+fn shortest_suffix_match(
+    available: &IndexMap<&str, usize>,
+    canonical: &str,
+    separator: &str,
+) -> Option<usize> {
+    let mut best: Option<(&str, usize)> = None;
+    for (client_name, index) in available {
+        if !name_matches_canonical(client_name, canonical, separator) {
+            continue;
+        }
+        let shorter = best
+            .is_none_or(|(best_name, _)| client_name.chars().count() < best_name.chars().count());
+        if shorter {
+            best = Some((client_name, *index));
+        }
+    }
+    best.map(|(_, index)| index)
 }

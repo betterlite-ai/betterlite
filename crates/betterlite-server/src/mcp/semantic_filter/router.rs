@@ -3,12 +3,14 @@ use betterlite_router::semantic_math::{MathError, cosine_similarity, mean, valid
 use super::error::SemanticFilterError;
 
 // a tool route exactly as semantic-router stores it: one embedding per description and its score threshold
+#[derive(Debug)]
 pub(super) struct RouteVector {
     pub(super) name: String,
     pub(super) vector: Vec<f64>,
     pub(super) score_threshold: f64,
 }
 
+#[derive(Debug)]
 pub(super) struct ToolRouter {
     pub(super) top_k: usize,
     pub(super) routes: Vec<RouteVector>,
@@ -141,17 +143,17 @@ impl ToolRouter {
     }
 }
 
-fn group_route_scores<'route>(scored: &[ScoredRoute<'route>]) -> Vec<(&'route str, f64)> {
+fn group_route_scores<'route>(ranked: &[ScoredRoute<'route>]) -> Vec<(&'route str, f64)> {
     let mut groups: Vec<(&str, Vec<f64>)> = Vec::new();
-    for row in scored {
+    for row in ranked {
         match groups.iter_mut().find(|(name, _)| *name == row.name) {
-            Some((_, scores)) => scores.push(row.score),
+            Some((_, entries)) => entries.push(row.score),
             None => groups.push((row.name, vec![row.score])),
         }
     }
     let mut route_scores: Vec<(&str, f64)> = groups
         .iter()
-        .map(|(name, scores)| (*name, mean(scores)))
+        .map(|(name, entries)| (*name, mean(entries)))
         .collect();
     // a stable descending sort keeps the first-appearance order of equal means
     route_scores.sort_by(|left, right| right.1.total_cmp(&left.1));

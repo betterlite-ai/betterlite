@@ -59,20 +59,19 @@ struct FilterState {
 }
 
 pub struct SemanticMCPToolFilter {
-    pub enabled: bool,
-    pub embedding_model: String,
-    pub top_k: usize,
-    pub similarity_threshold: f64,
-    pub prefix_separator: String,
+    enabled: bool,
+    embedding_model: String,
+    top_k: usize,
+    similarity_threshold: f64,
+    prefix_separator: String,
     embedders: Arc<dyn RouterEmbedders>,
     state: Mutex<FilterState>,
     index_sync_lock: Mutex<()>,
 }
 
 impl fmt::Debug for SemanticMCPToolFilter {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SemanticMCPToolFilter")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SemanticMCPToolFilter")
             .field("enabled", &self.enabled)
             .field("embedding_model", &self.embedding_model)
             .field("top_k", &self.top_k)
@@ -98,6 +97,17 @@ impl SemanticMCPToolFilter {
                 context_window_error: None,
             }),
             index_sync_lock: Mutex::new(()),
+        }
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> SemanticFilterSettings {
+        SemanticFilterSettings {
+            embedding_model: self.embedding_model.clone(),
+            top_k: self.top_k,
+            similarity_threshold: self.similarity_threshold,
+            prefix_separator: self.prefix_separator.clone(),
+            enabled: self.enabled,
         }
     }
 
@@ -142,12 +152,15 @@ impl SemanticMCPToolFilter {
     }
 
     // LiteLLM's filter_tools: the early returns run in this order, and a remembered build failure raises even for a blank query
-    pub async fn filter_tools<T: SemanticTool + Clone>(
+    pub async fn filter_tools<T>(
         &self,
         query: &str,
         available_tools: &[T],
         top_k: Option<usize>,
-    ) -> Result<Vec<T>, ToolFilterContextWindowError> {
+    ) -> Result<Vec<T>, ToolFilterContextWindowError>
+    where
+        T: SemanticTool + Clone + Send + Sync,
+    {
         if !self.enabled {
             return Ok(available_tools.to_vec());
         }
@@ -183,12 +196,8 @@ impl SemanticMCPToolFilter {
                 Some(MessageContent::Parts(parts)) => {
                     let texts: Vec<&str> = parts
                         .iter()
-                        .filter_map(|part| {
-                            if part.kind != "text" {
-                                return None;
-                            }
-                            part.fields.get("text").and_then(|text| text.as_str())
-                        })
+                        .filter(|part| part.kind == "text")
+                        .filter_map(|part| part.fields.get("text").and_then(|text| text.as_str()))
                         .collect();
                     return texts.join(" ");
                 }
@@ -206,12 +215,15 @@ async fn fetch_all_tools(catalog: &dyn ToolCatalog, server_ids: &[String]) -> Ve
     join_all(fetches).await.into_iter().flatten().collect()
 }
 
-fn filter_failed<T: Clone>(
+fn filter_failed<T>(
     filter: &SemanticMCPToolFilter,
     available: &[T],
-    error: SemanticFilterError,
-) -> Result<Vec<T>, ToolFilterContextWindowError> {
-    if is_context_window_error(&error) {
+    error: &SemanticFilterError,
+) -> Result<Vec<T>, ToolFilterContextWindowError>
+where
+    T: Clone,
+{
+    if is_context_window_error(error) {
         tracing::error!(error = %error, "Semantic tool filter embedding exceeded its context window");
         return Err(ToolFilterContextWindowError::new(
             &filter.embedding_model,
