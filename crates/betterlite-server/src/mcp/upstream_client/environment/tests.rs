@@ -242,13 +242,7 @@ async fn cache_evicts_oldest_write_at_capacity() {
     );
     let mut record = server();
     let principal = auth("alice");
-    for index in 0_u32..4096 {
-        record.fields.server_id = index.to_string();
-        cache
-            .load_user_env(&record, Some(&principal), false)
-            .await
-            .unwrap();
-    }
+    fill_cache_to_capacity(&cache, &mut record, &principal).await;
     assert_eq!(reader.calls.lock().unwrap().len(), 4096);
     record.fields.server_id = "0".to_owned();
     cache
@@ -313,4 +307,18 @@ async fn empty_globals_fall_back_to_users_and_missing_names_sort() {
         .unwrap();
     assert_eq!(headers.get("A").unwrap().expose_secret(), "zulu alpha");
     assert_eq!(reader.calls.lock().unwrap().len(), 3);
+}
+
+async fn fill_cache_to_capacity(
+    cache: &UserEnvironment,
+    record: &mut MCPServer,
+    principal: &UserAPIKeyAuth,
+) {
+    for index in 0_u32..4096 {
+        record.fields.server_id = index.to_string();
+        cache
+            .load_user_env(record, Some(principal), false)
+            .await
+            .unwrap();
+    }
 }

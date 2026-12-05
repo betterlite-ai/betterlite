@@ -1,6 +1,7 @@
 import asyncio
 import json
 from typing import Final, Literal, NotRequired, TypedDict
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from litellm.experimental_mcp_client.client import MCPClient
@@ -45,7 +46,7 @@ class Recorder:
     def __init__(self) -> None:
         self.source = AuthResolution.unresolved
 
-    def __call__(self, _server_id: str, source: AuthResolution) -> None:
+    def __call__(self, server_id: str, source: AuthResolution) -> None:
         self.source = source
 
 
@@ -56,7 +57,7 @@ class PreviewClient(MCPClient):
     ) -> GetPromptResult:
         env = None if self.stdio_config is None else self.stdio_config.get("env")
         return GetPromptResult(
-            description=json.dumps({"env": env, "forwarded": self.extra_headers}),
+            description=json.dumps(Preview(env=env, forwarded=self.extra_headers)),
             messages=[],
         )
 
@@ -74,20 +75,20 @@ JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 def run(value: Input) -> JsonValue:
     server = SERVER.validate_python(value["server"])
     recorder = Recorder()
-    saved_client = manager.MCPClient
-    saved_record = manager.record_auth_resolution
-    manager.MCPClient = PreviewClient
-    manager.record_auth_resolution = recorder
     try:
-        result = asyncio.run(
-            manager.MCPServerManager().get_prompt_from_server(
-                server,
-                None,
-                "preview",
-                mcp_auth_header=value["override"],
-                extra_headers=value["headers"],
+        with (
+            patch.object(manager, "MCPClient", PreviewClient),
+            patch.object(manager, "record_auth_resolution", recorder),
+        ):
+            result = asyncio.run(
+                manager.MCPServerManager().get_prompt_from_server(
+                    server,
+                    None,
+                    "preview",
+                    mcp_auth_header=value["override"],
+                    extra_headers=value["headers"],
+                )
             )
-        )
         description = result.description
         if description is None:
             raise ValueError("preview returned no environment")
@@ -100,8 +101,7 @@ def run(value: Input) -> JsonValue:
             forwarded={} if forwarded is None else forwarded,
         )
     except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4292
-        output = Output(status=error.status_code, source=recorder.source.value, env=None, forwarded={})
-    finally:
-        manager.MCPClient = saved_client
-        manager.record_auth_resolution = saved_record
+        output = Output(
+            status=error.status_code, source=recorder.source.value, env=None, forwarded={},
+        )
     return JSON.validate_json(json.dumps(output))

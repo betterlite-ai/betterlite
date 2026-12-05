@@ -2,6 +2,7 @@ mod tests;
 
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_db::mcp_stored_contracts::{MCPAuth, MCPTransport};
+use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::outbound_credentials::{
     adapter::{to_server_spec, to_subject},
     resolver::{Collaborators, UpstreamCredentialProvider, source::resolve_with_source},
@@ -61,7 +62,12 @@ impl Helper for Op {
         } else if !input.server.fields.is_byok {
             v2(input)?
         } else {
-            legacy(input)
+            Output {
+                status: 200,
+                source: legacy(input).to_string(),
+                env: None,
+                forwarded: plain_headers(&input.headers),
+            }
         };
         Ok(serde_json::to_value(output)?)
     }
@@ -104,7 +110,7 @@ fn v2(input: &Input) -> Result<Output, Box<HelperError>> {
     })
 }
 
-fn legacy(input: &Input) -> Output {
+fn legacy(input: &Input) -> AuthResolution {
     let state = LegacyState {
         aws: input.server.fields.auth_type == Some(MCPAuth::AwsSigv4),
         supplied: input.supplied.is_some(),
@@ -115,10 +121,5 @@ fn legacy(input: &Input) -> Output {
         .is_none()
         .then_some(input.server.fields.upstream_token_header.as_deref())
         .flatten();
-    Output {
-        status: 200,
-        source: legacy_source(state, &input.headers, name).to_string(),
-        forwarded: plain_headers(&input.headers),
-        env: None,
-    }
+    legacy_source(state, &input.headers, name)
 }

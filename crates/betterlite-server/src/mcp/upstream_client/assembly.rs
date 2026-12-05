@@ -34,7 +34,7 @@ impl UpstreamClients {
         let spec = credential_spec(self, &server, request)?;
         let mut auth = base_client(self, &server, request.extra_headers.clone())?;
         if let Some(value) = spec {
-            resolve(self, (&server, &value), request, &mut auth, context).await?;
+            auth = resolve(self, (&server, &value), request, auth, context).await?;
         } else {
             legacy(self, &server, request, &mut auth, context).await?;
         }
@@ -64,9 +64,9 @@ async fn resolve(
     clients: &UpstreamClients,
     target: (&MCPServer, &ServerSpec),
     request: &ClientRequest<'_>,
-    auth: &mut McpClient,
+    mut auth: McpClient,
     context: &mut McpContext,
-) -> Result<(), Error> {
+) -> Result<McpClient, Error> {
     let (server, spec) = target;
     let (token, mut headers) = if spec.config.kind() == AuthSpecKind::Passthrough {
         let (forwarded, rest) = take_forwarded_authorization(Some(&request.extra_headers));
@@ -83,18 +83,14 @@ async fn resolve(
         subject: subject(&request.caller, token.as_ref())?,
         root_path: request.caller.root_path,
     };
-    auth.resolved_auth = clients
+    let credential = clients
         .resolve_v2_auth(input, &mut headers, context)
         .await?;
-    auth.credential_slot = auth
-        .resolved_auth
-        .as_ref()
-        .and_then(|value| value.header_name().map(str::to_owned));
     auth.extra_headers = headers
         .into_iter()
         .map(|(name, value)| (name, value.expose_secret().to_owned()))
         .collect();
-    Ok(())
+    Ok(auth.with_shared_auth(credential, None))
 }
 
 async fn legacy(

@@ -127,8 +127,8 @@ impl UpstreamClients {
         }
     }
 
-    // ast-grep-ignore: no-one-line-functions - B8461 requires this live slot accessor for B8462.
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8461 requires this live slot accessor for B8462.
     pub fn jwt_signer(&self) -> Option<Arc<JwtSigner>> {
         self.services.signer.get()
     }
