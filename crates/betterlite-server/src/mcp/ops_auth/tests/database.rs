@@ -12,7 +12,7 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
+use std::future::{Future, poll_fn, ready};
 use std::sync::Mutex;
 
 struct Rows(Mutex<Option<String>>);
@@ -58,8 +58,7 @@ impl CredentialRows for Rows {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<(), McpTableError>> + Send {
-        self.0.lock().unwrap().take();
-        ready(Ok(()))
+        poll_fn(|_context| panic!("credential reads must not delete stored rows"))
     }
 }
 
