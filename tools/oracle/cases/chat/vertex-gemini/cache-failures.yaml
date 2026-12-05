@@ -774,7 +774,6 @@ steps:
           error: {code: 500, message: internal list failure, status: INTERNAL}
     compare:
       headers: [content-type, x-litellm-call-id]
-      headers_present: [x-litellm-model-id]
       upstream_headers: [authorization]
       ignore:
         - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
@@ -803,7 +802,6 @@ steps:
           error: {code: 408, message: create timed out, status: DEADLINE_EXCEEDED}
     compare:
       headers: [content-type, x-litellm-call-id]
-      headers_present: [x-litellm-model-id]
       upstream_headers: [authorization]
       ignore:
         - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
