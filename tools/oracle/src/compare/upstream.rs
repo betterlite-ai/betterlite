@@ -178,6 +178,21 @@ fn compare_captured_body(
     right: &ProviderRequest,
     selected: &BTreeSet<&str>,
 ) -> Result<(), Difference> {
+    if captured_bodies_equal(index, left, right, selected) {
+        return Ok(());
+    }
+    Err(Difference {
+        pointer: format!("/upstream/{index}/body"),
+        message: BODIES_DIFFER.to_owned(),
+    })
+}
+
+fn captured_bodies_equal(
+    index: usize,
+    left: &ProviderRequest,
+    right: &ProviderRequest,
+    selected: &BTreeSet<&str>,
+) -> bool {
     let base = format!("/upstream/{index}/body");
     let ignored: Vec<&str> = selected
         .iter()
@@ -185,23 +200,15 @@ fn compare_captured_body(
         .filter_map(|pointer| pointer.strip_prefix(base.as_str()))
         .filter(|remainder| remainder.starts_with('/'))
         .collect();
-    let different = if ignored.is_empty() || !json_body(left) || !json_body(right) {
-        left.body != right.body
-    } else {
-        let (mut left_value, mut right_value) = (left.body.clone(), right.body.clone());
-        for json_pointer in ignored {
-            remove_pointer(&mut left_value, json_pointer);
-            remove_pointer(&mut right_value, json_pointer);
-        }
-        left_value != right_value
-    };
-    if different {
-        return Err(Difference {
-            pointer: base,
-            message: BODIES_DIFFER.to_owned(),
-        });
+    if ignored.is_empty() || !json_body(left) || !json_body(right) {
+        return left.body == right.body;
     }
-    Ok(())
+    let (mut left_value, mut right_value) = (left.body.clone(), right.body.clone());
+    for json_pointer in ignored {
+        remove_pointer(&mut left_value, json_pointer);
+        remove_pointer(&mut right_value, json_pointer);
+    }
+    left_value == right_value
 }
 
 // capture_request keeps raw bodies as bytes and a body it cannot parse as a JSON string
