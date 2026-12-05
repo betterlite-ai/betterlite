@@ -1,7 +1,6 @@
 import asyncio
 import json
 from typing import Final, Literal, NotRequired, TypedDict
-from unittest.mock import patch
 
 from fastapi import HTTPException
 from litellm.experimental_mcp_client.client import MCPClient
@@ -43,11 +42,13 @@ class Output(TypedDict):
 
 
 class Recorder:
-    def __init__(self) -> None:
+    def __init__(self, server_id: str) -> None:
+        self.server_id = server_id
         self.source = AuthResolution.unresolved
 
     def __call__(self, server_id: str, source: AuthResolution) -> None:
-        self.source = source
+        if server_id == self.server_id:
+            self.source = source
 
 
 class PreviewClient(MCPClient):
@@ -74,21 +75,21 @@ JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 def run(value: Input) -> JsonValue:
     server = SERVER.validate_python(value["server"])
-    recorder = Recorder()
+    recorder = Recorder(server.server_id)
+    saved_client = manager.MCPClient  # type: ignore[attr-defined, misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L66
+    saved_record = manager.record_auth_resolution  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L90
+    manager.MCPClient = PreviewClient  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L66
+    manager.record_auth_resolution = recorder  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L90
     try:
-        with (
-            patch.object(manager, "MCPClient", PreviewClient),
-            patch.object(manager, "record_auth_resolution", recorder),
-        ):
-            result = asyncio.run(
-                manager.MCPServerManager().get_prompt_from_server(
-                    server,
-                    None,
-                    "preview",
-                    mcp_auth_header=value["override"],
-                    extra_headers=value["headers"],
-                )
+        result = asyncio.run(
+            manager.MCPServerManager().get_prompt_from_server(
+                server,
+                None,
+                "preview",
+                mcp_auth_header=value["override"],
+                extra_headers=value["headers"],
             )
+        )
         description = result.description
         if description is None:
             raise ValueError("preview returned no environment")
@@ -104,4 +105,7 @@ def run(value: Input) -> JsonValue:
         output = Output(
             status=error.status_code, source=recorder.source.value, env=None, forwarded={},
         )
+    finally:
+        manager.MCPClient = saved_client  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L66
+        manager.record_auth_resolution = saved_record  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L90
     return JSON.validate_json(json.dumps(output))
