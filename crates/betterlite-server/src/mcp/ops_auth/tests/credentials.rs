@@ -120,7 +120,7 @@ async fn byok_fails_closed(
         proxy_base_url: "",
         root_path: "/edge",
     };
-    let target = server(r#""is_byok":true""#);
+    let target = server(r#""is_byok":true"#);
     assert!(matches!(
         checks.lookup(&target, user).await.unwrap(),
         Lookup::IdentityMissing | Lookup::Unavailable
@@ -143,7 +143,7 @@ async fn byok_fails_closed(
             "Bearer resource_metadata=\"/edge/v1/mcp/oauth/protected-resource\"".to_owned()
         })
     );
-    let ordinary = server(r#""is_byok":false""#);
+    let ordinary = server(r#""is_byok":false"#);
     checks.check(&ordinary, user).await.unwrap();
     assert!(matches!(
         checks.lookup(&ordinary, user).await.unwrap(),

@@ -373,7 +373,7 @@ fn diagnostics_are_request_scoped() {
 
 #[test]
 fn delegated_oauth_preserves_extra() {
-    let target = server(r#""auth_type":"oauth2","delegate_auth_to_upstream":true""#);
+    let target = server(r#""auth_type":"oauth2","delegate_auth_to_upstream":true"#);
     let raw = vec![("x-litellm-api-key".to_owned(), SecretString::from("proxy"))];
     let oauth = headers(&[("Authorization", "Bearer upstream"), ("X-Other", "value")]);
     let specific = ServerAuthHeaders::from([("first".to_owned(), Headers::new())]);

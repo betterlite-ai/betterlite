@@ -5,7 +5,7 @@ from http import HTTPStatus
 from typing import Literal, NotRequired, TypedDict
 
 from httpx import ASGITransport, AsyncClient
-from httpx_sse import aconnect_sse
+from httpx_sse import EventSource
 from litellm.proxy._experimental.mcp_server import operations
 from litellm.proxy._experimental.mcp_server.byok_credential_cache import cache_byok_credential
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
@@ -92,7 +92,7 @@ async def answer(input_value: Input) -> JsonValue:
         manager.config_mcp_servers = {server.server_id: server}
     try:
         if input_value["operation"] == "initialize":
-            return await initialize_answer(input_value["fallback"])
+            return await initialize_answer(input_value["fallback"], input_value["servers"])
         if input_value["operation"] == "byok":
             return await byok_answer(input_value, server)
         result = await operations.mcp_get_prompt(
@@ -158,10 +158,12 @@ class InitCall(TypedDict):
     params: InitParams
 
 
-async def initialize_answer(api_key: str | None) -> JsonValue:
+async def initialize_answer(api_key: str | None, servers: list[Server]) -> JsonValue:
     headers = {"Accept": "application/json, text/event-stream"}
     if api_key is not None:
         headers["x-litellm-api-key"] = api_key
+    if servers:
+        headers["x-mcp-servers"] = ",".join(server["server_id"] for server in servers)
     payload = InitCall(
         jsonrpc="2.0",
         id=1,
@@ -174,11 +176,11 @@ async def initialize_answer(api_key: str | None) -> JsonValue:
     )
     async with (
         AsyncClient(transport=ASGITransport(app=app)) as client,
-        aconnect_sse(client, "POST", "http://oracle/mcp", headers=headers, json=payload) as stream,
+        client.stream("POST", "http://oracle/mcp", headers=headers, json=payload) as response,
     ):
-        if stream.response.status_code != HTTPStatus.OK:
-            return {"status": stream.response.status_code}
-        async for event in stream.aiter_sse():
-            response = TypeAdapter(InitResponse).validate_json(event.data)
-            return {"instructions": response["result"].get("instructions")}
+        if response.status_code != HTTPStatus.OK:
+            return {"status": response.status_code}
+        async for event in EventSource(response).aiter_sse():
+            initialized = TypeAdapter(InitResponse).validate_json(event.data)
+            return {"instructions": initialized["result"].get("instructions")}
     return {"instructions": None}
