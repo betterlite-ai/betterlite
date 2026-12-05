@@ -1,0 +1,45 @@
+task: B031
+deviations:
+  - what: >-
+      A buffered Vertex Gemini answer is projected into the chat response type and written again before it
+      leaves provider_call.rs, so a top-level ModelResponse attribute and the choice or message
+      provider_specific_fields it does not model, such as vertex_ai_grounding_metadata, safety_results,
+      citation_metadata and native_finish_reason, do not reach the client, and neither do the message's
+      images and thinking_blocks lists.
+    why: >-
+      routes/chat/streaming.rs belongs to B10234 and rejects an OperationResult::VertexAi answer, so the
+      chat route reaches the vertex operation through provider_call.rs, which converts the answer to the
+      ChatCompletion shape that route accepts. The streamed answer keeps the provider's own frames.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/gemini/vertex_and_google_ai_studio_gemini.py#L2099
+  - what: >-
+      Every streamed chat frame is parsed as the typed chunk and written again, so a delta key the type
+      does not model, provider_specific_fields included, is dropped before the client sees it.
+    why: >-
+      The typed chunk denies unknown fields and the chat route only writes typed chunks. The typed delta
+      models role, content, refusal, tool calls, function call, reasoning content and thinking blocks,
+      which covers every other key the vertex streams produce.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1507-L1524
+  - what: >-
+      A streamed usage carries no cost and no reasoning_tokens for a Vertex answer that reports none,
+      where LiteLLM's proxy writes both into the final usage chunk.
+    why: >-
+      The cost is stamped by the proxy's stream builder from its pricing table, and the builder passes
+      reasoning_tokens=0 into every streamed usage. betterlite's usage type has neither field and the
+      vertex usage reports only the counters the provider sent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
+  - what: >-
+      A streamed vertex chat always asks its provider for usage, even over an explicit include_usage false;
+      LiteLLM's proxy keeps an explicit false under always_include_stream_usage: true and sends no usage
+      request at all under false.
+    why: >-
+      The chat route does not run the proxy's pre-call stream-usage rewrite, so the vertex dispatch applies
+      the policy's default branch itself and has no general_settings to read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L503-L530
+  - what: >-
+      A buffered Agent Engine answer larger than 16 MiB is refused with a body-too-large transport
+      failure, where LiteLLM reads the whole response text into memory with no cap.
+    why: >-
+      An unbounded buffered body can exhaust gateway memory, so betterlite applies the 16 MiB cap it puts
+      on every buffered response before extending the buffer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/agent_engine/transformation.py#L303
+kept_bugs: []

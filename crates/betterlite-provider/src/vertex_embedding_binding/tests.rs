@@ -180,6 +180,7 @@ fn configured_settings() -> (VertexSettings, EmbeddingSettings) {
         project: None,
         credentials: None,
         api_base: Some("https://settings.example".to_owned()),
+        default_thinking_level_low: None,
         deployments: Vec::new(),
     };
     (vertex, embedding)

@@ -1,13 +1,16 @@
 use super::logging::PartnerLogging;
 use crate::compatible_chat_call::execution::CompatibleChatExecution;
 use crate::compatible_chat_call::send::CompatibleChatOutcome;
-use crate::compatible_chat_call::stream::CompatibleChatStream;
+use crate::compatible_chat_call::stream::CompatibleChatStream::{Decoder, Fake, Lines};
+use crate::compatible_chat_call::stream::{CompatibleChatStream, LineChunks};
+use betterlite_openai::compatible_line_stream::CompatibleLineChunk;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use betterlite_vertex::partner_openai::llama::stream::LlamaStreamState;
 use futures_util::StreamExt as _;
 use std::collections::VecDeque;
 use std::fmt;
+use std::future::ready;
 
 use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
@@ -78,8 +81,13 @@ pub(super) struct CompatibleStreamBridge {
 }
 
 impl CompatibleStreamBridge {
-    pub(super) fn new(stream: CompatibleChatStream, llama_model: Option<String>) -> Self {
+    pub(super) fn new(upstream: CompatibleChatStream, llama_model: Option<String>) -> Self {
         let llama = llama_model.as_ref().map(|_| LlamaStreamState::default());
+        let stream = match upstream {
+            Lines(lines) if llama_model.is_some() => Lines(without_blank_followers(lines)),
+            Lines(lines) => Lines(lines),
+            other @ (Fake(_) | Decoder(_)) => other,
+        };
         Self {
             stream,
             llama,
@@ -87,6 +95,19 @@ impl CompatibleStreamBridge {
             queued: VecDeque::new(),
         }
     }
+}
+
+// LiteLLM's iterator skips blank separator lines, and only the first decoded chunk opens the role.
+fn without_blank_followers(lines: LineChunks) -> LineChunks {
+    let mut first = true;
+    lines
+        .filter(move |item| {
+            let blank = matches!(item, Ok(chunk) if *chunk == CompatibleLineChunk::default());
+            let keep = first || !blank;
+            first = false;
+            ready(keep)
+        })
+        .boxed()
 }
 
 #[async_trait::async_trait]

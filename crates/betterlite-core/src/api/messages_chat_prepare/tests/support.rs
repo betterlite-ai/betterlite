@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::{Future, ready};
@@ -417,6 +418,8 @@ pub(crate) fn executor() -> ChatExecutor {
             .expect("the proxy policy resolves"),
     );
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).expect("the outbound client builds"),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
@@ -436,6 +439,16 @@ pub(crate) fn executor() -> ChatExecutor {
 
 pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: String::from("main-model"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {
