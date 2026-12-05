@@ -124,7 +124,7 @@ fn names_without_a_tool_are_skipped() {
 #[case::canonical_without_a_separator("my_search", "search", "-", false)]
 #[case::canonical_with_an_underscore("client_server_tool", "server_tool", "_", true)]
 #[case::underscore_canonical_with_a_dash_prefix("client-server_tool", "server_tool", "_", true)]
-#[case::unicode_prefix("é_server-tool", "server-tool", "-", true)]
+#[case::unicode_prefix("\u{e9}_server-tool", "server-tool", "-", true)]
 #[case::equal_length_but_different("server-tools", "server-tool", "-", false)]
 fn name_matches_canonical_cases(
     #[case] client_name: &str,

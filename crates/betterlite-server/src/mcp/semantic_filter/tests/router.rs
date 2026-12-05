@@ -25,7 +25,7 @@ fn new_stores_each_route_with_the_given_threshold() {
     assert_eq!(built.top_k, 5);
     assert_eq!(built.routes.len(), 1);
     assert_eq!(built.routes[0].name, "a");
-    assert_eq!(built.routes[0].score_threshold, 0.3_f64);
+    assert!(built.routes[0].score_threshold.total_cmp(&0.3_f64).is_eq());
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn add_appends_routes_with_the_given_threshold() {
         .unwrap();
     assert_eq!(built.routes.len(), 2);
     assert_eq!(built.routes[1].name, "b");
-    assert_eq!(built.routes[1].score_threshold, 0.25_f64);
+    assert!(built.routes[1].score_threshold.total_cmp(&0.25_f64).is_eq());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use super::support::listing_with_one_server;
 
-use crate::mcp::semantic_filter::catalog::ToolCatalog;
+use crate::mcp::semantic_filter::catalog::ToolCatalog as _;
 
 #[tokio::test]
 async fn catalog_lists_every_registry_id_and_its_server_tools() {

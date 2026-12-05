@@ -110,12 +110,11 @@ pub(super) async fn install_tools(
 ) -> Result<(), SemanticFilterError> {
     let names: Vec<String> = tools.iter().map(|tool| tool.name().to_owned()).collect();
     let descriptions: Vec<String> = tools.iter().map(SemanticTool::description).collect();
-    {
-        let mut state = filter.state.lock().await;
-        state.context_window_error = None;
-        // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
-        state.tool_names = names.iter().cloned().collect()
-    };
+    let mut state = filter.state.lock().await;
+    state.context_window_error = None;
+    // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
+    state.tool_names = names.iter().cloned().collect();
+    drop(state);
     let built = embed_texts(filter, &descriptions)
         .await
         .and_then(|vectors| ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold));

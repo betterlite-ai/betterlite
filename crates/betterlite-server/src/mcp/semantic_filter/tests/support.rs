@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::future::{Future, poll_fn};
+use std::future::{Future, poll_fn, ready};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -72,12 +72,12 @@ impl FixedEmbedder {
         drop_vectors: usize,
         duplicate: Option<String>,
     ) -> Self {
-        let vectors = vectors
+        let by_text = vectors
             .iter()
             .map(|(text, vector)| ((*text).to_owned(), vector.to_vec()))
             .collect();
         Self {
-            vectors: Arc::new(vectors),
+            vectors: Arc::new(by_text),
             failure,
             drop_vectors,
             duplicate,
@@ -368,7 +368,7 @@ fn demo_clients() -> UpstreamClients {
     UpstreamClients::new(services, settings, None, Arc::new(TokioClock))
 }
 
-struct CachelessInstructions;
+pub(crate) struct CachelessInstructions;
 
 impl ServerInstructions for CachelessInstructions {
     fn remember_instructions(&self, _server_id: &str, _instructions: Option<&str>) {}
@@ -386,15 +386,15 @@ impl ServerInstructions for CachelessInstructions {
     fn record_instructions_probe(&self, _server_id: &str) {}
 }
 
-struct SingleToolFetcher;
+pub(crate) struct SingleToolFetcher;
 
 impl ToolFetcher for SingleToolFetcher {
-    async fn fetch(
+    fn fetch(
         &self,
         _client: PreparedClient,
         _timeout: Duration,
-    ) -> Result<FetchedTools, Failure> {
-        Ok(FetchedTools {
+    ) -> impl Future<Output = Result<FetchedTools, Failure>> + Send {
+        ready(Ok(FetchedTools {
             tools: vec![McpTool {
                 name: "search".to_owned(),
                 description: Some("upstream search".to_owned()),
@@ -402,7 +402,7 @@ impl ToolFetcher for SingleToolFetcher {
                 extra: Object::new(),
             }],
             instructions: None,
-        })
+        }))
     }
 }
 

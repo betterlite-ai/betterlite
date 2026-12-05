@@ -30,8 +30,8 @@ fn parts_message(parts: Vec<ContentPart>) -> ChatMessage {
 
 fn part(kind: &str, text: Option<&str>) -> ContentPart {
     let mut fields = IndexMap::new();
-    if let Some(text) = text {
-        fields.insert(String::from("text"), serde_json::json!(text));
+    if let Some(value) = text {
+        fields.insert(String::from("text"), serde_json::json!(value));
     }
     ContentPart {
         kind: kind.to_owned(),
@@ -40,7 +40,7 @@ fn part(kind: &str, text: Option<&str>) -> ContentPart {
 }
 
 fn part_with_a_number() -> ContentPart {
-    serde_json::from_value(serde_json::json!({"type": "text", "text": 42})).unwrap()
+    serde_json::from_str(r#"{"type": "text", "text": 42}"#).unwrap()
 }
 
 #[test]

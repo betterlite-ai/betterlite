@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Barrier;
+use tokio::time::timeout;
 
 use super::support::{
     BarrierCatalog, DemoTool, EmptyCatalog, FixedEmbedder, ReplayFailure, StaticCatalog,
@@ -37,6 +38,7 @@ async fn build_indexes_every_registry_tool() {
     let router = state.tool_router.as_ref().unwrap();
     assert_eq!(router.top_k, 5);
     assert_eq!(router.routes.len(), 2);
+    drop(state);
 }
 
 #[tokio::test]
@@ -47,7 +49,7 @@ async fn build_fetches_servers_in_parallel() {
         ids: vec![String::from("one"), String::from("two")],
         barrier: Arc::new(Barrier::new(2)),
     };
-    let built = tokio::time::timeout(
+    let built = timeout(
         Duration::from_secs(5),
         filter.build_router_from_mcp_registry(&catalog),
     )
@@ -127,6 +129,7 @@ async fn build_continues_after_a_server_without_tools() {
     let router = state.tool_router.as_ref().unwrap();
     assert_eq!(router.routes.len(), 1);
     assert_eq!(router.routes.first().unwrap().name, "weather");
+    drop(state);
 }
 
 #[tokio::test]
@@ -211,6 +214,7 @@ async fn build_uses_the_tool_name_when_the_description_is_missing() {
     let state = filter.state.lock().await;
     let router = state.tool_router.as_ref().unwrap();
     assert_eq!(router.routes.first().unwrap().name, "weather");
+    drop(state);
 }
 
 #[tokio::test]

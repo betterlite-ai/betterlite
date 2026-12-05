@@ -36,10 +36,9 @@ async fn ensure_rechecks_missing_tools_after_waiting_for_the_lock() {
     let guard = filter.index_sync_lock.lock().await;
     let mut indexing = Box::pin(ensure_tools_indexed(&filter, &available));
     assert!(poll_pending_once(indexing.as_mut()).await);
-    {
-        let mut state = filter.state.lock().await;
-        state.tool_names.insert(String::from("one"));
-    }
+    let mut state = filter.state.lock().await;
+    state.tool_names.insert(String::from("one"));
+    drop(state);
     drop(guard);
     indexing.await.unwrap();
     assert!(embedder.batches().is_empty());
@@ -98,6 +97,7 @@ async fn ensure_accepts_zero_top_k_with_an_existing_router() {
     let router = state.tool_router.as_ref().unwrap();
     assert_eq!(router.top_k, 5);
     assert_eq!(router.routes.len(), 2);
+    drop(state);
 }
 
 #[tokio::test]
@@ -203,6 +203,7 @@ async fn ensure_keeps_the_existing_router_after_a_failed_add() {
     let state = filter.state.lock().await;
     let router = state.tool_router.as_ref().unwrap();
     assert_eq!(router.routes.len(), 1);
+    drop(state);
 }
 
 #[tokio::test]
