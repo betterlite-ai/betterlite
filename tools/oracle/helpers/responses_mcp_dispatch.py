@@ -177,7 +177,7 @@ def _file_search_args(value: CaseInput) -> dict[str, JsonValue]:
     return args
 
 
-def _call_view(recorded: dict[str, JsonValue]) -> JsonValue:
+def _call_view(recorded: dict[str, JsonValue]) -> dict[str, JsonValue]:
     forwarded = {name: recorded.get(name) for name in FORWARDED}
     params = {name: item for name, item in recorded.items() if name not in FORWARDED}
     return {
@@ -189,7 +189,7 @@ def _call_view(recorded: dict[str, JsonValue]) -> JsonValue:
     }
 
 
-def _search_view(recorded: dict[str, JsonValue], count: int) -> JsonValue:
+def _search_view(recorded: dict[str, JsonValue], count: int) -> dict[str, JsonValue]:
     return {
         "vector_store_id": recorded.get("vector_store_id"),
         "query": recorded.get("query"),
@@ -198,13 +198,13 @@ def _search_view(recorded: dict[str, JsonValue], count: int) -> JsonValue:
     }
 
 
-def _answer_view(response: ResponsesAPIResponse) -> JsonValue:
+def _answer_view(response: ResponsesAPIResponse) -> dict[str, JsonValue]:
     answer = ANSWER.validate_json(response.model_dump_json())
     kinds: list[JsonValue] = [item["type"] for item in answer["output"]]
     return {"id": answer["id"], "output_types": kinds}
 
 
-def _diagnostic(entry: Diagnostic, initial_id: str) -> JsonValue:
+def _diagnostic(entry: Diagnostic, initial_id: str) -> dict[str, JsonValue]:
     message = entry["message"]
     if message.startswith(INITIAL):
         message = f"{INITIAL} {initial_id}"
@@ -213,11 +213,11 @@ def _diagnostic(entry: Diagnostic, initial_id: str) -> JsonValue:
 
 def _view(
     path: str,
-    calls: list[JsonValue],
-    diagnostics: list[JsonValue],
-    searches: list[JsonValue],
+    calls: list[dict[str, JsonValue]],
+    diagnostics: list[dict[str, JsonValue]],
+    searches: list[dict[str, JsonValue]],
     outcome: dict[str, JsonValue],
-) -> JsonValue:
+) -> dict[str, JsonValue]:
     return {
         "path": path,
         "calls": calls,
@@ -250,12 +250,12 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
     finally:
         logger.removeHandler(capture)
         logger.setLevel(previous_level)
-    calls: list[JsonValue] = [_call_view(item) for item in provider.calls]
+    calls: list[dict[str, JsonValue]] = [_call_view(item) for item in provider.calls]
     initial = provider.ids[0] if provider.ids else ""
-    diagnostics: list[JsonValue] = [
+    diagnostics: list[dict[str, JsonValue]] = [
         _diagnostic(item, initial) for item in capture.entries
     ]
-    found: list[JsonValue] = (
+    found: list[dict[str, JsonValue]] = (
         [_search_view(item, len(searcher.results)) for item in searcher.requests]
         if path == "file_search"
         else []
