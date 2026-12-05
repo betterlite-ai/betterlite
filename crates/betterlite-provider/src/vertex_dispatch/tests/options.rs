@@ -145,6 +145,33 @@ async fn additional_drop_params_keeps_a_named_provider_option_out_of_the_body() 
     assert_eq!(dropped_body.get("safetySettings"), None);
 }
 
+// LiteLLM drops a named option before the OpenAI mapper, so a dropped top_k never becomes generationConfig.top_k
+#[tokio::test]
+async fn additional_drop_params_drops_an_openai_mapped_option_before_mapping() {
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).expect("the messages parse");
+    let litellm_params = Object::new();
+    let kept = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"top_k":40}"#,
+        &VertexDispatchSettings::default(),
+    );
+    let kept_body = upstream_body(&messages, &kept, &litellm_params).await;
+    assert_eq!(mapped_top_k(&kept_body), Some(40));
+    let dropped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"top_k":40,"additional_drop_params":["top_k"]}"#,
+        &VertexDispatchSettings::default(),
+    );
+    let dropped_body = upstream_body(&messages, &dropped, &litellm_params).await;
+    assert_eq!(mapped_top_k(&dropped_body), None);
+}
+
+fn mapped_top_k(body: &Object) -> Option<i64> {
+    let Some(Json::Object(config)) = body.get("generationConfig") else {
+        return None;
+    };
+    integer(config, "top_k")
+}
+
 async fn upstream_body(messages: &[Message], options: &Object, litellm_params: &Object) -> Object {
     let lookup = CatalogLookup {
         catalog: Arc::new(catalog()),

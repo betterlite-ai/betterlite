@@ -23,20 +23,27 @@ pub(crate) fn mapped_options(
     let schema = SchemaSettings::default();
     let thinking = thinking_settings(&settings.thinking);
     let support = CatalogMinimalSupport { catalog };
+    // LiteLLM's non_default_params comprehension leaves out every dropped name and the policy itself
+    let dropped = dropped_params(non_default);
+    let mut filtered = Object::new();
+    for (name, value) in non_default {
+        if name.as_str() != "additional_drop_params" && !dropped.contains(&name.as_str()) {
+            filtered.insert(name.clone(), value.clone());
+        }
+    }
     let context = OptionsContext {
         model,
-        non_default,
+        non_default: &filtered,
         settings: &options,
         schema: &schema,
         thinking: &thinking,
         support: &support,
     };
     let mut optional = Object::new();
-    map_options(non_default, &mut optional, &context).map_err(rejection)?;
-    // LiteLLM's add_provider_specific_params_to_optional_params copies every option outside the OpenAI set as given, unless the drop policy names it
-    let dropped = dropped_params(non_default);
+    map_options(&filtered, &mut optional, &context).map_err(rejection)?;
+    // LiteLLM's add_provider_specific_params_to_optional_params copies every other option outside the OpenAI set as given
     #[rustfmt::skip]
-    for (name, value) in non_default { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) && !dropped.contains(&name.as_str()) { optional.insert(name.clone(), value.clone()); } }
+    for (name, value) in &filtered { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) { optional.insert(name.clone(), value.clone()); } }
     Ok(optional)
 }
 
