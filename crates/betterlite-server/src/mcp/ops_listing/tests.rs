@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::merge::{aggregate_server_key, filter_permissions, merge_tools};
+use super::{Operations, logging::Disabled};
 use crate::mcp::catalog_guard::types::MCPTool;
+use crate::mcp::ops_scoping::denial::Denial;
 use betterlite_mcp::faults::list_outcomes::{ServerListOk, ServerOutcome};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -18,6 +20,17 @@ fn tool(name: &str) -> MCPTool {
     let mut result: MCPTool = serde_json::from_str(r#"{"name":"","inputSchema":{}}"#).unwrap();
     name.clone_into(&mut result.name);
     result
+}
+
+fn operations(fake: &Fake) -> Operations<Fake, Fake, Fake, Disabled> {
+    Operations {
+        source: fake.clone(),
+        credentials: fake.clone(),
+        access: fake.clone(),
+        log: Disabled,
+        prefixes: PrefixPolicy::default(),
+        timeout: Duration::from_secs(5),
+    }
 }
 
 #[rstest]
@@ -91,10 +104,13 @@ fn duplicate_tools_keep_order() {
     );
 }
 
+mod credentials;
 #[path = "tests/fixtures/support.rs"]
 mod fixtures;
+mod logging;
+mod native;
 
-use self::fixtures::{Fake, Mode, operations, request};
+use self::fixtures::{Fake, Mode, REQUEST};
 use super::backend::DiscoveryKind;
 use betterlite_mcp::faults::list_outcomes::{ListFaultCategory, ServerListFault};
 use std::collections::BTreeMap;
@@ -119,7 +135,7 @@ async fn failed_server_keeps_healthy(
     second.fields.alias = Some("second".to_owned());
     fake.servers.push(second);
     fake.modes.insert("internal".to_owned(), mode);
-    let listing = operations(&fake).tools(&request()).await.unwrap();
+    let listing = operations(&fake).tools(&REQUEST).await.unwrap();
     assert_eq!(
         listing
             .tools
@@ -151,7 +167,7 @@ async fn servers_run_together() {
     second.fields.alias = Some("second".to_owned());
     fake.servers.push(second);
     let started = Instant::now();
-    let listing = operations(&fake).tools(&request()).await.unwrap();
+    let listing = operations(&fake).tools(&REQUEST).await.unwrap();
     assert_eq!(started.elapsed(), Duration::from_secs(2));
     assert_eq!(
         listing
@@ -179,7 +195,7 @@ async fn filters_before_display(#[case] proxy: bool, #[case] expected: &str) {
     record.fields.disallowed_tools = Some(vec!["write".to_owned()]);
     record.fields.tool_name_to_display_name =
         Some(BTreeMap::from([("read".to_owned(), "shown".to_owned())]));
-    let mut input = request();
+    let mut input = REQUEST;
     input.proxy_mode = proxy;
     let listing = operations(&fake).tools(&input).await.unwrap();
     assert_eq!(listing.tools.len(), 1);
@@ -198,7 +214,7 @@ async fn filters_before_display(#[case] proxy: bool, #[case] expected: &str) {
 async fn empty_permissions_hide_tools() {
     let mut fake = Fake::default();
     fake.allowed = Some(Vec::new());
-    let listing = operations(&fake).tools(&request()).await.unwrap();
+    let listing = operations(&fake).tools(&REQUEST).await.unwrap();
     assert!(listing.tools.is_empty());
     assert_eq!(
         listing.outcomes,
@@ -208,7 +224,7 @@ async fn empty_permissions_hide_tools() {
         )]
     );
     fake.scope_status = 503;
-    let failed = operations(&fake).tools(&request()).await.unwrap();
+    let failed = operations(&fake).tools(&REQUEST).await.unwrap();
     assert_eq!(
         failed.outcomes,
         vec![(
@@ -225,13 +241,13 @@ async fn empty_permissions_hide_tools() {
 async fn scope_failure_policy() {
     let mut fake = Fake::default();
     fake.scope_status = 403;
-    let error = operations(&fake).tools(&request()).await.unwrap_err();
+    let error = operations(&fake).tools(&REQUEST).await.unwrap_err();
     assert!(matches!(
         error,
-        super::error::Error::Scope(crate::mcp::ops_scoping::denial::Denial::Forbidden { .. })
+        super::error::Error::Scope(Denial::Forbidden { .. })
     ));
     fake.scope_status = 500;
-    let listing = operations(&fake).tools(&request()).await.unwrap();
+    let listing = operations(&fake).tools(&REQUEST).await.unwrap();
     assert!(listing.tools.is_empty());
     assert!(listing.outcomes.is_empty());
     assert!(fake.calls.lock().unwrap().is_empty());
@@ -241,7 +257,7 @@ async fn scope_failure_policy() {
 async fn warmup_tracks_requested_tool() {
     let fake = Fake::default();
     let engine = operations(&fake);
-    let input = request();
+    let input = REQUEST;
     let record = fake.servers.first().unwrap();
     engine.warm_up(None, "read", &fake.servers, &input).await;
     engine.warm_up(Some(record), "read", &[], &input).await;
@@ -266,15 +282,15 @@ async fn failed_warmup_is_retryable() {
     let engine = operations(&fake);
     let record = fake.servers.first().unwrap();
     engine
-        .warm_up(Some(record), "read", &fake.servers, &request())
+        .warm_up(Some(record), "read", &fake.servers, &REQUEST)
         .await;
     engine
-        .warm_up(Some(record), "read", &fake.servers, &request())
+        .warm_up(Some(record), "read", &fake.servers, &REQUEST)
         .await;
     assert_eq!(*fake.calls.lock().unwrap(), ["internal", "internal"]);
     fake.scope_status = 500;
     operations(&fake)
-        .warm_up(Some(record), "read", &fake.servers, &request())
+        .warm_up(Some(record), "read", &fake.servers, &REQUEST)
         .await;
     assert_eq!(fake.calls.lock().unwrap().len(), 2);
 }
@@ -290,7 +306,7 @@ async fn discovery_keeps_healthy(#[case] kind: DiscoveryKind) {
     second.fields.server_id = "second".to_owned();
     fake.servers.push(second);
     fake.modes.insert("internal".to_owned(), Mode::Panic);
-    let items = operations(&fake).discover(kind, &request()).await;
+    let items = operations(&fake).discover(kind, &REQUEST).await;
     let count = match kind {
         DiscoveryKind::Prompts => items.prompts.len(),
         DiscoveryKind::Resources => items.resources.len(),
@@ -299,7 +315,7 @@ async fn discovery_keeps_healthy(#[case] kind: DiscoveryKind) {
     assert_eq!(count, 1);
     assert_eq!(*fake.calls.lock().unwrap(), ["internal", "second"]);
     fake.scope_status = 403;
-    let denied = operations(&fake).discover(kind, &request()).await;
+    let denied = operations(&fake).discover(kind, &REQUEST).await;
     assert!(denied.prompts.is_empty());
     assert!(denied.resources.is_empty());
     assert!(denied.templates.is_empty());

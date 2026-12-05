@@ -3,11 +3,10 @@
 use super::{server, tool};
 use crate::mcp::catalog_guard::types::MCPTool;
 use crate::mcp::ops_auth::{HeaderInput, PreparedHeaders};
+use crate::mcp::ops_listing::Request;
 use crate::mcp::ops_listing::backend::{Backend, DiscoveryItems, DiscoveryKind, ServerCall};
 use crate::mcp::ops_listing::credentials::{CredentialError, Credentials};
-use crate::mcp::ops_listing::logging::Disabled;
 use crate::mcp::ops_listing::scope::Scope;
-use crate::mcp::ops_listing::{Operations, Request};
 use crate::mcp::ops_scoping::denial::{Denial, ErrorDetail};
 use crate::mcp::ops_scoping::resolution::ScopeError;
 use crate::mcp::tool_listing::error::{Failure, ListingError, map_failure};
@@ -15,7 +14,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::allowed_union::UnionError;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::errors::HttpException;
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
@@ -182,30 +180,17 @@ impl Scope for Fake {
     }
 }
 
-pub(super) fn operations(fake: &Fake) -> Operations<Fake, Fake, Fake, Disabled> {
-    Operations {
-        source: fake.clone(),
-        credentials: fake.clone(),
-        access: fake.clone(),
-        log: Disabled,
-        prefixes: PrefixPolicy::default(),
-        timeout: Duration::from_secs(5),
-    }
-}
-
-pub(super) fn request() -> Request<'static> {
-    Request {
-        headers: HeaderInput {
-            scope: None,
-            per_server: None,
-            fallback: None,
-            oauth: None,
-            raw: &[],
-            auth: None,
-        },
-        names: None,
-        client_ip: None,
-        root_path: "",
-        proxy_mode: false,
-    }
-}
+pub(in crate::mcp::ops_listing::tests) const REQUEST: Request<'static> = Request {
+    headers: HeaderInput {
+        scope: None,
+        per_server: None,
+        fallback: None,
+        oauth: None,
+        raw: &[],
+        auth: None,
+    },
+    names: None,
+    client_ip: None,
+    root_path: "",
+    proxy_mode: false,
+};
