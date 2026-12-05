@@ -1,7 +1,12 @@
 use crate::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use secrecy::SecretString;
 
-pub use crate::providers::vertex::thinking::gemini_thinking_settings::GeminiThinkingSettings;
+// the budgets follow LiteLLM's constants order: minimal, minimal-flash, minimal-pro, minimal-flash-lite, low, medium, high, disable
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GeminiThinkingSettings {
+    pub budgets: [i64; 8],
+    pub default_thinking_level_low: bool,
+}
 
 // The module-level values _complete_vertex_ai and _complete_vertex_ai_beta fall back to, resolved once at load.
 #[derive(Clone, Debug, Default)]

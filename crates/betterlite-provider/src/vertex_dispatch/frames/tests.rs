@@ -8,9 +8,9 @@ use betterlite_core::api::response_chat_dispatch::port::{BridgeStream, TypedChun
 use betterlite_core::message_utilities::response_streams::iterators::ModelResponseIterator;
 use betterlite_models::decisions::Json;
 use betterlite_models::usage_sum::{CompletionTokensDetails, PromptTokensDetails, Usage};
+use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
 use betterlite_openai::stream::chunk::{Chunk, Delta, Function, ToolCall};
 use betterlite_vertex::gemini_candidates::choice::{Delta as GeminiDelta, StreamChoice};
-use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_http::stream::{GeminiHttpStream, StreamSetup};
 use betterlite_vertex::gemini_metadata::extension::MetadataExtension;
@@ -478,14 +478,14 @@ async fn a_failed_source_ends_the_stream_with_its_typed_failure() {
     let Err(failure) = failure else {
         panic!("the failed source answers a failure");
     };
-    let typed = failure
-        .downcast_ref::<GeminiStreamError>()
-        .expect("the source keeps its typed failure");
+    // the refused URL reaches the seam as the caller's own refusal, after the transport error is logged
     assert!(matches!(
-        typed,
-        GeminiStreamError::Http(GeminiHttpError::Transport {
-            source: PostError::Url(_)
-        })
+        failure,
+        VertexChatFailure::Rejected {
+            status: 400,
+            kind: VertexRejection::Refused,
+            ..
+        }
     ));
     assert!(state.closed);
     assert!(state.next_frame().await.is_none());
@@ -607,10 +607,12 @@ async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
         panic!("the failed bridge answers a failure");
     };
     assert!(matches!(
-        failure
-            .downcast_ref::<BridgeStreamError>()
-            .expect("the bridge keeps its typed failure"),
-        BridgeStreamError::Json(_)
+        failure,
+        VertexChatFailure::Rejected {
+            status: 500,
+            kind: VertexRejection::Body,
+            ..
+        }
     ));
     assert!(frames.next().await.is_none());
 }

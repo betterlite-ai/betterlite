@@ -2,6 +2,7 @@ use betterlite_env::EnvError;
 
 use crate::loader::EnvironmentLookup;
 use crate::types::LiteLlmSettings;
+use crate::vertex::GeminiThinkingSettings;
 
 const VARIABLES: [&str; 8] = [
     "DEFAULT_REASONING_EFFORT_MINIMAL_THINKING_BUDGET",
@@ -14,13 +15,6 @@ const VARIABLES: [&str; 8] = [
     "DEFAULT_REASONING_EFFORT_DISABLE_THINKING_BUDGET",
 ];
 const DEFAULTS: [i64; 8] = [128, 1, 128, 512, 1024, 2048, 4096, 0];
-
-// the budgets follow LiteLLM's constants order: minimal, minimal-flash, minimal-pro, minimal-flash-lite, low, medium, high, disable
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GeminiThinkingSettings {
-    pub budgets: [i64; 8],
-    pub default_thinking_level_low: bool,
-}
 
 impl Default for GeminiThinkingSettings {
     fn default() -> Self {

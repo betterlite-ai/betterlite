@@ -7,6 +7,7 @@
 #[rustfmt::skip] use uuid::Uuid;
 
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::VertexAgentStream;
+#[rustfmt::skip] use crate::vertex_dispatch::execution::stream_failure;
 
 #[rustfmt::skip] use super::{OBJECT, encode};
 
@@ -20,7 +21,7 @@
         match current.next_chunk().await {
             Ok(Some(chunk)) => Some((encode(&chunk), current)),
             Ok(None) => None,
-            Err(error) => Some((Err(VertexFrameFailure::from(error)), current)),
+            Err(error) => Some((Err(stream_failure(error)), current)),
         }
     }))
 }

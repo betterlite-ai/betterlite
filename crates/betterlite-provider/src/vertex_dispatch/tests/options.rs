@@ -1,13 +1,20 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_config::vertex::{GeminiThinkingSettings, VertexDispatchSettings};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
+use betterlite_openai::chat_content::RefuseDownloads;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::message_content::Message;
+use betterlite_vertex::gemini_request::body::{BodyInput, transform};
+use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 
 use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::options::mapped_options;
+use crate::vertex_dispatch::runtime::CatalogLookup;
 
 fn catalog() -> ModelCatalog {
     ModelCatalog::parse(b"{}", UnknownFields::Reject).expect("the catalog parses")
@@ -114,6 +121,48 @@ fn provider_specific_options_survive_the_mapping() {
         panic!("the caller's safety settings stay a list");
     };
     assert_eq!(safety.len(), 1);
+}
+
+// LiteLLM's add_provider_specific_params_to_optional_params skips every provider option additional_drop_params names
+#[tokio::test]
+async fn additional_drop_params_keeps_a_named_provider_option_out_of_the_body() {
+    let kept = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"safety_settings":[{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"}]}"#,
+        &VertexDispatchSettings::default(),
+    );
+    assert!(kept.contains_key("safety_settings"));
+    let dropped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"safety_settings":[{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"}],"additional_drop_params":["safety_settings"]}"#,
+        &VertexDispatchSettings::default(),
+    );
+    assert_eq!(dropped.get("safety_settings"), None);
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).expect("the messages parse");
+    let litellm_params = Object::new();
+    let kept_body = upstream_body(&messages, &kept, &litellm_params).await;
+    assert!(kept_body.get("safetySettings").is_some());
+    let dropped_body = upstream_body(&messages, &dropped, &litellm_params).await;
+    assert_eq!(dropped_body.get("safetySettings"), None);
+}
+
+async fn upstream_body(messages: &[Message], options: &Object, litellm_params: &Object) -> Object {
+    let lookup = CatalogLookup {
+        catalog: Arc::new(catalog()),
+    };
+    let input = BodyInput {
+        provider: VertexCapabilityProvider::VertexAi,
+        model: "gemini-2.5-flash",
+        messages,
+        optional_params: options,
+        litellm_params,
+        cached_content: None,
+        modify_params: false,
+        schema_template: None,
+    };
+    transform(&input, &lookup, &RefuseDownloads)
+        .await
+        .expect("the upstream body builds")
+        .body
 }
 
 // LiteLLM's request builder pops extra_body out of the options and merges it into the body, so the mapping keeps it

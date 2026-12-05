@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use secrecy::ExposeSecret;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use crate::sections::vertex_credential_sources::credential_source::{
+    ConfiguredCredentials, CredentialSource,
+};
 use crate::vertex::VertexDispatchSettings;
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<VertexDispatchSettings, ConfigError> {
@@ -250,7 +252,7 @@ fn parses_the_environment_credentials_as_a_source() {
     assert!(matches!(
         parsed.credentials.as_deref(),
         Some(ConfiguredCredentials::Source(
-            crate::sections::vertex_credential_sources::credential_source::CredentialSource::AuthorizedUser(_)
+            CredentialSource::AuthorizedUser(_)
         ))
     ));
 }

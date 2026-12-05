@@ -1,5 +1,5 @@
 #[rustfmt::skip] use async_trait::async_trait;
-#[rustfmt::skip] use std::{collections::BTreeMap, error::Error, future::Future, pin::Pin, sync::Arc, time::Duration};
+#[rustfmt::skip] use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
 #[rustfmt::skip] use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
 #[rustfmt::skip] use betterlite_config::vertex::VertexDispatchSettings;
 #[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
@@ -131,8 +131,8 @@ where Client: PredictionClient {
 #[rustfmt::skip] fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer, VertexChatFailure> {
     match completion {
         LegacyCompletion::Response(result) => Ok(VertexChatAnswer::Complete { body: serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4))?, headers: HeaderMap::new() }),
-        LegacyCompletion::Chunks(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source), model), headers: HeaderMap::new() }),
-        LegacyCompletion::Prediction(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source), model), headers: HeaderMap::new() }),
+        LegacyCompletion::Chunks(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source, LegacyVertexError::Delegated), model), headers: HeaderMap::new() }),
+        LegacyCompletion::Prediction(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(texts(source, LegacyVertexError::Prediction), model), headers: HeaderMap::new() }),
         LegacyCompletion::Words(source) => Ok(VertexChatAnswer::Stream { frames: frames::legacy(stream::iter(source).map(|word| Ok::<String, VertexFrameFailure>(word)), model), headers: HeaderMap::new() }),
         LegacyCompletion::FakeStream(source) => Ok(VertexChatAnswer::Stream { frames: frames::fake(source, model), headers: HeaderMap::new() }),
     }
@@ -143,15 +143,14 @@ where Client: PredictionClient {
         LegacyMessage::Copied(_) | LegacyMessage::Unchanged => None,
     }
 }
-// a legacy stream chunk is the text CustomStreamWrapper reads as the delta content
-#[rustfmt::skip] fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, VertexFrameFailure>> + Send + Unpin + 'static
+// a legacy stream chunk is the text CustomStreamWrapper reads as the delta content, and its typed failure becomes the seam's
+#[rustfmt::skip] fn texts<S, E>(source: S, wrap: fn(E) -> LegacyVertexError) -> impl Stream<Item = Result<String, VertexFrameFailure>> + Send + Unpin + 'static
 where
     S: Stream<Item = Result<LegacyChunk, E>> + Send + Unpin + 'static,
-    E: Error + Send + Sync + 'static,
 {
-    source.map(|item| match item {
+    source.map(move |item| match item {
         Ok(chunk) => Ok(chunk.text),
-        Err(error) => Err(VertexFrameFailure::from(error)),
+        Err(error) => Err(legacy_failure(wrap(error))),
     })
 }
 #[rustfmt::skip] pub(super) const fn request_deadline(timeout: Duration) -> Duration {
@@ -163,7 +162,7 @@ where
     };
     LegacyUsage { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, total_tokens: usage.total_tokens }
 }
-#[rustfmt::skip] fn read_failure(source: HttpError) -> VertexChatFailure {
+#[rustfmt::skip] pub(super) fn read_failure(source: HttpError) -> VertexChatFailure {
     match source {
         HttpError::Timeout => VertexChatFailure::Timeout,
         refused @ (HttpError::Required { .. } | HttpError::DotSegment { .. } | HttpError::UnsupportedProxyScheme { .. } | HttpError::InvalidProxyUrl { .. } | HttpError::Client(_) | HttpError::Request(_) | HttpError::TooLarge { .. }) => VertexChatFailure::Transport { source: TransportError::Rejected(refused) },
@@ -182,7 +181,7 @@ where
     }
 }
 
-#[rustfmt::skip] fn stream_failure(error: VertexAgentStreamError) -> VertexChatFailure {
+#[rustfmt::skip] pub(super) fn stream_failure(error: VertexAgentStreamError) -> VertexChatFailure {
     match error {
         VertexAgentStreamError::Provider(source) => agent_failure(&source),
         VertexAgentStreamError::Transport { source } => VertexChatFailure::Transport { source },

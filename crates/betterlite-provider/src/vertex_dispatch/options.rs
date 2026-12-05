@@ -33,10 +33,19 @@ pub(crate) fn mapped_options(
     };
     let mut optional = Object::new();
     map_options(non_default, &mut optional, &context).map_err(rejection)?;
-    // LiteLLM's add_provider_specific_params_to_optional_params copies every option outside the OpenAI set as given
+    // LiteLLM's add_provider_specific_params_to_optional_params copies every option outside the OpenAI set as given, unless the drop policy names it
+    let dropped = dropped_params(non_default);
     #[rustfmt::skip]
-    for (name, value) in non_default { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) { optional.insert(name.clone(), value.clone()); } }
+    for (name, value) in non_default { if !OPENAI_PARAMS.contains(&name.as_str()) && !matches!(value, Json::Null) && !dropped.contains(&name.as_str()) { optional.insert(name.clone(), value.clone()); } }
     Ok(optional)
+}
+
+// LiteLLM's _should_drop_param drops a name only when additional_drop_params is a list that holds it
+fn dropped_params(non_default: &Object) -> Vec<&str> {
+    let Some(Json::List(items)) = non_default.get("additional_drop_params") else {
+        return Vec::new();
+    };
+    items.iter().filter_map(Json::as_str).collect()
 }
 
 #[rustfmt::skip] const OPENAI_PARAMS: [&str; 45] = ["functions", "function_call", "temperature", "top_p", "n", "stream", "stream_options", "stop", "max_tokens", "max_completion_tokens", "modalities", "prediction", "audio", "presence_penalty", "frequency_penalty", "logit_bias", "user", "model", "custom_llm_provider", "response_format", "seed", "tools", "tool_choice", "max_retries", "logprobs", "top_logprobs", "extra_headers", "api_version", "parallel_tool_calls", "drop_params", "allowed_openai_params", "additional_drop_params", "messages", "reasoning_effort", "verbosity", "thinking", "web_search_options", "include_server_side_tool_invocations", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "store", "metadata", "context_management"];

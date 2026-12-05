@@ -1,8 +1,13 @@
 use std::collections::VecDeque;
 
+use betterlite_core::api::response_chat_dispatch::error::BridgeStreamError;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
-use betterlite_openai::chat::deployment::vertex::{VertexFrameFailure, VertexFrameStream};
+use betterlite_openai::chat::deployment::vertex::{
+    VertexChatFailure, VertexFrameFailure, VertexFrameStream, VertexRejection,
+};
 use futures_util::stream;
+
+use crate::vertex_dispatch::error::warn_rejection;
 
 // The partner operations already hand over ModelResponseStream values, so their frames pass through as sent
 pub(crate) fn bridge(stream: BridgeStream) -> VertexFrameStream {
@@ -20,6 +25,16 @@ struct BridgeState {
     stream: BridgeStream,
     pending: VecDeque<Result<Vec<u8>, VertexFrameFailure>>,
     done: bool,
+}
+
+// a bridge step fails with a typed partner-stream error, which the seam keeps as its rendered refusal
+fn bridge_failure(error: BridgeStreamError) -> VertexChatFailure {
+    warn_rejection(&error);
+    VertexChatFailure::Rejected {
+        status: 500,
+        kind: VertexRejection::Body,
+        message: error.to_string(),
+    }
 }
 
 impl BridgeState {
@@ -47,7 +62,7 @@ impl BridgeState {
                 }
                 Err(error) => {
                     self.done = true;
-                    return Some(Err(VertexFrameFailure::from(error)));
+                    return Some(Err(bridge_failure(error)));
                 }
             }
         }

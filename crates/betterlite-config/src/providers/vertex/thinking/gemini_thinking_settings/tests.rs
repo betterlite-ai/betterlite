@@ -6,8 +6,7 @@ use betterlite_env::EnvError;
 use rstest::rstest;
 
 use crate::types::LiteLlmSettings;
-
-use super::GeminiThinkingSettings;
+use crate::vertex::GeminiThinkingSettings;
 
 const DEFAULTS: [i64; 8] = [128, 1, 128, 512, 1024, 2048, 4096, 0];
 const OVERRIDES: [i64; 8] = [101, 2, 103, 104, 105, 106, 107, 108];

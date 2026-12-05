@@ -51,8 +51,8 @@ pub struct VertexChatCall<'call> {
     pub client: &'call ProxiedClient,
 }
 
-// A frame failure keeps its own source chain until the relay renders the stream's abort.
-pub type VertexFrameFailure = Box<dyn std::error::Error + Send + Sync>;
+// A frame failure is the call's own typed failure: a stream ends with the causes the dispatch maps.
+pub type VertexFrameFailure = VertexChatFailure;
 pub type VertexFrameStream =
     Pin<Box<dyn Stream<Item = Result<Vec<u8>, VertexFrameFailure>> + Send>>;
 pub type VertexChatFuture<'call> =

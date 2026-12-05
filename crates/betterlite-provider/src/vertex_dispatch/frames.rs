@@ -11,6 +11,8 @@ use betterlite_vertex::gemini_stream::chunk::{Choice as GeminiChoice, StreamChun
 use futures_util::stream;
 use uuid::Uuid;
 
+use super::gemini::stream_failure;
+
 mod bridge;
 #[rustfmt::skip]
 mod streams;
@@ -69,7 +71,7 @@ impl GeminiState {
                 Some(Ok(chunk)) => self.project(chunk),
                 Some(Err(error)) => {
                     self.closed = true;
-                    return Some(Err(VertexFrameFailure::from(error)));
+                    return Some(Err(stream_failure(error)));
                 }
                 None => self.close(),
             }

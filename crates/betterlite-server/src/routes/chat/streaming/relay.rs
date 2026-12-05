@@ -250,7 +250,7 @@ pub(super) fn relayed_stream(
     if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
         return Ok(frames);
     }
-    // A vertex frame keeps its own source chain until here, where the relay renders the stream's abort.
+    // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
     #[rustfmt::skip]
     if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result { return Ok(frames.map(|frame| frame.map_err(|failure| { tracing::warn!(error = ?failure, "the vertex stream failed"); HttpError::Timeout })).boxed()); }
     let OperationResult::Stream(stream) = result else {

@@ -15,7 +15,7 @@ use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
-use betterlite_vertex::gemini_http::error::GeminiHttpError;
+use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
 use betterlite_vertex::gemini_http::post::{GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use super::body;
 use super::error::{envelope, warn_rejection};
+use super::execution::read_failure;
 use super::frames;
 use super::options::mapped_options;
 use super::runtime::VertexChatRuntime;
@@ -196,6 +197,25 @@ pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
             }
         }
         GeminiCallError::Http(http) => http_failure(http),
+    }
+}
+
+// a frame's typed failure becomes the seam failure the relay logs, and a provider refusal keeps its status
+pub(super) fn stream_failure(error: GeminiStreamError) -> VertexChatFailure {
+    match error {
+        GeminiStreamError::Http(http) => http_failure(http),
+        GeminiStreamError::Timeout => VertexChatFailure::Timeout,
+        GeminiStreamError::Body { source } => read_failure(source),
+        other @ (GeminiStreamError::Line { .. }
+        | GeminiStreamError::TooLarge { .. }
+        | GeminiStreamError::Chunk(_)) => {
+            warn_rejection(&other);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Body,
+                message: other.to_string(),
+            }
+        }
     }
 }
 
