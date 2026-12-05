@@ -7,6 +7,7 @@ use super::regular::regular;
 use super::resolve::resolve_server;
 use super::tasks::{DuringTask, gather, timed};
 use super::{ToolCall, ToolCalls};
+use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::managed_openapi::{ManagedOpenApiCall, call};
 use crate::mcp::ops_auth::byok::CredentialRead;
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
@@ -88,7 +89,7 @@ where
                 context_values((calls.clients, calls.oauth), request, server, context).await?;
             openapi(
                 (calls.registry, calls.limits, calls.lookup.policy),
-                request,
+                (request.name, &request.arguments, request.wire_compat),
                 server,
                 &resolved,
             )
@@ -172,27 +173,24 @@ where
     )?;
     Ok(Some(AbortOnDropHandle::new(task)))
 }
-async fn openapi<Host>(
+async fn openapi(
     services: (&ToolRegistry, &CallLimits, &PrefixPolicy),
-    request: &ToolCall<'_, Host>,
+    (name, arguments, wire): (&str, &ToolArguments, WireCompat),
     server: &MCPServer,
     context: &OpenApiCallContext,
-) -> Result<ToolCallResult, CallError>
-where
-    Host: ProgressHost + Sync,
-{
-    let arguments: Object = serde_json::from_slice(&serde_json::to_vec(&request.arguments)?)?;
+) -> Result<ToolCallResult, CallError> {
+    let converted: Object = serde_json::from_slice(&serde_json::to_vec(arguments)?)?;
     invoke_openapi(
         services.0,
         services.1,
         ManagedOpenApiCall {
             server,
-            tool_name: request.name,
-            arguments: &arguments,
+            tool_name: name,
+            arguments: &converted,
             context,
             prefix_policy: services.2,
         },
-        request.wire_compat,
+        wire,
     )
     .await
 }
