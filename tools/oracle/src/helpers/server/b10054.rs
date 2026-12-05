@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use serde::Deserialize;
 use serde_json::Value;
 

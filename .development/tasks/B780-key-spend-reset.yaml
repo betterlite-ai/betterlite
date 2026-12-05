@@ -113,14 +113,14 @@ description: >-
   B779 mounts the one /key/{*tail} dispatcher in crates/betterlite-server/src/routes/key_regenerate.rs, so install the reset_spend handler into its typed slot there and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/key_spend_reset.rs
-    - crates/betterlite-server/src/key_spend_reset/**
+    - crates/betterlite-server-spend/src/key_spend_reset.rs
+    - crates/betterlite-server-spend/src/key_spend_reset/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/key_regenerate.rs
     - crates/betterlite-server/src/routes/key_regenerate/**
     - tools/oracle/cases/management/key-spend-reset/**
-    - crates/betterlite-server/src/key_spend_reset/fixtures.rs
-    - crates/betterlite-server/src/key_spend_reset/fixtures/**
+    - crates/betterlite-server-spend/src/key_spend_reset/fixtures.rs
+    - crates/betterlite-server-spend/src/key_spend_reset/fixtures/**
     - tools/oracle/helpers/b780.py
     - tools/oracle/helpers/b780/**
     - tools/oracle/src/helpers/server/b780.rs
@@ -165,12 +165,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_spend_reset::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^key_spend_reset::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_spend_reset::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_spend_reset::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/key_spend_reset::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/key_spend_reset::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/key-spend-reset/validation-before-authorization.yaml
   - tools/oracle/cases/management/key-spend-reset/http-detail-versus-proxy-error.yaml

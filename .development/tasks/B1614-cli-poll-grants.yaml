@@ -3,7 +3,7 @@ title: Bind CLI poll credentials to known team grants
 description: >-
   Build cli_poll_grants in betterlite-server and register GET /sso/cli/poll/{key_id}
   as a public endpoint authenticated by x-litellm-cli-poll-secret. Own _cli_sso_session_teams
-  and cli_poll_key. The team grants come from B10114's betterlite_server::cli_team_grants:
+  and cli_poll_key. The team grants come from B10114's betterlite_server_mcp::cli_team_grants:
   CliSsoTeamDetail, fetch_cli_sso_team_details (None for a failed lookup, an empty list for
   no teams, deleted membership targets left out) and selected_cached_cli_sso_team_detail.
   The poll gives that function the flow's cached team_details as they are. Call these

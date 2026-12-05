@@ -4,10 +4,10 @@ use std::time::SystemTime;
 
 use betterlite_db::daily_activity_contracts::DailyActivityScopeInput;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
-use betterlite_server::daily_activity::recovery::scope::{
+use betterlite_server_spend::daily_activity::recovery::scope::{
     ScopeIds, ScopeRequest, daily_activity_scope,
 };
-use betterlite_server::daily_activity::recovery::window::spend_logs_window;
+use betterlite_server_spend::daily_activity::recovery::window::spend_logs_window;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;

@@ -1,4 +1,4 @@
-use betterlite_server::route_inspection::{
+use betterlite_server_inference::route_inspection::{
     NamedEndpoint, NestedApp, Route, RouteInspectionError, get_app_routes,
     get_routes_for_mounted_app, safe_get_endpoint_name,
 };

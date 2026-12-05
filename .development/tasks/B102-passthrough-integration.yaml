@@ -90,8 +90,8 @@ scope:
     - crates/betterlite-config/src/sections/passthrough_runtime.rs
     - crates/betterlite-config/src/sections/passthrough_runtime/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/passthrough-runtime-*
-    - crates/betterlite-server/src/passthrough_integration.rs
-    - crates/betterlite-server/src/passthrough_integration/**
+    - crates/betterlite-server-passthrough/src/passthrough_integration.rs
+    - crates/betterlite-server-passthrough/src/passthrough_integration/**
     - tools/oracle/cases/server/pass-through-integration/**
   lint_tables: false
 references:

@@ -103,8 +103,8 @@ scope:
     - crates/betterlite-server-management/src/health_probe_modes/**
     - crates/betterlite-server-management/src/health_check_entry.rs
     - crates/betterlite-server-management/src/health_check_entry/**
-    - crates/betterlite-server/src/health_native_backend.rs
-    - crates/betterlite-server/src/health_native_backend/**
+    - crates/betterlite-server-ops/src/health_native_backend.rs
+    - crates/betterlite-server-ops/src/health_native_backend/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L1123-L1294

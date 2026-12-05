@@ -12,8 +12,10 @@ use betterlite_models::{catalog::BundledCatalog, decisions::Json};
 use betterlite_models::{model_registration::JsonObject, resolution::ResolutionContext};
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
-use betterlite_server::judge_targets::{call::JudgeCall, error::JudgeDispatchError, sdk::JudgeSdk};
-use betterlite_server::shadow_eval_validation::{
+use betterlite_server_inference::judge_targets::{
+    call::JudgeCall, error::JudgeDispatchError, sdk::JudgeSdk,
+};
+use betterlite_server_inference::shadow_eval_validation::{
     access::{AdminRole, require_admin},
     error::ShadowEvalRequestError,
     request::{ShadowEvalDirection, StartShadowEvalRequest, parse_shadow_eval_request},

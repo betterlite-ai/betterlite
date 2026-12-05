@@ -1,2 +1,15 @@
+pub mod langfuse_passthrough;
 pub mod media_relay_logging;
+pub mod pass_through_credentials;
 pub mod pass_through_logging;
+pub mod passthrough_azure_milvus;
+pub mod passthrough_common_routes;
+pub mod passthrough_deepgram_ws;
+pub mod passthrough_integration;
+pub mod passthrough_nvidia_relay;
+pub mod passthrough_openai_routes;
+pub mod passthrough_processor;
+pub mod passthrough_reply;
+pub mod passthrough_speech_routes;
+pub mod passthrough_vertex_live;
+pub mod vertex_passthrough_auth;

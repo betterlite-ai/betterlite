@@ -3,9 +3,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::shadow_eval_job_loading::cache::Clock;
-use betterlite_server::shadow_eval_job_loading::loader::ShadowJobLoader;
-use betterlite_server::shadow_eval_job_loading::sampling::{RequestAdmission, sampled_jobs};
+use betterlite_server_inference::shadow_eval_job_loading::cache::Clock;
+use betterlite_server_inference::shadow_eval_job_loading::loader::ShadowJobLoader;
+use betterlite_server_inference::shadow_eval_job_loading::sampling::{
+    RequestAdmission, sampled_jobs,
+};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 

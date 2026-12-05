@@ -52,11 +52,11 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/src/mcp/tool_search/settings.rs
-    - crates/betterlite-server/src/search_settings_routes.rs
-    - crates/betterlite-server/src/search_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/search_settings.rs
-    - crates/betterlite-server/fuzz/corpus/search_settings/**
+    - crates/betterlite-server-ops/src/search_settings_routes.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/search_settings.rs
+    - crates/betterlite-server-ops/fuzz/corpus/search_settings/**
     - crates/betterlite-config/src/search_settings.rs
     - crates/betterlite-config/src/search_settings/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/search-settings-*
@@ -66,8 +66,8 @@ scope:
     - tools/oracle/helpers/b1663/**
     - tools/oracle/src/helpers/server/b1663.rs
     - tools/oracle/src/helpers/server/b1663/**
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L473-L582
@@ -92,13 +92,13 @@ checks:
   commands:
     - id: search-settings-tests
       why: Search configuration routes confuse local callback state with saved activation or hide reinitialization failures incorrectly.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^search_settings_routes::/) - test(replays_the_search_settings_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^search_settings_routes::/) - test(replays_the_search_settings_corpus)'
     - id: search-settings-config
       why: Search settings are accepted over HTTP but their YAML blocks are not consumed.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^search_settings::tests::loads_search_settings/)'
     - id: search-settings-corpora
       why: Search bodies and configuration blocks have no new malformed-input replay examples.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/search_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/search-settings-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-config --no-tests=fail -E 'test(replays_the_search_settings_corpus) | test(replays_the_config_yaml_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/search_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/search-settings-*')" && cargo nextest run --locked -p betterlite-server-ops -p betterlite-config --no-tests=fail -E 'test(replays_the_search_settings_corpus) | test(replays_the_config_yaml_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/search-settings/three-get-defaults-and-schemas.yaml
   - tools/oracle/cases/management/search-settings/stored-disabled-versus-missing-enabled.yaml

@@ -64,8 +64,8 @@ description: >-
   legacy-list and pipeline records. B9322 proves loaded-config behavior over HTTP; B9323 and B079 exercise request consumers.
 scope:
   paths:
-    - crates/betterlite-server/src/policy_runtime.rs
-    - crates/betterlite-server/src/policy_runtime/**
+    - crates/betterlite-server-ops/src/policy_runtime.rs
+    - crates/betterlite-server-ops/src/policy_runtime/**
     - crates/betterlite-config/src/sections/policy_engine.rs
     - crates/betterlite-config/src/sections/policy_engine/**
     - crates/betterlite-config/fuzz/fuzz_targets/policy_settings.rs

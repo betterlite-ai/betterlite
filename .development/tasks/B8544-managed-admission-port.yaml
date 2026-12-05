@@ -11,7 +11,7 @@ description: >-
   crates/betterlite-auth/src/auth_admission/ports.rs and B4781's ports.rs first; use the method names and outcome types they define and
   add no third shape.
 
-  New betterlite-server module `managed_admission_port` (crates/betterlite-server/src/managed_admission_port.rs and
+  New betterlite-server module `managed_admission_port` (crates/betterlite-server-ops/src/managed_admission_port.rs and
   managed_admission_port/, declared by the skeleton). `AgentAdmission` is a struct holding the B4776 `AgentRegistry`, the B4778
   and B4780 `AgentAccessResolver`, the read-through registry lookup B4781's invoke step takes, and an
   `Option<AgentIdentityStore>`; take all four from B8645's AgentServices::new(config, shared) instead of building them here. Build it at server start: the store is Some exactly when the server holds a database pool (B700),
@@ -31,8 +31,8 @@ description: >-
   a database, and B855's own cases already cover the order.
 scope:
   paths:
-    - crates/betterlite-server/src/managed_admission_port.rs
-    - crates/betterlite-server/src/managed_admission_port/**
+    - crates/betterlite-server-ops/src/managed_admission_port.rs
+    - crates/betterlite-server-ops/src/managed_admission_port/**
     - crates/betterlite-server/src/state/auth_admission.rs
   lint_tables: false
 references:
@@ -52,10 +52,10 @@ checks:
   commands:
     - id: port-tests
       why: The port, its database-optional store or the error mapping is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^managed_admission_port::/) - test(/postgres/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^managed_admission_port::/) - test(/postgres/)'
     - id: port-postgres-tests
       why: The admission through the real identity store is missing or fails
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^managed_admission_port::/) & test(/postgres/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^managed_admission_port::/) & test(/postgres/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

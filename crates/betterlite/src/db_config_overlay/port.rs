@@ -4,10 +4,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
 use betterlite_db::database_faults::native::is_native_transport_error;
-use betterlite_server::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
-use betterlite_server::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-use betterlite_server::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::task::TaskTracker;
 

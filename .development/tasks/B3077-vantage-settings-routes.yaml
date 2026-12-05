@@ -16,8 +16,8 @@ description: >-
   store. Instances in the other callback lists stay, and already-bound scheduler jobs are not cancelled.
 scope:
   paths:
-    - crates/betterlite-server/src/finops/vantage_routes.rs
-    - crates/betterlite-server/src/finops/vantage_routes/**
+    - crates/betterlite-server-spend/src/finops/vantage_routes.rs
+    - crates/betterlite-server-spend/src/finops/vantage_routes/**
     - tools/oracle/cases/finops/vantage-routes/**
     - tools/oracle/helpers/b3077.py
     - tools/oracle/helpers/b3077/**
@@ -55,28 +55,28 @@ checks:
   commands:
     - id: get-settings-cases
       why: GET /vantage/settings route does not return masked settings or handle missing configuration
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::(get_settings|missing_settings)/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::(get_settings|missing_settings)/)'
     - id: update-no-fields-cases
       why: PUT /vantage/settings route does not reject requests with no fields provided
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::update_no_fields/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::update_no_fields/)'
     - id: update-settings-cases
       why: PUT /vantage/settings route does not update fields or handle missing settings
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::(update_settings|update_before_init)/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::(update_settings|update_before_init)/)'
     - id: init-settings-cases
       why: POST /vantage/init route does not store encrypted settings or enforce admin role
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::init_settings/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::init_settings/)'
     - id: delete-settings-cases
       why: DELETE /vantage/delete route does not remove settings, deregister callbacks, or handle absent configuration
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::delete_settings/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::delete_settings/)'
     - id: auth-error-cases
       why: Authorization and validation error responses do not match LiteLLM behavior
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::(auth_|validation_)/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::(auth_|validation_)/)'
     - id: decryption-error-cases
       why: Decryption failure handling does not raise appropriate errors
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::decrypt/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::decrypt/)'
     - id: masking-cases
       why: API key and integration token masking does not preserve first 4 and last 4 characters
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_routes::mask/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_routes::mask/)'
 oracle_cases:
   - tools/oracle/cases/finops/vantage-routes/get-settings-admin-view.yaml
   - tools/oracle/cases/finops/vantage-routes/get-settings-admin.yaml

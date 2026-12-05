@@ -1,7 +1,7 @@
-use betterlite_server::shadow_eval_job_loading::jobs::ShadowEvalDirection;
-use betterlite_server::shadow_eval_models::job::ShadowJob;
-use betterlite_server::shadow_eval_models::leg::ShadowLeg;
-use betterlite_server::shadow_eval_models::{ShadowEvalStatus, ShadowEvalTargetType};
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ShadowEvalDirection;
+use betterlite_server_inference::shadow_eval_models::job::ShadowJob;
+use betterlite_server_inference::shadow_eval_models::leg::ShadowLeg;
+use betterlite_server_inference::shadow_eval_models::{ShadowEvalStatus, ShadowEvalTargetType};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};

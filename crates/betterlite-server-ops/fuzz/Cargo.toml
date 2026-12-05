@@ -1,0 +1,30 @@
+[package]
+name = "betterlite-server-ops-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-server-ops = { path = ".." }
+libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+
+[[bin]]
+name = "cache_settings_parser"
+path = "fuzz_targets/cache_settings_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcp_iam_token"
+path = "fuzz_targets/gcp_iam_token.rs"
+test = false
+doc = false
+bench = false
