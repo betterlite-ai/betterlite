@@ -6,7 +6,7 @@ config: |
         model: ollama/nomic-embed-text
       # Register the unprefixed model before the backend entry so LiteLLM does
       # not consume the embedding fixture with an unrelated /api/show lookup.
-      model_info: {id: nomic-embed-text, mode: embedding}
+      model_info: {id: nomic-embed-text}
   router_settings: {num_retries: 0}
 env:
   OLLAMA_API_BASE: "{{upstream}}"
