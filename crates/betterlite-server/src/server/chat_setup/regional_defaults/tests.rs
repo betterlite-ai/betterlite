@@ -124,11 +124,45 @@ fn vertex_operation_copies_the_deployment_and_its_explicit_base() {
 #[test]
 fn the_pins_fill_the_matching_deployment_fields() {
     let deployments = pinned_deployments();
-    assert_primary_pins(&deployments);
-    assert_credential_pins(&deployments);
-    assert_secondary_pins(&deployments);
-    assert_unpinned(&deployments);
+    #[rustfmt::skip]
+    let expected: [PinView<'_>; 3] = [
+        (Some("proj-a"), Some("vertex_project"), Some(("vertex_ai_project", "proj-a-secondary")), Some("loc-a"), Some("vertex_location"), Some(("vertex_ai_location", "loc-a-secondary")), Some("primary-creds"), Some("vertex_credentials"), Some(("vertex_ai_credentials", "secondary-creds"))),
+        (Some("proj-b"), Some("vertex_ai_project"), None, None, None, None, Some("beta-creds"), Some("vertex_ai_credentials"), None),
+        (None, None, None, None, None, None, None, None, None),
+    ];
+    #[rustfmt::skip]
+    let actual: Vec<PinView<'_>> = deployments.iter().map(|deployment| (
+        deployment.vertex_project.as_deref(),
+        deployment.vertex_project_alias,
+        deployment.vertex_project_secondary.as_ref().map(|(name, value)| (*name, value.as_str())),
+        deployment.vertex_location.as_deref(),
+        deployment.vertex_location_alias,
+        deployment.vertex_location_secondary.as_ref().map(|(name, value)| (*name, value.as_str())),
+        credential(deployment),
+        deployment.vertex_credentials_alias,
+        deployment.vertex_credentials_secondary.as_ref().map(|(name, value)| (*name, value.expose_secret())),
+    )).collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        deployments[0].base_model,
+        Some(text("vertex_ai/gemini-2.5-pro"))
+    );
+    assert!(deployments[1].base_model.is_none());
+    assert!(deployments[2].base_model.is_none());
 }
+
+// the pin fields a deployment carries, as the embedding aliases fill them
+type PinView<'pin> = (
+    Option<&'pin str>,
+    Option<&'pin str>,
+    Option<(&'pin str, &'pin str)>,
+    Option<&'pin str>,
+    Option<&'pin str>,
+    Option<(&'pin str, &'pin str)>,
+    Option<&'pin str>,
+    Option<&'pin str>,
+    Option<(&'pin str, &'pin str)>,
+);
 
 fn pinned_deployments() -> Vec<ChatDeployment> {
     let config = load(DEPLOYMENTS);
@@ -158,64 +192,6 @@ fn pinned_deployments() -> Vec<ChatDeployment> {
     let mut deployments = chat.deployments;
     apply_pins(&mut deployments, &embedding);
     deployments
-}
-
-fn assert_primary_pins(deployments: &[ChatDeployment]) {
-    assert_eq!(deployments[0].vertex_project.as_deref(), Some("proj-a"));
-    assert_eq!(deployments[0].vertex_project_alias, Some("vertex_project"));
-    assert_eq!(
-        deployments[0].vertex_project_secondary,
-        Some(("vertex_ai_project", String::from("proj-a-secondary")))
-    );
-    assert_eq!(deployments[0].vertex_location.as_deref(), Some("loc-a"));
-    assert_eq!(
-        deployments[0].vertex_location_alias,
-        Some("vertex_location")
-    );
-    assert_eq!(
-        deployments[0].vertex_location_secondary,
-        Some(("vertex_ai_location", String::from("loc-a-secondary")))
-    );
-}
-
-fn assert_credential_pins(deployments: &[ChatDeployment]) {
-    assert_eq!(credential(&deployments[0]), Some("primary-creds"));
-    assert_eq!(
-        deployments[0].vertex_credentials_alias,
-        Some("vertex_credentials")
-    );
-    assert_eq!(
-        deployments[0]
-            .vertex_credentials_secondary
-            .as_ref()
-            .map(|(name, value)| (*name, value.expose_secret())),
-        Some(("vertex_ai_credentials", "secondary-creds"))
-    );
-    assert_eq!(
-        deployments[0].base_model,
-        Some(text("vertex_ai/gemini-2.5-pro"))
-    );
-}
-
-fn assert_secondary_pins(deployments: &[ChatDeployment]) {
-    assert_eq!(deployments[1].vertex_project.as_deref(), Some("proj-b"));
-    assert_eq!(
-        deployments[1].vertex_project_alias,
-        Some("vertex_ai_project")
-    );
-    assert!(deployments[1].vertex_project_secondary.is_none());
-    assert_eq!(credential(&deployments[1]), Some("beta-creds"));
-    assert_eq!(
-        deployments[1].vertex_credentials_alias,
-        Some("vertex_ai_credentials")
-    );
-    assert!(deployments[1].vertex_credentials_secondary.is_none());
-}
-
-fn assert_unpinned(deployments: &[ChatDeployment]) {
-    assert!(deployments[2].vertex_project.is_none());
-    assert!(deployments[2].vertex_project_secondary.is_none());
-    assert!(credential(&deployments[2]).is_none());
 }
 
 // A zero clock would keep the media cache's 600-second entries forever, so the fetcher reads the wall clock.
