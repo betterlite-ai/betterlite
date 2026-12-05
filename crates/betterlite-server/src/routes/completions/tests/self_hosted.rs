@@ -26,6 +26,7 @@ const CHAT_USAGE_STREAM: &str = concat!(
     "data: [DONE]\n\n",
 );
 const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const OLLAMA_CHAT_STREAM: &str = "{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"done\":false}\n{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n";
 
 fn config(source: &str) -> Config {
     ConfigLoader {
@@ -47,6 +48,14 @@ fn state(base: &str) -> Arc<ServerState> {
 fn included_state(base: &str) -> Arc<ServerState> {
     let source = format!(
         "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\ngeneral_settings:\n  always_include_stream_usage: true\n"
+    );
+    state_for(&config(&source))
+}
+
+// the native member the text route reaches through its own ollama_chat request transform
+fn ollama_state(base: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: ollama_chat/local-model, api_base: '{base}', timeout: 30}}\n"
     );
     state_for(&config(&source))
 }
@@ -199,6 +208,49 @@ async fn text_stream(given: StreamInputs) {
     );
 }
 
+// The native member's text stream: Ollama's NDJSON read as chunks and written back as the route's event stream.
+async fn ollama_chat_text_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = ollama_state(&format!("http://{address}"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED,
+        (200, OLLAMA_CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered.sent.starts_with("POST /api/chat "),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains(r#""stream":true"#),
+        "{}",
+        answered.sent
+    );
+    // the chat body is the member's own, so the bridge's route marker and the caller's usage options never reach it
+    assert!(
+        !answered.sent.contains("text_completion_route"),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        !answered.sent.contains("stream_options"),
+        "{}",
+        answered.sent
+    );
+    assert!(answered.raw.contains("hello"), "{}", answered.raw);
+    assert!(
+        answered.raw.ends_with("data: [DONE]\n\n"),
+        "{}",
+        answered.raw
+    );
+}
+
 #[derive(Clone, Copy)]
 enum Scenario {
     Buffered,
@@ -208,6 +260,7 @@ enum Scenario {
     TextStreamEmptyOptions,
     TextStreamAlwaysIncludesUsageKeepsFalse,
     TextStreamKeepsUsageWhenAsked,
+    OllamaChatTextStream,
 }
 
 #[rstest]
@@ -220,6 +273,7 @@ enum Scenario {
     Scenario::TextStreamAlwaysIncludesUsageKeepsFalse
 )]
 #[case::hosted_vllm_text_stream_keeps_usage_when_asked(Scenario::TextStreamKeepsUsageWhenAsked)]
+#[case::ollama_chat_text_stream(Scenario::OllamaChatTextStream)]
 #[tokio::test]
 async fn self_hosted_text_cases(#[case] scenario: Scenario) {
     match scenario {
@@ -243,6 +297,9 @@ async fn self_hosted_text_cases(#[case] scenario: Scenario) {
         }
         Scenario::TextStreamKeepsUsageWhenAsked => {
             text_stream(ASKS_FOR_USAGE).await;
+        }
+        Scenario::OllamaChatTextStream => {
+            ollama_chat_text_stream().await;
         }
     }
 }

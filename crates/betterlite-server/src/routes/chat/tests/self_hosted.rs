@@ -30,6 +30,9 @@ const STREAM_CHAT: &str =
     r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const STREAM: &str = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"local-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n";
+const OLLAMA_REPLY: &str = r#"{"model":"local-model","created":7,"message":{"role":"assistant","content":"hello over the local server"},"done":true,"done_reason":"stop","prompt_eval_count":3,"eval_count":2}"#;
+const OLLAMA_STREAM: &str = "{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"done\":false}\n{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n";
+const OLLAMA_HEADERS: &str = "content-type: application/x-ndjson\r\n";
 const JSON_HEADERS: &str = "content-type: application/json\r\n";
 const STREAM_HEADERS: &str = "content-type: text/event-stream\r\n";
 
@@ -74,6 +77,8 @@ enum Scenario {
     OpenaiKeyUnused,
     XinferenceOpenaiKeyUnused,
     DockerModelRunnerDummyKey,
+    OllamaChatBuffered,
+    OllamaChatStream,
 }
 
 // The model_list entry a case boots and the environment it boots with; the deployment's own base comes from the loopback where the case names one.
@@ -89,6 +94,9 @@ fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, Stri
         ),
         Scenario::DockerModelRunnerDummyKey => String::from(
             "model_list:\n  - {model_name: g, litellm_params: {model: docker_model_runner/local-model, timeout: 30}}\n",
+        ),
+        Scenario::OllamaChatBuffered | Scenario::OllamaChatStream => format!(
+            "model_list:\n  - {{model_name: g, litellm_params: {{model: ollama_chat/local-model, api_base: '{base}', timeout: 30}}}}\n"
         ),
     };
     // The OpenAI variables a self-hosted deployment must never read, and the one base docker_model_runner resolves from.
@@ -108,7 +116,10 @@ fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, Stri
             String::from("DOCKER_MODEL_RUNNER_API_BASE"),
             format!("{base}/engines/llama.cpp"),
         )]),
-        Scenario::HostedVllmBuffered | Scenario::HostedVllmStream => BTreeMap::new(),
+        Scenario::HostedVllmBuffered
+        | Scenario::HostedVllmStream
+        | Scenario::OllamaChatBuffered
+        | Scenario::OllamaChatStream => BTreeMap::new(),
     };
     (source, environment)
 }
@@ -120,6 +131,8 @@ struct Inputs {
     path: &'static str,
     authorization: Option<&'static str>,
     streamed: bool,
+    // the member's own request transform keeps the route's stream options, or drops them as ollama_chat does
+    stream_options: bool,
 }
 
 const BUFFERED: Inputs = Inputs {
@@ -129,6 +142,7 @@ const BUFFERED: Inputs = Inputs {
     path: "/v1/chat/completions",
     authorization: Some("Bearer fake-api-key"),
     streamed: false,
+    stream_options: false,
 };
 
 const STREAMED: Inputs = Inputs {
@@ -138,6 +152,7 @@ const STREAMED: Inputs = Inputs {
     path: "/v1/chat/completions",
     authorization: Some("Bearer fake-api-key"),
     streamed: true,
+    stream_options: true,
 };
 
 const XINFERENCE: Inputs = Inputs {
@@ -147,6 +162,7 @@ const XINFERENCE: Inputs = Inputs {
     path: "/v1/chat/completions",
     authorization: None,
     streamed: false,
+    stream_options: false,
 };
 
 const DOCKER_MODEL_RUNNER: Inputs = Inputs {
@@ -156,6 +172,27 @@ const DOCKER_MODEL_RUNNER: Inputs = Inputs {
     path: "/engines/llama.cpp/v1/chat/completions",
     authorization: Some("Bearer dummy-key"),
     streamed: false,
+    stream_options: false,
+};
+
+const OLLAMA_BUFFERED: Inputs = Inputs {
+    request: CHAT,
+    reply_headers: OLLAMA_HEADERS,
+    reply_body: OLLAMA_REPLY,
+    path: "/api/chat",
+    authorization: None,
+    streamed: false,
+    stream_options: false,
+};
+
+const OLLAMA_STREAMED: Inputs = Inputs {
+    request: STREAM_CHAT,
+    reply_headers: OLLAMA_HEADERS,
+    reply_body: OLLAMA_STREAM,
+    path: "/api/chat",
+    authorization: None,
+    streamed: true,
+    stream_options: false,
 };
 
 const fn inputs(scenario: Scenario) -> Inputs {
@@ -164,6 +201,8 @@ const fn inputs(scenario: Scenario) -> Inputs {
         Scenario::HostedVllmStream => STREAMED,
         Scenario::XinferenceOpenaiKeyUnused => XINFERENCE,
         Scenario::DockerModelRunnerDummyKey => DOCKER_MODEL_RUNNER,
+        Scenario::OllamaChatBuffered => OLLAMA_BUFFERED,
+        Scenario::OllamaChatStream => OLLAMA_STREAMED,
     }
 }
 
@@ -231,7 +270,7 @@ fn assert_reply(given: &Inputs, status: u16, headers: &HeaderMap, sent: &str, bo
         None => assert!(!lowered.contains("authorization:"), "{sent}"),
     }
     if given.streamed {
-        assert_stream_reply(headers, sent, body);
+        assert_stream_reply(given, headers, sent, body);
         return;
     }
     // the chat route names its stream flag even when it is false, since the router hands completion() one
@@ -245,7 +284,7 @@ fn assert_reply(given: &Inputs, status: u16, headers: &HeaderMap, sent: &str, bo
     );
 }
 
-fn assert_stream_reply(headers: &HeaderMap, sent: &str, body: Vec<u8>) {
+fn assert_stream_reply(given: &Inputs, headers: &HeaderMap, sent: &str, body: Vec<u8>) {
     assert_eq!(
         header(headers, "content-type"),
         Some("text/event-stream; charset=utf-8")
@@ -254,10 +293,14 @@ fn assert_stream_reply(headers: &HeaderMap, sent: &str, body: Vec<u8>) {
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
     assert!(text.contains("hello"), "{text}");
     // the chat route asks the member for usage; the text route is the one that leaves it out
-    assert!(
-        sent.contains(r#""stream_options":{"include_usage":true}"#),
-        "{sent}"
-    );
+    if given.stream_options {
+        assert!(
+            sent.contains(r#""stream_options":{"include_usage":true}"#),
+            "{sent}"
+        );
+    } else {
+        assert!(!sent.contains("stream_options"), "{sent}");
+    }
     assert!(sent.contains(r#""stream":true"#), "{sent}");
 }
 
@@ -267,6 +310,8 @@ fn assert_stream_reply(headers: &HeaderMap, sent: &str, body: Vec<u8>) {
 #[case::openai_key_unused(Scenario::OpenaiKeyUnused)]
 #[case::xinference_openai_key_unused(Scenario::XinferenceOpenaiKeyUnused)]
 #[case::docker_model_runner_dummy_key(Scenario::DockerModelRunnerDummyKey)]
+#[case::ollama_chat_buffered(Scenario::OllamaChatBuffered)]
+#[case::ollama_chat_stream(Scenario::OllamaChatStream)]
 #[tokio::test]
 async fn self_hosted_route_cases(#[case] scenario: Scenario) {
     run(scenario).await;
