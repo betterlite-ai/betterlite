@@ -34,6 +34,7 @@ struct RawParams {
     vertex_credentials: Option<Json>,
     vertex_ai_credentials: Option<Json>,
     api_base: Option<Json>,
+    base_model: Option<Json>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -98,6 +99,7 @@ fn pin_params(
         ("vertex_credentials", params.vertex_credentials),
         ("vertex_ai_credentials", params.vertex_ai_credentials),
         ("api_base", params.api_base),
+        ("base_model", params.base_model),
     ];
     let mut pinned = Extra::new();
     for (name, option) in named {

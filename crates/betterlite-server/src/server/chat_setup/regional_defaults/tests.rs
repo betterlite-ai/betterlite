@@ -135,6 +135,7 @@ fn the_pins_fill_the_matching_deployment_fields() {
                 ("vertex_location", text("loc-a")),
                 ("vertex_credentials", text("primary-creds")),
                 ("vertex_ai_credentials", text("secondary-creds")),
+                ("base_model", text("vertex_ai/gemini-2.5-pro")),
             ]),
             pins(&[
                 ("vertex_ai_project", text("proj-b")),
@@ -156,6 +157,10 @@ fn the_pins_fill_the_matching_deployment_fields() {
     assert_eq!(
         deployments[0].vertex_credentials_alias,
         Some("vertex_credentials")
+    );
+    assert_eq!(
+        deployments[0].base_model,
+        Some(text("vertex_ai/gemini-2.5-pro"))
     );
     assert_eq!(deployments[1].vertex_project.as_deref(), Some("proj-b"));
     assert_eq!(
