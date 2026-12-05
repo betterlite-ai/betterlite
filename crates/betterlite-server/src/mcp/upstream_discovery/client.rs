@@ -16,7 +16,7 @@ use tokio_util::{
     sync::CancellationToken,
     task::{AbortOnDropHandle, LocalPoolHandle, TaskTracker},
 };
-use tracing::{Instrument as _, instrument::WithSubscriber as _};
+use tracing::{Instrument as _, dispatcher::get_default, instrument::WithSubscriber as _};
 use url::Url;
 
 pub trait ClientFactory: Send + Sync {
@@ -123,7 +123,7 @@ where
     Output: Send + 'static,
 {
     let span = tracing::Span::current();
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let dispatch = get_default(Clone::clone);
     let task = AbortOnDropHandle::new(
         pool.spawn_pinned(move || factory().instrument(span).with_subscriber(dispatch)),
     );

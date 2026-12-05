@@ -161,6 +161,7 @@ async fn raw_headers_win() {
     assert!(observed.contains(&("prompt".to_owned(), "exact".to_owned())));
     assert!(observed.contains(&("argument".to_owned(), "value".to_owned())));
     assert!(observed.contains(&("uri".to_owned(), "file:///r".to_owned())));
+    drop(observed);
 }
 async fn detail_calls(manager: &Discovery<Fake>, server: &MCPServer) {
     let mut context = McpContext::default();
@@ -247,4 +248,5 @@ async fn caller_credentials_reach_client(#[case] obo: bool) {
         ("env/TOKEN".to_owned(), "Bearer one".to_owned())
     };
     assert!(observed.contains(&expected));
+    drop(observed);
 }

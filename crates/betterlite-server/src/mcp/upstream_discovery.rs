@@ -6,6 +6,7 @@ mod tests;
 
 use self::cache::DiscoveryCache;
 use self::client::{ClientFactory, Connection as _};
+use self::invalidation::TokenInvalidation;
 use self::key::{DiscoveryKey, discovery_key};
 use crate::mcp::upstream_auth::{AuthError, stdio::build_stdio_env, tokens::obo_subject_token};
 use crate::mcp::upstream_client::{ClientError, ClientRequest};
@@ -26,6 +27,7 @@ use betterlite_mcp::server_utils::{
 use secrecy::SecretString;
 use std::sync::Arc;
 use thiserror::Error;
+use tokio::task::JoinError;
 use url::Url;
 
 #[derive(Debug, Error)]
@@ -43,7 +45,7 @@ pub enum DiscoveryError {
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error("MCP discovery task failed")]
-    LocalTask(#[from] tokio::task::JoinError),
+    LocalTask(#[from] JoinError),
     #[error("invalid discovery cache entry")]
     InvalidEntry,
 }
@@ -64,6 +66,28 @@ impl Lists {
         self.prompts.invalidate(server_id);
         self.resources.invalidate(server_id);
         self.templates.invalidate(server_id);
+    }
+    pub async fn invalidate_user_oauth<Store, Legacy>(
+        &self,
+        user: &str,
+        server: &str,
+        store: &Store,
+        legacy: &Legacy,
+    ) where
+        Store: TokenInvalidation,
+        Legacy: TokenInvalidation,
+    {
+        self.invalidate(server);
+        if let Err(error) = store.invalidate(user, server).await {
+            tracing::warn!(
+                "Failed to invalidate cached MCP OAuth token for user={user} server={server}: {error}"
+            );
+        }
+        if let Err(error) = legacy.invalidate(user, server).await {
+            tracing::warn!(
+                "Failed to drop legacy cached MCP OAuth token for user={user} server={server}: {error}"
+            );
+        }
     }
 }
 pub struct Discovery<Factory> {

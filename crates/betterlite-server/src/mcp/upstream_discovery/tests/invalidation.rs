@@ -99,8 +99,11 @@ impl OAuthTokenStore for Tokens {
 }
 #[async_trait]
 impl InvalidatableOAuthTokenStore for Tokens {
-    async fn invalidate(&self, user: &str, server: &str) {
-        self.0.lock().unwrap().push(format!("{user}:{server}"));
+    async fn invalidate(&self, user_id: &str, server_id: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{user_id}:{server_id}"));
     }
 }
 #[async_trait]

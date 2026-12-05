@@ -9,6 +9,7 @@ use betterlite_server::mcp::upstream_discovery::{
     DiscoveryError,
     client::{ClientFactory, Connection},
 };
+use std::future::{Future, ready};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -25,40 +26,46 @@ impl ClientFactory for Replay {
     fn skip_blocked_stdio(&self, _server: &MCPServer, _kind: &str) -> bool {
         false
     }
-    async fn create(
+    fn create(
         &self,
         _request: &mut ClientRequest<'_>,
         _context: &mut McpContext,
-    ) -> Result<Self, DiscoveryError> {
-        Ok(self.clone())
+    ) -> impl Future<Output = Result<Self, DiscoveryError>> + Send {
+        ready(Ok(self.clone()))
     }
 }
 impl Connection for Replay {
     fn fingerprint(&self) -> Result<String, DiscoveryError> {
         Ok("fingerprint".to_owned())
     }
-    async fn list_prompts(self) -> Result<Vec<Prompt>, DiscoveryError> {
+    fn list_prompts(self) -> impl Future<Output = Result<Vec<Prompt>, DiscoveryError>> + Send {
         let count = self.calls.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         if self.fail {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
+            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
         }
-        Ok(serde_json::from_str(&format!(
-            r#"[{{"name":"item{count}"}}]"#
-        ))?)
+        ready(
+            serde_json::from_str(&format!(r#"[{{"name":"item{count}"}}]"#))
+                .map_err(DiscoveryError::from),
+        )
     }
-    async fn list_resources(self) -> Result<Vec<Resource>, DiscoveryError> {
-        Ok(Vec::new())
+    fn list_resources(self) -> impl Future<Output = Result<Vec<Resource>, DiscoveryError>> + Send {
+        ready(Ok(Vec::new()))
     }
-    async fn list_templates(self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
-        Ok(Vec::new())
+    fn list_templates(
+        self,
+    ) -> impl Future<Output = Result<Vec<ResourceTemplate>, DiscoveryError>> + Send {
+        ready(Ok(Vec::new()))
     }
-    async fn get_prompt(
+    fn get_prompt(
         &mut self,
         _request: GetPromptRequestParams,
-    ) -> Result<GetPromptResult, DiscoveryError> {
-        Ok(GetPromptResult::default())
+    ) -> impl Future<Output = Result<GetPromptResult, DiscoveryError>> + Send {
+        ready(Ok(GetPromptResult::default()))
     }
-    async fn read_resource(&mut self, _url: Url) -> Result<ReadResourceResult, DiscoveryError> {
-        Ok(ReadResourceResult::default())
+    fn read_resource(
+        &mut self,
+        _url: Url,
+    ) -> impl Future<Output = Result<ReadResourceResult, DiscoveryError>> + Send {
+        ready(Ok(ReadResourceResult::default()))
     }
 }

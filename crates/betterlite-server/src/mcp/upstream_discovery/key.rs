@@ -3,7 +3,7 @@ use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{ClientRequest, environment::references_user_env};
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::credentials::AuthValue;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ pub fn discovery_key(
     let subject = request
         .subject_token
         .as_ref()
-        .map(|value| value.expose_secret());
+        .map(ExposeSecret::expose_secret);
     if !per_user
         && header.as_ref().is_none_or(AuthMaterial::is_empty)
         && extra.is_none()
@@ -46,7 +46,7 @@ pub fn discovery_key(
     let caller = identity.as_ref().map(|record| {
         (
             record.user_id.as_deref(),
-            record.api_key.as_ref().map(|value| value.expose_secret()),
+            record.api_key.as_ref().map(ExposeSecret::expose_secret),
         )
     });
     let material = (caller, header, extra, env, subject, fingerprint);

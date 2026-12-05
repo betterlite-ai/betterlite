@@ -2,7 +2,7 @@
 use super::DiscoveryCache;
 use crate::mcp::upstream_discovery::{DiscoveryError, key::DiscoveryKey};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
-use futures_util::poll;
+use futures_util::{future::join_all, poll};
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,7 @@ async fn shares_copies_and_expires() {
     sender.send("original".to_owned()).unwrap();
     let mut answer = first.await.unwrap();
     answer.push("mutation".to_owned());
+    assert_eq!(answer, ["original", "mutation"]);
     assert_eq!(second.await.unwrap(), ["original"]);
     advance(Duration::from_secs(60)).await;
     assert_eq!(
@@ -151,7 +152,7 @@ async fn failed_fetch_retries() {
 #[tokio::test]
 async fn pending_and_entry_limits() {
     let cache = cache(Duration::from_secs(60));
-    let mut waiters = Box::pin(futures_util::future::join_all(
+    let mut waiters = Box::pin(join_all(
         (0..1024_u32).map(|index| cache.get(key(&index.to_string()), pending())),
     ));
     assert!(poll!(&mut waiters).is_pending());

@@ -77,7 +77,7 @@ where
         match self.select(key, fetch).map_err(Arc::new)? {
             Choice::Cached(items) => Ok(items),
             Choice::Shared(pending) => pending.await,
-            Choice::Uncached(fetch) => fetch.await.map_err(Arc::new),
+            Choice::Uncached(uncached) => uncached.await.map_err(Arc::new),
         }
     }
     fn select<F>(&self, key: DiscoveryKey, fetch: F) -> Result<Choice<T, F>, DiscoveryError>
@@ -87,6 +87,7 @@ where
         let encoded = serde_json::to_string(&key)?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(value) = state.entries.get(&encoded)? {
+            drop(state);
             let CacheValue::Bytes(bytes) = value else {
                 return Err(DiscoveryError::InvalidEntry);
             };
@@ -96,14 +97,16 @@ where
             return Ok(Choice::Cached(serde_json::from_slice(json)?));
         }
         if let Some(pending) = state.pending.get(&key).and_then(|(_, weak)| weak.upgrade()) {
+            drop(state);
             return Ok(Choice::Shared(pending));
         }
         if state.pending.len() >= 1024 {
+            drop(state);
             return Ok(Choice::Uncached(fetch));
         }
-        Ok(Choice::Shared(
-            self.start_fetch(&mut state, key, encoded, fetch),
-        ))
+        let pending = self.start_fetch(&mut state, key, encoded, fetch);
+        drop(state);
+        Ok(Choice::Shared(pending))
     }
     fn start_fetch<F>(
         &self,
@@ -157,5 +160,6 @@ where
             .entries
             .set(encoded, CacheValue::Bytes(bytes), Some(ttl.as_secs_f64()))?;
     }
+    drop(state);
     Ok(())
 }

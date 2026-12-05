@@ -16,9 +16,10 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use secrecy::ExposeSecret as _;
 use serde::de::DeserializeOwned;
+use std::future::{Future, ready};
 use std::io::{self, Write};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
 };
 use url::Url;
@@ -45,13 +46,13 @@ impl ClientFactory for Fake {
             .push(("kind".to_owned(), kind.to_owned()));
         server.fields.url.is_none()
     }
-    async fn create(
+    fn create(
         &self,
         request: &mut ClientRequest<'_>,
         _context: &mut McpContext,
-    ) -> Result<Self, DiscoveryError> {
+    ) -> impl Future<Output = Result<Self, DiscoveryError>> + Send {
         if matches!(self.failure, Failure::Create) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
+            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
         }
         self.observed.lock().unwrap().extend(
             request
@@ -72,7 +73,7 @@ impl ClientFactory for Fake {
                 .unwrap()
                 .push(("subject".to_owned(), subject.expose_secret().to_owned()));
         }
-        Ok(self.clone())
+        ready(Ok(self.clone()))
     }
 }
 impl Connection for Fake {
@@ -82,21 +83,23 @@ impl Connection for Fake {
         }
         Ok("fingerprint".to_owned())
     }
-    async fn list_prompts(self) -> Result<Vec<Prompt>, DiscoveryError> {
-        self.listing(r#"[{"name":"item","description":"kept"}]"#)
+    fn list_prompts(self) -> impl Future<Output = Result<Vec<Prompt>, DiscoveryError>> + Send {
+        ready(self.listing(r#"[{"name":"item","description":"kept"}]"#))
     }
-    async fn list_resources(self) -> Result<Vec<Resource>, DiscoveryError> {
-        self.listing(r#"[{"name":"item","uri":"file:///r"}]"#)
+    fn list_resources(self) -> impl Future<Output = Result<Vec<Resource>, DiscoveryError>> + Send {
+        ready(self.listing(r#"[{"name":"item","uri":"file:///r"}]"#))
     }
-    async fn list_templates(self) -> Result<Vec<ResourceTemplate>, DiscoveryError> {
-        self.listing(r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#)
+    fn list_templates(
+        self,
+    ) -> impl Future<Output = Result<Vec<ResourceTemplate>, DiscoveryError>> + Send {
+        ready(self.listing(r#"[{"name":"item","uriTemplate":"file:///{id}"}]"#))
     }
-    async fn get_prompt(
+    fn get_prompt(
         &mut self,
         request: GetPromptRequestParams,
-    ) -> Result<GetPromptResult, DiscoveryError> {
+    ) -> impl Future<Output = Result<GetPromptResult, DiscoveryError>> + Send {
         if matches!(self.failure, Failure::Call) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
+            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
         }
         self.observed
             .lock()
@@ -106,21 +109,26 @@ impl Connection for Fake {
             .lock()
             .unwrap()
             .extend(request.arguments.unwrap());
-        Ok(serde_json::from_str(
-            r#"{"messages":[],"description":"result"}"#,
-        )?)
+        ready(
+            serde_json::from_str(r#"{"messages":[],"description":"result"}"#)
+                .map_err(DiscoveryError::from),
+        )
     }
-    async fn read_resource(&mut self, url: Url) -> Result<ReadResourceResult, DiscoveryError> {
+    fn read_resource(
+        &mut self,
+        url: Url,
+    ) -> impl Future<Output = Result<ReadResourceResult, DiscoveryError>> + Send {
         if matches!(self.failure, Failure::Call) {
-            return Err(DiscoveryError::Session(SessionError::Cancelled));
+            return ready(Err(DiscoveryError::Session(SessionError::Cancelled)));
         }
         self.observed
             .lock()
             .unwrap()
             .push(("uri".to_owned(), url.to_string()));
-        Ok(serde_json::from_str(
-            r#"{"contents":[{"uri":"file:///r","text":"read"}]}"#,
-        )?)
+        ready(
+            serde_json::from_str(r#"{"contents":[{"uri":"file:///r","text":"read"}]}"#)
+                .map_err(DiscoveryError::from),
+        )
     }
 }
 impl Fake {
@@ -172,9 +180,12 @@ pub(super) fn request<'call>(
 #[derive(Clone, Default)]
 pub(super) struct Logs(pub Arc<Mutex<Vec<u8>>>);
 impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
