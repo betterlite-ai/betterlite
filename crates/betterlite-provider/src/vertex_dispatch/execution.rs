@@ -101,7 +101,6 @@ async fn read_body(mut head: StreamHead) -> Result<(u16, Vec<u8>), VertexChatFai
     }
     Ok((status, body))
 }
-
 // LiteLLM's non-Gemini completion: B1320's selection, projection and prediction binders answer the request.
 pub(crate) async fn legacy<Fetch>(runtime: &VertexChatRuntime<Fetch>, request: &VertexChatRequest, resolution: &Resolution, client: &ProxiedClient) -> Result<VertexChatAnswer, VertexChatFailure> {
     let prediction = GooglePredictionClient { transport: client.clone(), deadline: request_deadline(request.timeout) };
@@ -124,7 +123,6 @@ where Client: PredictionClient {
     let completion = complete(&NoClientCache::<Client>::default(), prediction, call, deps, |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned))).await.map_err(legacy_failure)?;
     answer(completion, &request.model)
 }
-
 // The binder answers with a ModelResponse, a text stream or the code model's one-shot fake stream.
 fn answer(completion: LegacyCompletion, model: &str) -> Result<VertexChatAnswer, VertexChatFailure> {
     match completion {
@@ -141,7 +139,6 @@ fn content_of(message: &LegacyMessage) -> Option<&str> {
         LegacyMessage::Copied(_) | LegacyMessage::Unchanged => None,
     }
 }
-
 // a legacy stream chunk is the text CustomStreamWrapper reads as the delta content
 fn texts<S, E>(source: S) -> impl Stream<Item = Result<String, HttpError>> + Send + Unpin + 'static
 where
@@ -156,25 +153,21 @@ where
         }
     })
 }
-
 const fn request_deadline(timeout: Duration) -> Duration {
     if timeout.is_zero() { TransportLimits::DEFAULT.read_timeout } else { timeout }
 }
-
 fn legacy_usage(usage: Option<&Usage>) -> LegacyUsage {
     let Some(usage) = usage else {
         return LegacyUsage { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
     };
     LegacyUsage { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, total_tokens: usage.total_tokens }
 }
-
 fn read_failure(source: HttpError) -> VertexChatFailure {
     match source {
         HttpError::Timeout => VertexChatFailure::Timeout,
         refused @ (HttpError::Required { .. } | HttpError::DotSegment { .. } | HttpError::UnsupportedProxyScheme { .. } | HttpError::InvalidProxyUrl { .. } | HttpError::Client(_) | HttpError::Request(_) | HttpError::TooLarge { .. }) => VertexChatFailure::Transport { source: TransportError::Rejected(refused) },
     }
 }
-
 fn rejected(status: u16, kind: VertexRejection, error: &(dyn std::error::Error + 'static)) -> VertexChatFailure {
     warn_rejection(error);
     VertexChatFailure::Rejected { status, kind, message: error.to_string() }
