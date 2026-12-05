@@ -219,7 +219,13 @@ async fn project_writes_the_choice_and_adopts_the_chunk_metadata() {
         vec![choice(
             GeminiDelta {
                 content: Some(String::from("hello")),
-                ..GeminiDelta::default()
+                role: None,
+                reasoning_content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -252,7 +258,13 @@ fn an_empty_content_delta_writes_no_frame() {
         vec![choice(
             GeminiDelta {
                 content: Some(String::new()),
-                ..GeminiDelta::default()
+                role: None,
+                reasoning_content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -268,7 +280,13 @@ fn an_empty_reasoning_delta_writes_no_frame() {
         vec![choice(
             GeminiDelta {
                 reasoning_content: Some(String::new()),
-                ..GeminiDelta::default()
+                role: None,
+                content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -284,7 +302,13 @@ fn an_empty_tool_call_list_writes_no_frame() {
         vec![choice(
             GeminiDelta {
                 tool_calls: Some(Vec::new()),
-                ..GeminiDelta::default()
+                role: None,
+                content: None,
+                reasoning_content: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -300,7 +324,13 @@ fn a_reasoning_delta_alone_writes_a_frame() {
         vec![choice(
             GeminiDelta {
                 reasoning_content: Some(String::from("thinking")),
-                ..GeminiDelta::default()
+                role: None,
+                content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -322,7 +352,13 @@ fn a_tool_call_delta_writes_the_wire_tool_call() {
         vec![choice(
             GeminiDelta {
                 tool_calls: Some(vec![gemini_tool_call()]),
-                ..GeminiDelta::default()
+                role: None,
+                content: None,
+                reasoning_content: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -343,7 +379,13 @@ fn a_function_call_delta_writes_the_wire_function() {
         vec![choice(
             GeminiDelta {
                 function_call: Some(gemini_function()),
-                ..GeminiDelta::default()
+                role: None,
+                content: None,
+                reasoning_content: None,
+                tool_calls: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -364,7 +406,13 @@ fn only_the_first_frame_carries_the_role() {
         vec![choice(
             GeminiDelta {
                 content: Some(String::from("one")),
-                ..GeminiDelta::default()
+                role: None,
+                reasoning_content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],
@@ -374,7 +422,13 @@ fn only_the_first_frame_carries_the_role() {
         vec![choice(
             GeminiDelta {
                 content: Some(String::from("two")),
-                ..GeminiDelta::default()
+                role: None,
+                reasoning_content: None,
+                tool_calls: None,
+                function_call: None,
+                images: None,
+                annotations: None,
+                provider_specific_fields: None,
             },
             "STOP",
         )],

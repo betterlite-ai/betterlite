@@ -78,7 +78,15 @@ fn the_configured_thinking_budget_reaches_the_mapped_options() {
             budgets: [128, 1, 128, 512, 4242, 2048, 4096, 0],
             default_thinking_level_low: false,
         },
-        ..VertexDispatchSettings::default()
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
+        vertex_api_base: None,
+        gemini_api_base: None,
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
     };
     let mapped = mapped(
         br#"{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#,
