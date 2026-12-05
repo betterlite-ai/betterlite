@@ -17,7 +17,7 @@ use tokio::runtime::Builder;
 // the four SemanticMCPToolFilter entry points a case can drive; a case names its own vectors so the embedding model never runs and the answer depends on cosine scores alone
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
-enum Input {
+pub(crate) enum Input {
     Init(Configured),
     Build(Configured),
     Filter(FilterInput),
@@ -25,7 +25,7 @@ enum Input {
 }
 
 #[derive(Deserialize)]
-struct Configured {
+pub(crate) struct Configured {
     embedding_model: String,
     enabled: bool,
     top_k: usize,
@@ -34,7 +34,7 @@ struct Configured {
 }
 
 #[derive(Deserialize)]
-struct FilterInput {
+pub(crate) struct FilterInput {
     embedding_model: String,
     enabled: bool,
     top_k: usize,
@@ -46,7 +46,7 @@ struct FilterInput {
 }
 
 #[derive(Deserialize)]
-struct ExtractInput {
+pub(crate) struct ExtractInput {
     messages: Vec<ChatMessage>,
 }
 
