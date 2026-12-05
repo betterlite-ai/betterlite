@@ -36,6 +36,9 @@ pub(super) async fn timed<Call>(seconds: f64, call: Call) -> Result<ToolCallResu
 where
     Call: Future<Output = Result<ToolCallResult, CallError>>,
 {
+    if seconds <= 0.0_f64 {
+        return Err(CallError::Timeout { seconds });
+    }
     let duration = Duration::try_from_secs_f64(seconds)?;
     timeout(duration, call)
         .await

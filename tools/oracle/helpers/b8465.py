@@ -1,7 +1,7 @@
 import asyncio
 import json
 from functools import partial
-from typing import Final, Never, NotRequired, TypedDict
+from typing import Final, Never, NotRequired, TypedDict, Unpack
 from unittest.mock import AsyncMock
 
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
@@ -51,24 +51,24 @@ class CapturedError(Exception):
         self.value = value
 
 
-async def capture(
-    _manager: MCPServerManager,
-    *,
-    server: MCPServer,
-    mcp_auth_header: str | dict[str, str] | None,
-    extra_headers: dict[str, str] | None,
-    stdio_env: dict[str, str] | None,
-    subject_token: str | None,
-    user_api_key_auth: UserAPIKeyAuth | None,
-    raw_headers: dict[str, str] | None,
-    client_ip: str | None,
-) -> Never:
-    del mcp_auth_header, stdio_env, subject_token, user_api_key_auth, raw_headers, client_ip
+class ClientCall(TypedDict):
+    server: MCPServer
+    mcp_auth_header: str | dict[str, str] | None
+    extra_headers: dict[str, str] | None
+    stdio_env: dict[str, str] | None
+    subject_token: str | None
+    user_api_key_auth: UserAPIKeyAuth | None
+    raw_headers: dict[str, str] | None
+    client_ip: str | None
+
+
+async def capture(_manager: MCPServerManager, **call: Unpack[ClientCall]) -> Never:
+    extra = call["extra_headers"]
     raise CapturedError(
         Output(
             status=200,
-            server_id=server.server_id,
-            headers={} if extra_headers is None else extra_headers,
+            server_id=call["server"].server_id,
+            headers={} if extra is None else extra,
         ),
     )
 

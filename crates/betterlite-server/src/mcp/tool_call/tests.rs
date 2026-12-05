@@ -410,3 +410,35 @@ fn hook_authorization_warning_requires_an_injected_authorization() {
     assert!(text.contains("the existing credential is kept"));
     assert!(!text.contains("private"));
 }
+
+#[test]
+fn explicit_prefixed_owner_does_not_require_a_name_only_exposure_match() {
+    let registry = ServerRegistry::new(
+        RegistrySettings {
+            public_mcp_servers: Vec::new(),
+            public_hub_strict: false,
+            internal_ip_ranges: None,
+        },
+        vec![server()],
+        Vec::new(),
+    );
+    let owners = ToolOwners {
+        mapping: BTreeMap::from([("old-work".to_owned(), "alias".to_owned())]),
+    };
+    let policy = PrefixPolicy::default();
+    let stdio = PayloadRules::default().stdio;
+    let lookup = Lookup {
+        registry: &registry,
+        owners: &owners,
+        policy: &policy,
+        stdio: &stdio,
+    };
+    assert_eq!(
+        resolve_server(&lookup, "old", "work")
+            .unwrap()
+            .fields
+            .server_id,
+        "one"
+    );
+    assert!(resolve_server(&lookup, "My_Server", "work").is_err());
+}

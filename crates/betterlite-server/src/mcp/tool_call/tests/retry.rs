@@ -234,7 +234,7 @@ async fn gather_returns_tool_result_with_or_without_hook_and_honors_errors() {
         success()
     );
     assert!(matches!(
-        timed(-1.0_f64, pending()).await.unwrap_err(),
+        timed(f64::INFINITY, pending()).await.unwrap_err(),
         CallError::InvalidTimeout(_)
     ));
     let error = timed(0.0_f64, pending()).await.unwrap_err();
@@ -300,4 +300,18 @@ async fn cancellation_is_never_masked_or_retried(#[case] mode: Mode<'_>) {
         CallError::Session(SessionError::Cancelled)
     ));
     assert_eq!(attempt.refreshed, 0);
+}
+
+#[rstest]
+#[case::zero(0.0_f64)]
+#[case::negative(-1.0_f64)]
+#[tokio::test]
+async fn nonpositive_timeout_never_polls_the_call(#[case] seconds: f64) {
+    let error = timed(seconds, async {
+        panic!("a nonpositive deadline must not start work")
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CallError::Timeout { .. }));
+    assert_eq!(error.http_response().unwrap().unwrap().status, 504);
 }
