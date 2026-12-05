@@ -42,7 +42,7 @@ use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::vertex_agent_stream::transport::{StreamHead, StreamTransport};
-use crate::vertex_dispatch::execution::{LegacyState, agent_with, legacy_with};
+use crate::vertex_dispatch::execution::{DeadlineTransport, LegacyState, agent_with, legacy_with};
 use crate::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
@@ -544,6 +544,17 @@ async fn an_agent_stream_carries_the_resolved_credentials() {
         "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/oracle-project/locations/us-central1/reasoningEngines/1234567890:streamQuery"
     );
     assert_eq!(seen[0].deadline, Duration::from_secs(30));
+}
+
+// the deadline wrapper reports the kind of the client it wraps, which the adapter compares with the call's own
+#[test]
+fn a_deadline_wrapper_keeps_the_client_kind() {
+    let inner: Arc<dyn StreamTransport> = Arc::new(FakeTransport::new(200, Vec::new()));
+    let wrapped = DeadlineTransport {
+        inner,
+        deadline: Duration::from_secs(5),
+    };
+    assert_eq!(wrapped.kind(), ClientKind::Asynchronous);
 }
 
 // the buffered agent call sends the same resolved credentials, and a refused one keeps the provider's status

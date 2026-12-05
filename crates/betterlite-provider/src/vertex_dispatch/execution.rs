@@ -85,7 +85,7 @@
     Ok(VertexChatAnswer::Complete { body, headers: HeaderMap::new() })
 }
 // LiteLLM hands the Agent Engine handler the completion's timeout, so the deployment deadline replaces the adapter's default read one.
-#[rustfmt::skip] struct DeadlineTransport { inner: Arc<dyn StreamTransport>, deadline: Duration }
+#[rustfmt::skip] pub(super) struct DeadlineTransport { pub(super) inner: Arc<dyn StreamTransport>, pub(super) deadline: Duration }
 #[async_trait]
 #[rustfmt::skip] impl StreamTransport for DeadlineTransport {
     fn kind(&self) -> ClientKind { self.inner.kind() }
