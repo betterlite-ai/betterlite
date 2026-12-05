@@ -1,0 +1,31 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-per-server-wins",
+  "call": {
+    "b8196": {
+      "operation": "headers",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "none"
+      },
+      "servers": [],
+      "per_server": {
+        "first": {
+          "X-Key": "secret-one"
+        }
+      },
+      "fallback": "fallback",
+      "oauth": null,
+      "raw": null,
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
