@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod capture;
+mod compatible;
 mod parity;
 mod success;
 
@@ -24,7 +25,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::model_policy::error::VertexAiError;
@@ -81,6 +82,9 @@ async fn the_selected_client_dials_the_partner_call() {
     let handlers = production_handlers();
     seed_credentials(&handlers);
     let mut request = input("claude-sonnet-4-6", "{}");
+    request.messages =
+        serde_json::from_str::<Vec<ChatMessage>>(r#"[{"role":"user","content":"hello"}]"#)
+            .expect("the fixture carries one user message");
     request.api_base = Some(String::from("http://partner.invalid"));
     let error = timeout(
         EXCHANGE_TIMEOUT,
