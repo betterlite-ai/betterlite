@@ -85,7 +85,9 @@ where
     let request = call.request;
     let resolution = resolve(request, call.settings)?;
     match resolution.route {
-        Route::Gemini => gemini::dispatch(runtime, request, &resolution, call.client).await,
+        Route::Gemini => {
+            gemini::dispatch(runtime, request, &resolution, call.client, call.settings).await
+        }
         Route::Partner | Route::Gemma | Route::ModelGarden => {
             partner::dispatch(runtime, request, resolution, call.client).await
         }

@@ -1,0 +1,135 @@
+#![cfg(test)]
+
+use betterlite_config::vertex::{GeminiThinkingSettings, VertexDispatchSettings};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::vertex::{VertexChatFailure, VertexRejection};
+use betterlite_prompts::arguments::json::{Json, Object};
+
+use crate::vertex_dispatch::convert;
+use crate::vertex_dispatch::options::mapped_options;
+
+fn catalog() -> ModelCatalog {
+    ModelCatalog::parse(b"{}", UnknownFields::Reject).expect("the catalog parses")
+}
+
+fn options_of(parsed: &ChatRequest) -> Object {
+    let converted = convert::options(parsed).expect("the options encode");
+    serde_json::from_value(serde_json::to_value(&converted).expect("the options re-encode"))
+        .expect("the options are an object")
+}
+
+fn options(source: &[u8]) -> Object {
+    options_of(&ChatRequest::parse(source).expect("the request parses"))
+}
+
+fn mapped(source: &[u8], settings: &VertexDispatchSettings) -> Object {
+    mapped_options(&options(source), "gemini-2.5-flash", settings, &catalog())
+        .expect("the options map")
+}
+
+fn integer(object: &Object, name: &str) -> Option<i64> {
+    match object.get(name) {
+        Some(Json::Number(number)) => number.as_i64(),
+        _ => None,
+    }
+}
+
+// the chat route's options reach Gemini mapped: max_tokens becomes max_output_tokens, the OpenAI tool wrapper becomes the grouped declarations and the mode becomes the tool config
+#[test]
+fn the_chat_route_maps_openai_options_to_gemini_fields() {
+    let mapped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":16,"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}],"tool_choice":"auto"}"#,
+        &VertexDispatchSettings::default(),
+    );
+    assert_eq!(integer(&mapped, "max_output_tokens"), Some(16));
+    assert_eq!(mapped.get("max_tokens"), None);
+    let Some(Json::List(tools)) = mapped.get("tools") else {
+        panic!("the tools are a Gemini list");
+    };
+    let Some(Json::Object(first)) = tools.first() else {
+        panic!("the first tool is an object");
+    };
+    assert_eq!(first.get("type"), None);
+    let Some(Json::List(declarations)) = first.get("function_declarations") else {
+        panic!("the declarations are grouped");
+    };
+    let Some(Json::Object(declaration)) = declarations.first() else {
+        panic!("the declaration is an object");
+    };
+    assert_eq!(
+        declaration.get("name").and_then(Json::as_str),
+        Some("get_weather")
+    );
+    let Some(Json::Object(choice)) = mapped.get("tool_choice") else {
+        panic!("the mode becomes a Gemini tool config");
+    };
+    let Some(Json::Object(calling)) = choice.get("functionCallingConfig") else {
+        panic!("the config names its calling mode");
+    };
+    assert_eq!(calling.get("mode").and_then(Json::as_str), Some("AUTO"));
+}
+
+// B1309's configured budgets reach the mapper, so a low reasoning effort uses the environment's low budget
+#[test]
+fn the_configured_thinking_budget_reaches_the_mapped_options() {
+    let settings = VertexDispatchSettings {
+        thinking: GeminiThinkingSettings {
+            budgets: [128, 1, 128, 512, 4242, 2048, 4096, 0],
+            default_thinking_level_low: false,
+        },
+        ..VertexDispatchSettings::default()
+    };
+    let mapped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#,
+        &settings,
+    );
+    let Some(Json::Object(thinking)) = mapped.get("thinkingConfig") else {
+        panic!("the effort maps to a thinking config");
+    };
+    assert_eq!(integer(thinking, "thinkingBudget"), Some(4242));
+    assert_eq!(thinking.get("includeThoughts"), Some(&Json::Bool(true)));
+}
+
+// LiteLLM's request builder pops extra_body out of the options and merges it into the body, so the mapping keeps it
+#[test]
+fn extra_body_survives_the_mapping() {
+    let mapped = mapped(
+        br#"{"messages":[{"role":"user","content":"hi"}],"extra_body":{"labels":{"team":"oracle"}}}"#,
+        &VertexDispatchSettings::default(),
+    );
+    let Some(Json::Object(extra)) = mapped.get("extra_body") else {
+        panic!("the extra body stays in the options");
+    };
+    let Some(Json::Object(labels)) = extra.get("labels") else {
+        panic!("the labels stay");
+    };
+    assert_eq!(labels.get("team").and_then(Json::as_str), Some("oracle"));
+}
+
+// LiteLLM raises UnsupportedParamsError for a mode it cannot map, and the seam keeps the cause typed
+#[test]
+fn an_unsupported_tool_choice_is_the_callers_400() {
+    let parsed = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"get_weather"}}],"tool_choice":"sometimes"}"#,
+    )
+    .expect("the request parses");
+    let failure = mapped_options(
+        &options_of(&parsed),
+        "gemini-2.5-flash",
+        &VertexDispatchSettings::default(),
+        &catalog(),
+    )
+    .expect_err("an unknown mode is refused");
+    let VertexChatFailure::Rejected {
+        status,
+        kind,
+        message,
+    } = failure
+    else {
+        panic!("a bad option is a rejection");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(kind, VertexRejection::Body);
+    assert!(message.contains("tool_choice must be"));
+}

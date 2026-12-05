@@ -28,12 +28,11 @@ fn load(
 
 #[test]
 fn loads_thinking_controls() {
-    let (defaults, low_default) =
-        load(None, &[]).expect("an unset environment takes every pinned default");
-    assert_eq!(defaults, DEFAULTS);
-    assert!(!low_default);
+    let defaults = load(None, &[]).expect("an unset environment takes every pinned default");
+    assert_eq!(defaults.budgets, DEFAULTS);
+    assert!(!defaults.default_thinking_level_low);
 
-    let (overridden, low_overridden) = load(
+    let overridden = load(
         Some(true),
         &[
             ("DEFAULT_REASONING_EFFORT_MINIMAL_THINKING_BUDGET", "101"),
@@ -56,11 +55,11 @@ fn loads_thinking_controls() {
         ],
     )
     .expect("every variable resolves");
-    assert_eq!(overridden, OVERRIDES);
-    assert!(low_overridden);
+    assert_eq!(overridden.budgets, OVERRIDES);
+    assert!(overridden.default_thinking_level_low);
 
-    let (_, low_off) = load(Some(false), &[]).expect("the module flag defaults to off");
-    assert!(!low_off);
+    let off = load(Some(false), &[]).expect("the module flag defaults to off");
+    assert!(!off.default_thinking_level_low);
 }
 
 #[rstest]
@@ -75,9 +74,9 @@ fn loads_thinking_controls() {
 #[case::high("DEFAULT_REASONING_EFFORT_HIGH_THINKING_BUDGET")]
 #[case::disable("DEFAULT_REASONING_EFFORT_DISABLE_THINKING_BUDGET")]
 fn an_empty_variable_counts_as_unset(#[case] variable: &str) {
-    let (budgets, _) = load(None, &[(variable, "")]).expect("an empty value counts as unset");
+    let settings = load(None, &[(variable, "")]).expect("an empty value counts as unset");
 
-    assert_eq!(budgets, DEFAULTS);
+    assert_eq!(settings.budgets, DEFAULTS);
 }
 
 #[rstest]

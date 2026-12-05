@@ -61,7 +61,7 @@ pub fn chat_executor(
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
-        vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment),
+        vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
         // installed by the application builder once the process-wide credential state exists
         vertex_chat: None,
         client: outbound_client(config, environment, &deployments)?,

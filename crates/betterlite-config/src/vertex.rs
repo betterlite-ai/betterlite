@@ -1,6 +1,8 @@
 use crate::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use secrecy::SecretString;
 
+pub use crate::providers::vertex::thinking::gemini_thinking_settings::GeminiThinkingSettings;
+
 // The module-level values _complete_vertex_ai and _complete_vertex_ai_beta fall back to, resolved once at load.
 #[derive(Clone, Debug, Default)]
 pub struct VertexDispatchSettings {
@@ -16,4 +18,6 @@ pub struct VertexDispatchSettings {
     // get_api_key_from_env: GOOGLE_API_KEY, then GEMINI_API_KEY
     pub environment_key: Option<SecretString>,
     pub palm_api_key: Option<SecretString>,
+    // B1309's environment-backed reasoning budgets, which LiteLLM reads once at import
+    pub thinking: GeminiThinkingSettings,
 }

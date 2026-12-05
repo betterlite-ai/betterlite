@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use super::body;
 use super::error::{envelope, warn_rejection};
 use super::frames;
+use super::options::mapped_options;
 use super::runtime::VertexChatRuntime;
 
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
@@ -36,14 +38,21 @@ pub(crate) async fn dispatch<Fetch>(
     request: &VertexChatRequest,
     resolution: &Resolution,
     client: &ProxiedClient,
+    settings: &VertexDispatchSettings,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
     let messages: Vec<Message> =
         serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
-    let optional_params: Object =
+    let non_default: Object =
         serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
+    let optional_params = mapped_options(
+        &non_default,
+        &request.model,
+        settings,
+        runtime.catalog.as_ref(),
+    )?;
     let litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     let extra_headers = BTreeMap::new();
@@ -63,7 +72,7 @@ where
         acompletion: true,
         modify_params: false,
         now: Timestamp::now(),
-        call_mode: call_mode(&optional_params),
+        call_mode: call_mode(&non_default),
     };
     // the deployment's own client answers this call, as LiteLLM hands its handler the client the deployment built
     let clients = Clients {
@@ -152,7 +161,7 @@ const fn provider(entry: VertexEntry) -> VertexCapabilityProvider {
 }
 
 // LiteLLM's is_function_call reads the legacy `functions` kwarg, which changes how parts map tool calls
-fn call_mode(optional_params: &betterlite_prompts::arguments::json::Object) -> CallMode {
+fn call_mode(optional_params: &Object) -> CallMode {
     if optional_params.contains_key("functions") {
         return CallMode::LegacyFunction;
     }

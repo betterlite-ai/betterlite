@@ -17,7 +17,10 @@ fn load(source: &str, environment: &[(&str, &str)]) -> Result<VertexDispatchSett
         lookup: lookup.clone(),
     }
     .load(source)?;
-    Ok(config.sections.vertex_dispatch_settings(&lookup))
+    config
+        .sections
+        .vertex_dispatch_settings(&lookup)
+        .map_err(ConfigError::from)
 }
 
 #[test]
@@ -32,6 +35,37 @@ fn loads_absent_settings_as_none() {
     assert!(absent.generic_api_key.is_none());
     assert!(absent.environment_key.is_none());
     assert!(absent.palm_api_key.is_none());
+    assert_eq!(
+        absent.thinking.budgets,
+        [128, 1, 128, 512, 1024, 2048, 4096, 0]
+    );
+}
+
+// LiteLLM reads the reasoning budgets once at import, so the load resolves them from the same environment
+#[test]
+fn reads_the_thinking_budgets_from_the_environment() {
+    let settings = load(
+        "",
+        &[
+            ("DEFAULT_REASONING_EFFORT_LOW_THINKING_BUDGET", "777"),
+            ("DEFAULT_REASONING_EFFORT_DISABLE_THINKING_BUDGET", "0"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(settings.thinking.budgets[4], 777);
+    assert_eq!(settings.thinking.budgets[0], 128);
+    assert!(!settings.thinking.default_thinking_level_low);
+}
+
+// the thinking module's int(os.getenv(...)) fails the load on a value that is not a number
+#[test]
+fn rejects_a_non_numeric_thinking_budget() {
+    let error = load(
+        "",
+        &[("DEFAULT_REASONING_EFFORT_MEDIUM_THINKING_BUDGET", "many")],
+    )
+    .unwrap_err();
+    assert_eq!(error.category(), "environment");
 }
 
 #[test]

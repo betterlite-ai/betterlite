@@ -104,6 +104,7 @@ fn configured() -> VertexDispatchSettings {
         generic_api_key: Some(SecretString::from("settings-key")),
         environment_key: Some(SecretString::from("environment-key")),
         palm_api_key: Some(SecretString::from("palm-key")),
+        ..VertexDispatchSettings::default()
     }
 }
 
@@ -270,6 +271,7 @@ fn an_empty_configured_fallback_base_reads_as_unset() {
         generic_api_key: None,
         environment_key: None,
         palm_api_key: None,
+        ..VertexDispatchSettings::default()
     };
     let case = Case::new("gemini-1.5-pro");
     assert!(case.resolve(&settings).api_base.is_none());
@@ -290,6 +292,7 @@ fn normal_falls_back_to_the_vertex_base() {
         generic_api_key: None,
         environment_key: None,
         palm_api_key: None,
+        ..VertexDispatchSettings::default()
     };
     let case = Case::new("gemini-1.5-pro");
     let resolution = case.resolve(&settings);
@@ -311,6 +314,7 @@ fn beta_falls_back_to_the_gemini_base() {
         generic_api_key: None,
         environment_key: None,
         palm_api_key: None,
+        ..VertexDispatchSettings::default()
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
@@ -333,6 +337,7 @@ fn normal_never_reads_the_gemini_base() {
         generic_api_key: None,
         environment_key: None,
         palm_api_key: None,
+        ..VertexDispatchSettings::default()
     };
     let case = Case::new("gemini-1.5-pro");
     assert!(case.resolve(&settings).api_base.is_none());
@@ -390,6 +395,7 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
         generic_api_key: Some(SecretString::from("settings-key")),
         environment_key: None,
         palm_api_key: Some(SecretString::from("palm-key")),
+        ..VertexDispatchSettings::default()
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
@@ -411,6 +417,7 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
         generic_api_key: Some(SecretString::from("settings-key")),
         environment_key: None,
         palm_api_key: None,
+        ..VertexDispatchSettings::default()
     };
     assert_eq!(
         case.resolve(&module_only)
@@ -433,6 +440,7 @@ fn beta_skips_an_empty_key_in_the_chain() {
         generic_api_key: None,
         environment_key: Some(SecretString::from("")),
         palm_api_key: Some(SecretString::from("palm-key")),
+        ..VertexDispatchSettings::default()
     };
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;

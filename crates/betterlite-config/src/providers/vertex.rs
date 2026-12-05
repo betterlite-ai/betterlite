@@ -4,6 +4,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::loader::EnvironmentLookup;
 use crate::rag::document::chunking::{DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE};
 use crate::sections::Sections;
+use crate::types::LiteLlmSettings;
 use crate::vertex::VertexDispatchSettings;
 
 pub(crate) mod dispatch;
@@ -46,9 +47,9 @@ impl Sections {
     pub fn vertex_dispatch_settings(
         &self,
         lookup: &dyn EnvironmentLookup,
-    ) -> VertexDispatchSettings {
+    ) -> Result<VertexDispatchSettings, EnvError> {
         let sdk = &self.resource_sdk_settings;
-        VertexDispatchSettings {
+        Ok(VertexDispatchSettings {
             project: sdk
                 .vertex_project
                 .clone()
@@ -85,7 +86,9 @@ impl Sections {
                 .lookup("PALM_API_KEY")
                 .filter(|text| !text.is_empty())
                 .map(SecretString::from),
-        }
+            // no section reads litellm_settings.enable_gemini_default_thinking_level_low, so the flag keeps LiteLLM's default
+            thinking: LiteLlmSettings::gemini_thinking_settings(None, lookup)?,
+        })
     }
 }
 

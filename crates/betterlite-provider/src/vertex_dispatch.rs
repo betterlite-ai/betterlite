@@ -20,6 +20,7 @@ mod convert;
 mod error;
 mod frames;
 pub mod gemini;
+mod options;
 pub mod partner;
 mod route;
 pub mod runtime;

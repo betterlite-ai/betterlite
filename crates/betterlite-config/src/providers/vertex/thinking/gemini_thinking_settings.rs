@@ -16,7 +16,20 @@ const VARIABLES: [&str; 8] = [
 const DEFAULTS: [i64; 8] = [128, 1, 128, 512, 1024, 2048, 4096, 0];
 
 // the budgets follow LiteLLM's constants order: minimal, minimal-flash, minimal-pro, minimal-flash-lite, low, medium, high, disable
-pub(crate) type GeminiThinkingSettings = ([i64; 8], bool);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GeminiThinkingSettings {
+    pub budgets: [i64; 8],
+    pub default_thinking_level_low: bool,
+}
+
+impl Default for GeminiThinkingSettings {
+    fn default() -> Self {
+        Self {
+            budgets: DEFAULTS,
+            default_thinking_level_low: false,
+        }
+    }
+}
 
 impl LiteLlmSettings {
     pub fn gemini_thinking_settings(
@@ -27,7 +40,10 @@ impl LiteLlmSettings {
         for (budget, name) in budgets.iter_mut().zip(VARIABLES) {
             *budget = env_number(lookup, name, *budget)?;
         }
-        Ok((budgets, configured_low.unwrap_or(false)))
+        Ok(GeminiThinkingSettings {
+            budgets,
+            default_thinking_level_low: configured_low.unwrap_or(false),
+        })
     }
 }
 
