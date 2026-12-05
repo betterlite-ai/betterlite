@@ -41,7 +41,8 @@ struct RawParams {
 struct RawSettings {
     api_base: Option<String>,
     // the module global litellm_settings sets, which the Gemini 3 thinking map reads
-    enable_gemini_default_thinking_level_low: Option<bool>,
+    #[serde(rename = "enable_gemini_default_thinking_level_low")]
+    default_thinking_level_low: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,7 +51,7 @@ pub struct Settings {
     // boxed so this section adds little to every Config held across an await
     pub credentials: Option<Box<ConfiguredCredentials>>,
     pub api_base: Option<String>,
-    pub enable_gemini_default_thinking_level_low: Option<bool>,
+    pub default_thinking_level_low: Option<bool>,
     // one entry per model_list entry, in file order
     pub deployments: Vec<PinParams>,
 }
@@ -83,9 +84,7 @@ impl Section for Raw {
                 Some(text) => Some(resolve_string(text, "litellm_settings.api_base", lookup)?),
                 None => read(lookup, &["VERTEXAI_API_BASE", "VERTEX_API_BASE"]),
             },
-            enable_gemini_default_thinking_level_low: self
-                .litellm_settings
-                .enable_gemini_default_thinking_level_low,
+            default_thinking_level_low: self.litellm_settings.default_thinking_level_low,
             deployments,
         })
     }

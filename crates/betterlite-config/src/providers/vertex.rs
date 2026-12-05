@@ -88,8 +88,7 @@ impl Sections {
                 .map(SecretString::from),
             // litellm_settings.enable_gemini_default_thinking_level_low, the module global the Gemini 3 thinking map reads
             thinking: LiteLlmSettings::gemini_thinking_settings(
-                self.vertex_embedding_dispatch
-                    .enable_gemini_default_thinking_level_low,
+                self.vertex_embedding_dispatch.default_thinking_level_low,
                 lookup,
             )?,
         })

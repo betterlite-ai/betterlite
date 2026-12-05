@@ -164,18 +164,15 @@ fn loads_the_gemini_default_thinking_level_low_flag() {
         &[],
     )
     .unwrap();
-    assert_eq!(enabled.enable_gemini_default_thinking_level_low, Some(true));
+    assert_eq!(enabled.default_thinking_level_low, Some(true));
 
     let disabled = load(
         "litellm_settings:\n  enable_gemini_default_thinking_level_low: false\n",
         &[],
     )
     .unwrap();
-    assert_eq!(
-        disabled.enable_gemini_default_thinking_level_low,
-        Some(false)
-    );
+    assert_eq!(disabled.default_thinking_level_low, Some(false));
 
     let absent = load("", &[]).unwrap();
-    assert!(absent.enable_gemini_default_thinking_level_low.is_none());
+    assert!(absent.default_thinking_level_low.is_none());
 }
