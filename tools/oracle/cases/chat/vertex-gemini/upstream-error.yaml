@@ -31,6 +31,7 @@ upstream:
         status: RESOURCE_EXHAUSTED
 compare:
   headers: [content-type, x-litellm-call-id]
+  headers_present: []
   upstream_headers: [authorization]
   ignore:
     - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
