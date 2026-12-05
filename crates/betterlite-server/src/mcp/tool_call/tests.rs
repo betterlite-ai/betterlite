@@ -104,32 +104,14 @@ fn resolves_owned_tool_and_refuses_name_only_unknown() {
         policy: &policy,
         stdio: &stdio,
     };
-    assert_eq!(
-        resolve_server(&lookup, "alias", "work")
-            .unwrap()
-            .fields
-            .server_id,
-        "one"
-    );
-    assert_eq!(
-        resolve_server(&lookup, "My_Server", "work")
-            .unwrap()
-            .fields
-            .server_id,
-        "one"
-    );
-    assert_eq!(
-        resolve_server(&lookup, "alias", "unknown")
-            .unwrap_err()
-            .to_string(),
-        "Tool unknown not found"
-    );
-    assert_eq!(
-        resolve_server(&lookup, "missing", "work")
-            .unwrap_err()
-            .to_string(),
-        "Tool work not found"
-    );
+    let owned = resolve_server(&lookup, "alias", "work").unwrap();
+    assert_eq!(owned.fields.server_id, "one");
+    let by_name = resolve_server(&lookup, "My_Server", "work").unwrap();
+    assert_eq!(by_name.fields.server_id, "one");
+    let unknown = resolve_server(&lookup, "alias", "unknown").unwrap_err();
+    assert_eq!(unknown.to_string(), "Tool unknown not found");
+    let missing = resolve_server(&lookup, "missing", "work").unwrap_err();
+    assert_eq!(missing.to_string(), "Tool work not found");
 }
 
 #[tokio::test]

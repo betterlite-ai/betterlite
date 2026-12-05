@@ -788,9 +788,9 @@ fn json_response(id: u64, result: &str) -> Response {
 fn tool_response(seen: &Received, headers: HeaderMap, id: u64, params: Option<Params>) -> Response {
     let token = params
         .as_ref()
-        .and_then(|params| params.meta.as_ref())
+        .and_then(|call_params| call_params.meta.as_ref())
         .map(|meta| serde_json::to_string(&meta.token).unwrap());
-    let arguments = params.and_then(|params| params.arguments);
+    let arguments = params.and_then(|call_params| call_params.arguments);
     let report_progress = arguments
         .as_ref()
         .is_some_and(|values| values.contains_key("report_progress"));
