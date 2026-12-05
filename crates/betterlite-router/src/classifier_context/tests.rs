@@ -516,10 +516,10 @@ fn assert_zero_window_disables_context() {
 
 fn assert_from_config_bounds() {
     let config = section::Config {
-        classifier_context_window_size: 5,
-        classifier_context_budget_chars: 1200,
-        classifier_context_per_turn_chars: Some(400),
-        classifier_context_include_assistant_turns: true,
+        window_size: 5,
+        budget_chars: 1200,
+        per_turn_chars: Some(400),
+        include_assistant_turns: true,
     };
     assert_eq!(
         ContextSettings::from_config(&config),

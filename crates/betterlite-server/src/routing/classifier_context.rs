@@ -40,8 +40,12 @@ pub fn responses_messages(
     limits: ApiLimits,
     cache: &DualLocalCache,
 ) -> Result<Vec<ChatMessage>, RequestMessagesError> {
-    let messages = input_messages(request, replay_reasoning, limits, cache)?;
-    Ok(transcode(&messages)?)
+    Ok(transcode(&input_messages(
+        request,
+        replay_reasoning,
+        limits,
+        cache,
+    )?)?)
 }
 
 // the Messages surface as the same structured messages, translated by B3675's guardrail service

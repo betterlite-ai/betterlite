@@ -8,6 +8,8 @@ pub const TRUNCATION_MARKER: &str = "...";
 pub const MIN_QUOTED_TURN_CHARS: usize = 120;
 const HEAD_FRACTION_NUMERATOR: usize = 3;
 const HEAD_FRACTION_DENOMINATOR: usize = 10;
+// the depth signal only reads this many turns to tell a conversation from a single turn
+const DEPTH_SIGNAL_TURNS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnRole {
@@ -59,8 +61,13 @@ pub fn context_turns_newest_first<T>(
 where
     T: ClassifierMessage,
 {
-    let limit = messages.len();
-    scan_turns(messages, include_assistant, markers, limit, |_text| false)
+    scan_turns(
+        messages,
+        include_assistant,
+        markers,
+        messages.len(),
+        |_text| false,
+    )
 }
 
 // the payload's depth signal: more than one eligible turn exists, whatever their text
@@ -72,7 +79,13 @@ pub fn has_prior_conversation<T>(
 where
     T: ClassifierMessage,
 {
-    let turns = scan_turns(messages, include_assistant, markers, 2, |_text| false)?;
+    let turns = scan_turns(
+        messages,
+        include_assistant,
+        markers,
+        DEPTH_SIGNAL_TURNS,
+        |_text| false,
+    )?;
     Ok(turns.len() > 1)
 }
 

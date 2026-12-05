@@ -42,14 +42,14 @@ pub struct InputBody {
     pub reminder_markers: Option<Vec<MarkerInput>>,
     #[serde(default)]
     pub vision: Option<VisionInput>,
-    #[serde(default)]
-    pub classifier_context_window_size: Option<usize>,
-    #[serde(default)]
-    pub classifier_context_budget_chars: Option<usize>,
-    #[serde(default)]
-    pub classifier_context_per_turn_chars: Option<usize>,
-    #[serde(default)]
-    pub classifier_context_include_assistant_turns: Option<bool>,
+    #[serde(default, rename = "classifier_context_window_size")]
+    pub window_size: Option<usize>,
+    #[serde(default, rename = "classifier_context_budget_chars")]
+    pub budget_chars: Option<usize>,
+    #[serde(default, rename = "classifier_context_per_turn_chars")]
+    pub per_turn_chars: Option<usize>,
+    #[serde(default, rename = "classifier_context_include_assistant_turns")]
+    pub include_assistant_turns: Option<bool>,
 }
 
 // the box keeps the probe enum's largest variant small enough for clippy large_enum_variant
@@ -127,15 +127,11 @@ fn vision_settings(input: &Input) -> Option<VisionSettings> {
 fn context_settings(input: &Input) -> ContextSettings {
     let defaults = ContextSettings::default();
     ContextSettings {
-        window_size: input
-            .classifier_context_window_size
-            .unwrap_or(defaults.window_size),
-        budget_chars: input
-            .classifier_context_budget_chars
-            .unwrap_or(defaults.budget_chars),
-        per_turn_chars: input.classifier_context_per_turn_chars,
+        window_size: input.window_size.unwrap_or(defaults.window_size),
+        budget_chars: input.budget_chars.unwrap_or(defaults.budget_chars),
+        per_turn_chars: input.per_turn_chars,
         include_assistant_turns: input
-            .classifier_context_include_assistant_turns
+            .include_assistant_turns
             .unwrap_or(defaults.include_assistant_turns),
     }
 }

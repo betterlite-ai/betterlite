@@ -4,7 +4,7 @@ use betterlite_config::sections::classifier_context as section;
 pub const DEFAULT_WINDOW_SIZE: usize = section::DEFAULT_WINDOW_SIZE;
 pub const DEFAULT_BUDGET_CHARS: usize = section::DEFAULT_BUDGET_CHARS;
 pub const DEFAULT_PER_TURN_CHARS: Option<usize> = section::DEFAULT_PER_TURN_CHARS;
-pub const DEFAULT_INCLUDE_ASSISTANT_TURNS: bool = section::DEFAULT_INCLUDE_ASSISTANT_TURNS;
+pub const DEFAULT_INCLUDE_ASSISTANT: bool = section::DEFAULT_INCLUDE_ASSISTANT;
 
 // the four context bounds one classification call applies; B329's cross-field checks have already run
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,7 @@ impl Default for ContextSettings {
             window_size: DEFAULT_WINDOW_SIZE,
             budget_chars: DEFAULT_BUDGET_CHARS,
             per_turn_chars: DEFAULT_PER_TURN_CHARS,
-            include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT_TURNS,
+            include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT,
         }
     }
 }
@@ -30,10 +30,10 @@ impl ContextSettings {
     #[must_use]
     pub const fn from_config(config: &section::Config) -> Self {
         Self {
-            window_size: config.classifier_context_window_size,
-            budget_chars: config.classifier_context_budget_chars,
-            per_turn_chars: config.classifier_context_per_turn_chars,
-            include_assistant_turns: config.classifier_context_include_assistant_turns,
+            window_size: config.window_size,
+            budget_chars: config.budget_chars,
+            per_turn_chars: config.per_turn_chars,
+            include_assistant_turns: config.include_assistant_turns,
         }
     }
 }

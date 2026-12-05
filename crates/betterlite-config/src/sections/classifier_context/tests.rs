@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use crate::loader::ConfigLoader;
 use crate::sections::classifier_context::{
-    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT_TURNS, DEFAULT_WINDOW_SIZE, Settings,
+    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT, DEFAULT_WINDOW_SIZE, Settings,
 };
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
@@ -37,15 +37,15 @@ fn the_defaults_are_the_pinned_litellm_values() {
     assert_eq!(
         Config::default(),
         Config {
-            classifier_context_window_size: DEFAULT_WINDOW_SIZE,
-            classifier_context_budget_chars: DEFAULT_BUDGET_CHARS,
-            classifier_context_per_turn_chars: None,
-            classifier_context_include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT_TURNS,
+            window_size: DEFAULT_WINDOW_SIZE,
+            budget_chars: DEFAULT_BUDGET_CHARS,
+            per_turn_chars: None,
+            include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT,
         }
     );
     assert_eq!(DEFAULT_WINDOW_SIZE, 3);
     assert_eq!(DEFAULT_BUDGET_CHARS, 8000);
-    assert!(!DEFAULT_INCLUDE_ASSISTANT_TURNS);
+    assert!(!DEFAULT_INCLUDE_ASSISTANT);
 }
 
 #[test]
@@ -79,10 +79,10 @@ fn declared_values_replace_the_defaults() {
     assert_eq!(
         found,
         Config {
-            classifier_context_window_size: 5,
-            classifier_context_budget_chars: 1200,
-            classifier_context_per_turn_chars: Some(400),
-            classifier_context_include_assistant_turns: true,
+            window_size: 5,
+            budget_chars: 1200,
+            per_turn_chars: Some(400),
+            include_assistant_turns: true,
         }
     );
 }
@@ -94,8 +94,8 @@ fn zero_disables_the_window_and_the_budget_without_being_refused() {
         "        classifier_context_budget_chars: 0\n"
     );
     let found = configured(fields, &[]).unwrap();
-    assert_eq!(found.classifier_context_window_size, 0);
-    assert_eq!(found.classifier_context_budget_chars, 0);
+    assert_eq!(found.window_size, 0);
+    assert_eq!(found.budget_chars, 0);
 }
 
 #[test]
@@ -116,10 +116,10 @@ fn environment_values_resolve_once_in_the_config() {
         ],
     )
     .unwrap();
-    assert_eq!(found.classifier_context_window_size, 4);
-    assert_eq!(found.classifier_context_budget_chars, 900);
-    assert_eq!(found.classifier_context_per_turn_chars, Some(300));
-    assert!(found.classifier_context_include_assistant_turns);
+    assert_eq!(found.window_size, 4);
+    assert_eq!(found.budget_chars, 900);
+    assert_eq!(found.per_turn_chars, Some(300));
+    assert!(found.include_assistant_turns);
 }
 
 #[test]
@@ -134,9 +134,9 @@ fn empty_environment_values_count_as_unset() {
         &[("WINDOW", ""), ("PER_TURN", ""), ("ASSISTANT", "")],
     )
     .unwrap();
-    assert_eq!(found.classifier_context_window_size, DEFAULT_WINDOW_SIZE);
-    assert_eq!(found.classifier_context_per_turn_chars, None);
-    assert!(!found.classifier_context_include_assistant_turns);
+    assert_eq!(found.window_size, DEFAULT_WINDOW_SIZE);
+    assert_eq!(found.per_turn_chars, None);
+    assert!(!found.include_assistant_turns);
 }
 
 #[test]
@@ -151,6 +151,7 @@ fn a_zero_per_turn_cap_is_rejected() {
 #[rstest]
 #[case("        classifier_context_window_size: -1\n")]
 #[case("        classifier_context_budget_chars: 1.5\n")]
+#[case("        classifier_context_window_size: \"5\"\n")]
 #[case("        classifier_context_per_turn_chars: many\n")]
 fn a_value_that_is_not_a_whole_count_is_rejected(#[case] fields: &str) {
     let error = configured(fields, &[]).unwrap_err();

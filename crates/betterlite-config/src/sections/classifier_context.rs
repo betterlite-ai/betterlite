@@ -14,7 +14,7 @@ const PATH_ROOT: &str = "litellm_params.complexity_router_config";
 pub const DEFAULT_WINDOW_SIZE: usize = 3;
 pub const DEFAULT_BUDGET_CHARS: usize = 8000;
 pub const DEFAULT_PER_TURN_CHARS: Option<usize> = None;
-pub const DEFAULT_INCLUDE_ASSISTANT_TURNS: bool = false;
+pub const DEFAULT_INCLUDE_ASSISTANT: bool = false;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -57,19 +57,19 @@ enum RawFlag {
 // the classifier input context of one deployment, with the declaration defaults filled in
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    pub classifier_context_window_size: usize,
-    pub classifier_context_budget_chars: usize,
-    pub classifier_context_per_turn_chars: Option<usize>,
-    pub classifier_context_include_assistant_turns: bool,
+    pub window_size: usize,
+    pub budget_chars: usize,
+    pub per_turn_chars: Option<usize>,
+    pub include_assistant_turns: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            classifier_context_window_size: DEFAULT_WINDOW_SIZE,
-            classifier_context_budget_chars: DEFAULT_BUDGET_CHARS,
-            classifier_context_per_turn_chars: DEFAULT_PER_TURN_CHARS,
-            classifier_context_include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT_TURNS,
+            window_size: DEFAULT_WINDOW_SIZE,
+            budget_chars: DEFAULT_BUDGET_CHARS,
+            per_turn_chars: DEFAULT_PER_TURN_CHARS,
+            include_assistant_turns: DEFAULT_INCLUDE_ASSISTANT,
         }
     }
 }

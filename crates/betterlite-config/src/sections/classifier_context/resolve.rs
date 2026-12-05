@@ -3,7 +3,7 @@ use crate::raw::RawNumber;
 use crate::resolve::{resolve_number, resolve_string};
 
 use super::{
-    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT_TURNS, DEFAULT_PER_TURN_CHARS,
+    Config, DEFAULT_BUDGET_CHARS, DEFAULT_INCLUDE_ASSISTANT, DEFAULT_PER_TURN_CHARS,
     DEFAULT_WINDOW_SIZE, PATH_ROOT, RawFlag, RawRouterConfig,
 };
 
@@ -40,14 +40,25 @@ where
         raw.include_assistant,
         &format!("{prefix}.classifier_context_include_assistant_turns"),
         lookup,
-        DEFAULT_INCLUDE_ASSISTANT_TURNS,
+        DEFAULT_INCLUDE_ASSISTANT,
     )?;
     Ok(Config {
-        classifier_context_window_size: window,
-        classifier_context_budget_chars: budget,
-        classifier_context_per_turn_chars: per_turn,
-        classifier_context_include_assistant_turns: include_assistant,
+        window_size: window,
+        budget_chars: budget,
+        per_turn_chars: per_turn,
+        include_assistant_turns: include_assistant,
     })
+}
+
+// a quoted count is text to the declared int; only an os.environ reference may be text
+fn reject_quoted(value: &RawNumber, path: &str) -> Result<(), ConfigError> {
+    match value {
+        RawNumber::Text(text) if !text.starts_with(ENV_MARKER) => Err(invalid(path)),
+        RawNumber::Integer(_)
+        | RawNumber::Float(_)
+        | RawNumber::Boolean(_)
+        | RawNumber::Text(_) => Ok(()),
+    }
 }
 
 // a whole count at or above zero; an absent key takes the default
@@ -60,6 +71,9 @@ fn size<L>(
 where
     L: EnvironmentLookup,
 {
+    if let Some(number) = &value {
+        reject_quoted(number, path)?;
+    }
     Ok(resolve_number(value, path, lookup, parse_size)?.unwrap_or(default))
 }
 
@@ -72,6 +86,9 @@ fn optional_size<L>(
 where
     L: EnvironmentLookup,
 {
+    if let Some(number) = &value {
+        reject_quoted(number, path)?;
+    }
     match resolve_number(value, path, lookup, parse_size)? {
         None => Ok(DEFAULT_PER_TURN_CHARS),
         Some(0) => Err(invalid(path)),
