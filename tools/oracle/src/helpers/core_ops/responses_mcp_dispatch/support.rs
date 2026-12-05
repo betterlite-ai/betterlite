@@ -50,7 +50,7 @@ pub(super) struct Fakes {
 
 #[derive(Debug, thiserror::Error)]
 #[error("the scripted dependency could not answer")]
-struct ScriptedFailure;
+pub(super) struct ScriptedFailure;
 
 impl Fakes {
     fn new(script: &Script) -> Result<Self, Box<HelperError>> {

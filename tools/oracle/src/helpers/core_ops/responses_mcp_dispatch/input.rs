@@ -10,7 +10,7 @@ use serde_json::Value;
 
 // one dispatch case: what the route hands the service plus what every scripted dependency answers
 #[derive(Debug, Deserialize)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) request: RequestSpec,
     #[serde(default)]
     pub(super) call: DispatchCallParams,
