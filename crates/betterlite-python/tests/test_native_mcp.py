@@ -11,6 +11,7 @@ from mcp_server import (
     NORMAL,
     REFUSE,
     SLOW,
+    UNAUTHORIZED,
     UNAUTHORIZED_MODE,
     Message,
     Server,
@@ -258,7 +259,6 @@ DEFAULT_TIMEOUT = 5.0
 SHORT_TIMEOUT = 0.2
 PAGES = 2
 FINGERPRINT_LENGTH = 64
-INTERNAL_ERROR = -32603
 DENIED_CODE = -32602
 UPDATED_AUTH = "next-value"
 DROP_POLLS = 1000
@@ -594,8 +594,10 @@ def test_errors_unauthorized() -> None:
         client = client_for(server)
         text = asyncio.run(list_failure(client))
     payload = error_of(text)
-    assert payload["type"] == "McpError"
-    assert payload["code"] == INTERNAL_ERROR
+    assert payload["type"] == "HTTPStatusError"
+    assert payload["code"] is None
+    data = TypeAdapter(dict[str, JsonValue]).validate_python(payload["data"])
+    assert data["status"] == UNAUTHORIZED
 
 
 def test_errors_keeps_code() -> None:
@@ -646,7 +648,7 @@ def test_async_runs_mcp_loop() -> None:
         text = asyncio.run(async_mcp_call(session, mcp_request()))
         bodies = openai.bodies
         methods = server.record.methods
-    assert response_text(text) == "done"
+    assert answer_text(response_text(text)) == "done"
     assert len(bodies) == MODEL_CALLS
     assert methods.count("tools/call") == 1
 

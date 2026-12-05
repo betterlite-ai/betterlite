@@ -25,7 +25,8 @@ fn runner_loop_executes_the_tool_and_returns_the_follow_up() {
         assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|request| skipped(request, false)));
         assert!(request_has_text(&calls[1], "called search"));
-        assert_method_count(&server, "tools/list", 1);
+        // Discovery lists tools, then the fresh execution session fetches their output schemas.
+        assert_method_count(&server, "tools/list", 2);
         let calls_made: Vec<_> = server
             .requests()
             .into_iter()
