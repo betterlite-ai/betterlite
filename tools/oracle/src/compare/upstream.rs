@@ -81,7 +81,6 @@ fn body_field(pointer: &str, rendered: &BTreeSet<String>) -> bool {
     };
     remainder.starts_with('/') && rendered.contains(&format!("/upstream/{index}/body"))
 }
-
 fn rendered_pointers(left: &[ProviderRequest], right: &[ProviderRequest]) -> BTreeSet<String> {
     let mut rendered = BTreeSet::new();
     for (index, (left_request, right_request)) in left.iter().zip(right).enumerate() {
@@ -170,7 +169,6 @@ fn compare_body(
         message: BODIES_DIFFER.to_owned(),
     })
 }
-
 // a selected body field is removed from both JSON captures through the response comparison's pointer code
 fn compare_captured_body(
     index: usize,
@@ -186,7 +184,6 @@ fn compare_captured_body(
         message: BODIES_DIFFER.to_owned(),
     })
 }
-
 fn captured_bodies_equal(
     index: usize,
     left: &ProviderRequest,
@@ -210,7 +207,6 @@ fn captured_bodies_equal(
     }
     left_value == right_value
 }
-
 // capture_request keeps raw bodies as bytes and a body it cannot parse as a JSON string
 fn json_body(request: &ProviderRequest) -> bool {
     let raw = request.headers.get("content-type").is_some_and(|value| {

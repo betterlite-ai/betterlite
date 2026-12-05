@@ -80,13 +80,15 @@ pub(super) struct CompatibleStreamBridge {
 }
 
 impl CompatibleStreamBridge {
-    pub(super) fn new(stream: CompatibleChatStream, llama_model: Option<String>) -> Self {
+    pub(super) fn new(upstream: CompatibleChatStream, llama_model: Option<String>) -> Self {
         let llama = llama_model.as_ref().map(|_| LlamaStreamState::default());
-        let stream = match stream {
+        let stream = match upstream {
             CompatibleChatStream::Lines(lines) if llama_model.is_some() => {
                 CompatibleChatStream::Lines(without_blank_followers(lines))
             }
-            other => other,
+            CompatibleChatStream::Lines(lines) => CompatibleChatStream::Lines(lines),
+            CompatibleChatStream::Fake(fake) => CompatibleChatStream::Fake(fake),
+            CompatibleChatStream::Decoder(decoder) => CompatibleChatStream::Decoder(decoder),
         };
         Self {
             stream,
