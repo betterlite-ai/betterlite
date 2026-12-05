@@ -396,7 +396,7 @@ impl InitialProvider for FakeProvider {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .ok_or(StreamError {
+            .ok_or_else(|| StreamError {
                 status_code: None,
                 message: String::from("the scripted provider ran out of answers"),
             })
@@ -516,10 +516,10 @@ async fn native_mcp_forward() {
     );
     let result = dispatch(&ports).run(&call).await.unwrap();
     let handled = handled(result);
-    let ResponsesMcpAnswer::Created(Created::Responses(answer)) = handled.answer else {
+    let ResponsesMcpAnswer::Created(Created::Responses(created)) = handled.answer else {
         panic!("a non-streaming gateway call answers with a response");
     };
-    assert_eq!(answer.response.id, expected_id);
+    assert_eq!(created.response.id, expected_id);
     check_native_forward(&ports);
     assert_eq!(
         handled.diagnostics,
@@ -698,31 +698,33 @@ fn file_search_ports() -> Fakes {
 fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
     let calls = ports.follow_up.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].model, MODEL);
-    assert_eq!(
-        calls[0].input,
-        Json::Text(String::from("what is the weather"))
-    );
-    let text = serde_json::to_string(&calls[0].tools).unwrap();
+    check_file_search_call(&calls[0]);
+    assert_eq!(calls[1].tools, None);
+    check_file_search_searches(ports, found);
+}
+
+fn check_file_search_call(call: &RecordedFollowUp) {
+    assert_eq!(call.model, MODEL);
+    assert_eq!(call.input, Json::Text(String::from("what is the weather")));
+    let text = serde_json::to_string(&call.tools).unwrap();
     assert!(text.contains(r#""name":"litellm_file_search""#));
     assert!(!text.contains("vector_store_ids"));
-    assert_eq!(calls[0].kwargs.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(call.kwargs.get("stream"), Some(&JsonValue::Bool(false)));
     assert_eq!(
-        calls[0].kwargs.get("litellm_trace_id"),
+        call.kwargs.get("litellm_trace_id"),
         Some(&JsonValue::Text(String::from("trace-1")))
     );
-    assert_eq!(calls[0].kwargs.get("litellm_call_id"), None);
-    assert_eq!(calls[0].kwargs.get("aresponses"), None);
+    assert_eq!(call.kwargs.get("litellm_call_id"), None);
+    assert_eq!(call.kwargs.get("aresponses"), None);
     assert_eq!(
-        calls[0].kwargs.get("previous_response_id"),
+        call.kwargs.get("previous_response_id"),
         Some(&JsonValue::Text(String::from("resp_previous")))
     );
-    assert_eq!(calls[0].kwargs.get("service_tier"), Some(&JsonValue::Null));
-    assert_eq!(
-        calls[0].kwargs.get("safety_identifier"),
-        Some(&JsonValue::Null)
-    );
-    assert_eq!(calls[1].tools, None);
+    assert_eq!(call.kwargs.get("service_tier"), Some(&JsonValue::Null));
+    assert_eq!(call.kwargs.get("safety_identifier"), Some(&JsonValue::Null));
+}
+
+fn check_file_search_searches(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
     let searches = ports.searches.seen();
     assert_eq!(searches.len(), 1);
     assert_eq!(searches[0].vector_store_id, "vs_1");
