@@ -140,7 +140,7 @@ fn vertex_mesh(
     let (clock, executor) = credential_parts(config, chat, aws);
     let cache = Arc::new(CredentialCache::new(
         Arc::clone(&clock),
-        Arc::clone(&executor),
+        Arc::<VertexCredentialExecutor>::clone(&executor),
     ));
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
     let counter = runtime_counter(config, &transport, &catalog)

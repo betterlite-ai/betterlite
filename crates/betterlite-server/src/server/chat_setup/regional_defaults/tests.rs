@@ -173,7 +173,7 @@ fn the_pins_fill_the_matching_deployment_fields() {
         deployments[0]
             .vertex_credentials_secondary
             .as_ref()
-            .map(|(name, value)| (*name, value.expose_secret().as_str())),
+            .map(|(name, value)| (*name, value.expose_secret())),
         Some(("vertex_ai_credentials", "secondary-creds"))
     );
     assert_eq!(
