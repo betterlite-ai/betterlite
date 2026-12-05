@@ -5,7 +5,7 @@ use super::server;
 use betterlite_db::mcp_user_credentials::types::CredentialError;
 use betterlite_mcp::credential_contracts::byok_cache::{ByokCredentialCache, SystemClock};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashMap;
 use std::sync::{
     Mutex,

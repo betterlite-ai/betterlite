@@ -131,6 +131,7 @@ impl<Store: CredentialRead> ByokChecks<'_, Store> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Failure {
     Identity,
     Credential,

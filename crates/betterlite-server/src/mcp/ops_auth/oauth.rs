@@ -26,11 +26,14 @@ where
     )]))
 }
 
-pub async fn prefetch<Rows: CredentialRows>(
+pub async fn prefetch<Rows>(
     rows: Option<&Rows>,
     cipher: &DbCipher,
     user: Option<&str>,
-) -> PrefetchedCredentials {
+) -> PrefetchedCredentials
+where
+    Rows: CredentialRows,
+{
     let Some(id) = user else {
         return PrefetchedCredentials::new();
     };
