@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-semantic-hook-disabled-reference-unchanged",
+  "call": {
+    "b8201": {
+      "operation": "pre_call",
+      "enabled": false,
+      "embedding_model": "replay-embedding",
+      "top_k": 10,
+      "similarity_threshold": 0.3,
+      "vectors": {},
+      "seed_tools": [],
+      "expanded": [],
+      "request": {
+        "messages": [{"role": "user", "content": "weather today"}],
+        "tools": [
+          {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["other"]}
+        ]
+      },
+      "call_type": "acompletion"
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

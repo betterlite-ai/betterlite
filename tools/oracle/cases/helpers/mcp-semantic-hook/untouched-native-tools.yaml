@@ -1,0 +1,29 @@
+{
+  "kind": "helper",
+  "name": "mcp-semantic-hook-untouched-native-tools",
+  "call": {
+    "b8201": {
+      "operation": "pre_call",
+      "enabled": true,
+      "embedding_model": "replay-embedding",
+      "top_k": 10,
+      "similarity_threshold": 0.3,
+      "vectors": {},
+      "seed_tools": [],
+      "expanded": [],
+      "request": {
+        "messages": [{"role": "user", "content": "which tool should I use"}],
+        "tools": [
+          {"type": "function", "function": {"name": "local_tool"}},
+          {"type": "function", "name": "second_tool"}
+        ]
+      },
+      "call_type": "acompletion"
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
