@@ -144,15 +144,19 @@ mod setup;
 mod openapi;
 
 #[rstest::rstest]
-#[case::ordinary(None, (false, false, false))]
-#[case::oauth(Some(MCPAuth::Oauth2), (false, true, true))]
-#[case::migrated(Some(MCPAuth::Oauth2), (false, false, true))]
-#[case::m2m(Some(MCPAuth::Oauth2), (true, false, false))]
-#[case::forwarded(Some(MCPAuth::TruePassthrough), (false, false, true))]
-#[case::delegated(Some(MCPAuth::OauthDelegate), (false, false, true))]
-#[case::obo(Some(MCPAuth::Oauth2TokenExchange), (false, false, false))]
-#[case::jag(Some(MCPAuth::Oauth2IdJag), (false, false, false))]
-fn header_auth_modes(#[case] auth_type: Option<MCPAuth>, #[case] choices: (bool, bool, bool)) {
+#[case::ordinary(None, (false, false, false), false)]
+#[case::oauth(Some(MCPAuth::Oauth2), (false, true, true), false)]
+#[case::migrated(Some(MCPAuth::Oauth2), (false, false, true), false)]
+#[case::m2m(Some(MCPAuth::Oauth2), (true, false, false), false)]
+#[case::forwarded(Some(MCPAuth::TruePassthrough), (false, false, true), true)]
+#[case::delegated(Some(MCPAuth::OauthDelegate), (false, false, true), false)]
+#[case::obo(Some(MCPAuth::Oauth2TokenExchange), (false, false, false), false)]
+#[case::jag(Some(MCPAuth::Oauth2IdJag), (false, false, false), false)]
+fn header_auth_modes(
+    #[case] auth_type: Option<MCPAuth>,
+    #[case] choices: (bool, bool, bool),
+    #[case] keeps_authorization: bool,
+) {
     let (machine, delegated, forwards) = choices;
     let mut record = server();
     record.fields.auth_type = auth_type;
@@ -170,7 +174,7 @@ fn header_auth_modes(#[case] auth_type: Option<MCPAuth>, #[case] choices: (bool,
     };
     let built = prepare_headers(&input, None, None).unwrap();
     assert_eq!(built.contains_key("X-OAuth"), forwards);
-    assert!(!built.contains_key("Authorization"));
+    assert_eq!(built.contains_key("Authorization"), keeps_authorization);
 }
 
 #[test]
