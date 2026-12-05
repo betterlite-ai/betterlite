@@ -35,16 +35,19 @@ pub struct OpenApiLoader<Resolver> {
     pub client: ProxiedClient,
 }
 
-impl<Resolver: Resolve + 'static> SpecLoader for OpenApiLoader<Resolver> {
+impl<Resolver> SpecLoader for OpenApiLoader<Resolver>
+where
+    Resolver: Resolve + 'static,
+{
     async fn load(&self, location: &str) -> Result<OpenApiDocument, OpenApiError> {
         load_openapi_spec_async(&self.fetcher, &self.client, location, None).await
     }
 }
 
-pub async fn preview_openapi_tools<Loader: SpecLoader>(
-    spec_path: &str,
-    loader: &Loader,
-) -> ToolsResponse {
+pub async fn preview_openapi_tools<Loader>(spec_path: &str, loader: &Loader) -> ToolsResponse
+where
+    Loader: SpecLoader,
+{
     match loader.load(spec_path).await {
         Ok(document) => {
             let tools = document_tools(&document);

@@ -32,7 +32,11 @@ pub struct PreviewState<Run, Specs> {
     pub stdio: StdioPolicy,
 }
 
-pub fn router<Run: Runner, Specs: SpecLoader>(state: PreviewState<Run, Specs>) -> Router {
+pub fn router<Run, Specs>(state: PreviewState<Run, Specs>) -> Router
+where
+    Run: Runner,
+    Specs: SpecLoader,
+{
     Router::new()
         .route(
             "/mcp-rest/test/connection",
@@ -57,12 +61,16 @@ pub fn router<Run: Runner, Specs: SpecLoader>(state: PreviewState<Run, Specs>) -
         .with_state(Arc::new(state))
 }
 
-async fn dispatch<Run: Runner, Specs: SpecLoader>(
+async fn dispatch<Run, Specs>(
     state: &PreviewState<Run, Specs>,
     auth: &AuthContext,
     request: Request,
     operation: Operation,
-) -> Response {
+) -> Response
+where
+    Run: Runner,
+    Specs: SpecLoader,
+{
     if !auth
         .principal
         .source_key

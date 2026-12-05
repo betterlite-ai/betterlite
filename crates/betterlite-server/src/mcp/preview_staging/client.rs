@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_mcp::client::sessions::client::SessionClient;
 use betterlite_mcp::client::sessions::error::SessionError;
+use betterlite_mcp::client::sessions::negotiate::ClientSession;
 use betterlite_mcp::client::sessions::run::run_with_session;
 use betterlite_mcp::client::sessions::runtime::{McpRuntime, SessionContext};
 use betterlite_mcp::client::tools::listing::list_tools;
@@ -27,6 +28,7 @@ impl<Runtime> PreviewClient for SessionClient<Runtime>
 where
     Runtime: McpRuntime,
     <Runtime::Session as SessionContext>::Session: McpSession<Error = SessionError<Runtime::Error>>,
+    <<Runtime::Session as SessionContext>::Session as ClientSession>::InitializeResult: Send,
 {
     type Error = SessionError<Runtime::Error>;
     fn timeout(&self) -> Option<Duration> {
@@ -40,11 +42,14 @@ where
     }
 }
 
-pub async fn list_tools_within<Client: PreviewClient>(
+pub async fn list_tools_within<Client>(
     client: &mut Client,
     deadline: Duration,
     listing: Duration,
-) -> Result<Option<Vec<McpTool>>, Client::Error> {
+) -> Result<Option<Vec<McpTool>>, Client::Error>
+where
+    Client: PreviewClient,
+{
     match timeout(deadline, client.list_tools(listing)).await {
         Ok(result) => result.map(Some),
         Err(_elapsed) => Ok(None),

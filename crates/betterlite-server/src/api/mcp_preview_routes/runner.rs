@@ -50,7 +50,10 @@ pub struct TemporaryRunner<Factory> {
     pub timeouts: Timeouts,
 }
 
-impl<Factory: ClientFactory> Runner for TemporaryRunner<Factory> {
+impl<Factory> Runner for TemporaryRunner<Factory>
+where
+    Factory: ClientFactory,
+{
     async fn run(
         &self,
         request: PreviewRequest,
@@ -71,11 +74,14 @@ impl<Factory: ClientFactory> Runner for TemporaryRunner<Factory> {
     }
 }
 
-pub async fn operate<Client: PreviewClient>(
+pub async fn operate<Client>(
     client: &mut Client,
     operation: Operation,
     timeouts: Timeouts,
-) -> Result<Reply, Client::Error> {
+) -> Result<Reply, Client::Error>
+where
+    Client: PreviewClient,
+{
     if operation == Operation::Connection {
         client.connect().await?;
         return Ok(Reply::Connected { status: "ok" });
