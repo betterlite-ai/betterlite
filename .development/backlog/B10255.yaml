@@ -1,0 +1,13 @@
+id: B10255
+milestone: M3 providers
+title: GitHub Copilot claude models through the Anthropic Messages gateway
+status: todo
+depends_on: [B045, B10246, B1516, B10253]
+file: tasks/B10255-copilot-messages-gateway.yaml
+covers: []
+parent: B045
+split_from: B045
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
