@@ -23,26 +23,30 @@ use uuid::Uuid;
 pub trait ListingLog: Sync {
     type State: Send;
     fn begin(&self, request: &Request<'_>) -> impl Future<Output = Self::State> + Send;
-    fn finish<Policy: StdError + Send + Sync + 'static>(
+    fn finish<Policy>(
         &self,
         state: Self::State,
         request: &Request<'_>,
         result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
         allowed_server_count: usize,
-    ) -> impl Future<Output = ()> + Send;
+    ) -> impl Future<Output = ()> + Send
+    where
+        Policy: StdError + Send + Sync + 'static;
 }
 
 pub struct Disabled;
 impl ListingLog for Disabled {
     type State = ();
     async fn begin(&self, _request: &Request<'_>) {}
-    async fn finish<Policy: StdError + Send + Sync + 'static>(
+    async fn finish<Policy>(
         &self,
         _state: (),
         _request: &Request<'_>,
         _result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
         _allowed_server_count: usize,
-    ) {
+    ) where
+        Policy: StdError + Send + Sync + 'static,
+    {
     }
 }
 
@@ -98,12 +102,14 @@ pub trait Sink: Sync {
         state: Self::State,
         counts: Counts<'_>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-    fn failure<Policy: StdError + Send + Sync + 'static>(
+    fn failure<Policy>(
         &self,
         data: RequestData<'_>,
         error: &Error<Policy>,
         route: &'static str,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
+    where
+        Policy: StdError + Send + Sync + 'static;
 }
 
 pub struct LogState<State> {
@@ -181,13 +187,15 @@ impl<Receiver: Sink> ListingLog for SpendLog<'_, Receiver> {
         }
         state
     }
-    async fn finish<Policy: StdError + Send + Sync + 'static>(
+    async fn finish<Policy>(
         &self,
         state: Self::State,
         request: &Request<'_>,
         result: &Result<AggregateToolListing<MCPTool>, Error<Policy>>,
         allowed_server_count: usize,
-    ) {
+    ) where
+        Policy: StdError + Send + Sync + 'static,
+    {
         let logged = match result {
             Ok(listing) => {
                 let Some(active) = state.active else {

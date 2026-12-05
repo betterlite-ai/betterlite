@@ -91,12 +91,15 @@ impl Sink for Capture {
         self.events.lock().unwrap().push("success".to_owned());
         Err(io::Error::other("log delivery failed"))
     }
-    async fn failure<Policy: StdError + Send + Sync + 'static>(
+    async fn failure<Policy>(
         &self,
         data: RequestData<'_>,
         error: &Error<Policy>,
         route: &'static str,
-    ) -> Result<(), io::Error> {
+    ) -> Result<(), io::Error>
+    where
+        Policy: StdError + Send + Sync + 'static,
+    {
         assert!(data.auth.is_some());
         assert_eq!(route, "/mcp/list_tools");
         assert!(matches!(error, Error::Scope(_)));

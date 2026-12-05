@@ -202,7 +202,7 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
             );
             match timeout(self.timeout, AssertUnwindSafe(pending).catch_unwind()).await {
                 Ok(Ok(found)) => items.extend(found),
-                Ok(Err(_panic)) | Err(_) => tracing::warn!("MCP discovery failed for one server"),
+                Ok(Err(_)) | Err(_) => tracing::warn!("MCP discovery failed for one server"),
             }
         }
         Ok(items)
