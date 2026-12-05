@@ -100,7 +100,7 @@ def run(value: Input) -> JsonValue:
     manager.pre_call_tool_check = AsyncMock(return_value=HookResult(extra_headers=value["hook"]))  # type: ignore[method-assign]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5793-L5806
     try:
         asyncio.run(
-            manager.call_tool(
+            manager.call_tool(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6526
                 value["server_name"],
                 value["name"],
                 {},

@@ -289,8 +289,12 @@ impl McpGuardrailHooks for Hooks {
     async fn during_call(
         &self,
         _key: Option<&UserAPIKeyAuth>,
-        _data: &mut HookData,
+        data: &mut HookData,
     ) -> Result<(), ProxyHookError> {
+        assert_eq!(
+            data.get("mcp_arguments"),
+            Some(&serde_json::from_str(r#"{"changed":true}"#).unwrap())
+        );
         self.0.lock().unwrap().push("during");
         Ok(())
     }
@@ -504,19 +508,28 @@ async fn regular_dispatch_uses_real_client_headers_arguments_and_instructions() 
 }
 
 struct Exchanger(Mutex<Vec<String>>);
+impl Exchanger {
+    fn record(&self, operation: &str, exchange: &ExchangeRequest<'_>) -> usize {
+        let mut events = self.0.lock().unwrap();
+        events.push(format!(
+            "{operation}:{}:{}",
+            exchange.server.server_id,
+            exchange.subject_token.expose_secret()
+        ));
+        events.len()
+    }
+}
 impl TokenExchanger for Exchanger {
     fn exchange<'call>(
         &'call self,
         exchange: ExchangeRequest<'call>,
     ) -> BoxFuture<'call, CredResult<OAuthToken>> {
-        let mut events = self.0.lock().unwrap();
-        events.push(format!(
-            "exchange:{}:{}",
-            exchange.server.server_id,
-            exchange.subject_token.expose_secret()
-        ));
-        let token = if events.len() == 1 { "stale" } else { "fresh" };
         Box::pin(async move {
+            let token = if self.record("exchange", &exchange) == 1 {
+                "stale"
+            } else {
+                "fresh"
+            };
             Ok(OAuthToken {
                 access_token: SecretString::from(token.to_owned()),
                 expires_at: None,
@@ -525,12 +538,9 @@ impl TokenExchanger for Exchanger {
         })
     }
     fn invalidate<'call>(&'call self, exchange: ExchangeRequest<'call>) -> BoxFuture<'call, ()> {
-        self.0.lock().unwrap().push(format!(
-            "invalidate:{}:{}",
-            exchange.server.server_id,
-            exchange.subject_token.expose_secret()
-        ));
-        Box::pin(async {})
+        Box::pin(async move {
+            self.record("invalidate", &exchange);
+        })
     }
 }
 
