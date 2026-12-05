@@ -17,7 +17,7 @@ use betterlite_mcp::server_record::{MCPServer, OAuth2Flow};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashMap;
 use std::future::{Ready, ready};
 use std::sync::{
@@ -84,7 +84,7 @@ fn header_value(headers: &PreparedHeaders) -> Option<&str> {
         .extra
         .as_ref()
         .and_then(|values| values.get("Authorization"))
-        .map(|value| value.expose_secret())
+        .map(ExposeSecret::expose_secret)
 }
 fn oauth_record(mode: Mode) -> MCPServer {
     let mut record = server();
