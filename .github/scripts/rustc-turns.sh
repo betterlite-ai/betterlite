@@ -18,7 +18,12 @@ solo=${turns}/betterlite-solo-rustc.lock
 # the builds that peak over 4 GB at four jobs (11-23), so a 16 GB runner builds one of them at a time; each takes the shared lock first, the same order everywhere
 case ${name}:${kind} in
   betterlite_server:test)
-    exec flock --exclusive "${solo}" "${@}"
+    # one token beside rustc's own caps it at two codegen workers: at 15.5 GB it still died on the 16 GB runner on 12-05 (run 47502786726), and two jobs instead of four saved up to 0.6 GB on 11-29
+    jobs=${turns}/betterlite-server-jobs.fifo
+    [[ -p ${jobs} ]] || mkfifo "${jobs}" || exit 1
+    exec 9<> "${jobs}"
+    printf '+' >&9
+    CARGO_MAKEFLAGS="-j2 --jobserver-auth=fifo:${jobs}" exec flock --exclusive "${solo}" "${@}"
     ;;
   betterlite_server_management:test | betterlite_core:test | betterlite_logging:test | betterlite_db:test | betterlite_guardrails:test | betterlite_config:test | betterlite_openai:test | betterlite_oracle:test | betterlite_oracle:lib | betterlite_config:lib | betterlite_server:lib)
     exec flock --shared "${solo}" flock "${turns}/betterlite-heavy-rustc.lock" "${@}"
