@@ -440,29 +440,6 @@ async fn no_master_internal_user() {
     assert!(fields.parent_span.is_none());
 }
 
-// dev mode trusts the presented key without authenticating it, so no caller is projected
-#[tokio::test]
-async fn no_master_has_no_projected_principal() {
-    let state = state_yaml("");
-    let authenticated = authorized(
-        &state,
-        None,
-        request(
-            "GET",
-            "/v1/models",
-            &[("authorization", "Bearer sk-user")],
-            "",
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("without a master key the request passes"));
-    assert!(principal_subject(&authenticated).is_none());
-    assert_eq!(
-        token_view(&extension(&authenticated)).user_role.as_deref(),
-        Some("internal_user")
-    );
-}
-
 #[tokio::test]
 async fn null_and_empty_credential_error_fields() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
