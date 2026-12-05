@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod header;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +15,6 @@ use serde_json::json;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
-use super::header::truncate_csv_at_name;
 use super::{
     ContextWindowError, SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterConfig,
     SemanticToolFilterHook, SemanticToolFilterSettings, SemanticToolIndex,
@@ -222,11 +223,15 @@ fn capture_logs() -> (LogBuffer, DefaultGuard) {
 
 #[tokio::test]
 async fn pre_call_skips_call_types_outside_the_three() {
-    let index = Arc::new(index("weather", &[], &["weather_tool"]));
+    let index = Arc::new(index(
+        "weather",
+        &["weather_tool"],
+        &["weather_tool", "search_tool"],
+    ));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
-        "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
+        "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
@@ -271,6 +276,26 @@ async fn pre_call_leaves_gateway_references_when_disabled() {
     let hook = disabled_hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
+        "messages": [{"role": "user", "content": "weather"}]
+    }));
+    let before = request.clone();
+    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+        .await
+        .expect("the filter is disabled");
+    assert_eq!(request, before);
+}
+
+#[tokio::test]
+async fn pre_call_leaves_plain_tools_when_disabled() {
+    let index = Arc::new(index(
+        "weather",
+        &["weather_tool"],
+        &["weather_tool", "search_tool"],
+    ));
+    let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
+    let hook = disabled_hook(Arc::clone(&index), runtime);
+    let mut request = data(json!({
+        "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
@@ -417,6 +442,44 @@ async fn pre_call_reads_the_query_from_responses_input() {
 }
 
 #[tokio::test]
+async fn pre_call_expands_from_a_string_messages_value() {
+    let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
+    let mut runtime = FakeRuntime::new(Arc::clone(&index));
+    runtime.expanded = tools(json!([
+        {"type": "function", "name": "weather_tool", "description": "weather"},
+        {"type": "function", "name": "search_tool", "description": "search"}
+    ]));
+    let runtime = Arc::new(runtime);
+    let hook = hook(Arc::clone(&index), runtime);
+    let mut request = data(json!({
+        "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
+        "messages": "what is the weather"
+    }));
+    hook.pre_call(&principal(), &mut request, CallType::Aresponses)
+        .await
+        .expect("the references are narrowed");
+    assert_eq!(
+        request.get("tools"),
+        Some(&json!([{
+            "type": "mcp",
+            "server_url": "litellm_proxy",
+            "allowed_tools": ["weather_tool"]
+        }]))
+    );
+    let extracted = index
+        .extracted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        extracted,
+        vec![tools(
+            json!([{"role": "user", "content": "what is the weather"}])
+        )]
+    );
+}
+
+#[tokio::test]
 async fn pre_call_keeps_tools_when_the_query_is_empty() {
     let index = Arc::new(index("", &[], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
@@ -544,6 +607,7 @@ async fn pre_call_returns_a_context_window_error_from_the_plain_filter() {
 
 #[tokio::test]
 async fn pre_call_expands_and_narrows_gateway_references() {
+    let (logs, _guard) = capture_logs();
     let index = Arc::new(index(
         "what is the weather",
         &["weather_tool"],
@@ -559,6 +623,7 @@ async fn pre_call_expands_and_narrows_gateway_references() {
     let mut request = data(json!({
         "tools": [
             {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["other"]},
+            {"type": "mcp", "server_url": "litellm_proxy"},
             {"type": "function", "function": {"name": "local_tool"}}
         ],
         "messages": [{"role": "user", "content": "what is the weather"}]
@@ -566,9 +631,25 @@ async fn pre_call_expands_and_narrows_gateway_references() {
     hook.pre_call(&principal(), &mut request, CallType::Acompletion)
         .await
         .expect("the references are narrowed");
+    assert!(
+        logs.text()
+            .contains("Expanded MCP references to 2 tools (1 native preserved)")
+    );
+    let extracted = index
+        .extracted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        extracted,
+        vec![tools(
+            json!([{"role": "user", "content": "what is the weather"}])
+        )]
+    );
     assert_eq!(
         request.get("tools"),
         Some(&json!([
+            {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["weather_tool"]},
             {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["weather_tool"]},
             {"type": "function", "function": {"name": "local_tool"}}
         ]))
@@ -710,135 +791,6 @@ async fn pre_call_returns_a_context_window_error_from_the_expansion() {
             message: "too long".to_owned()
         })
     );
-}
-
-#[test]
-fn truncate_csv_keeps_a_csv_that_fits() {
-    assert_eq!(truncate_csv_at_name("abc,def", 7_usize), "abc,def");
-}
-
-#[test]
-fn truncate_csv_drops_the_name_that_crosses_the_limit() {
-    assert_eq!(truncate_csv_at_name("ab,cd", 4_usize), "ab");
-}
-
-#[test]
-fn truncate_csv_returns_empty_when_the_first_name_does_not_fit() {
-    let csv = "a".repeat(151_usize);
-    assert_eq!(truncate_csv_at_name(&csv, 150_usize), "");
-}
-
-#[test]
-fn truncate_csv_returns_empty_when_no_comma_is_in_the_head() {
-    assert_eq!(truncate_csv_at_name("abcdef", 3_usize), "");
-}
-
-#[test]
-fn truncate_csv_keeps_a_name_that_ends_exactly_at_the_limit() {
-    let name = "a".repeat(150_usize);
-    let csv = format!("{name},tail");
-    assert_eq!(truncate_csv_at_name(&csv, 150_usize), name);
-}
-
-#[test]
-fn response_headers_returns_nothing_without_stats() {
-    let request = data(json!({"metadata": {}}));
-    assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
-}
-
-#[test]
-fn response_headers_reports_stats_and_selected_names() {
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "3->2",
-            "litellm_semantic_filter_tools": "weather_tool,search_tool"
-        }
-    }));
-    let headers = SemanticToolFilterHook::response_headers(&request);
-    assert_eq!(
-        headers.get("x-litellm-semantic-filter").map(String::as_str),
-        Some("3->2")
-    );
-    assert_eq!(
-        headers
-            .get("x-litellm-semantic-filter-tools")
-            .map(String::as_str),
-        Some("weather_tool,search_tool")
-    );
-}
-
-#[test]
-fn response_headers_read_litellm_metadata_when_present() {
-    let request = data(json!({
-        "metadata": {"litellm_semantic_filter_stats": "1->0"},
-        "litellm_metadata": {"litellm_semantic_filter_stats": "2->1"}
-    }));
-    let headers = SemanticToolFilterHook::response_headers(&request);
-    assert_eq!(
-        headers.get("x-litellm-semantic-filter").map(String::as_str),
-        Some("2->1")
-    );
-}
-
-#[test]
-fn response_headers_return_nothing_for_empty_stats() {
-    let request = data(json!({"metadata": {"litellm_semantic_filter_stats": ""}}));
-    assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
-}
-
-#[test]
-fn response_headers_ignore_a_stats_value_that_is_not_text() {
-    let request = data(json!({"metadata": {"litellm_semantic_filter_stats": 5}}));
-    assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
-}
-
-#[test]
-fn response_headers_ignore_a_metadata_bucket_that_is_not_an_object() {
-    let request = data(json!({"metadata": "not an object"}));
-    assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
-}
-
-#[test]
-fn response_headers_omit_the_names_header_when_the_csv_is_empty() {
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "1->0",
-            "litellm_semantic_filter_tools": ""
-        }
-    }));
-    let headers = SemanticToolFilterHook::response_headers(&request);
-    assert_eq!(headers.len(), 1_usize);
-    assert!(headers.contains_key("x-litellm-semantic-filter"));
-}
-
-#[test]
-fn response_headers_cut_a_long_csv_at_a_whole_name() {
-    let name = "a".repeat(150_usize);
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "2->2",
-            "litellm_semantic_filter_tools": format!("{name},tail")
-        }
-    }));
-    let headers = SemanticToolFilterHook::response_headers(&request);
-    assert_eq!(
-        headers
-            .get("x-litellm-semantic-filter-tools")
-            .map(String::as_str),
-        Some(name.as_str())
-    );
-}
-
-#[test]
-fn response_headers_omit_the_names_header_when_the_first_name_is_too_long() {
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "1->1",
-            "litellm_semantic_filter_tools": "b".repeat(151_usize)
-        }
-    }));
-    let headers = SemanticToolFilterHook::response_headers(&request);
-    assert!(!headers.contains_key("x-litellm-semantic-filter-tools"));
 }
 
 #[test]

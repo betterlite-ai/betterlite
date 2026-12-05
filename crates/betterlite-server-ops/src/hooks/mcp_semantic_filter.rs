@@ -6,7 +6,6 @@ mod tests;
 mod tools;
 
 use std::collections::BTreeSet;
-use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -109,14 +108,6 @@ pub struct SemanticToolFilterHook {
     pub settings: SemanticToolFilterSettings,
     pub index: Arc<dyn SemanticToolIndex>,
     pub runtime: Arc<dyn SemanticFilterRuntime>,
-}
-
-impl Debug for SemanticToolFilterHook {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        f.debug_struct("SemanticToolFilterHook")
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
-    }
 }
 
 impl SemanticToolFilterHook {
