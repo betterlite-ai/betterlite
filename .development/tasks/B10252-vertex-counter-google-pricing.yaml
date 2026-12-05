@@ -1,0 +1,72 @@
+id: B10252
+title: The token counter route counts vertex_ai through B1330's Vertex counter, and ProviderPricing prices Vertex and Gemini through B1319
+description: >-
+  B031's task asked it to expose B1330's Vertex counter and B1319's Google pricing as provider capabilities, but the
+  provider Adapter has no capability surface and B031 may not invent one (architect, 12-05). Both have a consumer that
+  already exists, so this task installs them there and adds no new interface.
+
+
+  Counter. crates/betterlite-server/src/utility_routes/provider_counter.rs answers `"vertex_ai" => CounterLookup::WithoutCounter`
+  with the comment that the server carries no dispatch state. It does now: add a `ProviderCounter::Vertex` variant
+  built from `VertexTokenCounter { settings: state.config.sections.vertex_credential_sources.clone() }` (betterlite-vertex
+  google_token_counter::counter), the way the gemini arm builds StudioTokenCounter, and count it in
+  provider_counter/count.rs and a new provider_counter/vertex.rs the way gemini.rs counts Studio. The deployment's
+  vertex_project, vertex_location and vertex_credentials come from the model_list entry as B031's ChatDeployment pins
+  them, with vertex_count_tokens_location first as B1330 resolves it. Remove vertex_ai from the WithoutCounter list and
+  fix its comment; azure_ai stays there.
+
+
+  Pricing. crates/betterlite-provider/src/pricing.rs has `impl ProviderPricePolicy for ProviderPricing {}`, so every
+  Vertex and Gemini call prices as UnavailableAdapter and betterlite_vertex::google_pricing is used nowhere. Override
+  vertex_route with google_pricing::routing::cost_router, character_cost with google_pricing::character::cost_per_character,
+  and token_cost for vertex_ai, vertex_ai_beta and gemini with google_pricing's token and studio cost_per_token, each with
+  the generic token pricing delegate core already passes. Put the Google formulas in pricing/google.rs and its tests in
+  pricing/google/tests.rs; every other provider keeps the default.
+
+
+  Tests. provider_counter/vertex/tests.rs drives POST /utils/token_counter for a vertex_ai/gemini-2.5-flash deployment
+  with a service_account credential (universe_domain oracle.example, so no token request) against a betterlite_http_fixture
+  mock that answers countTokens, and checks the upstream URL, body and the returned total_tokens; a vertex_ai partner model
+  (claude) and an absent deployment take LiteLLM's other paths. pricing/google/tests.rs prices a Vertex gemini token call,
+  a character-priced Vertex model and a gemini Studio call against model cost map records with known prices, and checks
+  that anthropic still answers UnavailableAdapter.
+scope:
+  paths:
+    - crates/betterlite-server/src/utility_routes/provider_counter.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/**
+    - crates/betterlite-provider/src/pricing.rs
+    - crates/betterlite-provider/src/pricing/google.rs
+    - crates/betterlite-provider/src/pricing/google/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13824-L14058
+    why: The token_counter route asks the provider model info for its counter and uses it only when the predicate accepts the provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/common_utils.py#L1170-L1317
+    why: VertexAITokenCounter and its project, location and credential resolution from the deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/cost_calculator.py#L29-L251
+    why: Vertex routing between character and token pricing, and both formulas.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/cost_calculator.py#L13-L109
+    why: Gemini Studio token pricing.
+dod:
+  - text: POST /utils/token_counter for a vertex_ai deployment counts through Vertex countTokens with the deployment's project, location and credentials, and a vertex_ai partner model and an absent deployment answer as LiteLLM does.
+    proof: [vertex-counter]
+  - text: ProviderPricing prices vertex_ai, vertex_ai_beta and gemini calls through google_pricing, routes Vertex models between character and token pricing, and leaves every other provider at UnavailableAdapter.
+    proof: [google-pricing]
+checks:
+  optional: [mutants]
+  commands:
+    - id: vertex-counter
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::provider_counter::vertex::/)'
+      why: The Vertex counter must be reached through the real route and config, not only built.
+    - id: google-pricing
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^pricing::google::/)'
+      why: Each Google formula must answer through ProviderPricing, the installed policy.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B1330 and B1319 keep their counter and pricing code; this task only installs them.
+  - azure_ai keeps WithoutCounter, and the Google countTokens route is B10197's.
+pitfalls:
+  - The service_account fixture keeps universe_domain oracle.example, since without it google-auth posts a jwt-bearer grant to token_uri that betterlite does not send (docs/deviations/B1301.yaml).
+budget: {max_changed_lines: 500, max_new_expects: 0}
+review_level: standard
