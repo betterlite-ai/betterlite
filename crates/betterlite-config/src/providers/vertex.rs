@@ -50,21 +50,9 @@ impl Sections {
     ) -> Result<VertexDispatchSettings, EnvError> {
         let sdk = &self.resource_sdk_settings;
         Ok(VertexDispatchSettings {
-            project: sdk
-                .vertex_project
-                .clone()
-                .filter(|text| !text.is_empty())
-                .or_else(|| sdk.vertexai_project.clone().filter(|text| !text.is_empty())),
+            project: first_non_empty(sdk.vertex_project.clone(), sdk.vertexai_project.clone()),
             // the dispatch entries never read VERTEX_LOCATION, unlike VertexBase's own location getter
-            location: sdk
-                .vertex_location
-                .clone()
-                .filter(|text| !text.is_empty())
-                .or_else(|| {
-                    sdk.vertexai_location
-                        .clone()
-                        .filter(|text| !text.is_empty())
-                }),
+            location: first_non_empty(sdk.vertex_location.clone(), sdk.vertexai_location.clone()),
             credentials: self
                 .vertex_credential_sources
                 .credentials
@@ -93,6 +81,13 @@ impl Sections {
             )?,
         })
     }
+}
+
+// Python's or chain reads an empty project or location as unset, so the second alias wins
+fn first_non_empty(first: Option<String>, second: Option<String>) -> Option<String> {
+    first
+        .filter(|text| !text.is_empty())
+        .or_else(|| second.filter(|text| !text.is_empty()))
 }
 
 // the thinking module's env_number is private to that module, which this task cannot edit
