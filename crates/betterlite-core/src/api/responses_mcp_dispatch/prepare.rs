@@ -140,16 +140,14 @@ pub(crate) fn tools_value(tools: Option<&[ResponsesTool]>) -> JsonValue {
 pub(crate) fn tools_json(
     tools: Option<&[ResponsesTool]>,
 ) -> Result<Option<Vec<Json>>, ResponseRewriteError> {
-    match tools {
-        None => Ok(None),
-        Some(found) => {
-            let mut values = Vec::with_capacity(found.len());
-            for tool in found {
-                values.push(transcode(tool)?);
-            }
-            Ok(Some(values))
-        }
+    let Some(found) = tools else {
+        return Ok(None);
+    };
+    let mut values = Vec::with_capacity(found.len());
+    for tool in found {
+        values.push(transcode(tool)?);
     }
+    Ok(Some(values))
 }
 
 // _has_file_search_tool(tools) and the provider's native support decide the emulated arm (main.py:1075-L1082)

@@ -122,6 +122,10 @@ fn tool(name: &str) -> McpTool {
 }
 
 fn discovery(tools: Vec<McpTool>, servers: &[(&str, &str)]) -> DispatchDiscovery {
+    let mut tool_server_map = BTreeMap::new();
+    for (name, url) in servers {
+        tool_server_map.insert(String::from(*name), String::from(*url));
+    }
     DispatchDiscovery {
         context: McpRequestContext {
             user_api_key_auth: None,
@@ -140,10 +144,7 @@ fn discovery(tools: Vec<McpTool>, servers: &[(&str, &str)]) -> DispatchDiscovery
             },
         },
         tools,
-        tool_server_map: servers
-            .iter()
-            .map(|(name, url)| (String::from(*name), String::from(*url)))
-            .collect(),
+        tool_server_map,
     }
 }
 
@@ -178,17 +179,22 @@ fn input(
     discovered: Vec<McpTool>,
     servers: &[(&str, &str)],
 ) -> ResponsesMcpDispatchInput {
+    let request = DispatchRequest {
+        input: ResponsesInput::Text(String::from("what is the weather")),
+        model: String::from(MODEL),
+        previous_response_id: Some(String::from("resp_previous")),
+    };
+    let call = empty_call_params();
+    let kwargs = params(&[("litellm_trace_id", "\"trace-1\"")]);
+    let parsed = tools.map(parse);
+    let discovery_input = discovery(discovered, servers);
     ResponsesMcpDispatchInput {
-        request: DispatchRequest {
-            input: ResponsesInput::Text(String::from("what is the weather")),
-            model: String::from(MODEL),
-            previous_response_id: Some(String::from("resp_previous")),
-        },
-        call: empty_call_params(),
-        kwargs: params(&[("litellm_trace_id", "\"trace-1\"")]),
-        tools: tools.map(parse),
+        request,
+        call,
+        kwargs,
+        tools: parsed,
         served_names: Vec::new(),
-        discovery: discovery(discovered, servers),
+        discovery: discovery_input,
         refetched_tools: Vec::new(),
         auth: StreamingAuth {
             direct: None,
@@ -295,6 +301,19 @@ impl FakeFollowUp {
         }
     }
 
+    fn record(&self, request: &FollowUpRequest<'_>) {
+        self.calls.lock().unwrap().push(RecordedFollowUp {
+            input: request.input.clone(),
+            model: request.model.to_owned(),
+            tools: request.tools.map(<[Json]>::to_vec),
+            kwargs: request
+                .kwargs
+                .iter()
+                .map(|(name, value)| (name.clone(), json_value(value)))
+                .collect(),
+        });
+    }
+
     fn calls(&self) -> Vec<RecordedFollowUp> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
@@ -308,16 +327,7 @@ impl ResponsesFollowUp for FakeFollowUp {
         &self,
         request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, ScriptedFailure> {
-        self.calls.lock().unwrap().push(RecordedFollowUp {
-            input: request.input.clone(),
-            model: request.model.to_owned(),
-            tools: request.tools.map(<[Json]>::to_vec),
-            kwargs: request
-                .kwargs
-                .iter()
-                .map(|(name, value)| (name.clone(), json_value(value)))
-                .collect(),
-        });
+        self.record(&request);
         self.answers
             .lock()
             .unwrap()
@@ -357,14 +367,17 @@ impl VectorStoreSearches for FakeSearches {
         &self,
         request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, ScriptedFailure> {
+        let vector_store_id = String::from(request.vector_store_id);
+        let query = String::from(request.query);
         self.seen.lock().unwrap().push(RecordedSearch {
-            vector_store_id: String::from(request.vector_store_id),
-            query: String::from(request.query),
+            vector_store_id,
+            query,
         });
+        let data = Some(self.results.clone());
         Ok(VectorStoreSearchResponse {
+            data,
             object: None,
             search_query: None,
-            data: Some(self.results.clone()),
             extra: BTreeMap::new(),
         })
     }

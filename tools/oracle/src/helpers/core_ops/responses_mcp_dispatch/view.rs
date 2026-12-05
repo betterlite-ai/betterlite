@@ -1,4 +1,3 @@
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use betterlite_core::api::responses_create::bridge::Created;
@@ -14,8 +13,7 @@ use betterlite_oracle_helper_api::error::HelperError;
 
 use super::support::{Fakes, helper_error};
 
-// the Python helper's view: the branch that answered, every provider call, the kept diagnostics,
-// the searches, and the answer's id and output types
+// the Python helper's view: the branch, every provider call, the kept diagnostics, the searches and the answer
 pub(super) fn render(
     result: &ResponsesMcpDispatchResult,
     fakes: &Fakes,
@@ -43,7 +41,11 @@ fn handled_view(handled: &ResponsesMcpHandled, fakes: &Fakes) -> Result<Value, B
     match &handled.answer {
         ResponsesMcpAnswer::Created(created) => {
             let answer = answer_view(created_response(created)?)?;
-            let calls = create_calls_view(&fakes.create_calls()?)?;
+            let calls = fakes
+                .create_calls()?
+                .iter()
+                .map(create_call_view)
+                .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({
                 "path": "handled",
                 "calls": calls,
@@ -54,7 +56,11 @@ fn handled_view(handled: &ResponsesMcpHandled, fakes: &Fakes) -> Result<Value, B
             }))
         }
         ResponsesMcpAnswer::Streaming(streaming) => {
-            let calls = provider_calls_view(&fakes.provider_params()?)?;
+            let calls = fakes
+                .provider_params()?
+                .iter()
+                .map(provider_call_view)
+                .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({
                 "path": "streaming",
                 "calls": calls,
@@ -90,16 +96,9 @@ fn diagnostics_view(diagnostics: &[DispatchDiagnostic]) -> Vec<Value> {
         .collect()
 }
 
-fn create_calls_view(calls: &[DispatchCall]) -> Result<Vec<Value>, Box<HelperError>> {
-    calls.iter().map(create_call_view).collect()
-}
-
 fn create_call_view(call: &DispatchCall) -> Result<Value, Box<HelperError>> {
-    let input = to_value(&call.input)?;
-    let tools = match &call.tools {
-        Some(found) => to_value(found)?,
-        None => Value::Null,
-    };
+    let input = json!(&call.input);
+    let tools = json!(&call.tools);
     let previous_response_id = match &call.previous_response_id {
         Some(id) => Value::String(id.clone()),
         None => Value::Null,
@@ -114,20 +113,9 @@ fn create_call_view(call: &DispatchCall) -> Result<Value, Box<HelperError>> {
     }))
 }
 
-fn provider_calls_view(calls: &[ParameterMap]) -> Result<Vec<Value>, Box<HelperError>> {
-    calls.iter().map(provider_call_view).collect()
-}
-
 // the stream branch's provider call as aresponses received it, minus the four forwarded names
 fn provider_call_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> {
-    let mut fields = match params_view(params)? {
-        Value::Object(fields) => fields,
-        other => {
-            return Err(helper_error(
-                "the scripted provider params were not an object",
-            ));
-        }
-    };
+    let mut fields = params_view(params)?;
     let input = take(&mut fields, "input");
     let model = take(&mut fields, "model");
     let tools = take(&mut fields, "tools");
@@ -137,7 +125,7 @@ fn provider_call_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> 
         "model": model,
         "tools": tools,
         "previous_response_id": previous_response_id,
-        "params": Value::Object(fields),
+        "params": fields,
     }))
 }
 
@@ -148,16 +136,23 @@ fn take(fields: &mut Map<String, Value>, name: &str) -> Value {
     }
 }
 
-fn params_view(params: &ParameterMap) -> Result<Value, Box<HelperError>> {
+fn params_view(params: &ParameterMap) -> Result<Map<String, Value>, Box<HelperError>> {
     let mut fields = Map::new();
     for (name, value) in params {
-        fields.insert(name.clone(), to_value(value)?);
+        fields.insert(
+            name.clone(),
+            serde_json::to_value(value).map_err(|error| helper_error(&error.to_string()))?,
+        );
     }
-    Ok(Value::Object(fields))
+    Ok(fields)
 }
 
 fn file_search_view(found: &ResponsesFileSearchLoopResult) -> Result<Value, Box<HelperError>> {
-    let calls = follow_up_calls_view(&found.calls)?;
+    let calls = found
+        .calls
+        .iter()
+        .map(follow_up_call_view)
+        .collect::<Result<Vec<_>, _>>()?;
     let searches: Vec<Value> = found.searches.iter().map(search_view).collect();
     let answer = answer_view(&found.response)?;
     Ok(json!({
@@ -170,20 +165,16 @@ fn file_search_view(found: &ResponsesFileSearchLoopResult) -> Result<Value, Box<
     }))
 }
 
-fn follow_up_calls_view(calls: &[FollowUpCall]) -> Result<Vec<Value>, Box<HelperError>> {
-    calls.iter().map(follow_up_call_view).collect()
-}
-
 // the emulated kwargs carry previous_response_id, which the view lifts back beside the call
 fn follow_up_call_view(call: &FollowUpCall) -> Result<Value, Box<HelperError>> {
-    let input = to_value(&call.input)?;
-    let tools = match &call.tools {
-        Some(found) => to_value(found)?,
-        None => Value::Null,
-    };
+    let input = json!(&call.input);
+    let tools = json!(&call.tools);
     let mut fields = Map::new();
     for (name, value) in &call.kwargs {
-        fields.insert(name.clone(), to_value(value)?);
+        fields.insert(
+            name.clone(),
+            serde_json::to_value(value).map_err(|error| helper_error(&error.to_string()))?,
+        );
     }
     let previous_response_id = take(&mut fields, "previous_response_id");
     Ok(json!({
@@ -191,7 +182,7 @@ fn follow_up_call_view(call: &FollowUpCall) -> Result<Value, Box<HelperError>> {
         "model": call.model.clone(),
         "tools": tools,
         "previous_response_id": previous_response_id,
-        "params": Value::Object(fields),
+        "params": fields,
     }))
 }
 
@@ -207,18 +198,11 @@ fn search_view(search: &UpstreamSearch) -> Value {
 fn answer_view(response: &ResponsesApiResponse) -> Result<Value, Box<HelperError>> {
     let mut output_types = Vec::with_capacity(response.output.len());
     for item in &response.output {
-        let value = to_value(item)?;
+        let value = json!(item);
         let Some(kind) = value.get("type") else {
             return Err(helper_error("an output item has no type"));
         };
         output_types.push(kind.clone());
     }
     Ok(json!({"id": response.id.clone(), "output_types": output_types}))
-}
-
-fn to_value<T>(value: &T) -> Result<Value, Box<HelperError>>
-where
-    T: Serialize,
-{
-    serde_json::to_value(value).map_err(|error| helper_error(&error.to_string()))
 }

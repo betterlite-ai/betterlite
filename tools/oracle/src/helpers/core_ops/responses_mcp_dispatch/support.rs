@@ -68,11 +68,6 @@ impl Fakes {
         })
     }
 
-    fn next_response(&self) -> Result<ResponsesApiResponse, ScriptedFailure> {
-        let mut responses = self.responses.lock().map_err(|_error| ScriptedFailure)?;
-        responses.pop_front().ok_or(ScriptedFailure)
-    }
-
     pub(super) fn create_calls(&self) -> Result<Vec<DispatchCall>, Box<HelperError>> {
         let calls = self
             .create_calls
@@ -100,7 +95,12 @@ impl GatewayCreate for Fakes {
             .map_err(|_error| ScriptedFailure)?
             .push(call.clone());
         Ok(Created::Responses(Box::new(StampedResponse {
-            response: self.next_response()?,
+            response: self
+                .responses
+                .lock()
+                .map_err(|_error| ScriptedFailure)?
+                .pop_front()
+                .ok_or(ScriptedFailure)?,
             hidden: HiddenParams::new(),
         })))
     }
@@ -114,7 +114,11 @@ impl ResponsesFollowUp for Fakes {
         &self,
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, ScriptedFailure> {
-        self.next_response()
+        self.responses
+            .lock()
+            .map_err(|_error| ScriptedFailure)?
+            .pop_front()
+            .ok_or(ScriptedFailure)
     }
 }
 
@@ -126,11 +130,15 @@ impl VectorStoreSearches for Fakes {
         &self,
         _request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, ScriptedFailure> {
+        let object = None;
+        let search_query = None;
+        let data = Some(self.search_results.clone());
+        let extra = BTreeMap::new();
         Ok(VectorStoreSearchResponse {
-            object: None,
-            search_query: None,
-            data: Some(self.search_results.clone()),
-            extra: BTreeMap::new(),
+            object,
+            search_query,
+            data,
+            extra,
         })
     }
 }
@@ -153,8 +161,11 @@ impl InitialProvider for Fakes {
             .map_err(|_error| stream_failure("the scripted provider lock was poisoned"))?
             .push(params.clone());
         let response = self
-            .next_response()
-            .map_err(|_error| stream_failure("the scripted responses ran out"))?;
+            .responses
+            .lock()
+            .map_err(|_error| stream_failure("the scripted responses ran out"))?
+            .pop_front()
+            .ok_or_else(|| stream_failure("the scripted responses ran out"))?;
         Ok(InitialAnswer::Complete(Box::new(response)))
     }
 }
