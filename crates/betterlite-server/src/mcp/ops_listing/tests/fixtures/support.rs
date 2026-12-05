@@ -128,13 +128,13 @@ impl Backend for Fake {
             result
         })
     }
-    fn exposes(&self, record: &MCPServer, name: &str) -> bool {
+    fn exposes(&self, server: &MCPServer, name: &str) -> bool {
         name == "read"
             && self
                 .exposed
                 .lock()
                 .unwrap()
-                .contains(&record.fields.server_id)
+                .contains(&server.fields.server_id)
     }
 }
 impl Credentials for Fake {

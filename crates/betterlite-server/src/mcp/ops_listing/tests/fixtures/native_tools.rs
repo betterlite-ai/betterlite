@@ -143,10 +143,10 @@ impl ServerInstructions for Instructions {
     fn instructions_are_ready(&self, _server: &MCPServer) -> bool {
         false
     }
-    fn last_probe_within_cooldown(&self, _id: &str) -> bool {
+    fn last_probe_within_cooldown(&self, _server_id: &str) -> bool {
         false
     }
-    fn record_instructions_probe(&self, _id: &str) {}
+    fn record_instructions_probe(&self, _server_id: &str) {}
 }
 
 #[derive(Default)]
