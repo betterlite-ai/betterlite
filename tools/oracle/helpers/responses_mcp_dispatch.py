@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from typing import Final, Literal, Protocol, TypedDict, cast
 
 import litellm
@@ -213,16 +213,16 @@ def _diagnostic(entry: Diagnostic, initial_id: str) -> dict[str, JsonValue]:
 
 def _view(
     path: str,
-    calls: list[dict[str, JsonValue]],
-    diagnostics: list[dict[str, JsonValue]],
-    searches: list[dict[str, JsonValue]],
+    calls: Sequence[JsonValue],
+    diagnostics: Sequence[JsonValue],
+    searches: Sequence[JsonValue],
     outcome: dict[str, JsonValue],
 ) -> dict[str, JsonValue]:
     return {
         "path": path,
-        "calls": calls,
-        "diagnostics": diagnostics,
-        "searches": searches,
+        "calls": list(calls),
+        "diagnostics": list(diagnostics),
+        "searches": list(searches),
         "answer": outcome.get("answer"),
         "streaming": outcome.get("streaming"),
     }
@@ -261,12 +261,12 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
         else []
     )
     match outcome:
-        case MCPEnhancedStreamingIterator():  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L265-L294
+        case MCPEnhancedStreamingIterator():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L265-L294
             streaming: dict[str, JsonValue] = {
                 "discovery_events": len(outcome.mcp_events)
             }
             return _view("streaming", calls, diagnostics, [], {"streaming": streaming})
-        case ResponsesAPIResponse():  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L157-L424
+        case ResponsesAPIResponse():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L157-L424
             return _view(path, calls, diagnostics, found, {"answer": _answer_view(outcome)})
     raise ValueError("the dispatch answer has no known type")
 
