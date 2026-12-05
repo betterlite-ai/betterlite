@@ -104,7 +104,10 @@ pub(super) async fn install_tools(
         // _build_router fills its tool map before the router embeds, so a failed build still records the names it saw
         state.tool_names = names.iter().cloned().collect();
     }
-    match build_router(filter, &names, &descriptions).await {
+    let built = embed_texts(filter, &descriptions)
+        .await
+        .and_then(|vectors| ToolRouter::new(&names, vectors, TOP_K, filter.similarity_threshold));
+    match built {
         Ok(router) => {
             let mut state = filter.state.lock().await;
             state.tool_router = Some(router);
@@ -116,15 +119,6 @@ pub(super) async fn install_tools(
         }
         Err(error) => fail_install(filter, error).await,
     }
-}
-
-async fn build_router(
-    filter: &SemanticMCPToolFilter,
-    names: &[String],
-    descriptions: &[String],
-) -> Result<ToolRouter, SemanticFilterError> {
-    let vectors = embed_texts(filter, descriptions).await?;
-    ToolRouter::new(names, vectors, TOP_K, filter.similarity_threshold)
 }
 
 async fn fail_install(

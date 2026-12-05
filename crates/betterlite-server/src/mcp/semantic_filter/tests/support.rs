@@ -89,9 +89,10 @@ impl FixedEmbedder {
         trigger: &str,
         failure: ReplayFailure,
     ) -> Self {
-        let mut embedder = Self::new(vectors);
-        embedder.failure = Some((trigger.to_owned(), failure));
-        embedder
+        Self {
+            failure: Some((trigger.to_owned(), failure)),
+            ..Self::new(vectors)
+        }
     }
 
     pub(crate) fn batches(&self) -> Vec<Vec<String>> {

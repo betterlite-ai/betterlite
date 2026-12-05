@@ -135,14 +135,13 @@ def make_router(vectors: dict[str, list[float]]) -> _ReplayRouter:
 
 
 def make_filter(value: Configured) -> SemanticMCPToolFilter:
-    instance = SemanticMCPToolFilter(
+    return SemanticMCPToolFilter(
         embedding_model=value["embedding_model"],
         litellm_router_instance=make_router(value["vectors"]),
         top_k=value["top_k"],
         similarity_threshold=value["similarity_threshold"],
         enabled=value["enabled"],
     )
-    return instance
 
 
 def state_report(instance: SemanticMCPToolFilter) -> StateReport:
@@ -190,12 +189,14 @@ def run_filter(value: FilterInput) -> JsonValue:
 
 
 def run_extract(value: ExtractInput) -> JsonValue:
-    instance = SemanticMCPToolFilter(
-        embedding_model="unused-embedding",
-        litellm_router_instance=make_router({}),
-        top_k=10,
-        similarity_threshold=0.3,
-        enabled=True,
+    instance = make_filter(
+        Configured(
+            embedding_model="unused-embedding",
+            enabled=True,
+            top_k=10,
+            similarity_threshold=0.3,
+            vectors={},
+        )
     )
     return instance.extract_user_query(value["messages"])
 

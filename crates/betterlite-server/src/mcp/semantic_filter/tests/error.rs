@@ -85,11 +85,11 @@ fn the_request_stage_message_names_the_request_work() {
 #[test]
 fn each_stage_renders_its_upstream_phrase() {
     assert_eq!(
-        FilterStage::Build.to_string(),
+        FilterStage::Build.phrase(),
         "the MCP tool descriptions during semantic router build"
     );
     assert_eq!(
-        FilterStage::Request.to_string(),
+        FilterStage::Request.phrase(),
         "the user query or the MCP tool descriptions being indexed"
     );
 }

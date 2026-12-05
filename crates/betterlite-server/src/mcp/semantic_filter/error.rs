@@ -1,5 +1,4 @@
 use std::error::Error as StdError;
-use std::fmt;
 
 use betterlite_error::facts::ExceptionCheckers;
 use betterlite_router::semantic_math::MathError;
@@ -24,19 +23,19 @@ pub enum FilterStage {
     Request,
 }
 
-impl fmt::Display for FilterStage {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
+impl FilterStage {
+    pub(crate) const fn phrase(self) -> &'static str {
+        match self {
             Self::Build => "the MCP tool descriptions during semantic router build",
             Self::Request => "the user query or the MCP tool descriptions being indexed",
-        };
-        formatter.write_str(text)
+        }
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "MCP semantic tool filtering could not run: embedding model '{embedding_model}' exceeded its context window while embedding {stage}. The request was blocked instead of silently passing all tools through. Switch to an embedding model with a larger context window, or disable semantic tool filtering."
+    "MCP semantic tool filtering could not run: embedding model '{embedding_model}' exceeded its context window while embedding {}. The request was blocked instead of silently passing all tools through. Switch to an embedding model with a larger context window, or disable semantic tool filtering.",
+    .stage.phrase()
 )]
 pub struct ToolFilterContextWindowError {
     pub embedding_model: String,
