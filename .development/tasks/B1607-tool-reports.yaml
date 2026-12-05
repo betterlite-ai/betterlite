@@ -22,16 +22,16 @@ description: >-
   lines plus 77 declarations/options; allow 390 product, 180 tests, 110 fuzz and 70 wiring lines.
   B1100 registers routes/tool_reports.rs as a stub, so fill only crates/betterlite-server/src/routes/tool_reports.rs and leave routes.rs as it is.
 
-  Dispatcher. B062 builds the shared /v1/tool/{tool_name:path} suffix dispatcher in crates/betterlite-server/src/tool_reports.rs with only its /overrides arm and mounts it. Add this task's GET suffixes to that dispatcher instead of mounting a second catch-all.
+  Dispatcher. B062 builds the shared /v1/tool/{tool_name:path} suffix dispatcher in crates/betterlite-server-ops/src/tool_reports.rs with only its /overrides arm and mounts it. Add this task's GET suffixes to that dispatcher instead of mounting a second catch-all.
 scope:
   paths:
     - crates/betterlite-server/src/routes/tool_reports.rs
     - crates/betterlite-server/src/routes/tool_reports/**
-    - crates/betterlite-server/src/tool_reports.rs
-    - crates/betterlite-server/src/tool_reports/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/tool_report.rs
-    - crates/betterlite-server/fuzz/corpus/tool_report/**
+    - crates/betterlite-server-ops/src/tool_reports.rs
+    - crates/betterlite-server-ops/src/tool_reports/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/tool_report.rs
+    - crates/betterlite-server-ops/fuzz/corpus/tool_report/**
     - tools/oracle/cases/management/tool-reports/**
     - tools/oracle/helpers/b1607.py
     - tools/oracle/helpers/b1607/**
@@ -55,10 +55,10 @@ checks:
   commands:
     - id: tool-report-tests
       why: A tool report query or static/wildcard route is missing or behaves differently.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^tool_reports::/) - test(replays_the_tool_report_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^tool_reports::/) - test(replays_the_tool_report_corpus)'
     - id: tool-report-corpus
       why: Tool report byte decoding is not exercised with newly committed seeds.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/tool_report.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/tool_report)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_tool_report_corpus)'
+      run: test -f crates/betterlite-server-ops/fuzz/fuzz_targets/tool_report.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/tool_report)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_tool_report_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/tool-reports/options-without-db.yaml
   - tools/oracle/cases/management/tool-reports/list-filter-and-owner.yaml

@@ -6,8 +6,8 @@ use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::rows::RowError;
-use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;

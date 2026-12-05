@@ -4,7 +4,7 @@ use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::agent_registry::AgentRegistryError;
 use betterlite_config::sections::settings::SettingsStore;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use thiserror::Error;
 
 use super::DbObjectSync;

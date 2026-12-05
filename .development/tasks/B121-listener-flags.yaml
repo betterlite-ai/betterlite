@@ -17,7 +17,7 @@ description: >-
   Option<Backend>, pub keepalive_timeout: Option<i64>, pub limit_concurrency: Option<NonZeroUsize>, pub
   max_requests_before_restart: Option<i64>, pub max_requests_before_restart_jitter: Option<i64>, pub ssl_certfile_path:
   Option<PathBuf>, pub ssl_keyfile_path: Option<PathBuf> }`, where Backend is B4177's
-  betterlite_server::worker_options::Backend and None means uvicorn. A constructor on ListenerFlags takes B8375's parsed
+  betterlite_server_ops::worker_options::Backend and None means uvicorn. A constructor on ListenerFlags takes B8375's parsed
   flag struct (read its merged module for the name) and picks the launcher in run_server's order: --run_gunicorn, then
   --run_hypercorn, then --run_granian, else uvicorn. `pub fn listener_options(flags: &ListenerFlags) ->
   Result<ListenerOptions, ListenerFlagsError>` returns B9550's ListenerOptions by these rules.

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
-use betterlite_server::router_preview_validation::catalog::build_auto_router_catalog;
+use betterlite_server_inference::router_preview_validation::catalog::build_auto_router_catalog;
+use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use chrono::Utc;
 
 use super::error::DeploymentSyncError;

@@ -21,10 +21,10 @@ use betterlite_secret_managers::secret_lookup::ports::{
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
 use betterlite_server::plugin_routes::config::PluginRegistry;
-use betterlite_server::proxy_config_state::snapshot::ConfigWithBaseline;
-use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};

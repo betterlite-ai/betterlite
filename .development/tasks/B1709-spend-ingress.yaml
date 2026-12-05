@@ -76,10 +76,10 @@ checks:
   commands:
     - id: ingress-tests
       why: Collector lifecycle, CLI selection or callback replay behavior is absent or incorrect.
-      run: cargo nextest run --locked -p betterlite -p betterlite-server --no-tests=fail -E 'test(/^collector::/) + test(/^callback_replay::/) - test(replays_the_spend_ingress_corpus)'
+      run: cargo nextest run --locked -p betterlite -p betterlite-server-ops --no-tests=fail -E 'test(/^collector::/) + test(/^callback_replay::/) - test(replays_the_spend_ingress_corpus)'
     - id: ingress-corpus
       why: Either external ingress decoder lacks its tagged production replay.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/spend_ingress)" && test -f crates/betterlite-server/fuzz/fuzz_targets/spend_ingress.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_spend_ingress_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/spend_ingress)" && test -f crates/betterlite-server-ops/fuzz/fuzz_targets/spend_ingress.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_spend_ingress_corpus)'
 oracle_cases:
   - tools/oracle/cases/http/callback-replay/admin-viewer-and-missing-auth.yaml
   - tools/oracle/cases/http/callback-replay/empty-over-cap-and-invalid-status.yaml

@@ -70,8 +70,8 @@ description: >-
   team_id, route prefix /team, tag "team management", entity breakdown on and five operation names.
 scope:
   paths:
-    - crates/betterlite-server/src/daily_activity_scopes.rs
-    - crates/betterlite-server/src/daily_activity_scopes/**
+    - crates/betterlite-server-spend/src/daily_activity_scopes.rs
+    - crates/betterlite-server-spend/src/daily_activity_scopes/**
     - tools/oracle/cases/helpers/daily-activity-scopes/**
     - "tools/oracle/fuzz/corpus/helper_case/daily-activity-scopes-*"
     - tools/oracle/helpers/b3094.py
@@ -120,19 +120,19 @@ checks:
   commands:
     - id: query-tests
       why: id splitting, the user and team query shapes or the parameter descriptions are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_scopes::tests::query_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_scopes::tests::query_/)'
     - id: build-tests
       why: build_scope api key filter handling, date defaults or field copying is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_scopes::tests::build_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_scopes::tests::build_/)'
     - id: user-resolve-tests
       why: the user resolver does not call B10158 with the first requested id, does not pass its denial through, or builds the wrong scope
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_scopes::tests::user_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_scopes::tests::user_resolve_/)'
     - id: team-resolve-tests
       why: the team resolver mishandles the comma re-join, the alias metadata, the key filter or B815's errors
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_scopes::tests::team_resolve_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_scopes::tests::team_resolve_/)'
     - id: resolver-const-tests
       why: USER_RESOLVER or TEAM_RESOLVER differs from LiteLLM's constants
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^daily_activity_scopes::tests::resolver_const_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_scopes::tests::resolver_const_/)'
     - id: helper-python
       why: strict oracle adapter lint or type checks fail
       run: >-
