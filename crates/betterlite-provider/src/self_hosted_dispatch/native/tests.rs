@@ -19,7 +19,6 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rstest::rstest;
 use secrecy::SecretString;
-use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -421,11 +420,7 @@ async fn native_embeddings(
 ) {
     let (result, wire) = exchange(member, embedding(), path, reply, "application/json").await;
     assert!(wire.starts_with(expected_path), "{wire}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&body_of(&wire)).unwrap(),
-        serde_json::from_str::<Value>(expected_body).unwrap(),
-        "{wire}"
-    );
+    assert_eq!(body_of(&wire), expected_body, "{wire}");
     assert_eq!(
         header_of(&wire, "content-type").as_deref(),
         Some("application/json"),
@@ -553,10 +548,7 @@ async fn ollama_embedding_options() {
     )
     .await;
     assert_eq!(
-        serde_json::from_str::<Value>(&body_of(&wire)).unwrap(),
-        serde_json::json!({
-            "model": "up-model", "input": ["hello"], "truncate": false,
-            "options": {"temperature": 0.25}, "keep_alive": "5m", "dimensions": 2
-        })
+        body_of(&wire),
+        r#"{"model":"up-model","input":["hello"],"truncate":false,"options":{"temperature":0.25},"keep_alive":"5m","dimensions":2}"#
     );
 }
