@@ -135,11 +135,6 @@ pub(crate) fn named_params(call: &DispatchCallParams) -> ParameterMap {
     .collect()
 }
 
-fn insert_text(params: &mut ParameterMap, name: &str, value: Option<&str>) {
-    let text = value.map_or_else(|| JsonValue::Null, |text| JsonValue::Text(text.to_owned()));
-    params.insert(name.to_owned(), text);
-}
-
 fn names_value(names: Option<&[String]>) -> JsonValue {
     names.map_or(JsonValue::Null, |found| {
         JsonValue::Array(found.iter().cloned().map(JsonValue::Text).collect())
@@ -160,21 +155,19 @@ pub(crate) fn mcp_call_params(input: &ResponsesMcpDispatchInput) -> ParameterMap
 pub(crate) fn emulated_kwargs(input: &ResponsesMcpDispatchInput) -> Fields {
     let mut params = named_params(&input.call);
     let file_search = &input.file_search.call;
-    insert_text(
-        &mut params,
-        "previous_response_id",
-        input.request.previous_response_id.as_deref(),
-    );
-    insert_text(
-        &mut params,
-        "service_tier",
-        file_search.service_tier.as_deref(),
-    );
-    insert_text(
-        &mut params,
-        "safety_identifier",
-        file_search.safety_identifier.as_deref(),
-    );
+    let previous_response_id = input.request.previous_response_id.as_deref();
+    let service_tier = file_search.service_tier.as_deref();
+    let safety_identifier = file_search.safety_identifier.as_deref();
+    for (name, value) in [
+        ("previous_response_id", previous_response_id),
+        ("service_tier", service_tier),
+        ("safety_identifier", safety_identifier),
+    ] {
+        params.insert(
+            name.to_owned(),
+            value.map_or_else(|| JsonValue::Null, |text| JsonValue::Text(text.to_owned())),
+        );
+    }
     params.insert(
         "text_format".to_owned(),
         file_search
