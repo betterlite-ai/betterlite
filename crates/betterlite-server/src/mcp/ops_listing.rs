@@ -70,15 +70,21 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
         request: &Request<'_>,
     ) -> Result<AggregateToolListing<MCPTool>, Error<Access::Error>> {
         let logging = self.log.begin(request).await;
-        let result = self.collect_tools(request).await;
-        self.log.finish(logging, request, &result).await;
+        let collected = self.collect_tools(request).await;
+        let (result, server_count) = match collected {
+            Ok((listing, count)) => (Ok(listing), count),
+            Err(error) => (Err(error), 0),
+        };
+        self.log
+            .finish(logging, request, &result, server_count)
+            .await;
         result
     }
 
     async fn collect_tools(
         &self,
         request: &Request<'_>,
-    ) -> Result<AggregateToolListing<MCPTool>, Error<Access::Error>> {
+    ) -> Result<(AggregateToolListing<MCPTool>, usize), Error<Access::Error>> {
         let servers = self.access.servers(request).await?;
         let prefetched = self
             .credentials
@@ -90,8 +96,9 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
                 .map(|server| self.server_tools(server, &servers, request, &prefetched)),
         )
         .await;
-        Ok(merge_tools(
-            results.into_iter().collect::<Result<Vec<_>, _>>()?,
+        Ok((
+            merge_tools(results.into_iter().collect::<Result<Vec<_>, _>>()?),
+            servers.len(),
         ))
     }
 

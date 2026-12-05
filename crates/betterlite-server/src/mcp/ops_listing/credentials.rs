@@ -21,20 +21,20 @@ pub enum CredentialError {
     Byok(#[from] ByokError),
 }
 
-pub trait Credentials {
-    type Prefetched;
+pub trait Credentials: Sync {
+    type Prefetched: Send + Sync;
     fn prefetch(
         &self,
         servers: &[MCPServer],
         auth: Option<&UserAPIKeyAuth>,
-    ) -> impl Future<Output = Self::Prefetched>;
+    ) -> impl Future<Output = Self::Prefetched> + Send;
     fn resolve(
         &self,
         server: &MCPServer,
         auth: Option<&UserAPIKeyAuth>,
         prefetched: &Self::Prefetched,
         headers: &mut PreparedHeaders,
-    ) -> impl Future<Output = Result<(), CredentialError>>;
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send;
 }
 
 pub struct StoredCredentials<'store, Rows, Store, Resolve> {
@@ -48,8 +48,8 @@ impl<Rows, Store, Resolve, Pending> Credentials for StoredCredentials<'_, Rows, 
 where
     Rows: CredentialRows,
     Store: CredentialRead,
-    Resolve: Fn(MCPServer, Option<UserAPIKeyAuth>, PrefetchedCredentials) -> Pending,
-    Pending: Future<Output = Option<SecretString>>,
+    Resolve: Fn(MCPServer, Option<UserAPIKeyAuth>, PrefetchedCredentials) -> Pending + Sync,
+    Pending: Future<Output = Option<SecretString>> + Send,
 {
     type Prefetched = PrefetchedCredentials;
     async fn prefetch(
@@ -80,7 +80,10 @@ where
     ) -> Result<(), CredentialError> {
         let oauth = server.fields.auth_type == Some(MCPAuth::Oauth2);
         let prefer_stored = server.needs_user_oauth_token() && auth.is_some();
-        if to_server_spec(server)?.is_none() && oauth && (prefer_stored || headers.extra.is_none())
+        if to_server_spec(server)?.is_none()
+            && oauth
+            && auth.is_some()
+            && (prefer_stored || headers.extra.is_none())
         {
             let pending = (self.resolve)(server.clone(), auth.cloned(), prefetched.clone());
             if let Some(resolved) = user_oauth_headers(server, Some(pending)).await {

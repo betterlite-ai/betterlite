@@ -8,17 +8,17 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use std::error::Error;
 use std::future::Future;
 
-pub trait Scope {
-    type Error: Error + 'static;
+pub trait Scope: Sync {
+    type Error: Error + Send + Sync + 'static;
     fn servers(
         &self,
         request: &Request<'_>,
-    ) -> impl Future<Output = Result<Vec<MCPServer>, Denial>>;
+    ) -> impl Future<Output = Result<Vec<MCPServer>, Denial>> + Send;
     fn tools(
         &self,
         server: &MCPServer,
         auth: Option<&UserAPIKeyAuth>,
-    ) -> impl Future<Output = Result<Option<Vec<String>>, Self::Error>>;
+    ) -> impl Future<Output = Result<Option<Vec<String>>, Self::Error>> + Send;
 }
 
 pub struct ScopedAccess<
@@ -43,11 +43,11 @@ where
     Reads: UnionReads,
     Grants: GrantSource,
     Cache: ToolsetCache,
-    Groups: Fn(String) -> GroupPending,
-    GroupPending: Future<Output = Result<Vec<String>, Failure>>,
-    Permissions: Fn(String, Option<UserAPIKeyAuth>) -> PermissionPending,
-    PermissionPending: Future<Output = Result<Option<Vec<String>>, Failure>>,
-    Failure: Error + 'static,
+    Groups: Fn(String) -> GroupPending + Sync,
+    GroupPending: Future<Output = Result<Vec<String>, Failure>> + Send,
+    Permissions: Fn(String, Option<UserAPIKeyAuth>) -> PermissionPending + Sync,
+    PermissionPending: Future<Output = Result<Option<Vec<String>>, Failure>> + Send,
+    Failure: Error + Send + Sync + 'static,
 {
     type Error = Failure;
     async fn servers(&self, request: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {

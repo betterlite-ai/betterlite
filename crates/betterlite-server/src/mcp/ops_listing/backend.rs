@@ -45,18 +45,25 @@ pub struct ServerCall<'call, 'request> {
     pub headers: PreparedHeaders,
 }
 
-pub trait Backend {
+pub trait Backend: Sync {
     fn tools(
         &self,
         call: ServerCall<'_, '_>,
         context: &mut McpContext,
-    ) -> impl Future<Output = Result<Vec<MCPTool>, ListingError>>;
+    ) -> impl Future<Output = Result<Vec<MCPTool>, ListingError>> + Send;
     fn discover(
         &self,
         kind: DiscoveryKind,
         call: ServerCall<'_, '_>,
-    ) -> impl Future<Output = DiscoveryItems>;
+    ) -> impl Future<Output = DiscoveryItems> + Send;
     fn exposes(&self, server: &MCPServer, name: &str) -> bool;
+}
+
+fn auth_value(auth: Option<ServerAuth>) -> Option<AuthValue> {
+    auth.map(|value| match value {
+        ServerAuth::Headers(headers) => AuthValue::Headers(headers),
+        ServerAuth::Token(token) => AuthValue::Text(token),
+    })
 }
 
 pub struct Native<'state, Fetch, Instructions, Factory> {
@@ -73,10 +80,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
         call: ServerCall<'_, '_>,
         context: &mut McpContext,
     ) -> Result<Vec<MCPTool>, ListingError> {
-        let auth = call.headers.auth.map(|value| match value {
-            ServerAuth::Headers(headers) => AuthValue::Headers(headers),
-            ServerAuth::Token(token) => AuthValue::Text(token),
-        });
+        let auth = auth_value(call.headers.auth);
         let input = ListingRequest {
             mcp_auth_header: auth.as_ref(),
             extra_headers: call.headers.extra.unwrap_or_default(),
@@ -100,10 +104,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
     }
 
     async fn discover(&self, kind: DiscoveryKind, call: ServerCall<'_, '_>) -> DiscoveryItems {
-        let auth = call.headers.auth.map(|value| match value {
-            ServerAuth::Headers(headers) => AuthValue::Headers(headers),
-            ServerAuth::Token(token) => AuthValue::Text(token),
-        });
+        let auth = auth_value(call.headers.auth);
         let input = ClientRequest {
             server: call.server,
             mcp_auth_header: auth.as_ref(),

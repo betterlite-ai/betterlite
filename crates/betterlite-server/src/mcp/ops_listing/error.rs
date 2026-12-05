@@ -20,7 +20,7 @@ pub enum Error<Policy: StdError + 'static> {
 }
 
 impl<Policy: StdError + 'static> Error<Policy> {
-    pub(super) fn fault(&self) -> ServerListFault {
+    pub(super) const fn fault(&self) -> ServerListFault {
         match self {
             Self::Upstream(ListingError::Failed {
                 carrier: ListCarrier::ServerList { fault, .. },
