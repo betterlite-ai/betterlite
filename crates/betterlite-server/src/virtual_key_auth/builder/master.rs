@@ -29,9 +29,11 @@ fn internal_user_identity(
         builder.received.span.clone(),
     )
     .map_err(|error| builder.failure(error))?;
+    // dev mode trusts the presented key without authenticating it, so the request carries no caller
     Ok(Resolved {
         token,
         context: None,
+        project_principal: false,
     })
 }
 
@@ -75,6 +77,7 @@ async fn master_gate(
     Ok(Resolved {
         token: outcome.token,
         context: None,
+        project_principal: true,
     })
 }
 
@@ -100,6 +103,7 @@ async fn authenticator_credential(
     Ok(Some(Resolved {
         token: outcome.auth,
         context: None,
+        project_principal: true,
     }))
 }
 
@@ -116,6 +120,7 @@ fn user_auth(builder: &Builder<'_>) -> Result<Resolved, StageFailure> {
         return Ok(Resolved {
             token,
             context: None,
+            project_principal: true,
         });
     }
     Err(builder.failed(AuthFailure::Http {

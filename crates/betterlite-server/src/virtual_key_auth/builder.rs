@@ -32,6 +32,7 @@ mod master;
 pub(super) struct Resolved {
     pub(super) token: UserAPIKeyAuth,
     pub(super) context: Option<AuthContext>,
+    pub(super) project_principal: bool,
 }
 pub(super) struct Builder<'request> {
     pub(super) state: &'request Arc<ServerState>,
@@ -148,6 +149,7 @@ impl Builder<'_> {
         Ok(Some(Resolved {
             token,
             context: None,
+            project_principal: true,
         }))
     }
     fn public_route(&self) -> Result<Option<Resolved>, StageFailure> {
@@ -168,6 +170,7 @@ impl Builder<'_> {
         Ok(Some(Resolved {
             token,
             context: None,
+            project_principal: true,
         }))
     }
     fn dispatched(&self, context: AuthContext) -> Result<Resolved, StageFailure> {
@@ -178,6 +181,7 @@ impl Builder<'_> {
         Ok(Resolved {
             token,
             context: Some(context),
+            project_principal: true,
         })
     }
     fn pass_through(
@@ -197,6 +201,7 @@ impl Builder<'_> {
                 Ok(Some(Resolved {
                     token,
                     context: None,
+                    project_principal: true,
                 }))
             }
             CheckedCredential::Key(key) => {

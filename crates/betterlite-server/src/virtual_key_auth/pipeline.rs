@@ -25,6 +25,7 @@ pub(super) struct Finish {
     pub(super) parsed: DeferredBody,
     pub(super) token: UserAPIKeyAuth,
     pub(super) context: Option<AuthContext>,
+    pub(super) project_principal: bool,
     pub(super) route: String,
     pub(super) received: Received,
     pub(super) master: Option<SecretString>,
@@ -33,6 +34,7 @@ pub(super) struct Finish {
 struct FinalizedStages {
     staged: Request<Body>,
     authenticated: Option<AuthContext>,
+    project_principal: bool,
     rewritten: Option<Bytes>,
     token: UserAPIKeyAuth,
     route: String,
@@ -113,6 +115,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         bytes,
         parsed,
         token,
+        project_principal,
         route,
         received,
         master,
@@ -135,6 +138,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
     let output = FinalizedStages {
         staged,
         authenticated,
+        project_principal,
         rewritten,
         token,
         route,
@@ -173,6 +177,7 @@ async fn finalize_stages(
     let FinalizedStages {
         mut staged,
         authenticated,
+        project_principal,
         rewritten,
         mut token,
         route,
@@ -191,7 +196,12 @@ async fn finalize_stages(
     }
     token = lifecycle::final_token(&staged, token);
     lifecycle::seal_and_route(state, &mut token, &route, &parsed.body);
-    let principal = lifecycle::project_or_warn(state, &staged, &token);
+    // the dev-mode identity authenticates nothing, so the handlers see no caller
+    let principal = if project_principal {
+        lifecycle::project_or_warn(state, &staged, &token)
+    } else {
+        None
+    };
     staged.extensions_mut().remove::<AuthContext>();
     staged.extensions_mut().insert(token);
     if let Some(mut projected) = principal {

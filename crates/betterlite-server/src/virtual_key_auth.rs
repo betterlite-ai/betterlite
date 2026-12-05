@@ -97,6 +97,7 @@ pub(crate) async fn authorize(
             parsed,
             token: resolved.token,
             context: resolved.context,
+            project_principal: resolved.project_principal,
             route,
             received,
             master,

@@ -1,0 +1,6 @@
+task: B052
+deviations:
+  - what: A dev-mode request, one with no master key and no JWT or OAuth2 flags, still resolves as the trusted internal user but carries no projected caller, so the chat intake handoff does not run and logs no proxy_pre_call event for it.
+    why: The logging contract in crates/betterlite-server/tests/logging_integration expects one pre-call and one terminal event per chat call, while the intake handoff records a second pre-call; the auth stage before this pipeline also left dev-mode requests unauthenticated, and leaving the principal unprojected keeps that behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2569-L2578
+kept_bugs: []
