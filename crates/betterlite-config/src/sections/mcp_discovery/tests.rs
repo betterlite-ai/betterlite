@@ -1,5 +1,5 @@
 #![cfg(test)]
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,6 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use tracing::subscriber::with_default;
+
+#[test]
+fn yaml_keys_remain_unclaimed() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let valid = loader.load("model_list: []").unwrap();
+    assert_eq!(valid.sections.mcp_discovery.ttl, Duration::from_secs(60));
+    let error = loader.load("mcp_discovery_unknown: {ttl: 10}").unwrap_err();
+    assert!(
+        matches!(error, ConfigError::Unsupported { paths } if paths == ["mcp_discovery_unknown"])
+    );
+}
 
 #[rstest]
 #[case::absent(None, Duration::from_secs(60))]

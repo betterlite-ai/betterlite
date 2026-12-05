@@ -1,11 +1,14 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+use std::collections::BTreeMap;
 use std::time::Duration;
 mod tests;
 
-#[derive(Debug, Default, Deserialize)]
-pub struct Raw {}
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub struct Raw(pub BTreeMap<String, Box<IgnoredAny>>);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub ttl: Duration,
@@ -33,7 +36,7 @@ impl Section for Raw {
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0_f64);
         let Some(valid) = seconds else {
             tracing::warn!("Invalid LITELLM_MCP_DISCOVERY_CACHE_TTL; using 60 seconds");
             return Ok(Settings::default());
