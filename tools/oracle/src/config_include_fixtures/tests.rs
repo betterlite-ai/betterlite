@@ -161,6 +161,14 @@ fn rejects_unsafe_destination(#[case] destination: &str) {
 }
 
 #[rstest]
+#[case::yaml("fragments/models.yaml")]
+#[case::yml("fragments/models.yml")]
+fn accepts_yaml_destinations(#[case] destination: &str) {
+    let case = decode(one_file(destination, "model_list: []\n")).expect("the destination is YAML");
+    assert_eq!(case.config_files.len(), 1);
+}
+
+#[rstest]
 #[case::file_beside_directory("a.yaml", "a.yaml/b.yaml")]
 #[case::directory_below_file("fragments/models.yaml", "fragments/models.yaml/extra.yaml")]
 fn rejects_path_collision(#[case] ancestor: &str, #[case] nested: &str) {
@@ -225,6 +233,20 @@ fn replay_entry(path: &Path) -> usize {
         seeds.sort();
         return seeds.iter().map(|seed| replay_valid_seed(seed)).sum();
     }
+    if name.starts_with("files-") && path.is_file() {
+        let bytes = fs::read(path).expect("a files seed reads");
+        if name.starts_with("files-invalid-") {
+            assert!(
+                decode_case(path, &bytes).is_err(),
+                "{} should be rejected",
+                path.display()
+            );
+        } else {
+            let case = decode_case(path, &bytes).expect("a valid files seed decodes");
+            assert!(!case.files.is_empty());
+        }
+        return 1;
+    }
     if !name.starts_with("config-includes-") || !path.is_file() {
         return 0;
     }
@@ -246,5 +268,5 @@ fn replays_the_http_case_corpus() {
         .collect::<Vec<_>>();
     paths.sort();
     let replayed: usize = paths.iter().map(|path| replay_entry(path)).sum();
-    assert_eq!(replayed, 7);
+    assert_eq!(replayed, 11);
 }
