@@ -22,12 +22,15 @@ use super::gemini::provider_failure;
 use super::runtime::VertexChatRuntime;
 
 // B032's partner, Gemma and Model Garden operations, given the deployment's resolved project and credentials
-pub(crate) async fn dispatch<Fetch: Send + Sync>(
+pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
     resolution: Resolution,
     client: &ProxiedClient,
-) -> Result<VertexChatAnswer, VertexChatFailure> {
+) -> Result<VertexChatAnswer, VertexChatFailure>
+where
+    Fetch: Send + Sync,
+{
     let input = VertexPartnerInput {
         route: route(resolution.route)?,
         model: request.model.clone(),
@@ -43,7 +46,8 @@ pub(crate) async fn dispatch<Fetch: Send + Sync>(
         extra_headers: BTreeMap::new(),
         timeout: Some(request.timeout),
     };
-    match completion(input, &runtime.catalog, &runtime.partner, client).await {
+    let pending = completion(input, &runtime.catalog, &runtime.partner, client);
+    match Box::pin(pending).await {
         Ok(VertexPartnerResult::Chat(response)) => Ok(VertexChatAnswer::Complete {
             body: serde_json::to_vec(&response)?,
             headers: HeaderMap::new(),

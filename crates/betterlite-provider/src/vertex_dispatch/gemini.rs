@@ -104,7 +104,7 @@ where
         hooks: &runtime.hooks,
         schema_template: None,
     };
-    match completion(call, &deps, Box::new(Uuid::new_v4))
+    match Box::pin(completion(call, &deps, Box::new(Uuid::new_v4)))
         .await
         .map_err(failure)?
     {

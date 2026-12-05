@@ -59,7 +59,7 @@
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
-    let headers = auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
+    let headers = Box::pin(auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
     let mapped = header_map(&headers).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let url = complete_url(&target).map_err(|source| agent_failure(&source))?;
@@ -69,7 +69,7 @@
         let logger = NoLogger;
         let transport_at_deadline: Arc<dyn StreamTransport> = Arc::new(DeadlineTransport { inner: transport, deadline: wait });
         let deps = StreamDeps { supplied: None, default_client: transport_at_deadline, ids: Arc::new(UuidV4), logger: &logger };
-        let stream = open(&StreamRequest { model: &request.model, provider: "vertex_ai", url: &url, headers: mapped, data: &payload, messages: &messages, kind: ClientKind::Asynchronous }, &deps).await.map_err(stream_failure)?;
+        let stream = Box::pin(open(&StreamRequest { model: &request.model, provider: "vertex_ai", url: &url, headers: mapped, data: &payload, messages: &messages, kind: ClientKind::Asynchronous }, &deps)).await.map_err(stream_failure)?;
         return Ok(VertexChatAnswer::Stream { frames: frames::agent(stream), headers: HeaderMap::new() });
     }
     let payload_body = serde_json::to_vec(&payload)?;
@@ -80,7 +80,7 @@
         return Err(agent_failure(&get_error_class(&decode_replacing_invalid(&response_body), status)));
     }
     let counter = RuntimeTokenCounter { counter: runtime.counter.as_ref() };
-    let answer = transform_response(status, &response_body, &request.model, &messages, &counter).await.map_err(|source| agent_failure(&source))?;
+    let answer = Box::pin(transform_response(status, &response_body, &request.model, &messages, &counter)).await.map_err(|source| agent_failure(&source))?;
     let result = LegacyResult { message: LegacyMessage::Content(answer.content), created: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), model: answer.model, usage: legacy_usage(answer.usage.as_ref()), finish_reason: None };
     let body = serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4))?;
     Ok(VertexChatAnswer::Complete { body, headers: HeaderMap::new() })
@@ -124,7 +124,7 @@ where Client: PredictionClient, Fetch: Send + Sync {
     let defaults = GenerationDefaults::default();
     let deps = LegacyDeps { sets: &runtime.legacy.sets, defaults: &defaults, services: &services, identifier: Uuid::new_v4, credentials: resolution.credentials.as_ref(), project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let call = LegacyRequest { model: &request.model, messages: &request.request.messages, options, acompletion: !resolution.legacy_stream };
-    let completion = complete(&NoClientCache::<Client>::default(), prediction, call, deps, |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned))).await.map_err(|error| legacy_failure(&error))?;
+    let completion = Box::pin(complete(&NoClientCache::<Client>::default(), prediction, call, deps, |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|error| legacy_failure(&error))?;
     answer(completion, &request.model)
 }
 // The binder answers with a ModelResponse, a text stream or the code model's one-shot fake stream.

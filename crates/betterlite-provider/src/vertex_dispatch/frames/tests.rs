@@ -624,7 +624,7 @@ async fn a_failed_bridge_step_ends_the_stream_with_its_typed_failure() {
         status,
         kind,
         message,
-    } = failure
+    } = failed
     else {
         panic!("the other bridge failures render as a rejection");
     };

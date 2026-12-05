@@ -712,7 +712,8 @@ async fn an_agent_error_keeps_the_provider_status() {
 async fn a_buffered_agent_answer_counts_its_usage() {
     let reply = br#"{"content":{"parts":[{"text":"hello hello hello"}]}}"#.to_vec();
     let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
-    let sent: Arc<dyn StreamTransport> = Arc::clone(&transport);
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
     let answer = agent_with(
         &composed(),
         &request("agent_engine/1234567890", false),
