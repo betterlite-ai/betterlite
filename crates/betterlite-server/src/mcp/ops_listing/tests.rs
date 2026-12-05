@@ -113,10 +113,31 @@ mod native;
 
 use self::fixtures::{Fake, Mode, REQUEST};
 use super::backend::DiscoveryKind;
+use crate::mcp::ops_auth::PreparedHeaders;
+use crate::mcp::ops_listing::credentials::{CredentialError, Credentials};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_mcp::credential_contracts::errors::CredError;
 use betterlite_mcp::faults::list_outcomes::{ListFaultCategory, ServerListFault};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::Instant;
+
+struct FailingCredentials;
+impl Credentials for FailingCredentials {
+    type Prefetched = ();
+    async fn prefetch(&self, _servers: &[MCPServer], _auth: Option<&UserAPIKeyAuth>) {}
+    async fn resolve(
+        &self,
+        _server: &MCPServer,
+        _auth: Option<&UserAPIKeyAuth>,
+        _prefetched: &(),
+        _headers: &mut PreparedHeaders,
+    ) -> Result<(), CredentialError> {
+        Err(CredentialError::Spec(CredError::UnsupportedMode(
+            "fixture credential failure".to_owned(),
+        )))
+    }
+}
 
 #[rstest]
 #[case::auth(Mode::Http(401), ListFaultCategory::AuthRequired, Some(401))]
@@ -320,4 +341,21 @@ async fn discovery_keeps_healthy(#[case] kind: DiscoveryKind) {
     assert!(denied.prompts.is_empty());
     assert!(denied.resources.is_empty());
     assert!(denied.templates.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn credential_failure_empties_listing() {
+    let fake = Fake::default();
+    let engine = Operations {
+        source: fake.clone(),
+        credentials: FailingCredentials,
+        access: fake.clone(),
+        log: Disabled,
+        prefixes: PrefixPolicy::default(),
+        timeout: Duration::from_secs(5),
+    };
+    let listing = engine.tools(&REQUEST).await.unwrap();
+    assert!(listing.tools.is_empty());
+    assert!(listing.outcomes.is_empty());
+    assert!(fake.calls.lock().unwrap().is_empty());
 }
