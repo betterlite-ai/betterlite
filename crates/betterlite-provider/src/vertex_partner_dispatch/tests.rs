@@ -51,15 +51,56 @@ const LOCATION: &str = "us-central1";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn production_handlers() -> ProductionHandlers {
+    ProductionHandlers {
+        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
+    }
+}
+
+fn client() -> ProxiedClient {
     let proxy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
             .expect("an empty proxy environment resolves"),
     );
-    let client = ProxiedClient::outbound(&proxy).expect("the proxy client builds");
-    ProductionHandlers {
-        client,
-        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
-    }
+    ProxiedClient::outbound(&proxy).expect("the proxy client builds")
+}
+
+// the deployment's selected client dials the partner call, so a proxy that client configured applies
+#[tokio::test]
+async fn the_selected_client_dials_the_partner_call() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(success::exchange(listener, String::from("denied"), 429));
+    let environment = BTreeMap::from([(String::from("HTTP_PROXY"), format!("http://{address}"))]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
+        .expect("the proxy environment resolves");
+    let selected = ProxiedClient::outbound(&Arc::new(policy)).expect("the proxy client builds");
+    let handlers = production_handlers();
+    seed_credentials(&handlers);
+    let mut request = input("claude-sonnet-4-6", "{}");
+    request.api_base = Some(String::from("http://partner.invalid"));
+    let error = tokio::time::timeout(
+        EXCHANGE_TIMEOUT,
+        Box::pin(completion(
+            request,
+            &ModelCatalog::default(),
+            &handlers,
+            &selected,
+        )),
+    )
+    .await
+    .expect("the proxy answers the partner call")
+    .expect_err("the proxy rejects the call");
+    assert_eq!(success::execute_error(error).status_code, 429_u16);
+    let captured = tokio::time::timeout(EXCHANGE_TIMEOUT, tasks.join_next())
+        .await
+        .expect("the proxy receives the call")
+        .expect("the proxy task runs")
+        .expect("the proxy task ends");
+    assert!(
+        captured.starts_with("POST http://partner.invalid"),
+        "{captured}"
+    );
 }
 
 struct TestClock;
@@ -193,6 +234,7 @@ impl Recorder {
 impl VertexPartnerHandlers for Recorder {
     fn codestral_fim(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("codestral_fim"))
@@ -200,6 +242,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn claude(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("claude"))
@@ -207,6 +250,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn openai_like(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("openai_like"))
@@ -214,6 +258,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn compatible(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("compatible"))
@@ -221,6 +266,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn gemma(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("gemma"))
@@ -228,6 +274,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn model_garden(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("model_garden"))
@@ -235,6 +282,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn count_tokens(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("count_tokens"))
@@ -244,7 +292,7 @@ impl VertexPartnerHandlers for Recorder {
 // runs the prepared call through the recorder, which fails with the arm's own 429
 async fn dispatched(prepared: &VertexPartnerPrepared) -> (String, u16) {
     let recorder = Recorder::default();
-    let Err(error) = execute(prepared, &recorder).await else {
+    let Err(error) = execute(prepared, &recorder, &client()).await else {
         panic!("the recorder fails every arm");
     };
     let calls = recorder.calls.lock().expect("the recorder lock");
@@ -580,6 +628,7 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
         input("claude-sonnet-4-6", "{}"),
         &ModelCatalog::default(),
         &handlers,
+        &client(),
     )
     .await
     .err()
@@ -637,8 +686,7 @@ fn timeout_status_is_408_and_local_failures_are_unclassified() {
     use betterlite_vertex::gemma_call::error::FailureStatus as _;
     use url::Url;
 
-    let error = production_handlers()
-        .client
+    let error = client()
         .client
         .get("http://[::1")
         .build()

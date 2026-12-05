@@ -43,6 +43,7 @@ pub async fn completion(
     input: VertexPartnerInput,
     catalog: &ModelCatalog,
     handlers: &ProductionHandlers,
+    client: &ProxiedClient,
 ) -> Result<VertexPartnerResult, VertexPartnerCompletionError> {
     let configured = configured_credentials(input.vertex_credentials.as_ref())?;
     let access_token = handlers
@@ -50,7 +51,7 @@ pub async fn completion(
         .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
         .await?;
     let prepared = prepare_with_token(input, access_token, catalog)?;
-    Ok(execute(&prepared, handlers).await?)
+    Ok(execute(&prepared, handlers, client).await?)
 }
 
 const PROVIDER: &str = "vertex_ai";
@@ -150,7 +151,6 @@ pub enum VertexPartnerResult {
 }
 
 pub struct ProductionHandlers {
-    pub client: ProxiedClient,
     pub credentials: CredentialCache,
 }
 
@@ -252,36 +252,43 @@ fn endpoint(input: VertexPartnerInput, access_token: AccessToken) -> EndpointCal
 pub trait VertexPartnerHandlers {
     fn codestral_fim(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn claude(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn openai_like(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn compatible(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn gemma(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn model_garden(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn count_tokens(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 }

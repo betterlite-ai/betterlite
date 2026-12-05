@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection,
 };
@@ -26,6 +27,7 @@ pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
     resolution: Resolution,
+    client: &ProxiedClient,
 ) -> Result<VertexChatAnswer, VertexChatFailure> {
     let input = VertexPartnerInput {
         route: route(resolution.route)?,
@@ -42,7 +44,7 @@ pub(crate) async fn dispatch<Fetch>(
         extra_headers: BTreeMap::new(),
         timeout: Some(request.timeout),
     };
-    match completion(input, &runtime.catalog, &runtime.partner).await {
+    match completion(input, &runtime.catalog, &runtime.partner, client).await {
         Ok(VertexPartnerResult::Chat(response)) => Ok(VertexChatAnswer::Complete {
             body: serde_json::to_vec(&response)?,
             headers: HeaderMap::new(),

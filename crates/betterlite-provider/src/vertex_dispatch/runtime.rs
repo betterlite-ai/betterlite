@@ -87,7 +87,7 @@ where
     match resolution.route {
         Route::Gemini => gemini::dispatch(runtime, request, &resolution, call.client).await,
         Route::Partner | Route::Gemma | Route::ModelGarden => {
-            partner::dispatch(runtime, request, resolution).await
+            partner::dispatch(runtime, request, resolution, call.client).await
         }
         Route::AgentEngine => Err(VertexChatFailure::Unsupported {
             operation: "agent_engine",

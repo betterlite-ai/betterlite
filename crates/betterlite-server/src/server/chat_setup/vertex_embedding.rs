@@ -114,7 +114,7 @@ fn chat_composition(
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
         transport: chat.client.clone(), fetcher: chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
-        hooks, partner: ProductionHandlers { client: chat.client.clone(), credentials: CredentialCache::new(mesh.clock, mesh.executor) },
+        hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
     });
     Ok(runtime)
 }
