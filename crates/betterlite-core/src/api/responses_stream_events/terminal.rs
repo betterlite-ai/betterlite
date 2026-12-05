@@ -14,6 +14,7 @@ use crate::api::response_synthetic_events::estimate::{
 use crate::api::response_synthetic_events::stamping::{
     ResponsesCostCalculator, stamp_object_usage_cost, stamp_usage_cost,
 };
+use crate::api::responses_stream_primitives::state::ResponsesStreamBaseState;
 
 pub struct EstimatedUsage<'estimate, Tokenization> {
     pub tokenization: &'estimate Tokenization,
@@ -95,4 +96,36 @@ pub async fn bill<Estimate, Calculator>(
                 .insert("response".to_owned(), Json::Object(billed));
         }
     }
+}
+
+// A billed terminal without usage gets one estimated from the request and the streamed text.
+pub async fn bill_terminal<Tokenization, Calculator>(
+    event: &mut ResponsesAPIStreamingResponse,
+    kind: Terminal,
+    state: &ResponsesStreamBaseState,
+    tokenization: Option<&Tokenization>,
+    calculator: Option<&Calculator>,
+) where
+    Tokenization: UsageTokenization,
+    Calculator: ResponsesCostCalculator,
+{
+    let mut generated = state.generated_content.clone();
+    generated.push_str(&state.generated_tool_arguments);
+    let request = Json::Object(state.request_data.clone());
+    let missing = Json::Null;
+    let request_input = state.request_data.get("input").unwrap_or(&missing);
+    let estimate = if matches!(kind, Terminal::Failed) {
+        None
+    } else {
+        tokenization.map(|tokenizer| EstimatedUsage {
+            tokenization: tokenizer,
+            request: EstimateRequest {
+                model: &state.model,
+                request_input,
+                responses_api_request: &request,
+                generated_text: &generated,
+            },
+        })
+    };
+    bill(event, estimate.as_ref(), calculator).await;
 }

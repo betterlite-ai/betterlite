@@ -4,13 +4,13 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 
 use super::record::{ResponseTarget, response_target};
-use super::terminal::{self, EstimatedUsage, Terminal};
+use super::terminal::{self, Terminal};
 use super::{
     JsonShape as _, ProcessEventError, ResponsesEventProcessor, ResponsesEventTransform, affinity,
     decode_responses_stream_value, deltas, identity,
 };
 use crate::api::response_id_traversal::response_id;
-use crate::api::response_synthetic_events::estimate::{EstimateRequest, UsageTokenization};
+use crate::api::response_synthetic_events::estimate::UsageTokenization;
 use crate::api::response_synthetic_events::stamping::ResponsesCostCalculator;
 use crate::api::responses_stream_hooks::failed::handle_logging_failed_response;
 use crate::api::responses_stream_hooks::failure::handle_failure;
@@ -120,27 +120,9 @@ where
         state: &mut ResponsesStreamBaseState,
         callback: &mut ResponsesStreamHookState,
     ) -> Result<ResponsesAPIStreamingResponse, ProcessEventError<Transform::Error>> {
-        let failed = matches!(kind, Terminal::Failed);
-        let mut generated = state.generated_content.clone();
-        generated.push_str(&state.generated_tool_arguments);
-        let request = Json::Object(state.request_data.clone());
-        let missing = Json::Null;
-        let request_input = state.request_data.get("input").unwrap_or(&missing);
-        let estimate = if failed {
-            None
-        } else {
-            self.tokenization.map(|tokenization| EstimatedUsage {
-                tokenization,
-                request: EstimateRequest {
-                    model: &state.model,
-                    request_input,
-                    responses_api_request: &request,
-                    generated_text: &generated,
-                },
-            })
-        };
-        terminal::bill(&mut event, estimate.as_ref(), self.calculator).await;
+        terminal::bill_terminal(&mut event, kind, state, self.tokenization, self.calculator).await;
         state.completed_response = Some(event.clone());
+        let failed = matches!(kind, Terminal::Failed);
         if failed {
             handle_logging_failed_response(
                 self.hooks,
