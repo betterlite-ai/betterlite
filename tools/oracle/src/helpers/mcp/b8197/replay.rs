@@ -16,28 +16,29 @@ use betterlite_server::mcp::ops_listing::scope::Scope;
 use betterlite_server::mcp::ops_scoping::denial::Denial;
 use betterlite_server::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::io::{Error, ErrorKind};
 
 pub(super) struct Replay<'input>(pub &'input [Fixture]);
 impl Backend for Replay<'_> {
-    async fn tools(
+    fn tools(
         &self,
         call: ServerCall<'_, '_>,
         _context: &mut McpContext,
-    ) -> Result<Vec<MCPTool>, ListingError> {
+    ) -> impl Future<Output = Result<Vec<MCPTool>, ListingError>> + Send {
         let fixture = self
             .0
             .iter()
             .find(|item| item.server.fields.server_id == call.server.fields.server_id);
         let Some(row) = fixture.filter(|item| !item.fail) else {
-            return Err(map_failure(
+            return ready(Err(map_failure(
                 Failure::Connection(Error::new(ErrorKind::ConnectionRefused, "fixture")),
                 &call.server.fields.name,
                 false,
-            ));
+            )));
         };
         let prefix = get_server_prefix(call.server, &PrefixPolicy::default());
-        Ok(row
+        ready(Ok(row
             .names
             .iter()
             .map(|name| MCPTool {
@@ -51,9 +52,13 @@ impl Backend for Replay<'_> {
                 icons: None,
                 meta: None,
             })
-            .collect())
+            .collect()))
     }
-    async fn discover(&self, kind: DiscoveryKind, call: ServerCall<'_, '_>) -> DiscoveryItems {
+    fn discover(
+        &self,
+        kind: DiscoveryKind,
+        call: ServerCall<'_, '_>,
+    ) -> impl Future<Output = DiscoveryItems> + Send {
         let mut items = DiscoveryItems::default();
         let fixture = self
             .0
@@ -87,7 +92,7 @@ impl Backend for Replay<'_> {
                 }
             }
         }
-        items
+        ready(items)
     }
     fn exposes(&self, _server: &MCPServer, _name: &str) -> bool {
         false
@@ -95,27 +100,30 @@ impl Backend for Replay<'_> {
 }
 impl Scope for Replay<'_> {
     type Error = Error;
-    async fn servers(&self, _request: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
-        Ok(self.0.iter().map(|item| item.server.clone()).collect())
+    fn servers(
+        &self,
+        _request: &Request<'_>,
+    ) -> impl Future<Output = Result<Vec<MCPServer>, Denial>> + Send {
+        ready(Ok(self.0.iter().map(|item| item.server.clone()).collect()))
     }
-    async fn tools(
+    fn tools(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<Option<Vec<String>>, Error> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<Vec<String>>, Error>> + Send {
+        ready(Ok(None))
     }
 }
 impl Credentials for Replay<'_> {
     type Prefetched = ();
     async fn prefetch(&self, _servers: &[MCPServer], _auth: Option<&UserAPIKeyAuth>) {}
-    async fn resolve(
+    fn resolve(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
         _prefetched: &(),
         _headers: &mut PreparedHeaders,
-    ) -> Result<(), CredentialError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), CredentialError>> + Send {
+        ready(Ok(()))
     }
 }
