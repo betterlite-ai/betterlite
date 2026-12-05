@@ -12,6 +12,7 @@ use crate::completion_request::args::{CompletionArgs, CompletionSettings};
 use crate::completion_request::call::{MockCall, ModelListCall, PreparedCall, PreparedCompletion};
 use crate::completion_request::ports::CompletionPorts;
 use crate::completion_request::prepare_completion;
+use crate::mcp_loop::enrich_prepared;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -47,13 +48,14 @@ impl CompletionTarget<'_> {
     pub(crate) async fn run(
         &self,
         prepared: PreparedCompletion,
+        target: &dyn CallTarget,
         acompletion: bool,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CompletionCallError> {
         match prepared {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
             PreparedCompletion::ResponsesBridge(call) => self.bridge_call(&call).await,
-            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, acompletion).await,
+            PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) => self.mock_call(&call),
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
@@ -195,9 +197,15 @@ impl CallTarget for CompletionTarget<'_> {
                     &self.redactor,
                 )
             })?;
-        Box::pin(self.run(prepared, false, logging))
+        let enriched = enrich_prepared(prepared, &request);
+        Box::pin(self.run(enriched, self, false, logging))
             .await
-            .map_err(|error| into_call_error(&error, &model, "", &self.redactor))
+            .map_err(|error| {
+                if let CompletionCallError::Call(inner) = &error {
+                    return inner.clone();
+                }
+                into_call_error(&error, &model, "", &self.redactor)
+            })
     }
     async fn retry(
         &self,
