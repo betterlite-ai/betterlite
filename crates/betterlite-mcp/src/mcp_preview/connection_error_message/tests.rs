@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::error::Error;
-use std::fmt::{Display, Formatter};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,13 +145,9 @@ fn cancellation_propagates<Source: Error + 'static>(#[case] source: Source) {
     );
 }
 
-#[derive(Debug)]
+#[derive(Debug, derive_more::Display)]
+#[display("cycle")]
 struct Cycle;
-impl Display for Cycle {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("cycle")
-    }
-}
 impl Error for Cycle {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(self)
