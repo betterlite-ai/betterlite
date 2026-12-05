@@ -713,6 +713,15 @@ fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
     );
     assert_eq!(calls[0].kwargs.get("litellm_call_id"), None);
     assert_eq!(calls[0].kwargs.get("aresponses"), None);
+    assert_eq!(
+        calls[0].kwargs.get("previous_response_id"),
+        Some(&JsonValue::Text(String::from("resp_previous")))
+    );
+    assert_eq!(calls[0].kwargs.get("service_tier"), Some(&JsonValue::Null));
+    assert_eq!(
+        calls[0].kwargs.get("safety_identifier"),
+        Some(&JsonValue::Null)
+    );
     assert_eq!(calls[1].tools, None);
     let searches = ports.searches.seen();
     assert_eq!(searches.len(), 1);
