@@ -66,30 +66,35 @@ pub(crate) struct FixedEmbedder {
 }
 
 impl FixedEmbedder {
-    pub(crate) fn new(vectors: &[(&str, &[f64])]) -> Self {
+    fn from_parts(
+        vectors: &[(&str, &[f64])],
+        failure: Option<(String, ReplayFailure)>,
+        drop_vectors: usize,
+        duplicate: Option<String>,
+    ) -> Self {
         let vectors = vectors
             .iter()
             .map(|(text, vector)| ((*text).to_owned(), vector.to_vec()))
             .collect();
         Self {
             vectors: Arc::new(vectors),
-            failure: None,
-            drop_vectors: 0,
-            duplicate: None,
+            failure,
+            drop_vectors,
+            duplicate,
             batches: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
+    pub(crate) fn new(vectors: &[(&str, &[f64])]) -> Self {
+        Self::from_parts(vectors, None, 0, None)
+    }
+
     pub(crate) fn dropping(vectors: &[(&str, &[f64])], drop_vectors: usize) -> Self {
-        let mut embedder = Self::new(vectors);
-        embedder.drop_vectors = drop_vectors;
-        embedder
+        Self::from_parts(vectors, None, drop_vectors, None)
     }
 
     pub(crate) fn duplicating(vectors: &[(&str, &[f64])], duplicate: &str) -> Self {
-        let mut embedder = Self::new(vectors);
-        embedder.duplicate = Some(duplicate.to_owned());
-        embedder
+        Self::from_parts(vectors, None, 0, Some(duplicate.to_owned()))
     }
 
     pub(crate) fn failing(
@@ -97,10 +102,7 @@ impl FixedEmbedder {
         trigger: &str,
         failure: ReplayFailure,
     ) -> Self {
-        Self {
-            failure: Some((trigger.to_owned(), failure)),
-            ..Self::new(vectors)
-        }
+        Self::from_parts(vectors, Some((trigger.to_owned(), failure)), 0, None)
     }
 
     pub(crate) fn batches(&self) -> Vec<Vec<String>> {
