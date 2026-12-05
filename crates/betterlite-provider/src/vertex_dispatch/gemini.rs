@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_http::client_kind::ClientKind;
@@ -14,11 +15,12 @@ use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
 use betterlite_vertex::gemini_http::error::GeminiHttpError;
+use betterlite_vertex::gemini_http::post::{GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
 use betterlite_vertex::model_policy::error::VertexAiError;
-use betterlite_vertex::vertex_embedding_call::post::PostError;
+use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, Timeout};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -65,10 +67,7 @@ where
     };
     // the deployment's own client answers this call, as LiteLLM hands its handler the client the deployment built
     let clients = Clients {
-        supplied: Some(SuppliedClient {
-            kind: ClientKind::Asynchronous,
-            transport: Arc::new(client.clone()),
-        }),
+        supplied: Some(supplied_client(client, request.timeout)),
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
@@ -94,6 +93,53 @@ where
         GeminiReply::Stream(stream) => Ok(VertexChatAnswer::Stream {
             frames: frames::gemini(*stream),
             headers: HeaderMap::new(),
+        }),
+    }
+}
+
+// a deployment's own client answers with the deployment's deadline, not the handler's hundred-minute read timeout
+pub(super) struct DeploymentTransport {
+    client: ProxiedClient,
+    timeout: Duration,
+}
+
+impl GeminiPost for DeploymentTransport {
+    fn post<'request>(&'request self, request: PostRequest<'request>) -> PostFuture<'request> {
+        self.client.post(with_deadline(request, self.timeout))
+    }
+
+    // LiteLLM hands a streamed call no timeout at all, so the transport keeps its handler default there
+    fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
+        self.client.open(request)
+    }
+}
+
+// LiteLLM's `if timeout:` reads a zero timeout as absent, so only a real deployment timeout becomes the deadline
+#[must_use]
+pub(super) const fn with_deadline<'request>(
+    request: PostRequest<'request>,
+    timeout: Duration,
+) -> PostRequest<'request> {
+    match request.timeout {
+        ClientTimeout::HandlerDefault if !timeout.is_zero() => PostRequest {
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+            timeout: ClientTimeout::Explicit(Timeout {
+                total: timeout,
+                connect: timeout,
+            }),
+        },
+        ClientTimeout::HandlerDefault | ClientTimeout::Explicit(_) => request,
+    }
+}
+
+pub(super) fn supplied_client(client: &ProxiedClient, timeout: Duration) -> SuppliedClient {
+    SuppliedClient {
+        kind: ClientKind::Asynchronous,
+        transport: Arc::new(DeploymentTransport {
+            client: client.clone(),
+            timeout,
         }),
     }
 }

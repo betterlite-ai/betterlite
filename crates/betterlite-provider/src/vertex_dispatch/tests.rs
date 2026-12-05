@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod seam_errors;
+mod timeout;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
