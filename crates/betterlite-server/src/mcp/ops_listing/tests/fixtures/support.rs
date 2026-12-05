@@ -40,16 +40,33 @@ pub(super) struct Fake {
     pub scope_status: u16,
 }
 
-impl Default for Fake {
-    fn default() -> Self {
+impl Fake {
+    pub(super) fn with_allowed(allowed: Option<Vec<String>>) -> Self {
+        Self {
+            servers: vec![server()],
+            modes: BTreeMap::new(),
+            allowed,
+            calls: Arc::new(Mutex::new(Vec::new())),
+            exposed: Arc::new(Mutex::new(Vec::new())),
+            scope_status: 200,
+        }
+    }
+
+    pub(super) fn with_scope_status(scope_status: u16) -> Self {
         Self {
             servers: vec![server()],
             modes: BTreeMap::new(),
             allowed: None,
             calls: Arc::new(Mutex::new(Vec::new())),
             exposed: Arc::new(Mutex::new(Vec::new())),
-            scope_status: 200,
+            scope_status,
         }
+    }
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self::with_allowed(None)
     }
 }
 

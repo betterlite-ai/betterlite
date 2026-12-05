@@ -212,10 +212,7 @@ async fn servers_run_together() {
 #[case::proxy(true, "team-one-read")]
 #[tokio::test(start_paused = true)]
 async fn filters_before_display(#[case] proxy: bool, #[case] expected: &str) {
-    let mut fake = Fake {
-        allowed: Some(vec!["read".to_owned(), "write".to_owned()]),
-        ..Fake::default()
-    };
+    let mut fake = Fake::with_allowed(Some(vec!["read".to_owned(), "write".to_owned()]));
     let record = fake.servers.first_mut().unwrap();
     record.fields.disallowed_tools = Some(vec!["write".to_owned()]);
     record.fields.tool_name_to_display_name =
@@ -237,10 +234,7 @@ async fn filters_before_display(#[case] proxy: bool, #[case] expected: &str) {
 
 #[tokio::test(start_paused = true)]
 async fn empty_permissions_hide_tools() {
-    let mut fake = Fake {
-        allowed: Some(Vec::new()),
-        ..Fake::default()
-    };
+    let mut fake = Fake::with_allowed(Some(Vec::new()));
     let listing = operations(&fake).tools(&REQUEST).await.unwrap();
     assert!(listing.tools.is_empty());
     assert_eq!(
@@ -266,10 +260,7 @@ async fn empty_permissions_hide_tools() {
 
 #[tokio::test(start_paused = true)]
 async fn scope_failure_policy() {
-    let mut fake = Fake {
-        scope_status: 403,
-        ..Fake::default()
-    };
+    let mut fake = Fake::with_scope_status(403);
     let error = operations(&fake).tools(&REQUEST).await.unwrap_err();
     assert!(matches!(
         error,
