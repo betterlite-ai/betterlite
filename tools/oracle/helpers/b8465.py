@@ -1,14 +1,19 @@
 import asyncio
 import json
-from functools import partial
-from typing import Final, Never, NotRequired, TypedDict, Unpack
+from collections.abc import Mapping
+from typing import Final, Never, NotRequired, TypedDict
 from unittest.mock import AsyncMock
 
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
+from litellm.proxy._experimental.mcp_server.outbound_credentials import (
+    UpstreamCredentialProvider,
+)
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.types.mcp import MCPUpstreamProtocol
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from pydantic import JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
+from typing_extensions import override
 
 
 class Server(TypedDict):
@@ -51,26 +56,30 @@ class CapturedError(Exception):
         self.value = value
 
 
-class ClientCall(TypedDict):
-    server: MCPServer
-    mcp_auth_header: str | dict[str, str] | None
-    extra_headers: dict[str, str] | None
-    stdio_env: dict[str, str] | None
-    subject_token: str | None
-    user_api_key_auth: UserAPIKeyAuth | None
-    raw_headers: dict[str, str] | None
-    client_ip: str | None
-
-
-async def capture(_manager: MCPServerManager, **call: Unpack[ClientCall]) -> Never:
-    extra = call["extra_headers"]
-    raise CapturedError(
-        Output(
-            status=200,
-            server_id=call["server"].server_id,
-            headers={} if extra is None else extra,
-        ),
-    )
+class PreviewManager(MCPServerManager):
+    @override
+    async def _create_mcp_client(
+        self,
+        server: MCPServer,
+        mcp_auth_header: str | dict[str, str] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        stdio_env: dict[str, str] | None = None,
+        subject_token: str | None = None,
+        user_api_key_auth: UserAPIKeyAuth | None = None,
+        cred_provider: UpstreamCredentialProvider | None = None,
+        raw_headers: Mapping[str, str] | None = None,
+        client_ip: str | None = None,
+        protocol_version_override: MCPUpstreamProtocol | None = None,
+    ) -> Never:
+        del mcp_auth_header, stdio_env, subject_token, user_api_key_auth, cred_provider
+        del raw_headers, client_ip, protocol_version_override
+        raise CapturedError(
+            Output(
+                status=200,
+                server_id=server.server_id,
+                headers={} if extra_headers is None else extra_headers,
+            ),
+        )
 
 
 class HookResult(TypedDict):
@@ -82,17 +91,16 @@ SERVER: Final[TypeAdapter[MCPServer]] = TypeAdapter(MCPServer)
 
 
 def run(value: Input) -> JsonValue:
-    manager = MCPServerManager.__new__(MCPServerManager)
+    manager = PreviewManager.__new__(PreviewManager)
     manager.registry = {}
     manager.config_mcp_servers = {
         entry["server_id"]: SERVER.validate_python(entry) for entry in value["servers"]
     }
     manager.tool_name_to_mcp_server_name_mapping = value["owners"]
-    manager._create_mcp_client = partial(capture, manager)  # type: ignore[method-assign]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4216-L4231
     manager.pre_call_tool_check = AsyncMock(return_value=HookResult(extra_headers=value["hook"]))  # type: ignore[method-assign]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5793-L5806
     try:
         asyncio.run(
-            manager.call_tool(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6515-L6531
+            manager.call_tool(
                 value["server_name"],
                 value["name"],
                 {},

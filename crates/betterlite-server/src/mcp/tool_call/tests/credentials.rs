@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::credentials::{byok_header, stored_oauth_headers};
+use super::super::credentials::{OAuthRead, byok_header, stored_oauth_headers};
 use super::super::error::CallError;
 use super::{headers, server};
 use crate::mcp::ops_auth::byok::{ByokChecks, ByokError, CredentialRead};
@@ -226,32 +226,28 @@ async fn stored_oauth_only_fills_legacy_user_oauth_without_client_headers() {
     );
 }
 
-fn failure<'call>(
-    _record: &'call MCPServer,
-    _user: &'call str,
-) -> BoxFuture<'call, Result<Option<SecretString>, TokenResolutionError>> {
-    Box::pin(async {
-        Err(TokenResolutionError::Credential(
-            CredentialError::MissingField { field: "token" },
-        ))
-    })
-}
-
 #[tokio::test]
 async fn stored_oauth_failure_preserves_input() {
+    let failure: &OAuthRead = &|_record, _user| {
+        Box::pin(async {
+            Err(TokenResolutionError::Credential(
+                CredentialError::MissingField { field: "token" },
+            ))
+        })
+    };
     let mut record = server();
     record.fields.auth_type = Some(MCPAuth::Oauth2);
     record.fields.delegate_auth_to_upstream = true;
     let principal = auth(Some("user"));
     assert!(
-        stored_oauth_headers(&failure, &record, None, Some(&principal))
+        stored_oauth_headers(failure, &record, None, Some(&principal))
             .await
             .unwrap()
             .is_none()
     );
     let empty = headers(&[]);
     assert!(
-        stored_oauth_headers(&failure, &record, Some(&empty), Some(&principal))
+        stored_oauth_headers(failure, &record, Some(&empty), Some(&principal))
             .await
             .unwrap()
             .unwrap()
