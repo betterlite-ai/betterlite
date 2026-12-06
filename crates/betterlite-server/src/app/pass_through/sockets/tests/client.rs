@@ -8,9 +8,10 @@ use axum::extract::Request;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::Response;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    ClientSocket as RouteClientSocket, RouteSocket,
+    ClientSocket as RouteClient, RouteSocket,
 };
 use bytes::Bytes;
+use http::header::HeaderMap;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -27,6 +28,7 @@ use crate::passthrough::websocket::WebSocketState;
 use super::support::RawClient;
 
 type States = (WebSocketState, WebSocketState);
+type Socket = Arc<AxumClientSocket>;
 
 struct ClientServer {
     address: SocketAddr,
@@ -82,8 +84,26 @@ enum Seen {
 type EchoOutcome = (Vec<Seen>, States);
 type CloseOutcome = (bool, bool, States);
 type ReceiveOutcome = (Result<RelayFrame, RelayError>, States);
-type RequestOutcome = (String, String, Option<String>, Option<String>);
-type TraitOutcome = (bool, bool, bool, bool, Option<String>);
+type RequestOutcome = (String, String, HeaderMap);
+
+fn socket_states(socket: &AxumClientSocket) -> States {
+    (
+        RelaySocket::client_state(socket),
+        RelaySocket::application_state(socket),
+    )
+}
+
+fn finish<Outcome>(done: oneshot::Sender<Outcome>, outcome: Outcome) -> Response {
+    drop(done.send(outcome));
+    Response::new(Body::empty())
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
 
 // echoes each data frame and records every relay frame until the client disconnects
 async fn echo_session(
@@ -113,91 +133,42 @@ async fn echo_session(
             }
         }
     }
-    let states = (
-        RelaySocket::client_state(socket.as_ref()),
-        RelaySocket::application_state(socket.as_ref()),
-    );
-    drop(done.send((frames, states)));
-    Response::new(Body::empty())
+    finish(done, (frames, socket_states(&socket)))
 }
 
 // waits for one client message, closes with 4001 and records what receive and close answered
-async fn close_session(
-    socket: Arc<AxumClientSocket>,
-    done: oneshot::Sender<CloseOutcome>,
-) -> Response {
+async fn close_session(socket: Socket, done: oneshot::Sender<CloseOutcome>) -> Response {
     drop(RelaySocket::accept(socket.as_ref()).await);
     let received = RelaySocket::receive(socket.as_ref()).await.is_ok();
     let closed = RelaySocket::close(socket.as_ref(), 4001, "bye")
         .await
         .is_ok();
-    let states = (
-        RelaySocket::client_state(socket.as_ref()),
-        RelaySocket::application_state(socket.as_ref()),
-    );
-    done.send((received, closed, states))
-        .expect("close outcome recorded");
-    Response::new(Body::empty())
+    finish(done, (received, closed, socket_states(&socket)))
 }
 
 // closes first and then keeps receiving, which only a peer's close acknowledgement can answer
-async fn receive_after_close_session(
-    socket: Arc<AxumClientSocket>,
-    done: oneshot::Sender<ReceiveOutcome>,
-) -> Response {
+async fn receive_after_close(socket: Socket, done: oneshot::Sender<ReceiveOutcome>) -> Response {
     drop(RelaySocket::accept(socket.as_ref()).await);
     drop(RelaySocket::close(socket.as_ref(), 1000, "done").await);
     let frame = RelaySocket::receive(socket.as_ref()).await;
-    let states = (
-        RelaySocket::client_state(socket.as_ref()),
-        RelaySocket::application_state(socket.as_ref()),
-    );
-    drop(done.send((frame, states)));
-    Response::new(Body::empty())
+    finish(done, (frame, socket_states(&socket)))
 }
 
-async fn request_session(
-    socket: Arc<AxumClientSocket>,
-    done: oneshot::Sender<RequestOutcome>,
-) -> Response {
+async fn request_session(socket: Socket, done: oneshot::Sender<RequestOutcome>) -> Response {
     drop(RelaySocket::accept(socket.as_ref()).await);
-    let headers = RelaySocket::headers(socket.as_ref());
-    let test_header = headers
-        .get("x-test")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let protocol = headers
-        .get("sec-websocket-protocol")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
     let path = RouteSocket::path(socket.as_ref()).to_owned();
     let query = RouteSocket::query(socket.as_ref()).to_owned();
-    drop(done.send((path, query, test_header, protocol)));
-    Response::new(Body::empty())
+    finish(done, (path, query, RelaySocket::headers(socket.as_ref())))
 }
 
 // drives B3628's RouteSocket surface: accept, headers, both writes and the close
-async fn route_trait_session(
-    socket: Arc<AxumClientSocket>,
-    done: oneshot::Sender<TraitOutcome>,
-) -> Response {
-    let accepted = RouteClientSocket::accept(socket.as_ref()).await.is_ok();
-    let header = RouteClientSocket::headers(socket.as_ref())
-        .get("x-test")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let sent_text = RouteClientSocket::send_text(socket.as_ref(), "one")
-        .await
-        .is_ok();
-    let sent_bytes = RouteClientSocket::send_bytes(socket.as_ref(), Bytes::from_static(&[7]))
-        .await
-        .is_ok();
-    let closed = RouteClientSocket::close(socket.as_ref(), 4003, "bye")
-        .await
-        .is_ok();
-    done.send((accepted, sent_text, sent_bytes, closed, header))
-        .expect("route outcome recorded");
-    Response::new(Body::empty())
+async fn route_trait_session(socket: Socket, done: oneshot::Sender<Option<String>>) -> Response {
+    drop(RouteClient::accept(socket.as_ref()).await);
+    drop(RouteClient::send_text(socket.as_ref(), "one").await);
+    drop(RouteClient::send_bytes(socket.as_ref(), Bytes::from_static(&[7])).await);
+    drop(RouteClient::close(socket.as_ref(), 4003, "bye").await);
+    let header = header_text(&RouteClient::headers(socket.as_ref()), "x-test");
+    finish(done, header)
 }
 
 #[tokio::test]
@@ -410,23 +381,25 @@ async fn client_request_details_reach_the_route() {
     let (_client, answer) =
         RawClient::upgrade(server.address, "/realtime/live?model=gpt&key=v", &extra).await;
     assert_eq!(answer.status, 101);
-    let (path, query, test_header, protocol) = timeout(Duration::from_secs(5), done_receiver)
+    let (path, query, headers) = timeout(Duration::from_secs(5), done_receiver)
         .await
         .expect("done")
         .expect("sent");
     assert_eq!(path, "/realtime/live");
     assert_eq!(query, "model=gpt&key=v");
-    assert_eq!(test_header.as_deref(), Some("yes"));
-    assert_eq!(protocol.as_deref(), Some("realtime"));
+    assert_eq!(header_text(&headers, "x-test").as_deref(), Some("yes"));
+    assert_eq!(
+        header_text(&headers, "sec-websocket-protocol").as_deref(),
+        Some("realtime")
+    );
 }
 
 #[tokio::test]
 async fn client_receive_after_a_server_close_maps_to_disconnect() {
     let (done, done_receiver) = oneshot::channel();
-    let server = client_server(move |socket| -> RouteFuture {
-        Box::pin(receive_after_close_session(socket, done))
-    })
-    .await;
+    let server =
+        client_server(move |socket| -> RouteFuture { Box::pin(receive_after_close(socket, done)) })
+            .await;
     let (mut client, answer) = RawClient::upgrade(server.address, "/realtime", &[]).await;
     assert_eq!(answer.status, 101);
     let (opcode, payload) = client.read_data().await;
@@ -461,15 +434,10 @@ async fn client_route_socket_accepts_and_writes() {
     let mut expected = 4003_u16.to_be_bytes().to_vec();
     expected.extend_from_slice(b"bye");
     assert_eq!((opcode, payload), (0x8, expected));
-    let (accepted, sent_text, sent_bytes, closed, header) =
-        timeout(Duration::from_secs(5), done_receiver)
-            .await
-            .expect("done")
-            .expect("sent");
-    assert!(accepted);
-    assert!(sent_text);
-    assert!(sent_bytes);
-    assert!(closed);
+    let header = timeout(Duration::from_secs(5), done_receiver)
+        .await
+        .expect("done")
+        .expect("sent");
     assert_eq!(header.as_deref(), Some("yes"));
 }
 

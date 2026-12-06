@@ -155,10 +155,7 @@ impl AxumClientSocket {
     }
 
     async fn write_message(&self, message: Message) -> Result<(), RelayError> {
-        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        let application = states.application;
-        drop(states);
-        if application != WebSocketState::Connected {
+        if RelaySocket::application_state(self) != WebSocketState::Connected {
             return Err(RelayError {
                 message: NOT_CONNECTED.to_owned(),
             });

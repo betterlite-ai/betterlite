@@ -122,25 +122,22 @@ async fn send_binary_session(mut socket: WebSocket, size: usize, hold: oneshot::
     hold.await.expect("the test releases the session");
 }
 
-async fn oversized_close_session(
-    mut socket: WebSocket,
-    size: usize,
-    closed: oneshot::Sender<(u16, String)>,
-) {
-    socket
-        .send(Message::Binary(Bytes::from(vec![7_u8; size])))
-        .await
-        .expect("message");
-    loop {
-        match socket.recv().await {
-            Some(Ok(Message::Close(Some(close)))) => {
-                drop(closed.send((close.code, close.reason.as_str().to_owned())));
-                return;
-            }
-            Some(Ok(_message)) => {}
-            Some(Err(_)) | None => return,
+// reads frames until the peer closes, then records the close code and reason
+async fn read_close(mut socket: WebSocket, closed: oneshot::Sender<(u16, String)>) {
+    while let Some(Ok(message)) = socket.recv().await {
+        if let Message::Close(Some(close)) = message {
+            drop(closed.send((close.code, close.reason.as_str().to_owned())));
+            break;
         }
     }
+}
+
+async fn oversized_close_session(mut socket: WebSocket, closed: oneshot::Sender<(u16, String)>) {
+    socket
+        .send(Message::Binary(Bytes::from(vec![7_u8; OVER_CAP])))
+        .await
+        .expect("message");
+    read_close(socket, closed).await;
 }
 
 // stays silent after the first ping, so the client's own keepalive has to fail the socket
@@ -155,16 +152,7 @@ async fn silent_session(
         Some(Ok(_)) | Some(Err(_)) | None => return,
     }
     release.await.expect("the test releases the silence");
-    loop {
-        match socket.recv().await {
-            Some(Ok(Message::Close(Some(close)))) => {
-                drop(closed.send((close.code, close.reason.as_str().to_owned())));
-                return;
-            }
-            Some(Ok(_message)) => {}
-            Some(Err(_)) | None => return,
-        }
-    }
+    read_close(socket, closed).await;
 }
 
 // receives with time paused until the keepalive deadline passes, then hands the socket back
@@ -516,7 +504,7 @@ async fn upstream_messages_at_the_cap_are_delivered() {
 async fn upstream_messages_over_the_cap_close_with_1009() {
     let (closed, closed_receiver) = oneshot::channel();
     let provider = provider_server(move |socket| -> SessionFuture {
-        Box::pin(oversized_close_session(socket, OVER_CAP, closed))
+        Box::pin(oversized_close_session(socket, closed))
     })
     .await;
     let socket = connector(&[])
