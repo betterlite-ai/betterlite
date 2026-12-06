@@ -61,7 +61,12 @@ steps:
         authorization: Bearer {{capture:internal-key:raw}}
         content-type: application/json
       body: {team_id: ghost-team}
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # proxy-admin-continues-without-the-team
   - request:
       method: POST

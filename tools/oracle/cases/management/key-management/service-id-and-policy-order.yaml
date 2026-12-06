@@ -21,14 +21,24 @@ steps:
       path: /key/service-account/generate
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {}
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: "betterlite writes its own message, and LiteLLM's 400 body is only this detail string"}
   # service-account-team-must-exist
   - request:
       method: POST
       path: /key/service-account/generate
       headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {team_id: ghost-team}
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: "betterlite writes its own message, and LiteLLM's 400 body is only this detail string"}
   # service-account-stamps-the-key-alias
   - request:
       method: POST
