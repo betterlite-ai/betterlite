@@ -22,11 +22,11 @@ async fn delete(
     fixture.delete(input, auth).await
 }
 
-fn rejection(error: &MemberDeleteError) -> MemberDeleteRejection {
+fn rejection(error: &MemberDeleteError) -> &MemberDeleteRejection {
     let MemberDeleteError::Rejection(rejection) = error else {
         panic!("expected a rejection, got {error:?}");
     };
-    rejection.clone()
+    rejection
 }
 
 #[tokio::test]
