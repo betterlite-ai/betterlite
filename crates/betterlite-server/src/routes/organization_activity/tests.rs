@@ -83,29 +83,25 @@ async fn a_pool_less_database_answers_500_from_the_handler() {
 }
 
 #[tokio::test]
-async fn a_forbidden_scope_answers_403_with_the_litellm_detail() {
-    let response = activity_error(OrganizationActivityError::Forbidden {
+async fn activity_failures_keep_their_status_and_detail() {
+    let forbidden = activity_error(OrganizationActivityError::Forbidden {
         organization_id: "org-a".to_owned(),
     });
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_text(response).await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let forbidden_body = body_text(forbidden).await;
     assert_eq!(
-        body,
+        forbidden_body,
         "{\"detail\":{\"error\":\"User is not org_admin for Organization= org-a.\"}}"
     );
-}
-
-#[tokio::test]
-async fn an_invalid_date_answers_400_with_the_reason() {
-    let response = activity_error(OrganizationActivityError::Activity(
+    let invalid = activity_error(OrganizationActivityError::Activity(
         DailyActivityFailure::InvalidDate {
             reason: "Invalid date range: end_date must be on or after start_date".to_owned(),
         },
     ));
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_text(response).await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let invalid_body = body_text(invalid).await;
     assert_eq!(
-        body,
+        invalid_body,
         "{\"detail\":{\"error\":\"Invalid date range: end_date must be on or after start_date\"}}"
     );
 }
