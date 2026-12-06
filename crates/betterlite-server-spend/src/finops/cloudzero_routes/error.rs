@@ -5,10 +5,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::error_body::unauthenticated;
+use betterlite_server_base::json_body::BodyError;
 use serde::Serialize;
 
 use super::backend::CloudZeroStoreError;
-use super::body::{ValidationBody, ValidationIssue};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CloudZeroRoutesError {
@@ -33,7 +33,7 @@ pub(crate) enum CloudZeroRoutesError {
         message: String,
     },
     #[error("the request body is invalid")]
-    Validation(Vec<ValidationIssue>),
+    Validation(BodyError),
 }
 
 impl CloudZeroRoutesError {
@@ -90,11 +90,7 @@ impl IntoResponse for CloudZeroRoutesError {
     fn into_response(self) -> Response {
         match self {
             Self::Unauthenticated => unauthenticated(),
-            Self::Validation(issues) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail: issues }),
-            )
-                .into_response(),
+            Self::Validation(error) => error.into_response(),
             other @ Self::Forbidden
             | other @ Self::NoUpdateFields
             | other @ Self::SettingsMissing

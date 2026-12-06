@@ -11,4 +11,4 @@ env: {}
 compare:
   ignore:
     - pointer: /value/calls/0/body/detail
-      why: pydantic answers a malformed body as json_invalid and prefixes the parser text with Invalid JSON, while betterlite answers value_error with serde_json's text
+      why: both answer json_invalid, but pydantic adds the parser position as a second loc entry and a ctx object, while betterlite answers at body with serde_json's message

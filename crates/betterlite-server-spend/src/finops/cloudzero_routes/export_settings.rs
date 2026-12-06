@@ -3,10 +3,10 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use betterlite_models::cloudzero_endpoints::{CloudZeroExportRequest, CloudZeroExportResponse};
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::json_body::{BodyError, decode_body};
 
 use super::auth::{caller_principal, require_proxy_admin};
 use super::backend::{CloudZeroRunError, ExportRequest};
-use super::body::{ValidationIssue, decode_body};
 use super::error::CloudZeroRoutesError;
 use super::state::CloudZeroRoutesState;
 use crate::finops::cloudzero::schedule::ExportOperation;
@@ -56,10 +56,9 @@ fn export_operation(operation: &str) -> Result<ExportOperation, CloudZeroRoutesE
     match operation {
         "replace_hourly" => Ok(ExportOperation::ReplaceHourly),
         "sum" => Ok(ExportOperation::Sum),
-        other => Err(CloudZeroRoutesError::Validation(vec![ValidationIssue {
-            issue_type: "value_error",
-            loc: vec![String::from("body"), String::from("operation")],
-            msg: format!("Input should be 'replace_hourly' or 'sum', got {other:?}"),
-        }])),
+        other => Err(CloudZeroRoutesError::Validation(BodyError::value_error(
+            &["body", "operation"],
+            format!("Input should be 'replace_hourly' or 'sum', got {other:?}"),
+        ))),
     }
 }

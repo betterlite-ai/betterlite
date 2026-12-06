@@ -5,7 +5,6 @@ use self::state::CloudZeroRoutesState;
 
 mod auth;
 pub mod backend;
-pub mod body;
 mod database;
 mod delete_settings;
 mod dry_run_export;
@@ -37,8 +36,6 @@ pub fn routes(state: CloudZeroRoutesState) -> Router {
 
 #[path = "cloudzero_routes/tests/auth_tests.rs"]
 mod auth_tests;
-#[path = "cloudzero_routes/tests/corpus_tests.rs"]
-mod corpus_tests;
 #[path = "cloudzero_routes/tests/database_backend_tests.rs"]
 mod database_backend_tests;
 #[path = "cloudzero_routes/tests/database_tests.rs"]

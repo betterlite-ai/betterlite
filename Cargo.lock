@@ -5046,6 +5046,7 @@ dependencies = [
 name = "betterlite-server-base-fuzz"
 version = "0.0.0"
 dependencies = [
+ "betterlite-server",
  "betterlite-server-base",
  "libfuzzer-sys",
 ]
@@ -5534,7 +5535,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
@@ -5552,7 +5552,6 @@ dependencies = [
 name = "betterlite-server-spend-fuzz"
 version = "0.0.0"
 dependencies = [
- "betterlite-models",
  "betterlite-server-spend",
  "libfuzzer-sys",
  "rust_decimal",

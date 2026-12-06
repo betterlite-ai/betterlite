@@ -17,9 +17,47 @@ async fn malformed_update_body_is_a_validation_error() {
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let issues = reply.issues();
     assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].kind, "value_error");
+    assert_eq!(issues[0].kind, "json_invalid");
     assert_eq!(issues[0].loc, vec![String::from("body")]);
-    assert!(!issues[0].msg.is_empty());
+    assert_eq!(issues[0].msg, "JSON decode error");
+    assert!(fake.written().is_none());
+}
+
+#[tokio::test]
+async fn malformed_body_with_trailing_bytes_is_an_invalid_json_error() {
+    let fake = FakeCloudZero::with_settings(stored_settings());
+    let reply = call(
+        &fake.state(),
+        put_request(
+            "/cloudzero/settings",
+            Some(admin()),
+            r#"{"api_key": "sk-new"} {}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issues = reply.issues();
+    assert_eq!(issues[0].kind, "json_invalid");
+    assert_eq!(issues[0].loc, vec![String::from("body")]);
+    assert!(fake.written().is_none());
+}
+
+#[tokio::test]
+async fn malformed_init_body_names_the_missing_field() {
+    let fake = FakeCloudZero::default();
+    let reply = call(
+        &fake.state(),
+        post_request("/cloudzero/init", Some(admin()), "{}"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issues = reply.issues();
+    assert_eq!(issues[0].kind, "missing");
+    assert_eq!(
+        issues[0].loc,
+        vec![String::from("body"), String::from("api_key")]
+    );
+    assert_eq!(issues[0].msg, "Field required");
     assert!(fake.written().is_none());
 }
 

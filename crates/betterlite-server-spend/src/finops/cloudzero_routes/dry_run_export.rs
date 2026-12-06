@@ -3,10 +3,10 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use betterlite_models::cloudzero_endpoints::{CloudZeroExportRequest, CloudZeroExportResponse};
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::json_body::decode_body;
 
 use super::auth::{caller_principal, require_proxy_admin};
 use super::backend::CloudZeroRunError;
-use super::body::decode_body;
 use super::error::CloudZeroRoutesError;
 use super::response::dry_run_response;
 use super::state::CloudZeroRoutesState;
