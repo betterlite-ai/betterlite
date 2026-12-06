@@ -68,11 +68,11 @@ pub(crate) fn existence_error(error: GroupDataError) -> WriteFailure {
 fn split_http(error: GroupDataError) -> Result<HttpFailure, GroupDataError> {
     match error {
         GroupDataError::Http(failure) => Ok(failure),
-        other @ GroupDataError::ValueError { .. }
-        | other @ GroupDataError::Runtime { .. }
-        | other @ GroupDataError::Database(_)
-        | other @ GroupDataError::Catalog(_)
-        | other @ GroupDataError::Row(_) => Err(other),
+        other @ (GroupDataError::ValueError { .. }
+        | GroupDataError::Runtime { .. }
+        | GroupDataError::Database(_)
+        | GroupDataError::Catalog(_)
+        | GroupDataError::Row(_)) => Err(other),
     }
 }
 // The names-only validation create and update share: every missing name in request order, or the 400.
