@@ -15,6 +15,8 @@ database:
     users: [{user_id: erin}]
     keys: [{token: sk-erin-token, user_id: erin, team_id: team-red}]
     teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs: []
     scim:
       users:
         - {user_id: erin, teams: [team-red], user_role: internal_user}

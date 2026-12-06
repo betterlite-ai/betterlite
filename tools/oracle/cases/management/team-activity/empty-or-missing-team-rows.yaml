@@ -15,6 +15,8 @@ database:
     users: [{user_id: alice}]
     keys: [{token: sk-alice-token, user_id: alice}]
     teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs: []
     daily_usage:
       - {table: team, id: dt-red, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.5, api_requests: 1, successful_requests: 1}
 compare:
