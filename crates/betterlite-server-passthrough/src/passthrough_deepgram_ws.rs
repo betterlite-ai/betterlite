@@ -86,11 +86,7 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
         close_socket(socket.as_ref(), 1008, &reason).await;
         return Response::new(Body::empty());
     }
-    let api_base = deps
-        .credentials
-        .environment
-        .lookup("DEEPGRAM_API_BASE")
-        .filter(|value| !value.is_empty());
+    let api_base = deps.credentials.environment.lookup("DEEPGRAM_API_BASE");
     let (target, parsed) = match listen_target(api_base.as_deref(), &query) {
         Ok(target) => target,
         Err(error) => {
