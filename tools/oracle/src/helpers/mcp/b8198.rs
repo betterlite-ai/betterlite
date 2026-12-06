@@ -111,17 +111,21 @@ fn error_answer(error: &ExecutionError<io::Error>) -> JsonValue {
             "server_name": upstream.server_name,
         });
     }
-    match error.http_response() {
-        Some(response) => json!({
-            "outcome": "http",
-            "status": response.status,
-            "detail": response.detail,
-        }),
-        None => json!({
-            "outcome": "other",
-            "message": error.to_string(),
-        }),
-    }
+    error.http_response().map_or_else(
+        || {
+            json!({
+                "outcome": "other",
+                "message": error.to_string(),
+            })
+        },
+        |response| {
+            json!({
+                "outcome": "http",
+                "status": response.status,
+                "detail": response.detail,
+            })
+        },
+    )
 }
 
 fn first_text(result: &CallToolResult) -> Option<String> {

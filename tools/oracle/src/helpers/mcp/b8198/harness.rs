@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::future::{Future, ready};
 use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -128,16 +129,16 @@ impl Harness {
 pub(super) struct NoCredential;
 
 impl CredentialRead for NoCredential {
-    async fn credential(
+    fn credential(
         &self,
         _user: &str,
         _server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
+        ready(Ok(None))
     }
 }
 
-struct NoAccess;
+pub(super) struct NoAccess;
 
 #[async_trait]
 impl KeyTeamToolAccess for NoAccess {
@@ -223,20 +224,20 @@ fn managed_reply(request: &ManagedCall<'_>) -> ToolCallResult {
 }
 
 fn managed_behavior(input: &Input) -> ManagedBehavior {
-    match &input.upstream_auth {
-        Some(auth) => ManagedBehavior::UpstreamAuth(upstream_error(auth)),
-        None => ManagedBehavior::Text,
-    }
+    input.upstream_auth.as_ref().map_or_else(
+        || ManagedBehavior::Text,
+        |auth| ManagedBehavior::UpstreamAuth(upstream_error(auth)),
+    )
 }
 
 fn local_behavior(input: &Input) -> LocalBehavior {
     match &input.local {
         None => LocalBehavior::Missing,
         Some(LocalReply::Text) => LocalBehavior::Text,
-        Some(LocalReply::UpstreamAuth) => match &input.upstream_auth {
-            Some(auth) => LocalBehavior::UpstreamAuth(upstream_error(auth)),
-            None => LocalBehavior::Missing,
-        },
+        Some(LocalReply::UpstreamAuth) => input.upstream_auth.as_ref().map_or_else(
+            || LocalBehavior::Missing,
+            |auth| LocalBehavior::UpstreamAuth(upstream_error(auth)),
+        ),
     }
 }
 
