@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::Json;
 use axum::body::to_bytes;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::settings_rules::{JsonValue, Section};
 use betterlite_config::sections::settings::settings_store::SettingsStore;
 use betterlite_config::ui_settings::UiSettingsDict;
@@ -33,9 +33,10 @@ pub(super) fn shared_config(yaml: &str, store_model_in_db: bool) -> Arc<SharedSe
     Arc::new(SharedSettingsStore::new(config_store, store_model_in_db))
 }
 
-pub(super) async fn response_parts<T: serde::Serialize>(
-    result: Result<T, UiSettingsRouteError>,
-) -> (u16, JsonValue) {
+pub(super) async fn response_parts<T>(result: Result<T, UiSettingsRouteError>) -> (u16, JsonValue)
+where
+    T: serde::Serialize,
+{
     let response: Response = match result {
         Ok(body) => Json(body).into_response(),
         Err(error) => error.into_response(),
@@ -172,13 +173,27 @@ impl UiSettingsAudit for FakeAudit {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PtuSetup {
+    Unset,
+    ConfiguredDisabled,
+    ConfiguredEnabled,
+    EnabledUnconfigured,
+}
+
 pub(super) struct FakePtu {
     enabled: AtomicBool,
     configured: AtomicBool,
 }
 
 impl FakePtu {
-    pub(super) fn new(enabled: bool, configured: bool) -> Self {
+    pub(super) fn new(setup: PtuSetup) -> Self {
+        let (enabled, configured) = match setup {
+            PtuSetup::Unset => (false, false),
+            PtuSetup::ConfiguredDisabled => (false, true),
+            PtuSetup::ConfiguredEnabled => (true, true),
+            PtuSetup::EnabledUnconfigured => (true, false),
+        };
         Self {
             enabled: AtomicBool::new(enabled),
             configured: AtomicBool::new(configured),
@@ -209,24 +224,23 @@ pub(super) struct Harness {
 
 impl Harness {
     pub(super) fn new(row: Option<&str>, yaml: &str, store_model_in_db: bool) -> Self {
-        Self::with_parts(row, shared_config(yaml, store_model_in_db), false, false)
+        Self::with_parts(row, shared_config(yaml, store_model_in_db), PtuSetup::Unset)
     }
 
     pub(super) fn with_parts(
         row: Option<&str>,
         config: Arc<SharedSettingsStore>,
-        ptu_enabled: bool,
-        ptu_configured: bool,
+        ptu_setup: PtuSetup,
     ) -> Self {
         let store = Arc::new(FakeStore::new(row));
         let cache = Arc::new(FakeCache::default());
         let audit = Arc::new(FakeAudit::default());
-        let ptu = Arc::new(FakePtu::new(ptu_enabled, ptu_configured));
+        let ptu = Arc::new(FakePtu::new(ptu_setup));
         let state = UiSettingsRoutesState {
-            store: Some(store.clone()),
-            config: config.clone(),
-            cache: cache.clone(),
-            audit: audit.clone(),
+            store: Some(Arc::<FakeStore>::clone(&store)),
+            config: Arc::<SharedSettingsStore>::clone(&config),
+            cache: Arc::<FakeCache>::clone(&cache),
+            audit: Arc::<FakeAudit>::clone(&audit),
             ptu,
         };
         Self {

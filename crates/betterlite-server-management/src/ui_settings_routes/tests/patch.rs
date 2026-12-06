@@ -5,7 +5,7 @@ use crate::ui_settings_routes::patch::{PatchCaller, patch_response};
 use crate::ui_settings_routes::ports::UiSettingsConfig as _;
 use crate::ui_settings_routes::state::UiSettingsRoutesState;
 
-use super::support::{Harness, json, response_parts, settings, shared_config};
+use super::support::{Harness, PtuSetup, json, response_parts, settings, shared_config};
 
 fn admin() -> PatchCaller {
     PatchCaller {
@@ -27,6 +27,49 @@ async fn patch(
     body: &str,
 ) -> (u16, JsonValue) {
     response_parts(patch_response(state, caller, &settings(body)).await).await
+}
+
+fn assert_merge_reply(body: &JsonValue) {
+    assert_eq!(
+        body["message"],
+        json(r#""UI settings updated successfully""#)
+    );
+    assert_eq!(body["status"], json(r#""success""#));
+    assert_eq!(
+        body["settings"],
+        json(
+            r#"{"disable_agents_for_internal_users": true, "enable_chat_ui": true, "extra_unknown": {"nested": [1]}}"#
+        )
+    );
+}
+
+fn check_merge_effects(harness: &Harness, writes: &[String]) {
+    let cached = harness.cache.calls();
+    assert_eq!(
+        cached[0].0,
+        settings(r#"{"disable_agents_for_internal_users": true, "enable_chat_ui": true}"#)
+    );
+    assert_eq!(cached[0].1.to_bits(), 600.0_f64.to_bits());
+    let audits = harness.audit.calls();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(
+        audits[0].0,
+        settings(r#"{"enable_chat_ui": true, "extra_unknown": {"nested": [1]}}"#)
+    );
+    assert_eq!(audits[0].1, settings(&writes[0]));
+    assert_eq!(
+        harness
+            .config
+            .general_settings()
+            .get("disable_agents_for_internal_users"),
+        Some(&json("true"))
+    );
+}
+
+async fn rejected_body(harness: &Harness, body: &str) -> JsonValue {
+    let (status, answer) = patch(&harness.state, &admin(), body).await;
+    assert_eq!(status, 422);
+    answer
 }
 
 #[tokio::test]
@@ -57,11 +100,16 @@ async fn patch_requires_a_database_then_storage() {
         body,
         json(r#"{"detail": {"error": "Database not connected. Please connect a database."}}"#)
     );
-    let harness = Harness::new(None, "{}", false);
-    let (status, body) = patch(&harness.state, &admin(), r#"{"enable_chat_ui": false}"#).await;
-    assert_eq!(status, 500);
+    let storage_disabled = Harness::new(None, "{}", false);
+    let (storage_status, storage_body) = patch(
+        &storage_disabled.state,
+        &admin(),
+        r#"{"enable_chat_ui": false}"#,
+    )
+    .await;
+    assert_eq!(storage_status, 500);
     assert_eq!(
-        body,
+        storage_body,
         json(
             r#"{"detail": {"error": "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature."}}"#
         )
@@ -82,17 +130,7 @@ async fn patch_merges_partial_fields_and_keeps_stored_extras() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(
-        body["message"],
-        json(r#""UI settings updated successfully""#)
-    );
-    assert_eq!(body["status"], json(r#""success""#));
-    assert_eq!(
-        body["settings"],
-        json(
-            r#"{"disable_agents_for_internal_users": true, "enable_chat_ui": true, "extra_unknown": {"nested": [1]}}"#
-        )
-    );
+    assert_merge_reply(&body);
     let writes = harness.store.writes();
     assert_eq!(writes.len(), 1);
     assert_eq!(
@@ -101,26 +139,7 @@ async fn patch_merges_partial_fields_and_keeps_stored_extras() {
             r#"{"disable_agents_for_internal_users": true, "enable_chat_ui": true, "extra_unknown": {"nested": [1]}}"#
         )
     );
-    let cached = harness.cache.calls();
-    assert_eq!(
-        cached[0].0,
-        settings(r#"{"disable_agents_for_internal_users": true, "enable_chat_ui": true}"#)
-    );
-    assert_eq!(cached[0].1.to_bits(), 600.0_f64.to_bits());
-    let audits = harness.audit.calls();
-    assert_eq!(audits.len(), 1);
-    assert_eq!(
-        audits[0].0,
-        settings(r#"{"enable_chat_ui": true, "extra_unknown": {"nested": [1]}}"#)
-    );
-    assert_eq!(audits[0].1, settings(&writes[0]));
-    assert_eq!(
-        harness
-            .config
-            .general_settings()
-            .get("disable_agents_for_internal_users"),
-        Some(&json("true"))
-    );
+    check_merge_effects(&harness, &writes);
 }
 
 #[tokio::test]
@@ -147,7 +166,7 @@ async fn patch_reads_a_string_encoded_row() {
 
 #[tokio::test]
 async fn patch_accepts_matching_derived_echoes_and_numeric_booleans() {
-    let harness = Harness::with_parts(None, shared_config("{}", true), true, true);
+    let harness = Harness::with_parts(None, shared_config("{}", true), PtuSetup::ConfiguredEnabled);
     let (status, body) = patch(
         &harness.state,
         &admin(),
@@ -156,19 +175,23 @@ async fn patch_accepts_matching_derived_echoes_and_numeric_booleans() {
     .await;
     assert_eq!(status, 200);
     assert_eq!(body["settings"], json(r#"{"enable_chat_ui": true}"#));
-    let (status, body) = patch(
+    let (second_status, second_body) = patch(
         &harness.state,
         &admin(),
         r#"{"enable_ptu_cost_attribution": true, "apply_user_budget_to_team_keys": 0}"#,
     )
     .await;
-    assert_eq!(status, 200);
-    assert_eq!(body["settings"], json(r#"{"enable_chat_ui": true}"#));
+    assert_eq!(second_status, 200);
+    assert_eq!(second_body["settings"], json(r#"{"enable_chat_ui": true}"#));
 }
 
 #[tokio::test]
 async fn patch_rejects_changed_derived_fields_sorted() {
-    let harness = Harness::with_parts(None, shared_config("{}", true), true, false);
+    let harness = Harness::with_parts(
+        None,
+        shared_config("{}", true),
+        PtuSetup::EnabledUnconfigured,
+    );
     let (status, body) = patch(
         &harness.state,
         &admin(),
@@ -214,64 +237,40 @@ async fn patch_rejects_enterprise_fields_after_validation() {
             r#"{"detail": {"error": "Setting(s) ['enable_projects_ui'] are a LiteLLM Enterprise feature and are not available on this build."}}"#
         )
     );
-    let (status, _body) = patch(
+    let (validation_status, _body) = patch(
         &harness.state,
         &admin(),
         r#"{"enable_chat_ui": 2, "enable_projects_ui": true}"#,
     )
     .await;
-    assert_eq!(status, 422);
+    assert_eq!(validation_status, 422);
 }
 
 #[tokio::test]
 async fn patch_answers_422_with_public_validation_issues() {
     let harness = Harness::new(None, "{}", true);
-    let (status, body) = patch(&harness.state, &admin(), r#"{"enable_chat_ui": 2}"#).await;
-    assert_eq!(status, 422);
-    assert_eq!(
-        body,
-        json(
-            r#"{"detail": [{"type": "bool_parsing", "loc": ["enable_chat_ui"], "msg": "Input should be a valid boolean, unable to interpret input"}]}"#
-        )
-    );
-    let (status, body) = patch(
-        &harness.state,
-        &admin(),
-        r#"{"enabled_ui_pages_internal_users": 5}"#,
-    )
-    .await;
-    assert_eq!(status, 422);
-    assert_eq!(body["detail"][0]["type"], json(r#""list_type""#));
-    assert_eq!(
-        body["detail"][0]["loc"],
-        json(r#"["enabled_ui_pages_internal_users"]"#)
-    );
-    let (status, body) = patch(
-        &harness.state,
-        &admin(),
-        r#"{"team_admin_editable_team_fields": "abc"}"#,
-    )
-    .await;
-    assert_eq!(status, 422);
-    assert_eq!(
-        body["detail"][0],
-        json(
-            r#"{"type": "sequence_str", "loc": ["team_admin_editable_team_fields"], "msg": "'str' instances are not allowed as a Sequence value"}"#
-        )
-    );
-    let (status, body) = patch(
-        &harness.state,
-        &admin(),
-        r#"{"team_admin_editable_team_fields": [1]}"#,
-    )
-    .await;
-    assert_eq!(status, 422);
-    assert_eq!(
-        body["detail"][0],
-        json(
-            r#"{"type": "string_type", "loc": ["team_admin_editable_team_fields", 0], "msg": "Input should be a valid string"}"#
-        )
-    );
+    let cases = [
+        (
+            r#"{"enable_chat_ui": 2}"#,
+            r#"{"detail": [{"type": "bool_parsing", "loc": ["enable_chat_ui"], "msg": "Input should be a valid boolean, unable to interpret input"}]}"#,
+        ),
+        (
+            r#"{"enabled_ui_pages_internal_users": 5}"#,
+            r#"{"detail": [{"type": "list_type", "loc": ["enabled_ui_pages_internal_users"], "msg": "Input should be a valid list"}]}"#,
+        ),
+        (
+            r#"{"team_admin_editable_team_fields": "abc"}"#,
+            r#"{"detail": [{"type": "sequence_str", "loc": ["team_admin_editable_team_fields"], "msg": "'str' instances are not allowed as a Sequence value"}]}"#,
+        ),
+        (
+            r#"{"team_admin_editable_team_fields": [1]}"#,
+            r#"{"detail": [{"type": "string_type", "loc": ["team_admin_editable_team_fields", 0], "msg": "Input should be a valid string"}]}"#,
+        ),
+    ];
+    for (request, expected) in cases {
+        let answer = rejected_body(&harness, request).await;
+        assert_eq!(answer, json(expected));
+    }
 }
 
 #[tokio::test]

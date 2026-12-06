@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -165,9 +166,12 @@ fn check_enterprise(settings_dict: &UiSettingsDict) -> Result<(), UiSettingsRout
 fn equals_derived_bool(value: &JsonValue, expected: bool) -> bool {
     match value {
         JsonValue::Bool(flag) => *flag == expected,
-        JsonValue::Number(number) => number
-            .as_f64()
-            .is_some_and(|float| float == if expected { 1.0_f64 } else { 0.0_f64 }),
+        JsonValue::Number(number) => {
+            let derived = if expected { 1.0_f64 } else { 0.0_f64 };
+            number
+                .as_f64()
+                .is_some_and(|float| float.partial_cmp(&derived) == Some(Ordering::Equal))
+        }
         JsonValue::Null | JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
             false
         }

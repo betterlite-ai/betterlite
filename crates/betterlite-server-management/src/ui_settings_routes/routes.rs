@@ -24,10 +24,10 @@ pub fn routes(state: UiSettingsRoutesState) -> Router {
 }
 
 async fn get_ui_settings(State(state): State<UiSettingsRoutesState>) -> Response {
-    get_response(&state).await.map_or_else(
-        |error| error.into_response(),
-        |body| Json(body).into_response(),
-    )
+    match get_response(&state).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(error) => error.into_response(),
+    }
 }
 
 async fn update_ui_settings(
@@ -49,7 +49,7 @@ async fn update_ui_settings(
         Err(error) => return error.into_response(),
     };
     match patch_response(&state, &caller, &decoded).await {
-        Ok(body) => Json(body).into_response(),
+        Ok(updated) => Json(updated).into_response(),
         Err(error) => error.into_response(),
     }
 }

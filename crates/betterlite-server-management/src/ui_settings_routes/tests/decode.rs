@@ -90,9 +90,9 @@ fn body_issues_carry_only_the_public_fields() {
         serde_json::to_value(issue).expect("the issue serializes"),
         json(r#"{"type": "json_invalid", "loc": ["body", 6], "msg": "JSON decode error"}"#)
     );
-    let issue = PatchBodyError::Missing.issue();
+    let missing = PatchBodyError::Missing.issue();
     assert_eq!(
-        serde_json::to_value(issue).expect("the issue serializes"),
+        serde_json::to_value(missing).expect("the issue serializes"),
         json(r#"{"type": "missing", "loc": ["body"], "msg": "Field required"}"#)
     );
 }

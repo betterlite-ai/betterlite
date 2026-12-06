@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::settings_rules::JsonValue;
@@ -6,8 +8,43 @@ use tower::ServiceExt as _;
 use crate::ui_settings_routes::get::get_response;
 use crate::ui_settings_routes::ports::UiSettingsConfig as _;
 use crate::ui_settings_routes::routes::routes;
+use crate::ui_settings_routes::state::UiSettingsRoutesState;
 
-use super::support::{Harness, json, response_parts, settings, shared_config};
+use super::support::{FakePtu, Harness, PtuSetup, json, response_parts, settings, shared_config};
+
+fn assert_sources(body: &JsonValue) {
+    assert_eq!(body["source"]["enable_chat_ui"], json(r#""config""#));
+    assert_eq!(
+        body["source"]["disable_agents_for_internal_users"],
+        json(r#""db""#)
+    );
+    assert_eq!(
+        body["source"]["disable_custom_api_keys"],
+        json(r#""default""#)
+    );
+    assert_eq!(
+        body["source"]["enable_ptu_cost_attribution"],
+        json(r#""default""#)
+    );
+    assert_eq!(
+        body["source"]["apply_user_budget_to_team_keys"],
+        json(r#""default""#)
+    );
+}
+
+fn assert_field_schema(body: &JsonValue) {
+    assert_eq!(
+        body["field_schema"]["description"],
+        json(r#""Configuration for UI-specific flags""#)
+    );
+    assert_eq!(
+        body["field_schema"]["properties"]
+            .as_object()
+            .expect("the schema has properties")
+            .len(),
+        16
+    );
+}
 
 #[tokio::test]
 async fn get_hides_stored_extras_and_reports_db_config_and_default_sources() {
@@ -30,34 +67,8 @@ async fn get_hides_stored_extras_and_reports_db_config_and_default_sources() {
         18
     );
     assert!(values.get("extra_unknown").is_none());
-    assert_eq!(body["source"]["enable_chat_ui"], json(r#""config""#));
-    assert_eq!(
-        body["source"]["disable_agents_for_internal_users"],
-        json(r#""db""#)
-    );
-    assert_eq!(
-        body["source"]["disable_custom_api_keys"],
-        json(r#""default""#)
-    );
-    assert_eq!(
-        body["source"]["enable_ptu_cost_attribution"],
-        json(r#""default""#)
-    );
-    assert_eq!(
-        body["source"]["apply_user_budget_to_team_keys"],
-        json(r#""default""#)
-    );
-    assert_eq!(
-        body["field_schema"]["description"],
-        json(r#""Configuration for UI-specific flags""#)
-    );
-    assert_eq!(
-        body["field_schema"]["properties"]
-            .as_object()
-            .expect("the schema has properties")
-            .len(),
-        16
-    );
+    assert_sources(&body);
+    assert_field_schema(&body);
     let cached = harness.cache.calls();
     assert_eq!(cached.len(), 1);
     assert_eq!(
@@ -119,7 +130,11 @@ async fn get_reports_a_native_transport_failure_as_database_unavailable() {
 
 #[tokio::test]
 async fn get_reports_a_configured_but_disabled_ptu_flag_as_config() {
-    let harness = Harness::with_parts(None, shared_config("{}", false), false, true);
+    let harness = Harness::with_parts(
+        None,
+        shared_config("{}", false),
+        PtuSetup::ConfiguredDisabled,
+    );
     let (status, body) = response_parts(get_response(&harness.state).await).await;
     assert_eq!(status, 200);
     assert_eq!(body["values"]["enable_ptu_cost_attribution"], json("false"));
@@ -132,8 +147,8 @@ async fn get_reports_a_configured_but_disabled_ptu_flag_as_config() {
 #[tokio::test]
 async fn get_reports_a_configured_derived_ptu_flag() {
     let harness = Harness::new(None, "{}", false);
-    let state = crate::ui_settings_routes::state::UiSettingsRoutesState {
-        ptu: std::sync::Arc::new(super::support::FakePtu::new(true, true)),
+    let state = UiSettingsRoutesState {
+        ptu: Arc::new(FakePtu::new(PtuSetup::ConfiguredEnabled)),
         ..harness.state.clone()
     };
     let (status, body) = response_parts(get_response(&state).await).await;
@@ -158,7 +173,7 @@ async fn get_refreshes_the_cache_before_an_invalid_stored_value_fails() {
 #[tokio::test]
 async fn get_without_a_database_answers_the_detail_envelope() {
     let harness = Harness::new(None, "{}", false);
-    let state = crate::ui_settings_routes::state::UiSettingsRoutesState {
+    let state = UiSettingsRoutesState {
         store: None,
         ..harness.state.clone()
     };

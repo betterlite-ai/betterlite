@@ -34,14 +34,14 @@ impl UiSettingsAudit for ServiceUiSettingsAudit {
         let before_value = dump_redacted_config(Some(&settings_payload(before)), false);
         let after_value = dump_redacted_config(Some(&settings_payload(after)), false);
         let service = Arc::clone(&self.service);
-        let caller = caller.clone();
+        let identity = caller.clone();
         let task: AuditCallbackFuture = Box::pin(async move {
             service
                 .create_object_audit_log(ObjectAuditLog {
                     object_id: UI_SETTINGS_AUDIT_OBJECT_ID,
                     action: AuditAction::Updated,
                     litellm_changed_by: None,
-                    caller: &caller,
+                    caller: &identity,
                     litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
                     table_name: AuditTable::UiSettings,
                     before_value: before_value.as_deref(),

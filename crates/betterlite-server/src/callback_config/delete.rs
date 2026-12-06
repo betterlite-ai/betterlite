@@ -46,10 +46,10 @@ pub(crate) async fn delete_callback(
         Err(error) => return CallbackConfigError::Json(error).into_delete_response(),
     };
     let audit_caller = match audit_identity(&context.principal) {
-        Ok(mut caller) => {
+        Ok(mut key_caller) => {
             // the route's identity falls back to the user record when the key carries no user_id
-            caller.user_id = identity.user_id.clone();
-            caller
+            key_caller.user_id = identity.user_id.clone();
+            key_caller
         }
         Err(error) => return CallbackConfigError::Json(error).into_delete_response(),
     };

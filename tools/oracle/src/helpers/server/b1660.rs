@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::Json;
 use axum::body::to_bytes;
-use axum::response::IntoResponse;
+use axum::response::IntoResponse as _;
 use betterlite_config::sections::settings::settings_rules::Section;
 use betterlite_config::sections::settings::settings_store::SettingsStore;
 use betterlite_config::ui_settings::UiSettingsDict;
@@ -160,9 +160,12 @@ impl World {
     }
 }
 
-async fn render<T: Serialize>(
+async fn render<T>(
     result: Result<T, UiSettingsRouteError>,
-) -> Result<(u16, Value), Box<HelperError>> {
+) -> Result<(u16, Value), Box<HelperError>>
+where
+    T: Serialize,
+{
     let response = match result {
         Ok(body) => Json(body).into_response(),
         Err(error) => error.into_response(),

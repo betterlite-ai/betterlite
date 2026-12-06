@@ -7,10 +7,10 @@ use betterlite_db::auxiliary_repository::user_banner::{BannerActions, UiSettings
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_redis::config_sync::table_actions::TableActions;
+use betterlite_redis::config_sync::table_actions::TableActions as _;
 
 use crate::ui_settings_state::repository::{
-    DatabaseUiSettingsRepository, UI_SETTINGS_ROW_ID, UiSettingsRepository,
+    DatabaseUiSettingsRepository, UI_SETTINGS_ROW_ID, UiSettingsRepository as _,
 };
 
 use super::ports::UiSettingsStore;

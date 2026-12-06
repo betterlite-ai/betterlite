@@ -73,61 +73,78 @@ struct InternalMessage {
 
 impl IntoResponse for UiSettingsRouteError {
     fn into_response(self) -> Response {
-        let internal = StatusCode::INTERNAL_SERVER_ERROR;
         match &self {
-            Self::Forbidden => {
-                let body = DetailBody {
-                    detail: "Only proxy admins can update UI settings.",
-                };
-                (StatusCode::FORBIDDEN, Json(body)).into_response()
+            Self::Forbidden => forbidden_response(),
+            Self::NoDatabase => {
+                detail_error(StatusCode::INTERNAL_SERVER_ERROR, DATABASE_NOT_CONNECTED)
             }
-            Self::NoDatabase => detail_error(internal, DATABASE_NOT_CONNECTED),
-            Self::StorageDisabled => detail_error(internal, STORAGE_DISABLED),
-            Self::Derived { keys } => {
-                let body = DetailBody {
-                    detail: format!(
-                        "Setting(s) {keys} are derived from the deployment environment and cannot be changed from the UI."
-                    ),
-                };
-                (StatusCode::BAD_REQUEST, Json(body)).into_response()
+            Self::StorageDisabled => {
+                detail_error(StatusCode::INTERNAL_SERVER_ERROR, STORAGE_DISABLED)
             }
+            Self::Derived { keys } => derived_response(keys),
             Self::TeamFields { message } => detail_error(StatusCode::BAD_REQUEST, message),
-            Self::Enterprise { keys } => detail_error(
-                StatusCode::FORBIDDEN,
-                &format!(
-                    "Setting(s) {keys} are a LiteLLM Enterprise feature and are not available on this build."
-                ),
-            ),
-            Self::Validation(issues) => {
-                let body = DetailBody {
-                    detail: issues.clone(),
-                };
-                (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-            }
-            Self::Table(error) => {
-                if matches!(
-                    error,
-                    TableError::Database(source) if is_native_transport_error(source)
-                ) {
-                    // B1217's projection, whose status is the 503 constant
-                    let unavailable = service_unavailable_error(&Chain::default());
-                    let body = ErrorResponse {
-                        error: ErrorObject {
-                            message: unavailable.message,
-                            error_type: WireField::Text(unavailable.error_type.to_owned()),
-                            param: WireField::Text(unavailable.param.to_owned()),
-                            code: WireField::Text(unavailable.code.to_owned()),
-                        },
-                    };
-                    return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
-                }
-                unhandled(error, "the UI settings row failed")
-            }
+            Self::Enterprise { keys } => enterprise_response(keys),
+            Self::Validation(issues) => validation_response(issues),
+            Self::Table(error) => table_response(error),
             Self::Stored(_) | Self::Record(_) | Self::Encode(_) | Self::Caller(_) => {
-                unhandled(&self.to_string(), "the UI settings request failed")
+                unhandled(&self, "the UI settings request failed")
             }
         }
     }
+}
+
+fn forbidden_response() -> Response {
+    let body = DetailBody {
+        detail: "Only proxy admins can update UI settings.",
+    };
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
+}
+
+fn derived_response(keys: &str) -> Response {
+    let body = DetailBody {
+        detail: format!(
+            "Setting(s) {keys} are derived from the deployment environment and cannot be changed from the UI."
+        ),
+    };
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
+fn enterprise_response(keys: &str) -> Response {
+    let message = format!(
+        "Setting(s) {keys} are a LiteLLM Enterprise feature and are not available on this build."
+    );
+    detail_error(StatusCode::FORBIDDEN, &message)
+}
+
+fn validation_response(issues: &[ValidationIssue]) -> Response {
+    let body = DetailBody {
+        detail: issues.to_vec(),
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+}
+
+fn table_response(error: &TableError) -> Response {
+    if matches!(
+        error,
+        TableError::Database(source) if is_native_transport_error(source)
+    ) {
+        return unavailable_response();
+    }
+    unhandled(error, "the UI settings row failed")
+}
+
+// B1217's projection, whose status is the 503 constant
+fn unavailable_response() -> Response {
+    let unavailable = service_unavailable_error(&Chain::default());
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: unavailable.message,
+            error_type: WireField::Text(unavailable.error_type.to_owned()),
+            param: WireField::Text(unavailable.param.to_owned()),
+            code: WireField::Text(unavailable.code.to_owned()),
+        },
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
 fn detail_error(status: StatusCode, message: &str) -> Response {

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -36,8 +37,8 @@ use crate::ui_settings_state::values::decision_object;
 
 use super::support::{json, settings};
 
-fn memory_cache(now: Arc<AtomicU32>) -> DualCache<LocalMemoryOps> {
-    let clock_state = Arc::clone(&now);
+fn memory_cache(now: &Arc<AtomicU32>) -> DualCache<LocalMemoryOps> {
+    let clock_state = Arc::clone(now);
     let clock_of: Arc<dyn Fn() -> f64 + Send + Sync> =
         Arc::new(move || f64::from(clock_state.load(Ordering::SeqCst)));
     let memory = Arc::new(LocalMemoryOps::new(1024, clock_of).expect("the memory tier builds"));
@@ -57,7 +58,7 @@ fn memory_cache(now: Arc<AtomicU32>) -> DualCache<LocalMemoryOps> {
 #[tokio::test]
 async fn dual_cache_stores_the_sanitized_settings_for_the_ttl() {
     let now = Arc::new(AtomicU32::new(1_000));
-    let cache = Arc::new(memory_cache(Arc::clone(&now)));
+    let cache = Arc::new(memory_cache(&now));
     let adapter = DualUiSettingsCache {
         cache: Arc::clone(&cache),
     };
@@ -148,7 +149,7 @@ struct RecordingSpawner {
 
 impl RecordingSpawner {
     fn take(&self) -> Vec<AuditCallbackFuture> {
-        std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner))
+        take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -186,7 +187,7 @@ fn audit_settings(enabled: bool) -> AuditSettings {
 fn audit_service(settings: AuditSettings, repository: Arc<RecordingRepository>) -> AuditService {
     let resolver: Arc<dyn LoggerResolver> = Arc::new(EmptyResolver);
     let dedicated: Arc<dyn DedicatedAuditLoggerBuilder> = Arc::new(EmptyBuilder);
-    let repository: Arc<dyn AuditLogRepository> = repository;
+    let repository_port: Arc<dyn AuditLogRepository> = repository;
     let delivery = AuditDelivery {
         named: NamedAuditCallbacks {
             resolver,
@@ -199,7 +200,7 @@ fn audit_service(settings: AuditSettings, repository: Arc<RecordingRepository>) 
         settings,
         callbacks: Vec::new(),
         delivery: Arc::new(delivery),
-        repository,
+        repository: repository_port,
         clock: Arc::new(FixedClock),
         new_id: Arc::new(|| "audit-id-1".to_owned()),
         worker_settings: worker_settings(),
