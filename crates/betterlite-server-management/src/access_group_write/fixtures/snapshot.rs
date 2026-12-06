@@ -52,6 +52,7 @@ pub struct FakeSnapshot {
 }
 
 impl FakeSnapshot {
+    #[must_use]
     pub fn capture(state: &FakeState) -> Self {
         let mut groups: Vec<GroupView> = state.groups.iter().map(GroupView::from).collect();
         groups.sort_by(|left, right| left.access_group_id.cmp(&right.access_group_id));

@@ -35,6 +35,7 @@ pub struct FakeState {
     pub agents: Vec<AgentRecord>,
 }
 
+#[must_use]
 pub fn pinned(text: &str) -> NaiveDateTime {
     match NaiveDateTime::parse_from_str(text, TIMESTAMP_FORMAT) {
         Ok(timestamp) => timestamp,
@@ -42,6 +43,7 @@ pub fn pinned(text: &str) -> NaiveDateTime {
     }
 }
 
+#[must_use]
 pub fn seeded_group(access_group_id: &str, access_group_name: &str) -> AccessGroupRecord {
     AccessGroupRecord {
         access_group_id: access_group_id.to_owned(),
@@ -59,6 +61,7 @@ pub fn seeded_group(access_group_id: &str, access_group_name: &str) -> AccessGro
     }
 }
 
+#[must_use]
 pub fn seeded_team(team_id: &str, team_alias: Option<&str>, groups: &[&str]) -> TeamRecord {
     TeamRecord {
         team_id: team_id.to_owned(),
@@ -67,6 +70,7 @@ pub fn seeded_team(team_id: &str, team_alias: Option<&str>, groups: &[&str]) -> 
     }
 }
 
+#[must_use]
 pub fn seeded_key(token: &str, groups: &[&str]) -> KeyRecord {
     KeyRecord {
         token: token.to_owned(),
@@ -74,6 +78,7 @@ pub fn seeded_key(token: &str, groups: &[&str]) -> KeyRecord {
     }
 }
 
+#[must_use]
 pub fn seeded_agent(agent_id: &str, groups: &[&str]) -> AgentRecord {
     AgentRecord {
         agent_id: agent_id.to_owned(),

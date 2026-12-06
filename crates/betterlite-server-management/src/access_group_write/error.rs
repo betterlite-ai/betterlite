@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::error::Error as _;
+use std::error::Error;
 use std::fmt::Display;
 
 use axum::Json;
@@ -34,6 +34,7 @@ pub enum AccessGroupWriteError {
 }
 
 impl AccessGroupWriteError {
+    #[must_use]
     pub fn internal<Message>(message: Message) -> Self
     where
         Message: Display,
@@ -64,6 +65,7 @@ pub(super) fn from_read_error(error: AccessGroupReadError) -> AccessGroupWriteEr
 }
 
 // LiteLLM's catch accepts any exception whose text names a unique constraint, whichever layer raised it
+#[must_use]
 pub fn is_unique_conflict(error: &AccessGroupWriteError) -> bool {
     walk_chain(error, |text| {
         text.to_lowercase().contains("unique constraint") || text.contains("P2002")
@@ -93,7 +95,7 @@ fn walk_chain<Matches>(error: &AccessGroupWriteError, matches: Matches) -> bool
 where
     Matches: Fn(&str) -> bool,
 {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    let mut source: Option<&(dyn Error + 'static)> = Some(error);
     let mut links = 0_usize;
     while let Some(current) = source {
         if links >= MAX_CHAIN_LINKS {
@@ -161,6 +163,7 @@ fn internal_response() -> Response {
 }
 
 // Create and PUT rethrow an HTTPException-shaped failure and answer every other exception with the unhandled body
+#[must_use]
 pub fn create_response(error: AccessGroupWriteError) -> Response {
     match error {
         AccessGroupWriteError::DuplicateName { access_group_name } => text_body(
@@ -182,6 +185,7 @@ pub fn create_response(error: AccessGroupWriteError) -> Response {
 }
 
 // DELETE's catch maps both transaction and post-commit failures; infrastructure classification wins first
+#[must_use]
 pub fn delete_response(error: AccessGroupWriteError, access_group_id: &str) -> Response {
     if is_infrastructure(&error) {
         return text_body(

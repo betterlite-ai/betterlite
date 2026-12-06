@@ -26,10 +26,12 @@ pub struct FakeDatabase {
 }
 
 impl FakeDatabase {
+    #[must_use]
     pub fn new(state: FakeState) -> Self {
         Self::with_script(state, FakeScript::default())
     }
 
+    #[must_use]
     pub fn with_script(state: FakeState, script: FakeScript) -> Self {
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -38,14 +40,17 @@ impl FakeDatabase {
         }
     }
 
+    #[must_use]
     pub fn snapshot(&self) -> FakeSnapshot {
         FakeSnapshot::capture(&self.state_snapshot())
     }
 
+    #[must_use]
     pub fn journal(&self) -> Vec<String> {
         self.lock_journal().clone()
     }
 
+    #[must_use]
     pub fn state_snapshot(&self) -> FakeState {
         lock_state(&self.state).clone()
     }

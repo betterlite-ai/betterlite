@@ -7,9 +7,7 @@ use crate::access_group_read::database::{AccessGroupReadDatabase, PostgresAccess
 use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
 use crate::access_group_read::protocols::records::{AccessGroupRecord, TeamRecord};
-use crate::access_group_read::protocols::tables::{
-    AccessGroupTable as _, TeamTable as _, TeamWhere,
-};
+use crate::access_group_read::protocols::tables::TeamWhere;
 use crate::access_group_read::types::{AccessGroupCreateRequest, AccessGroupUpdateRequest};
 
 use super::effects::{MemberTarget, MembershipDirection, PostCommitEffects, TransactionEffects};

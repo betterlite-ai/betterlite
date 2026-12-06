@@ -102,11 +102,14 @@ impl SetGroups for KeyRecord {
     }
 }
 
-pub(super) fn assign<T: MemberRow + SetGroups>(
+pub(super) fn assign<T>(
     rows: &mut [T],
     owner: &str,
     ids: &[String],
-) -> Result<(), AccessGroupWriteError> {
+) -> Result<(), AccessGroupWriteError>
+where
+    T: MemberRow + SetGroups,
+{
     let Some(row) = rows.iter_mut().find(|row| row.owner() == owner) else {
         return Err(AccessGroupWriteError::from(
             AccessGroupStoreError::RecordNotFound,
@@ -116,29 +119,27 @@ pub(super) fn assign<T: MemberRow + SetGroups>(
     Ok(())
 }
 
-pub(super) fn apply_memberships<T: MemberRow + SetGroups>(
+pub(super) fn apply_memberships<T>(
     rows: &mut [T],
     ids: &[String],
     access_group_id: &str,
     direction: MembershipDirection,
-) {
+) where
+    T: MemberRow + SetGroups,
+{
     for row_id in ids {
         if let Some(row) = rows.iter_mut().find(|row| row.owner() == row_id) {
-            row.set_groups(updated_groups(
-                row.groups().clone(),
-                access_group_id,
-                direction,
-            ));
+            row.set_groups(updated_groups(row.groups(), access_group_id, direction));
         }
     }
 }
 
 fn updated_groups(
-    existing: Option<Vec<String>>,
+    existing: Option<&[String]>,
     access_group_id: &str,
     direction: MembershipDirection,
 ) -> Option<Vec<String>> {
-    let mut groups = existing.unwrap_or_default();
+    let mut groups = existing.unwrap_or_default().to_vec();
     let present = groups.iter().any(|id| id.as_str() == access_group_id);
     match (direction, present) {
         (MembershipDirection::Add, false) => groups.push(access_group_id.to_owned()),

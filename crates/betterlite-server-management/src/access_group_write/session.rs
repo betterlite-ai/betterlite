@@ -7,7 +7,7 @@ use crate::access_group_read::protocols::records::{
     AccessGroupChanges, AccessGroupRecord, KeyRecord, NewAccessGroup, TeamRecord,
 };
 use crate::access_group_read::protocols::tables::{
-    AccessGroupTable as _, KeyTable as _, TeamTable as _, TeamWhere,
+    AccessGroupTable as _, KeyTable, TeamTable, TeamWhere,
 };
 use crate::access_group_read::teams::require_teams_exist as require_known_teams;
 
@@ -84,8 +84,10 @@ pub struct PgSession<'tx, 'deps, C, E> {
     pub effects: &'deps E,
 }
 
-impl<C: GenericClient + Sync, E: TransactionEffects + ?Sized> WriteSession
-    for PgSession<'_, '_, C, E>
+impl<C, E> WriteSession for PgSession<'_, '_, C, E>
+where
+    C: GenericClient + Sync,
+    E: TransactionEffects,
 {
     async fn find_by_id(
         &self,
@@ -181,7 +183,7 @@ pub(crate) trait MemberRow {
 
     fn owner(&self) -> &str;
 
-    fn groups(&self) -> &Option<Vec<String>>;
+    fn groups(&self) -> Option<&[String]>;
 }
 
 impl MemberRow for TeamRecord {
@@ -191,8 +193,8 @@ impl MemberRow for TeamRecord {
         &self.team_id
     }
 
-    fn groups(&self) -> &Option<Vec<String>> {
-        &self.access_group_ids
+    fn groups(&self) -> Option<&[String]> {
+        self.access_group_ids.as_deref()
     }
 }
 
@@ -203,8 +205,8 @@ impl MemberRow for KeyRecord {
         &self.token
     }
 
-    fn groups(&self) -> &Option<Vec<String>> {
-        &self.access_group_ids
+    fn groups(&self) -> Option<&[String]> {
+        self.access_group_ids.as_deref()
     }
 }
 

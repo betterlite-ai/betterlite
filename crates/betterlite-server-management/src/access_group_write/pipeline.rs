@@ -11,6 +11,7 @@ use super::effects::{MemberTarget, MembershipDirection};
 use super::error::{AccessGroupWriteError, map_unique_conflict};
 use super::session::{MemberRow, WriteSession, without_group};
 
+#[derive(Debug)]
 pub struct UpdateOutcome {
     pub record: AccessGroupRecord,
     pub teams_to_add: Vec<String>,
@@ -253,7 +254,7 @@ where
 {
     let mut present: BTreeSet<String> = BTreeSet::new();
     for row in rows {
-        let remaining = without_group(row.groups().as_deref(), access_group_id);
+        let remaining = without_group(row.groups(), access_group_id);
         session
             .set_owner_groups(Row::TARGET, row.owner(), &remaining)
             .await?;
