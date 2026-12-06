@@ -386,6 +386,7 @@ impl DisposableRedis for FakeRedis {
 
 pub struct RecordingAudit {
     pub enabled: bool,
+    pub admission: AuditAdmission,
     pub entries: Mutex<Vec<CoordinationRedisAuditEntry>>,
     pub timeline: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -394,6 +395,7 @@ impl RecordingAudit {
     pub fn enabled(timeline: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
             enabled: true,
+            admission: AuditAdmission::Accepted,
             entries: Mutex::new(Vec::new()),
             timeline,
         }
@@ -415,7 +417,7 @@ impl CoordinationRedisAudit for RecordingAudit {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(entry);
-        AuditAdmission::Accepted
+        self.admission
     }
 }
 
@@ -437,6 +439,7 @@ pub struct HarnessParts {
     pub invalidation_fails: bool,
     pub probe: ProbePlan,
     pub audit_enabled: bool,
+    pub audit_admission: AuditAdmission,
     pub store_model_in_db: bool,
     pub cache_is_redis: bool,
     pub environment: BTreeMap<String, String>,
@@ -451,6 +454,7 @@ impl Default for HarnessParts {
             invalidation_fails: false,
             probe: ProbePlan::Healthy,
             audit_enabled: true,
+            audit_admission: AuditAdmission::Accepted,
             store_model_in_db: true,
             cache_is_redis: false,
             environment: BTreeMap::new(),
@@ -479,6 +483,7 @@ impl Harness {
         });
         let audit = Arc::new(RecordingAudit {
             enabled: parts.audit_enabled,
+            admission: parts.audit_admission,
             entries: Mutex::new(Vec::new()),
             timeline: Arc::clone(&timeline),
         });

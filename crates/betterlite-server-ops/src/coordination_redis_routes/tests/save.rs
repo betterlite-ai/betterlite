@@ -10,6 +10,7 @@ use super::support::{
     FakeDatabase, Harness, HarnessParts, REDACTED, admin, audit_entry, events, post, save_body,
     timeline,
 };
+use crate::coordination_redis_routes::audit::AuditAdmission;
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
 const NO_DATABASE: &str = "Database not connected. Please connect a database.";
@@ -371,4 +372,16 @@ async fn validation_sees_the_merged_settings_not_only_the_new_block() {
         written[0],
         json!({"coordination_redis": {"password": "old-secret"}})
     );
+}
+
+// B065's queue can drop this record; the settings are already saved, so the answer stays success.
+#[tokio::test]
+async fn a_rejected_audit_admission_still_answers_success() {
+    let mut parts = HarnessParts::default();
+    parts.audit_admission = AuditAdmission::Rejected;
+    let harness = Harness::start(parts);
+    let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "success");
+    assert_eq!(harness.database.as_ref().unwrap().written().len(), 1);
 }
