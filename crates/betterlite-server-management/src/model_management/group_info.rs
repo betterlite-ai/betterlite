@@ -8,7 +8,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_group_info::group::{Capability, ClientsideAuth, ModelGroupInfo};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive as _;
 use serde::Serialize;
 
 use super::error::DependencyError;
@@ -29,14 +28,16 @@ pub struct GroupInfoRequest<'request> {
 pub struct ModelGroupInfoProxy {
     pub model_group: String,
     pub providers: Vec<String>,
-    pub max_input_tokens: Option<f64>,
-    pub max_output_tokens: Option<f64>,
-    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
-    pub input_cost_per_token: Option<f64>,
-    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
-    pub output_cost_per_token: Option<f64>,
-    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
-    pub input_cost_per_pixel: Option<f64>,
+    #[serde(with = "rust_decimal::serde::float_option")]
+    pub max_input_tokens: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::float_option")]
+    pub max_output_tokens: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::float_option")]
+    pub input_cost_per_token: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::float_option")]
+    pub output_cost_per_token: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::float_option")]
+    pub input_cost_per_pixel: Option<Decimal>,
     pub mode: Option<String>,
     pub tpm: Option<i64>,
     pub rpm: Option<i64>,
@@ -61,7 +62,7 @@ pub struct ModelGroupInfoProxy {
 }
 
 // One configurable_clientside_auth_params entry: a parameter name or an api_base object.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ClientsideAuthParam {
     Name(String),
@@ -76,11 +77,11 @@ impl ModelGroupInfoProxy {
         Self {
             model_group: info.map_or_else(|| name.to_owned(), |found| found.model_group.clone()),
             providers: info.map_or_else(Vec::new, |found| found.providers.clone()),
-            max_input_tokens: cost(info.and_then(|found| found.max_input_tokens)),
-            max_output_tokens: cost(info.and_then(|found| found.max_output_tokens)),
-            input_cost_per_token: cost(info.and_then(|found| found.input_cost_per_token)),
-            output_cost_per_token: cost(info.and_then(|found| found.output_cost_per_token)),
-            input_cost_per_pixel: cost(info.and_then(|found| found.input_cost_per_pixel)),
+            max_input_tokens: info.and_then(|found| found.max_input_tokens),
+            max_output_tokens: info.and_then(|found| found.max_output_tokens),
+            input_cost_per_token: info.and_then(|found| found.input_cost_per_token),
+            output_cost_per_token: info.and_then(|found| found.output_cost_per_token),
+            input_cost_per_pixel: info.and_then(|found| found.input_cost_per_pixel),
             mode: info.map_or_else(|| Some(String::from("chat")), |found| found.mode.clone()),
             tpm: info.and_then(|found| found.tpm),
             rpm: info.and_then(|found| found.rpm),
@@ -107,13 +108,6 @@ impl ModelGroupInfoProxy {
             health_response_time: None,
             health_checked_at: None,
         }
-    }
-}
-
-fn cost(value: Option<Decimal>) -> Option<f64> {
-    match value {
-        Some(amount) => amount.to_f64(),
-        None => None,
     }
 }
 
