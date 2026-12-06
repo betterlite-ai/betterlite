@@ -12,17 +12,19 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::password_policy::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_availability::projection::ServiceUnavailable;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::ObjectAuditLog;
 use betterlite_server_management::password_policy::error::PasswordError;
-use betterlite_server_management::ui_sessions::error::UiSessionError;
+use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionError};
 use betterlite_server_management::ui_sessions::ports::{
     BreachScreening, PasswordHashing, SessionArchive, UiSessionAudit, UiSessionRows, UserPasswords,
 };
 use secrecy::SecretString;
 use serde_json::json;
 
+use super::error;
 use super::flow::{change_password, logout};
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
@@ -214,5 +216,37 @@ async fn change_malformed_body_schema() {
     assert_eq!(
         body_text(response).await,
         r#"{"detail":[{"type":"json_invalid","loc":["body"],"msg":"JSON decode error"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn store_failure_internal_envelope() {
+    let response = error::response(UiSessionError::Store(StoreError::without_source(
+        "user read",
+    )));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+}
+
+#[tokio::test]
+async fn unavailable_envelope_keeps_classification() {
+    let unavailable = ServiceUnavailable {
+        status: 503,
+        error_type: "no_db_connection",
+        param: "None",
+        code: "503",
+        message: "database unavailable".to_owned(),
+    };
+    let failure = UiSessionError::Store(
+        StoreError::without_source("user read").with_unavailable(unavailable),
+    );
+    let response = error::response(failure);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"error":{"message":"database unavailable","type":"no_db_connection","param":"None","code":"503"}}"#
     );
 }
