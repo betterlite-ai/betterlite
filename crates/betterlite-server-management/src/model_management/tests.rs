@@ -133,11 +133,16 @@ impl GroupInfoPorts for FakePorts {
         _auth: &UserAPIKeyAuth,
         team_id: Option<&str>,
     ) -> Result<BTreeSet<String>, DependencyError> {
+        let hidden = names
+            .iter()
+            .filter(|name| self.undiscoverable.contains(*name))
+            .cloned()
+            .collect();
         self.record(Call::Undiscoverable {
             names: names.to_vec(),
             team_id: team_id.map(str::to_owned),
         });
-        Ok(self.undiscoverable.clone())
+        Ok(hidden)
     }
 
     async fn model_group_metadata(
@@ -163,10 +168,16 @@ impl GroupInfoPorts for FakePorts {
         _auth: &UserAPIKeyAuth,
         public_names: &[String],
     ) -> Result<BTreeSet<String>, DependencyError> {
+        let mut hidden = BTreeSet::new();
+        for name in public_names {
+            if self.hidden.contains(name) {
+                hidden.insert(name.clone());
+            }
+        }
         self.record(Call::Hidden {
             public_names: public_names.to_vec(),
         });
-        Ok(self.hidden.clone())
+        Ok(hidden)
     }
 }
 
