@@ -16,8 +16,10 @@ impl MemberMeReads for LiveDeps {
     }
 
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ReadError> {
-        let teams = self.teams.as_deref().ok_or(ReadError::Unavailable)?;
-        let object = get_team_object(
+        let Some(teams) = self.teams.as_deref() else {
+            return Err(ReadError::Unavailable);
+        };
+        get_team_object(
             teams,
             TeamRequest {
                 team_id,
@@ -26,8 +28,8 @@ impl MemberMeReads for LiveDeps {
             },
         )
         .await
-        .map_err(ReadError::TeamLookup)?;
-        Ok(Some(object))
+        .map(Some)
+        .map_err(ReadError::TeamLookup)
     }
 
     async fn membership(
@@ -35,8 +37,9 @@ impl MemberMeReads for LiveDeps {
         user_id: &str,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamMembership>, ReadError> {
-        let memberships = self.memberships.as_deref().ok_or(ReadError::Unavailable)?;
-        memberships
+        self.memberships
+            .as_deref()
+            .ok_or(ReadError::Unavailable)?
             .get_team_membership(Some(user_id), Some(team_id))
             .await
             .map_err(ReadError::MembershipLookup)
@@ -48,14 +51,15 @@ impl MemberMeReads for LiveDeps {
             .auth_key_validation
             .user_lookup(&self.state, Some(&self.tasks))
             .ok_or(ReadError::Unavailable)?;
+        let request = UserLookupRequest {
+            user_id: Some(user_id),
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
+            check_db_only: None,
+        };
         lookup
-            .get_user_object(UserLookupRequest {
-                user_id: Some(user_id),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: None,
-            })
+            .get_user_object(request)
             .await
             .map_err(ReadError::UserLookup)
     }
