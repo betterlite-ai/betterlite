@@ -913,31 +913,31 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
 }
 
 #[rstest]
-#[case::disabled(false, "client-id", r#"{"model":"g","messages":[]}"#, (429, false))]
-#[case::client_id(true, "exact-client-id", r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::generated(true, "", r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::too_long(true, &"x".repeat(257), r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::maximum_length(true, &"x".repeat(256), r#"{"model":"g","messages":[]}"#, (429, true))]
-#[case::stream_error(true, "stream-id", r#"{"model":"g","messages":[],"stream":true}"#, (429, true))]
-#[case::parse_error(true, "parse-id", "{", (400, false))]
-#[case::syntax_error(true, "syntax-id", "!", (400, false))]
-#[case::empty_body(true, "empty-id", "", (400, true))]
-#[case::schema_error(true, "schema-id", r#"{"model":"g"}"#, (400, true))]
-#[case::unsupported_parameter(true, "unsupported-id", r#"{"model":"g","messages":[],"mock_timeout":true}"#, (400, true))]
+#[case::disabled(false, "client-id", r#"{"model":"g","messages":[]}"#, (429, false, true))]
+#[case::client_id(true, "exact-client-id", r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::generated(true, "", r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::too_long(true, &"x".repeat(257), r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::maximum_length(true, &"x".repeat(256), r#"{"model":"g","messages":[]}"#, (429, true, true))]
+#[case::stream_error(true, "stream-id", r#"{"model":"g","messages":[],"stream":true}"#, (429, true, true))]
+#[case::parse_error(true, "parse-id", "{", (400, false, false))]
+#[case::syntax_error(true, "syntax-id", "!", (400, false, false))]
+#[case::empty_body(true, "empty-id", "", (400, true, true))]
+#[case::schema_error(true, "schema-id", r#"{"model":"g"}"#, (400, true, true))]
+#[case::unsupported_parameter(true, "unsupported-id", r#"{"model":"g","messages":[],"mock_timeout":true}"#, (400, true, true))]
 #[case::unknown_model(
     true,
     "router-id",
     r#"{"model":"Bearer sk-secretsecretsecretsecret","messages":[]}"#,
-    (400, true)
+    (400, true, true)
 )]
 #[tokio::test]
 async fn error_normalization_tests_behavior(
     #[case] enabled: bool,
     #[case] id: &str,
     #[case] request: &str,
-    #[case] expected: (u16, bool),
+    #[case] expected: (u16, bool, bool),
 ) {
-    let (status, include_id) = expected;
+    let (status, include_id, header_expected) = expected;
     let (client, url, mut tasks) = Box::pin(normalization_gateway(enabled)).await;
     let response = client
         .client
@@ -950,17 +950,20 @@ async fn error_normalization_tests_behavior(
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let headers = response.headers().clone();
-    let actual_id = header(&headers, "x-litellm-call-id").unwrap();
-    if id.is_empty() || id.len() > 256 {
-        uuid::Uuid::parse_str(actual_id).unwrap();
-    } else {
-        assert_eq!(actual_id, id);
+    let actual_id = header(&headers, "x-litellm-call-id");
+    assert_eq!(actual_id.is_some(), header_expected);
+    if let Some(value) = actual_id {
+        if id.is_empty() || id.len() > 256 {
+            uuid::Uuid::parse_str(value).unwrap();
+        } else {
+            assert_eq!(value, id);
+        }
     }
     let bytes = response.bytes().await.unwrap();
     let body = serde_json::from_slice::<CallIdReply>(&bytes).unwrap();
     assert_eq!(
         body.error.litellm_call_id.as_deref(),
-        include_id.then_some(actual_id)
+        actual_id.filter(|_| include_id)
     );
     assert!(body.error.normalized_error.is_none());
     let text = String::from_utf8(bytes.to_vec()).unwrap();

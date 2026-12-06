@@ -1,0 +1,111 @@
+task: B4685
+deviations:
+  - what: >-
+      SemanticMCPToolFilter takes a RouterEmbedders port that hands out an Embedder per embedding model, not a
+      LiteLLM Router instance.
+    why: >-
+      betterlite's router already owns embedding dispatch to every provider, and the port lets the filter reach the
+      same caching and request tracking without carrying a router object into the filter's state. A caller wires the
+      proxy's router in at construction.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L53-L75
+  - what: >-
+      Context window errors from embedding during build or request-time indexing are raised as
+      ToolFilterContextWindowError carrying the embedding model, the stage and the original error text, blocking the
+      request instead of passing all tools through.
+    why: >-
+      Silent fallback hides a degraded index: requests keep their whole tool list and costs and selection accuracy
+      drift without a signal. The error names the model and the stage so an operator can switch models or disable
+      filtering.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L285-L335
+  - what: >-
+      Context-window detection is message-only: is_context_window_error walks the error's source chain and applies
+      ExceptionCheckers::context_window to each message, where LiteLLM's _is_context_window_error also returns true
+      for a typed ContextWindowExceededError anywhere in the exception tree. A provider error LiteLLM maps to that
+      class whose text matches none of the listed phrases (Cohere "too many tokens", mapped at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L1416,
+      Bedrock "Input is too long", mapped at
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L891)
+      therefore returns every tool here, while LiteLLM raises ToolFilterContextWindowError and blocks the request.
+    why: >-
+      The class never reaches the filter: the embedding port returns betterlite_semantic::EmbedError, which carries
+      only an HTTP status and a detail string, so no variant, field or class marks a context-window overflow. That type is
+      B4261's (crates/betterlite-semantic) and B8631's router embedder fills it, both outside this task's scope;
+      carrying an error-class field across that boundary is their change. The message chain still catches the
+      context-window texts the checkers list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L39-L47
+  - what: >-
+      A router that is still None after the request-time indexing attempt makes filter_tools log and return every
+      tool; this is separate from a stored build error, which raises.
+    why: >-
+      A startup build that failed has no index to match against, so filtering cannot run and the request keeps its
+      tools. A context window overflow is the one build failure specific enough to block on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L299-L301
+  - what: >-
+      Request-time indexing is serialized by an asynchronous lock held only after the allocation-free missing-tool
+      check, and its embedding errors are scoped to the calling request with no shared error state.
+    why: >-
+      Several requests can reach authenticated servers before the startup index learns their tools, and one request's
+      oversized description must not corrupt the index or poison the filter for other callers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L224-L259
+  - what: >-
+      The startup build asks the registry for its server ids and fetches every server's tools in parallel, in
+      sorted server-id order; LiteLLM walks its registry dict in insertion order and awaits each server in turn
+      despite the parallel comment.
+    why: >-
+      betterlite's registry exposes ids as a sorted set, and the task requires the parallel fetch. Sorted ids give
+      the same fetched-tool order on every boot, where dict insertion order depends on registration timing; equal
+      scores and the top-k cut keep that order, which the tie-order row records.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L95-L110
+  - what: >-
+      Routes with equal scores keep the earlier route in fetch order, both when the top-k row truncation drops rows
+      and in the final match order; LiteLLM leaves that order unspecified. Its startup index adds rows sorted by
+      Utterance.to_str(include_metadata=True), and its top-k selection goes through numpy argpartition and argsort,
+      whose order for equal scores depends on the input layout
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L309).
+    why: >-
+      A filtered tool list must be deterministic and the tests assert it exactly; the earlier row is the order the
+      registry fetch produced, and no working setup can rely on a numpy tie order LiteLLM itself does not define.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L166-L174
+  - what: >-
+      Constructing a router, at startup or on the request path, embeds only the tool descriptions. LiteLLM also
+      embeds the literal text "test" once per construction, because semantic-router probes the encoder for the index
+      width when the router is constructed.
+    why: >-
+      betterlite's router validates the route vectors' count, width and magnitude itself, so the probe would be a
+      second billed embedding call whose answer is thrown away. The failure it can surface in LiteLLM is a context
+      window overflow, which betterlite still reports from the real description embeddings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L166-L176
+  - what: >-
+      An embedding response with the wrong vector count, vectors of differing widths, a non-finite value or a
+      zero-magnitude vector becomes a typed SemanticFilterError. During filtering it logs and returns every tool;
+      during the startup build it logs and leaves the router unbuilt.
+    why: >-
+      LiteLLM hands these responses to numpy and semantic-router, where a zero norm divides into NaN and the score
+      ordering is undefined. A named error keeps the failure visible and the request on its full tool list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L296-L318
+  - what: >-
+      extract_user_query reads only text blocks whose text member is a string from a list content and skips every
+      other block, and a user message with no content member is skipped so an earlier user message can answer.
+      LiteLLM maps every dict block to its text member (missing becomes an empty string) and every string block to
+      str(block), joins them with spaces, and returns an empty string when the last user message has no content key.
+    why: >-
+      betterlite types message parts, so an image or audio block has no text to contribute and a missing text
+      member is not an empty prompt fragment. Asking an earlier user message is the reading the task describes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L444-L457
+  - what: >-
+      ToolFilterContextWindowError.original_error carries the embedding error's own message. LiteLLM stores the
+      encoder's wrapper text, "Internal_litellm_router API call failed. Error: ...", around the same message.
+    why: >-
+      betterlite's embedder reports provider failures directly, without a router-level wrapper. The model, the stage
+      and the embedded text carry the same information to the operator.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/auto_router/litellm_encoder.py#L119-L120
+kept_bugs:
+  - what: >-
+      The suffix-match branch of _get_tools_by_names cannot fire through filter_tools: request-time tools are
+      indexed under the same client-facing names that build route_filter, so the exact lookup always answers first
+      and the shortest-suffix scan only runs in direct tests.
+    why: >-
+      The branch tolerates a name difference between the router's route and the incoming tool, but ensure indexes
+      the incoming tools themselves. A working setup cannot depend on the branch, yet it costs nothing to keep and
+      documents the prefix tolerance the class advertises.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L411-L431

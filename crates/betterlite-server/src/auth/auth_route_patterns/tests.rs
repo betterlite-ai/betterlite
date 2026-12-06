@@ -71,9 +71,12 @@ async fn failure_stops_downstream() {
         .oneshot(Request::get("/v1/completions").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(&*bytes, b"Internal Server Error");
+    assert_eq!(
+        &*bytes,
+        br#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -101,11 +104,11 @@ async fn plugin_routes_answer_a_missing_key_with_the_dependency_401(#[case] path
 #[case::metrics_templates_not_auth_aliases(
     "/v1/threads/thread_123",
     "['/v1/threads/{thread_id}']",
-    500
+    401
 )]
-#[case::query_not_route("/v1/completions?public=/v1/chat/completions", "['/v1/chat/*']", 500)]
-#[case::sibling_root_kept("/v1/completions", "['/v1/chat/*']", 500)]
-#[case::malformed_host("/v1/completions", "['/']", 500)]
+#[case::query_not_route("/v1/completions?public=/v1/chat/completions", "['/v1/chat/*']", 401)]
+#[case::sibling_root_kept("/v1/completions", "['/v1/chat/*']", 401)]
+#[case::malformed_host("/v1/completions", "['/']", 401)]
 #[tokio::test]
 async fn public_route_dispatch(#[case] path: &str, #[case] routes: &str, #[case] status: u16) {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -199,9 +202,9 @@ fn malformed_public_list_logs_false() {
     "['/v1/chat/*']",
     200
 )]
-#[case::root_whole_segment("/proxy/v1/completions", "['/v1/chat/*']", 500)]
+#[case::root_whole_segment("/proxy/v1/completions", "['/v1/chat/*']", 401)]
 #[case::sibling_root_kept("/proxy-other/v1/chat/completions", "['/v1/chat/*']", 404)]
-#[case::malformed_host("/proxy/v1/completions", "['/']", 500)]
+#[case::malformed_host("/proxy/v1/completions", "['/']", 401)]
 #[tokio::test]
 async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status: u16) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

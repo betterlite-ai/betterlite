@@ -612,10 +612,7 @@ async fn the_application_mounts_both_routes_behind_the_key_check() {
         .body(Body::from(r#"{"request_id":"r"}"#))
         .unwrap();
     let anonymous_response = application.oneshot(anonymous).await.unwrap();
-    assert_eq!(
-        anonymous_response.status(),
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
+    assert_eq!(anonymous_response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[rstest]
