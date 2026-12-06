@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -17,7 +18,7 @@ use betterlite_server_management::ui_settings_routes::error::UiSettingsRouteErro
 use betterlite_server_management::ui_settings_routes::get::get_response;
 use betterlite_server_management::ui_settings_routes::patch::{PatchCaller, patch_response};
 use betterlite_server_management::ui_settings_routes::ports::{
-    UiSettingsAudit, UiSettingsCache, UiSettingsConfig, UiSettingsStore,
+    UiSettingsAudit, UiSettingsCache, UiSettingsStore,
 };
 use betterlite_server_management::ui_settings_routes::state::UiSettingsRoutesState;
 use betterlite_server_management::ui_settings_state::derived::PtuCostFlag;
@@ -31,9 +32,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Input) -> HelperResult {
-        let runtime = Builder::new_current_thread()
-            .build()
-            .map_err(|error| failure(error.to_string()))?;
+        let runtime = Builder::new_current_thread().build()?;
         runtime.block_on(async {
             let world = World::build(input)?;
             let mut answers: Vec<Value> = Vec::with_capacity(input.steps.len());
@@ -45,15 +44,20 @@ impl Helper for Op {
     }
 }
 
+// A bool on the wire; the newtype keeps struct_excessive_bools off the case input.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+struct Flag(bool);
+
 #[derive(Deserialize)]
 struct Input {
-    database: bool,
-    row_present: bool,
+    database: Flag,
+    row_present: Flag,
     #[serde(default)]
     stored: Value,
     #[serde(default)]
     yaml: UiSettingsDict,
-    store_model_in_db: bool,
+    store_model_in_db: Flag,
     #[serde(default)]
     ptu_env: Option<String>,
     steps: Vec<Step>,
@@ -64,7 +68,7 @@ struct Step {
     action: Action,
     #[serde(default)]
     body: UiSettingsDict,
-    #[serde(default = "admin_role")]
+    #[serde(default = "default_role")]
     role: String,
 }
 
@@ -75,45 +79,41 @@ enum Action {
     Patch,
 }
 
-fn admin_role() -> String {
+fn default_role() -> String {
     String::from("proxy_admin")
 }
 
 struct World {
     state: UiSettingsRoutesState,
     row: Arc<CaseStore>,
-    cache: Arc<CaseCache>,
-    audit: Arc<CaseAudit>,
-    config: Arc<SharedSettingsStore>,
+    cache: Arc<Recorded>,
+    audit: Arc<Recorded>,
 }
 
 impl World {
     fn build(input: &Input) -> Result<Self, Box<HelperError>> {
         let mut store = SettingsStore::from(Section::GeneralSettings);
         store.load_yaml(input.yaml.clone());
-        let config = Arc::new(SharedSettingsStore::new(store, input.store_model_in_db));
-        let row = Arc::new(CaseStore::new(&input.stored, input.row_present)?);
-        let cache = Arc::new(CaseCache::default());
-        let audit = Arc::new(CaseAudit::default());
-        let ptu = Arc::new(CasePtu::new(input.ptu_env.as_deref()));
+        let config = Arc::new(SharedSettingsStore::new(store, input.store_model_in_db.0));
+        let row = Arc::new(CaseStore::new(&input.stored, input.row_present.0)?);
+        let cache = Arc::new(Recorded::default());
+        let audit = Arc::new(Recorded::default());
         let store_port: Arc<dyn UiSettingsStore> = Arc::clone(&row);
-        let config_port: Arc<dyn UiSettingsConfig> = Arc::clone(&config);
-        let cache_port: Arc<dyn UiSettingsCache> = Arc::clone(&cache);
-        let audit_port: Arc<dyn UiSettingsAudit> = Arc::clone(&audit);
-        let ptu_port: Arc<dyn PtuCostFlag> = ptu;
         let state = UiSettingsRoutesState {
-            store: input.database.then_some(store_port),
-            config: config_port,
-            cache: cache_port,
-            audit: audit_port,
-            ptu: ptu_port,
+            store: input.database.0.then_some(store_port),
+            config: Arc::clone(&config),
+            cache: Arc::clone(&cache),
+            audit: Arc::clone(&audit),
+            ptu: Arc::new(CasePtu {
+                configured: input.ptu_env.is_some(),
+                enabled: input.ptu_env.as_deref() == Some("true"),
+            }),
         };
         Ok(Self {
             state,
             row,
             cache,
             audit,
-            config,
         })
     }
 
@@ -131,63 +131,26 @@ impl World {
         Ok(json!({
             "status": status,
             "body": body,
-            "cache": self.take_cache(),
-            "audit": self.take_audit(),
+            "cache": self.cache.take(),
+            "audit": self.audit.take(),
             "stored": self.stored()?,
-            "general": object(&self.config.general_settings()),
+            "general": json!(self.state.config.general_settings()),
         }))
     }
 
-    fn take_cache(&self) -> Value {
-        let calls = std::mem::take(
-            &mut *self
-                .cache
-                .calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let mut stored: Vec<Value> = Vec::with_capacity(calls.len());
-        for (settings, ttl) in calls {
-            stored.push(json!({"settings": object(&settings), "ttl": ttl}));
-        }
-        json!(stored)
-    }
-
-    fn take_audit(&self) -> Value {
-        let calls = std::mem::take(
-            &mut *self
-                .audit
-                .calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let mut logged: Vec<Value> = Vec::with_capacity(calls.len());
-        for (before, after) in calls {
-            logged.push(json!({
-                "param": "ui_settings",
-                "action": "updated",
-                "table": "LiteLLM_UISettings",
-                "before": object(&before),
-                "after": object(&after),
-            }));
-        }
-        json!(logged)
-    }
-
     fn stored(&self) -> Result<Value, Box<HelperError>> {
-        let text = self
+        let row = self
             .row
             .row
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(text) = text else {
+        let Some(text) = row else {
             return Ok(Value::Null);
         };
-        let document: Value =
-            serde_json::from_str(&text).map_err(|error| failure(error.to_string()))?;
-        if let Value::String(inner) = &document {
-            return serde_json::from_str(inner).map_err(|error| failure(error.to_string()));
+        let document: Value = serde_json::from_str(&text)?;
+        if let Some(inner) = document.as_str() {
+            return Ok(serde_json::from_str(inner)?);
         }
         Ok(document)
     }
@@ -204,31 +167,13 @@ where
         Err(error) => error.into_response(),
     };
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .map_err(|error| failure(error.to_string()))?;
-    let body = serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+    let body = serde_json::from_slice(&bytes)?;
     Ok((status, body))
 }
 
-fn object(settings: &UiSettingsDict) -> Value {
-    Value::Object(
-        settings
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    )
-}
-
-fn failure(message: String) -> Box<HelperError> {
-    Box::new(HelperError {
-        class: String::from("Internal"),
-        status: None,
-        error_type: None,
-        param: None,
-        code: None,
-        message,
-    })
+trait RecordedCalls {
+    fn take(&self) -> Vec<Value>;
 }
 
 struct CaseStore {
@@ -237,11 +182,7 @@ struct CaseStore {
 
 impl CaseStore {
     fn new(stored: &Value, present: bool) -> Result<Self, Box<HelperError>> {
-        let row = if present {
-            Some(serde_json::to_string(stored).map_err(|error| failure(error.to_string()))?)
-        } else {
-            None
-        };
+        let row = present.then(|| serde_json::to_string(stored)).transpose()?;
         Ok(Self {
             row: Mutex::new(row),
         })
@@ -265,51 +206,44 @@ impl UiSettingsStore for CaseStore {
 }
 
 #[derive(Default)]
-struct CaseCache {
-    calls: Mutex<Vec<(UiSettingsDict, f64)>>,
+struct Recorded {
+    calls: Mutex<Vec<Value>>,
+}
+
+impl RecordedCalls for Recorded {
+    fn take(&self) -> Vec<Value> {
+        take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 #[async_trait]
-impl UiSettingsCache for CaseCache {
+impl UiSettingsCache for Recorded {
     async fn store(&self, settings: &UiSettingsDict, ttl: f64) {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((settings.clone(), ttl));
+            .push(json!({"settings": json!(settings), "ttl": ttl}));
     }
 }
 
-#[derive(Default)]
-struct CaseAudit {
-    calls: Mutex<Vec<(UiSettingsDict, UiSettingsDict)>>,
-}
-
-impl UiSettingsAudit for CaseAudit {
+impl UiSettingsAudit for Recorded {
     fn schedule_patch(
         &self,
         before: &UiSettingsDict,
         after: &UiSettingsDict,
         _caller: &CallerIdentity,
     ) {
+        let entry = json!({"before": json!(before), "after": json!(after)});
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((before.clone(), after.clone()));
+            .push(entry);
     }
 }
 
 struct CasePtu {
     configured: bool,
     enabled: bool,
-}
-
-impl CasePtu {
-    fn new(raw: Option<&str>) -> Self {
-        Self {
-            configured: raw.is_some(),
-            enabled: raw == Some("true"),
-        }
-    }
 }
 
 #[async_trait]

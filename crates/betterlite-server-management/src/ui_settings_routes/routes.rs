@@ -24,23 +24,25 @@ pub fn routes(state: UiSettingsRoutesState) -> Router {
 }
 
 async fn get_ui_settings(State(state): State<UiSettingsRoutesState>) -> Response {
-    match get_response(&state).await {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => error.into_response(),
-    }
+    get_response(&state).await.map_or_else(
+        |error| error.into_response(),
+        |body| Json(body).into_response(),
+    )
 }
 
 async fn update_ui_settings(
     State(state): State<UiSettingsRoutesState>,
-    caller: Option<Extension<AuthContext>>,
+    authenticated: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
+    let Some(Extension(context)) = authenticated else {
         return unauthenticated();
     };
     let decoded = match decode_ui_settings_patch(&body) {
         Ok(decoded) => decoded,
-        Err(error) => return UiSettingsRouteError::Body(error).into_response(),
+        Err(error) => {
+            return UiSettingsRouteError::Validation(vec![error.issue()]).into_response();
+        }
     };
     let caller = match PatchCaller::from_principal(&context.principal) {
         Ok(caller) => caller,

@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::sections::settings::settings_resolution::FieldSource;
 use betterlite_config::sections::settings::settings_rules::JsonValue;
@@ -24,10 +24,6 @@ impl SharedSettingsStore {
             store_model_in_db,
         }
     }
-
-    fn lock(&self) -> MutexGuard<'_, SettingsStore> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 impl UiSettingsConfig for SharedSettingsStore {
@@ -36,15 +32,18 @@ impl UiSettingsConfig for SharedSettingsStore {
     }
 
     fn allowlisted_settings(&self) -> UiSettingsDict {
-        ui_settings_from_store(&self.lock())
+        ui_settings_from_store(&self.store.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn general_settings(&self) -> UiSettingsDict {
-        self.lock().resolved()
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .resolved()
     }
 
     fn apply_runtime(&self, settings: &UiSettingsDict) {
-        let mut store = self.lock();
+        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         drop(apply_runtime_ui_flags(
             settings,
             GeneralSettingsTarget::Store(&mut store),
@@ -52,7 +51,7 @@ impl UiSettingsConfig for SharedSettingsStore {
     }
 
     fn source(&self, key: &str, value: &JsonValue, ptu: &dyn PtuCostFlag) -> FieldSource {
-        let store = self.lock();
+        let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         ui_setting_source(key, value, &store, &FlagRef(ptu))
     }
 }

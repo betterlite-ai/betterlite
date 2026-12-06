@@ -1,21 +1,26 @@
 import asyncio
 import os
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Final, Literal, TypedDict
+from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
-from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.config_resolvers import SettingsStore
 from litellm.proxy.ui_crud_endpoints import proxy_setting_endpoints as route
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 PTU_ENV: Final = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
 JSON: Final = TypeAdapter(JsonValue)
+
+AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
+AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
+_Default = TypeVar("_Default")
 
 
 class Step(TypedDict):
@@ -34,22 +39,9 @@ class Input(TypedDict):
     steps: list[Step]
 
 
-class SettingsWrite(TypedDict):
-    ui_settings: str
-
-
-class SettingsCreate(SettingsWrite):
-    id: str
-
-
-class SettingsUpsert(TypedDict):
-    create: SettingsCreate
-    update: SettingsWrite
-
-
+@dataclass
 class Row:
-    def __init__(self, ui_settings: JsonValue) -> None:
-        self.ui_settings = ui_settings
+    ui_settings: JsonValue
 
 
 class FakeTable:
@@ -61,44 +53,40 @@ class FakeTable:
             return None
         return self.row
 
-    async def upsert(self, data: SettingsUpsert, **_kwargs: JsonValue) -> Row:
+    async def upsert(self, data: dict[str, dict[str, JsonValue]], **_kwargs: JsonValue) -> Row:
         row = Row(data["create"]["ui_settings"])
         self.row = row
         return row
 
 
+@dataclass
 class FakeDb:
-    def __init__(self, table: FakeTable) -> None:
-        self.litellm_uisettings = table
+    litellm_uisettings: FakeTable
 
 
 class FakePrisma:
     def __init__(self, table: FakeTable) -> None:
         self.db = FakeDb(table)
-        self.writer_db = FakeDb(table)
+        self.writer_db = self.db
 
 
 class FakeCache:
     def __init__(self) -> None:
-        self.calls: list[tuple[dict[str, JsonValue], int]] = []
+        self.calls: list[JsonValue] = []
 
     async def async_set_cache(
-        self,
-        value: dict[str, JsonValue],
-        ttl: int,
-        **_kwargs: JsonValue,
-    ) -> None:
-        self.calls.append((value, ttl))
+        self, value: dict[str, JsonValue], ttl: int, **_kwargs: JsonValue) -> None:
+        self.calls.append({"settings": value, "ttl": float(ttl)})
 
 
+@dataclass
 class FakeProxyConfig:
-    def __init__(self, settings: SettingsStore) -> None:
-        self.settings = settings
+    settings: SettingsStore
 
 
 class FakeAudit:
     def __init__(self) -> None:
-        self.calls: list[tuple[dict[str, JsonValue], dict[str, JsonValue]]] = []
+        self.calls: list[JsonValue] = []
 
     async def __call__(
         self,
@@ -106,15 +94,43 @@ class FakeAudit:
         after_value: dict[str, JsonValue],
         **_kwargs: JsonValue,
     ) -> None:
-        self.calls.append((before_value, after_value))
+        self.calls.append({"before": before_value, "after": after_value})
 
 
-class Caller:
-    def __init__(self, role: str) -> None:
-        self.role = role
+class Overrides(dict[AuthCheck, AuthAnswer]):
+    def __init__(self, answer: AuthAnswer) -> None:
+        super().__init__()
+        self.answer = answer
 
-    async def __call__(self) -> UserAPIKeyAuth:
-        return UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles(self.role))
+    def __bool__(self) -> bool:
+        return True
+
+    @overload
+    def get(self, key: AuthCheck, default: None = None, /) -> AuthAnswer | None: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: AuthAnswer, /) -> AuthAnswer: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: _Default, /) -> AuthAnswer | _Default: ...
+
+    @override
+    def get(self, key: AuthCheck, default: _Default | None = None, /) -> AuthAnswer | _Default:
+        del key, default
+        return self.answer
+
+
+class App(FastAPI):
+    dependency_overrides: dict[AuthCheck, AuthAnswer]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.caller = UserAPIKeyAuth(user_id="admin")
+        self.dependency_overrides = Overrides(self.auth)
+        self.include_router(route.router)
+
+    def auth(self) -> UserAPIKeyAuth:
+        return self.caller
 
 
 class ProxyServer(ModuleType):
@@ -124,97 +140,38 @@ class ProxyServer(ModuleType):
     user_api_key_cache: FakeCache | None = None
     store_model_in_db: bool = False
     create_config_audit_log: FakeAudit | None = None
-    redis_usage_cache: None = None
-
-
-def proxy_module(
-    prisma: FakePrisma | None,
-    settings: SettingsStore,
-    cache: FakeCache,
-    *,
-    store_model_in_db: bool,
-    audit: FakeAudit,
-) -> ProxyServer:
-    module = ProxyServer(PROXY_MODULE)
-    module.prisma_client = prisma
-    module.proxy_config = FakeProxyConfig(settings)
-    module.general_settings = settings
-    module.user_api_key_cache = cache
-    module.store_model_in_db = store_model_in_db
-    module.create_config_audit_log = audit
-    module.redis_usage_cache = None
-    return module
-
-
-def prepare_environment(input_value: Input) -> None:
-    declared = input_value["ptu_env"]
-    if declared is None:
-        if PTU_ENV in os.environ:
-            del os.environ[PTU_ENV]
-        return
-    os.environ[PTU_ENV] = declared
-
-
-def restore_proxy(saved: ModuleType | None) -> None:
-    if saved is None:
-        del sys.modules[PROXY_MODULE]
-        return
-    sys.modules[PROXY_MODULE] = saved
 
 
 def stored_value(table: FakeTable) -> JsonValue:
-    row = table.row
-    if row is None:
+    if table.row is None:
         return None
-    match row.ui_settings:
+    match table.row.ui_settings:
         case str():
-            return JSON.validate_json(row.ui_settings)
+            return JSON.validate_json(table.row.ui_settings)
         case None | bool() | int() | float() | list() | dict():
-            return row.ui_settings
-
-
-def app_with_router() -> FastAPI:
-    app = FastAPI()
-    app.include_router(route.router)
-    return app
+            return table.row.ui_settings
 
 
 @dataclass
 class World:
-    app: FastAPI
+    app: App
     table: FakeTable
     cache: FakeCache
     audit: FakeAudit
     settings: SettingsStore
 
-    async def exchange(self, client: httpx.AsyncClient, step: Step) -> tuple[int, JsonValue]:
+    async def step(self, client: httpx.AsyncClient, step: Step) -> JsonValue:
         if step["action"] == "get":
             response = await client.get("/get/ui_settings")
         else:
-            self.app.dependency_overrides[user_api_key_auth] = Caller(step["role"])
+            self.app.caller = UserAPIKeyAuth(user_role=LitellmUserRoles(step["role"]))
             response = await client.patch("/update/ui_settings", json=step["body"])
-        return (response.status_code, JSON.validate_json(response.text))
-
-    async def step(self, client: httpx.AsyncClient, step: Step) -> JsonValue:
-        status, body = await self.exchange(client, step)
         await asyncio.sleep(0.01)
         result: dict[str, JsonValue] = {
-            "status": status,
-            "body": body,
-            "cache": [
-                {"settings": settings, "ttl": float(ttl)}
-                for settings, ttl in self.cache.calls
-            ],
-            "audit": [
-                {
-                    "param": "ui_settings",
-                    "action": "updated",
-                    "table": "LiteLLM_UISettings",
-                    "before": before,
-                    "after": after,
-                }
-                for before, after in self.audit.calls
-            ],
+            "status": response.status_code,
+            "body": JSON.validate_json(response.text),
+            "cache": list(self.cache.calls),
+            "audit": list(self.audit.calls),
             "stored": stored_value(self.table),
             "general": dict(self.settings),
         }
@@ -231,28 +188,33 @@ async def scenario(input_value: Input) -> list[JsonValue]:
     cache = FakeCache()
     audit = FakeAudit()
     prisma = FakePrisma(table) if input_value["database"] else None
-    module = proxy_module(
-        prisma,
-        settings,
-        cache,
-        store_model_in_db=input_value["store_model_in_db"],
-        audit=audit,
-    )
+    module = ProxyServer(PROXY_MODULE)
+    module.prisma_client = prisma
+    module.proxy_config = FakeProxyConfig(settings)
+    module.general_settings = settings
+    module.user_api_key_cache = cache
+    module.store_model_in_db = input_value["store_model_in_db"]
+    module.create_config_audit_log = audit
     saved = sys.modules.get(PROXY_MODULE)
     sys.modules[PROXY_MODULE] = module
-    app = app_with_router()
+    app = App()
     world = World(app, table, cache, audit, settings)
     try:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            answers: list[JsonValue] = []
-            for step in input_value["steps"]:
-                answers.append(await world.step(client, step))
-            return answers
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return [await world.step(client, step) for step in input_value["steps"]]
     finally:
-        restore_proxy(saved)
+        if saved is None:
+            del sys.modules[PROXY_MODULE]
+        else:
+            sys.modules[PROXY_MODULE] = saved
 
 
 def run(input_value: Input) -> JsonValue:
-    prepare_environment(input_value)
+    declared = input_value["ptu_env"]
+    if declared is None:
+        _ = os.environ.pop(PTU_ENV, None)
+    else:
+        os.environ[PTU_ENV] = declared
     return asyncio.run(scenario(input_value))

@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::str::from_utf8;
 
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::{ALLOWED_UI_SETTINGS_FIELDS, UiSettingsDict};
@@ -38,11 +38,10 @@ pub struct ValidationIssue {
 impl PatchBodyError {
     #[must_use]
     pub fn issue(&self) -> ValidationIssue {
-        let location = vec![LocationPart::Field("body")];
         match self {
             Self::Missing => ValidationIssue {
                 kind: "missing",
-                loc: location,
+                loc: vec![LocationPart::Field("body")],
                 msg: "Field required",
             },
             Self::JsonInvalid { position } => ValidationIssue {
@@ -52,7 +51,7 @@ impl PatchBodyError {
             },
             Self::NotAnObject => ValidationIssue {
                 kind: "dict_type",
-                loc: location,
+                loc: vec![LocationPart::Field("body")],
                 msg: "Input should be a valid dictionary",
             },
         }
@@ -80,10 +79,9 @@ pub fn decode_ui_settings_patch(bytes: &[u8]) -> Result<UiSettingsDict, PatchBod
 
 pub fn decode_stored_row(stored: Option<String>) -> Result<UiSettingsDict, StoredUiSettingsError> {
     match stored {
-        None => Ok(UiSettingsDict::new()),
         // LiteLLM's `or "{}"` turns an empty JSON string into the empty settings
-        Some(text) if text == "\"\"" => Ok(UiSettingsDict::new()),
-        Some(text) => decode_stored_ui_settings(text.as_bytes()),
+        Some(text) if text != "\"\"" => decode_stored_ui_settings(text.as_bytes()),
+        None | Some(_) => Ok(UiSettingsDict::new()),
     }
 }
 
@@ -122,65 +120,34 @@ pub fn validation_issue(error: &UiSettingsError) -> ValidationIssue {
     ValidationIssue { kind, loc, msg }
 }
 
-// Python's json.JSONDecodeError.pos, which serde reports as a line and a one-based byte column:
-// an unfinished document points past its last line, and an offending character points at itself.
+// Python's JSONDecodeError.pos: an EOF points at the end of the input, an offending byte at itself.
 fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
     let offset = match error.classify() {
         Category::Eof => error.column(),
         Category::Syntax | Category::Data | Category::Io => error.column().saturating_sub(1),
     };
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Ok(text) = from_utf8(bytes) else {
         return offset;
     };
-    let mut line = 1;
-    let mut line_start = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if line == error.line() {
-            break;
-        }
-        if *byte == b'\n' {
-            line = line.saturating_add(1);
-            line_start = index.saturating_add(1);
-        }
-    }
+    let line_start = bytes
+        .split(|byte| *byte == b'\n')
+        .take(error.line().saturating_sub(1))
+        .map(|line| line.len().saturating_add(1))
+        .sum::<usize>();
     let target = line_start.saturating_add(offset).min(bytes.len());
-    match text.get(..target) {
-        Some(prefix) => prefix.chars().count(),
-        None => offset,
-    }
+    text.get(..target)
+        .map_or(offset, |prefix| prefix.chars().count())
 }
 
-// The HTTPException detail renders Python's list repr of the sorted names.
+// The HTTPException detail renders the sorted names the way Python's list repr does for identifiers.
 #[must_use]
 pub fn list_repr(names: &[String]) -> String {
-    let rendered: Vec<String> = names.iter().map(|name| quoted_name(name)).collect();
-    format!("[{}]", rendered.join(", "))
-}
-
-fn quoted_name(name: &str) -> String {
-    let quote = if name.contains('\'') && !name.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut rendered = String::with_capacity(name.len().saturating_add(2));
-    rendered.push(quote);
-    for character in name.chars() {
-        match character {
-            '\\' => rendered.push_str("\\\\"),
-            '\n' => rendered.push_str("\\n"),
-            '\r' => rendered.push_str("\\r"),
-            '\t' => rendered.push_str("\\t"),
-            escaped if escaped == quote => {
-                rendered.push('\\');
-                rendered.push(escaped);
-            }
-            control if control.is_control() => {
-                let _ignored = write!(rendered, "\\x{:02x}", u32::from(control));
-            }
-            plain => rendered.push(plain),
-        }
-    }
-    rendered.push(quote);
-    rendered
+    format!(
+        "[{}]",
+        names
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<String>>()
+            .join(", ")
+    )
 }

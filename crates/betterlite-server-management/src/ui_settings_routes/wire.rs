@@ -4,7 +4,7 @@ use betterlite_config::sections::settings::settings_resolution::FieldSource;
 use betterlite_config::ui_settings::UiSettingsDict;
 use serde::Serialize;
 
-use crate::ui_settings_state::schema::{UiSettingsSchema, ui_settings_schema};
+use crate::ui_settings_state::schema::UiSettingsSchema;
 
 pub const FIELD_SCHEMA_DESCRIPTION: &str = "Configuration for UI-specific flags";
 pub const UPDATE_MESSAGE: &str = "UI settings updated successfully";
@@ -28,12 +28,4 @@ pub struct UpdateUiSettingsResponse {
     pub message: &'static str,
     pub status: &'static str,
     pub settings: UiSettingsDict,
-}
-
-#[must_use]
-pub fn field_schema() -> UiSettingsFieldSchema {
-    UiSettingsFieldSchema {
-        description: FIELD_SCHEMA_DESCRIPTION,
-        properties: ui_settings_schema(),
-    }
 }
