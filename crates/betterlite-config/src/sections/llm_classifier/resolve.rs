@@ -1,4 +1,5 @@
-use serde::Deserialize;
+use std::str::FromStr;
+
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
@@ -7,10 +8,10 @@ use crate::raw::RawNumber;
 use crate::resolve::{parse_float, resolve_number, resolve_string};
 
 use super::{
-    ClassifierFallback, ClassifierType, Config, DEFAULT_BREAKER_ENABLED,
-    DEFAULT_CLASSIFIER_FALLBACK, DEFAULT_CLASSIFIER_TYPE, DEFAULT_COOLDOWN_SECONDS,
-    DEFAULT_TIMEOUT_MS, DEFAULT_VISION_ENABLED, DEFAULT_VISION_MAX_IMAGES, LlmConfig, PATH_ROOT,
-    RawFlag, RawLlmConfig, RawRouterConfig, RawVisionConfig, ReasoningEffort, Rubric, VisionConfig,
+    Config, DEFAULT_BREAKER_ENABLED, DEFAULT_CLASSIFIER_FALLBACK, DEFAULT_CLASSIFIER_TYPE,
+    DEFAULT_COOLDOWN_SECONDS, DEFAULT_TIMEOUT_MS, DEFAULT_VISION_ENABLED,
+    DEFAULT_VISION_MAX_IMAGES, LlmConfig, PATH_ROOT, RawFlag, RawLlmConfig, RawRouterConfig,
+    VisionConfig,
 };
 
 const ENV_MARKER: &str = "os.environ/";
@@ -73,7 +74,7 @@ where
     let reasoning_path = format!("{prefix}.reasoning_effort");
     let reasoning_effort = choice(raw.reasoning_effort, &reasoning_path, lookup)?;
     let timeout_path = format!("{prefix}.timeout_ms");
-    let timeout_ms = declared_number(raw.timeout_ms, &timeout_path, lookup, parse_count)?
+    let timeout_ms = declared_number(raw.timeout_ms, &timeout_path, lookup, parse_timeout)?
         .unwrap_or(DEFAULT_TIMEOUT_MS);
     let breaker_path = format!("{prefix}.circuit_breaker_enabled");
     let circuit_breaker_enabled = declared_flag(
@@ -139,6 +140,7 @@ fn declared_number<L, T>(
 ) -> Result<Option<T>, ConfigError>
 where
     L: EnvironmentLookup,
+    T: FromStr,
 {
     if let Some(RawNumber::Text(text)) = &value
         && !text.starts_with(ENV_MARKER)
@@ -174,6 +176,15 @@ where
 
 fn parse_count(text: &str, path: &str) -> Result<u64, ConfigError> {
     text.parse::<u64>()
+        .map_err(|source| ConfigError::InvalidInteger {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+// ClassifierLLMConfig.timeout_ms is a signed int with no bound; a non-positive value times out at once
+fn parse_timeout(text: &str, path: &str) -> Result<i64, ConfigError> {
+    text.parse::<i64>()
         .map_err(|source| ConfigError::InvalidInteger {
             path: path.to_owned(),
             source,

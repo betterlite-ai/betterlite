@@ -13,7 +13,7 @@ const PATH_ROOT: &str = "litellm_params.complexity_router_config";
 // ComplexityRouterConfig's and ClassifierLLMConfig's declaration defaults
 pub const DEFAULT_CLASSIFIER_TYPE: ClassifierType = ClassifierType::Heuristic;
 pub const DEFAULT_CLASSIFIER_FALLBACK: ClassifierFallback = ClassifierFallback::Heuristic;
-pub const DEFAULT_TIMEOUT_MS: u64 = 3000;
+pub const DEFAULT_TIMEOUT_MS: i64 = 3000;
 pub const DEFAULT_BREAKER_ENABLED: bool = true;
 pub const DEFAULT_COOLDOWN_SECONDS: f64 = 30.0;
 pub const DEFAULT_VISION_ENABLED: bool = false;
@@ -167,7 +167,7 @@ pub struct LlmConfig {
     pub model: String,
     pub vision: VisionConfig,
     pub reasoning_effort: Option<ReasoningEffort>,
-    pub timeout_ms: u64,
+    pub timeout_ms: i64,
     pub circuit_breaker_enabled: bool,
     pub cooldown_seconds: f64,
     pub classification_rubric: Option<Rubric>,

@@ -214,7 +214,6 @@ fn a_system_prompt_replaces_the_default_rubric() {
 }
 
 #[rstest]
-#[case("        classifier_type: heuristic\n", "classifier_llm_config")]
 #[case("        classifier_type: llm\n", "classifier_llm_config")]
 #[case("        classifier_type: heuristic_first\n", "classifier_llm_config")]
 #[case("        classifier_type: hybrid\n", "classifier_llm_config")]
@@ -254,10 +253,15 @@ fn a_rubric_beside_a_system_prompt_is_rejected() {
 #[case("          circuit_breaker_cooldown_seconds: -1.5\n")]
 #[case("          vision:\n            max_images: 0\n")]
 #[case("          vision:\n            max_images: -1\n")]
-#[case("          timeout_ms: -1\n")]
 fn a_bound_the_declaration_refuses_is_rejected(#[case] extra: &str) {
     let error = configured(&llm_fields(extra), &[]).unwrap_err();
     assert!(error.contains("classifier_llm_config"), "{error}");
+}
+
+#[test]
+fn a_negative_timeout_loads_as_an_immediate_timeout() {
+    let found = configured(&llm_fields("          timeout_ms: -1\n"), &[]).unwrap();
+    assert_eq!(found.classifier_llm_config.unwrap().timeout_ms, -1);
 }
 
 #[rstest]
