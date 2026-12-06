@@ -27,6 +27,8 @@ use super::scope::{TeamScope, Visibility};
 use super::store::{self, FacetParam, FacetQuery, FacetStore};
 use super::{END_USERS_PATH, SpendFacetState, USERS_PATH, router};
 
+mod database;
+
 const BOUNDS: &str =
     "filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z";
 const BOUNDS_URI: &str = "filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z";
@@ -263,6 +265,10 @@ fn naive_timestamps_are_read_as_utc_and_offsets_are_converted() {
     "filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&page=abc",
     "page: Input should be a valid integer, unable to parse string as an integer"
 )]
+#[case::page_lone_sign(
+    "filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&page=-",
+    "page: Input should be a valid integer, unable to parse string as an integer"
+)]
 #[case::page_size_above_the_cap(
     "filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&page_size=101",
     "page_size: Input should be less than or equal to 100"
@@ -442,6 +448,21 @@ fn sql_binds_an_empty_user_id_instead_of_dropping_it() {
     let built = store::build_query(&facet);
     assert!(built.sql.contains("AND (\"user\" = $3) ORDER BY"));
     assert_eq!(built.params[2], FacetParam::Text(String::new()));
+}
+
+#[test]
+fn sql_treats_an_empty_pattern_as_no_search() {
+    let facet = FacetQuery {
+        column: Column::User,
+        window: window(),
+        pattern: Some(String::new()),
+        visibility: Visibility::Unrestricted,
+        page: 1,
+        page_size: 50,
+    };
+    let built = store::build_query(&facet);
+    assert!(!built.sql.contains("ILIKE"));
+    assert_eq!(built.params.len(), 5);
 }
 
 #[test]
@@ -672,6 +693,19 @@ async fn routes_composes_the_facet_router_from_the_server_state() {
         .await
         .expect("the router answers");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[rstest]
+#[case::end_users(END_USERS_PATH)]
+#[case::users(USERS_PATH)]
+fn the_route_gate_admits_each_facet_path(#[case] path: &str) {
+    crate::auth::route_match::admit(path, "GET").unwrap();
+}
+
+#[test]
+fn the_route_gate_still_refuses_an_unlisted_facet_path() {
+    crate::auth::route_match::admit("/management/v1/spend_logs/unknown", "GET")
+        .expect_err("only the two facet paths are admitted");
 }
 
 #[tokio::test]

@@ -20,8 +20,10 @@ pub mod scope;
 pub mod store;
 mod tests;
 
-const END_USERS_PATH: &str = "/management/v1/spend_logs/end_users";
-const USERS_PATH: &str = "/management/v1/spend_logs/users";
+pub const END_USERS_PATH: &str = "/management/v1/spend_logs/end_users";
+pub const USERS_PATH: &str = "/management/v1/spend_logs/users";
+// the route-match gate admits both paths; its management_routes() table leaves SPEND_TRACKING_ROUTES out
+pub const PATHS: [&str; 2] = [END_USERS_PATH, USERS_PATH];
 
 #[derive(Clone)]
 pub struct SpendFacetState {
@@ -54,7 +56,7 @@ pub fn routes(state: &Arc<ServerState>) -> Router {
                 }),
                 users,
             };
-            Arc::new(scope::VisibilityScope { visibility }) as Arc<dyn scope::TeamScope>
+            Arc::new(visibility) as Arc<dyn scope::TeamScope>
         });
     router(SpendFacetState {
         store: Some(Arc::new(store::PostgresFacetStore { store })),

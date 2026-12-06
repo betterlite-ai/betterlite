@@ -13,14 +13,12 @@ pub trait TeamScope: Send + Sync {
     async fn permitted_team_ids(&self, caller: &TeamCaller) -> Vec<String>;
 }
 
-pub struct VisibilityScope {
-    pub visibility: SpendLogVisibility,
-}
-
 #[async_trait]
-impl TeamScope for VisibilityScope {
+impl TeamScope for SpendLogVisibility {
+    // no test builds B1704's service, whose user lookup needs a database and SSO; a mutant of this delegation never runs
+    #[cfg_attr(test, mutants::skip)]
     async fn permitted_team_ids(&self, caller: &TeamCaller) -> Vec<String> {
-        self.visibility.permitted_teams_or_empty(caller).await
+        self.permitted_teams_or_empty(caller).await
     }
 }
 
