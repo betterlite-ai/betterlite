@@ -246,12 +246,12 @@ pub async fn store_logo(
 ) -> Result<StoredLogo, ThemeError> {
     fs::create_dir_all(directory)
         .await
-        .map_err(ThemeError::UploadsDirectory)?;
+        .map_err(|source| ThemeError::UploadsDirectory { source })?;
     let identifier = uuid::Uuid::new_v4().simple().to_string();
     let filename = format!("logo_{identifier}{extension}");
     let path = directory.join(&filename);
     fs::write(&path, content)
         .await
-        .map_err(ThemeError::LogoWrite)?;
+        .map_err(|source| ThemeError::LogoWrite { source })?;
     Ok(StoredLogo { filename, path })
 }

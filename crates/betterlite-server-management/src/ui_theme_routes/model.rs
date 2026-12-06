@@ -132,7 +132,7 @@ fn stored_config(value: &JsonValue) -> Result<UIThemeConfig, ThemeError> {
     match value {
         JsonValue::Null => Ok(UIThemeConfig::default()),
         JsonValue::Object(_) => serde_path_to_error::deserialize::<_, UIThemeConfig>(value.clone())
-            .map_err(ThemeError::StoredTheme),
+            .map_err(|source| ThemeError::StoredTheme { source }),
         JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_) => {
             Err(ThemeError::Internal(
                 "the stored UI theme config is not an object".to_owned(),
@@ -177,7 +177,7 @@ where
     let Some(value) = environment.lookup(environment_name) else {
         return Ok(None);
     };
-    let public = is_public_http_url(&value).map_err(ThemeError::UrlSyntax)?;
+    let public = is_public_http_url(&value).map_err(|source| ThemeError::UrlSyntax { source })?;
     Ok(public.then_some(value))
 }
 

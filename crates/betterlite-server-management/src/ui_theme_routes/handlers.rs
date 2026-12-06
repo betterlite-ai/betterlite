@@ -183,7 +183,7 @@ impl ThemeCaller {
         let Some(Extension(context)) = caller else {
             return Err(ThemeError::Unauthorized);
         };
-        Self::from_principal(&context.principal).map_err(ThemeError::Principal)
+        Self::from_principal(&context.principal).map_err(|source| ThemeError::Principal { source })
     }
 
     fn from_principal(principal: &Principal) -> Result<Self, serde_json::Error> {

@@ -53,7 +53,7 @@ pub fn validate_public_image_url(field_name: &str, value: Option<&str>) -> Resul
     let Some(text) = value.filter(|text| !text.trim().is_empty()) else {
         return Ok(());
     };
-    let public = is_public_http_url(text).map_err(ThemeError::UrlSyntax)?;
+    let public = is_public_http_url(text).map_err(|source| ThemeError::UrlSyntax { source })?;
     if public {
         return Ok(());
     }
