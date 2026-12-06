@@ -47,6 +47,8 @@ description: >-
   Install through B052's ports and that slot. Leave auth.rs and every other file under crates/betterlite-server/src/auth/ as it is: B10245 and the auth stage tasks own them, and this task's server code goes in crates/betterlite-server-ops/src/custom_auth.rs and custom_auth/**.
 scope:
   paths:
+    - crates/betterlite-config/src/sections/virtual_key_auth/tests.rs
+    - crates/betterlite-config/tests/config_tests/**
     - crates/betterlite-server-ops/src/custom_auth.rs
     - crates/betterlite-server-ops/src/custom_auth/**
     - crates/betterlite-server/Cargo.toml
