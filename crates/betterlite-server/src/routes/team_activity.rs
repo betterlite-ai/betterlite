@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_auth::auth_key_lookup::key_identity;

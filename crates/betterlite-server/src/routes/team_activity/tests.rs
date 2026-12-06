@@ -39,9 +39,13 @@ async fn daily_activity_refuses_a_request_without_a_caller() {
         database: None,
         users: None,
     }));
-    let response = team_daily_activity(state, None, Query(DailyActivityQuery::default()))
-        .await
-        .unwrap();
+    let response = Box::pin(team_daily_activity(
+        state,
+        None,
+        Query(DailyActivityQuery::default()),
+    ))
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -51,9 +55,13 @@ async fn spend_by_user_refuses_a_request_without_a_caller() {
         database: None,
         users: None,
     }));
-    let response = team_spend_by_user(state, None, Query(SpendByUserParams::default()))
-        .await
-        .unwrap();
+    let response = Box::pin(team_spend_by_user(
+        state,
+        None,
+        Query(SpendByUserParams::default()),
+    ))
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -63,11 +71,11 @@ async fn daily_activity_checks_the_database_before_the_scope() {
         database: None,
         users: None,
     }));
-    let error = team_daily_activity(
+    let error = Box::pin(team_daily_activity(
         state,
         Some(Extension(master_caller())),
         Query(DailyActivityQuery::default()),
-    )
+    ))
     .await
     .unwrap_err();
     assert_eq!(error, TeamActivityError::database_not_connected());
@@ -79,18 +87,18 @@ async fn spend_by_user_checks_the_database_before_the_dates() {
         database: None,
         users: None,
     }));
-    let error = team_spend_by_user(
+    let error = Box::pin(team_spend_by_user(
         state,
         Some(Extension(master_caller())),
         Query(SpendByUserParams::default()),
-    )
+    ))
     .await
     .unwrap_err();
     assert_eq!(error, TeamActivityError::database_not_connected());
 }
 
 #[test]
-fn daily_page_request_defaults_and_forwards_the_filters() {
+fn daily_page_request_forwards_the_filters() {
     let scope = TeamDailyActivityScope {
         team_ids: Some(vec!["team-red".to_owned()]),
         exclude_team_ids: Some(vec!["team-blue".to_owned()]),
@@ -121,16 +129,27 @@ fn daily_page_request_defaults_and_forwards_the_filters() {
     assert_eq!(request.model, Some("gpt-4"));
     assert_eq!(request.page, 2);
     assert_eq!(request.page_size, 25);
-    assert!(!request.include_current_utc_day);
-    assert!(request.timezone_offset_minutes.is_none());
     assert_eq!(request.entity_metadata, Some(&scope.team_alias_metadata));
+}
 
-    let default_query = DailyActivityQuery::default();
-    let defaults = daily_page_request(&scope, &default_query);
+#[test]
+fn daily_page_request_defaults_missing_filters() {
+    let scope = TeamDailyActivityScope {
+        team_ids: None,
+        exclude_team_ids: None,
+        team_alias_metadata: BTreeMap::new(),
+        api_key_filter: None,
+    };
+    let defaults = daily_page_request(&scope, &DailyActivityQuery::default());
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 10);
     assert!(defaults.start_date.is_none());
+    assert!(defaults.end_date.is_none());
     assert!(defaults.entity_id.is_none());
+    assert!(defaults.exclude_entity_ids.is_empty());
+    assert!(defaults.api_key.is_none());
+    assert!(!defaults.include_current_utc_day);
+    assert!(defaults.timezone_offset_minutes.is_none());
 }
 
 #[test]

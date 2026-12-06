@@ -279,7 +279,7 @@ async fn requested_key_intersection() {
     );
 
     let admin = admin_caller();
-    let unchanged = scope_of(&fixture, &caller, Some("team-red"), None, Some("anything"))
+    let unchanged = scope_of(&fixture, &admin, Some("team-red"), None, Some("anything"))
         .await
         .unwrap();
     assert_eq!(
@@ -479,11 +479,11 @@ fn canonical_dates_and_400_boundary() {
 #[tokio::test]
 async fn spend_timestamp_edges() {
     let mut start_row = SpendRow::success("r-start", "2024-01-10 00:00:00", "1.5");
-    start_row.prompt_tokens = 10;
-    start_row.completion_tokens = 20;
+    start_row.prompt_tokens = 10_i32;
+    start_row.completion_tokens = 20_i32;
     let mut end_row = SpendRow::success("r-end", "2024-01-10 23:59:59", "2.5");
-    end_row.prompt_tokens = 30;
-    end_row.completion_tokens = 40;
+    end_row.prompt_tokens = 30_i32;
+    end_row.completion_tokens = 40_i32;
     let seed = [
         spend_insert(&SpendRow::success(
             "r-out-before",
@@ -523,8 +523,8 @@ async fn spend_timestamp_edges() {
 async fn deleted_user_left_join() {
     let mut null_row = SpendRow::success("r-null", "2024-01-10 12:00:00", "2.0");
     null_row.user = None;
-    null_row.prompt_tokens = 2;
-    null_row.completion_tokens = 2;
+    null_row.prompt_tokens = 2_i32;
+    null_row.completion_tokens = 2_i32;
     let mut deleted_row = SpendRow::success("r-deleted", "2024-01-10 12:00:00", "1.0");
     deleted_row.user = Some("deleted-user");
     let seed = [spend_insert(&deleted_row), spend_insert(&null_row)].concat();
@@ -561,12 +561,12 @@ async fn failure_status_counts() {
     let mut failed_row = SpendRow::success("r-failure", "2024-01-10 10:00:00", "1.0");
     failed_row.status = Some("failure");
     let mut success_row = SpendRow::success("r-success", "2024-01-10 11:00:00", "2.0");
-    success_row.prompt_tokens = 2;
-    success_row.completion_tokens = 2;
+    success_row.prompt_tokens = 2_i32;
+    success_row.completion_tokens = 2_i32;
     let mut null_row = SpendRow::success("r-null-status", "2024-01-10 12:00:00", "3.0");
     null_row.status = None;
-    null_row.prompt_tokens = 3;
-    null_row.completion_tokens = 3;
+    null_row.prompt_tokens = 3_i32;
+    null_row.completion_tokens = 3_i32;
     let seed = [
         spend_insert(&failed_row),
         spend_insert(&success_row),
@@ -597,13 +597,13 @@ async fn user_restriction_not_key_filter() {
     own_key_row.api_key = "hash-alice";
     let mut other_key_row = SpendRow::success("r-alice-other-key", "2024-01-10 11:00:00", "2.0");
     other_key_row.api_key = "hash-bob";
-    other_key_row.prompt_tokens = 2;
-    other_key_row.completion_tokens = 2;
+    other_key_row.prompt_tokens = 2_i32;
+    other_key_row.completion_tokens = 2_i32;
     let mut bob_row = SpendRow::success("r-bob", "2024-01-10 12:00:00", "4.0");
     bob_row.user = Some("bob");
     bob_row.api_key = "hash-bob";
-    bob_row.prompt_tokens = 4;
-    bob_row.completion_tokens = 4;
+    bob_row.prompt_tokens = 4_i32;
+    bob_row.completion_tokens = 4_i32;
     let seed = [
         spend_insert(&own_key_row),
         spend_insert(&other_key_row),
