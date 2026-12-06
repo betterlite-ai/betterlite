@@ -9,6 +9,7 @@
       "top_k": 1,
       "similarity_threshold": 0.3,
       "vectors": {
+        "test": [1.0, 0.0],
         "seed": [1.0, 0.0],
         "get the weather forecast": [1.0, 0.0],
         "forecast the weather": [0.8, 0.6],
