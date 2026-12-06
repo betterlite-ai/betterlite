@@ -172,14 +172,7 @@ async fn call_service(
         timeout: engine.timeout,
     };
     let wrapped = management_endpoint_wrapper(call, deps, async move {
-        let service = service_for(
-            engine,
-            &session,
-            wiring.access,
-            wiring.jwt,
-            wiring.invalidation,
-            wiring.audit,
-        );
+        let service = service_for(engine, &session, wiring);
         service
             .delete_member(&prepared.input, &prepared.auth)
             .await
@@ -194,20 +187,17 @@ async fn call_service(
 fn service_for<'deps>(
     engine: &'deps Engine,
     session: &'deps PostgresMemberDelete<'deps>,
-    access: &'deps TeamAccess,
-    jwt: &'deps dyn JwtMappingSource,
-    invalidation: &'deps AuthInvalidation,
-    audit: &'deps AuditStack,
+    wiring: Wiring<'deps>,
 ) -> TeamMemberDelete<'deps, NoOpMetric> {
-    let deleted_audit: &'deps dyn DeletedKeyAudit = &audit.key_audit;
-    let membership: &'deps dyn MembershipAudit = &audit.membership;
+    let deleted_audit: &'deps dyn DeletedKeyAudit = &wiring.audit.key_audit;
+    let membership: &'deps dyn MembershipAudit = &wiring.audit.membership;
     TeamMemberDelete {
         session: Some(session),
-        access,
-        jwt,
+        access: wiring.access,
+        jwt: wiring.jwt,
         audit: deleted_audit,
         membership_audit: membership,
-        invalidation,
+        invalidation: wiring.invalidation,
         inflight: &engine.inflight,
         gauge: Some(&engine.gauge),
         labels: LabelSource::Values {
