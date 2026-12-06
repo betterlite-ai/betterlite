@@ -1,6 +1,6 @@
 use std::fmt;
 
-use redis::Client;
+use ::redis::{Client, Connection, RedisError, cmd};
 
 use crate::http_scenarios::error::ScenarioError;
 use crate::runner::http_scenarios::run::redis::RedisServer;
@@ -23,7 +23,7 @@ impl RedisUrl {
         text.replace(REDIS_URL_PLACEHOLDER, &self.0)
     }
 
-    fn client(&self) -> Result<Client, redis::RedisError> {
+    fn client(&self) -> Result<Client, RedisError> {
         Client::open(self.0.as_str())
     }
 }
@@ -39,7 +39,7 @@ pub enum OracleRedisError {
     #[error("the oracle Redis fixture did not start: {0}")]
     Start(#[from] ScenarioError),
     #[error("the oracle Redis fixture failed: {0}")]
-    Client(#[from] redis::RedisError),
+    Client(#[from] RedisError),
 }
 
 // B1690's OracleRedis: an in-process Redis per fixture, torn down when the fixture drops.
@@ -65,16 +65,16 @@ impl OracleRedis {
         self.url.clone()
     }
 
-    pub fn connection(&self) -> Result<redis::Connection, OracleRedisError> {
+    pub fn connection(&self) -> Result<Connection, OracleRedisError> {
         Ok(self.url.client()?.get_connection()?)
     }
 
     pub fn ping(&self) -> Result<String, OracleRedisError> {
-        Ok(redis::cmd("PING").query::<String>(&mut self.connection()?)?)
+        Ok(cmd("PING").query::<String>(&mut self.connection()?)?)
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<(), OracleRedisError> {
-        redis::cmd("SET")
+        cmd("SET")
             .arg(key)
             .arg(value)
             .query::<()>(&mut self.connection()?)?;
@@ -82,7 +82,7 @@ impl OracleRedis {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>, OracleRedisError> {
-        Ok(redis::cmd("GET")
+        Ok(cmd("GET")
             .arg(key)
             .query::<Option<String>>(&mut self.connection()?)?)
     }
@@ -94,6 +94,7 @@ impl OracleRedis {
     }
 }
 
-// The task scope admits this fixture's tests.rs only under runner/, so name its path here.
+// The check selects ^fixtures::redis:: tests, and the scope admits this tests.rs only under runner/.
+#[cfg(test)]
 #[path = "../runner/coordination_redis_fixture/tests.rs"]
-mod tests;
+mod redis;
