@@ -139,6 +139,7 @@ async fn service_hook_sees_stamp_and_original_owner() {
 
 #[tokio::test]
 async fn service_team_error_tolerated_then_limits_before_policy() {
+    let (logs, _guard) = capture(Level::DEBUG);
     let fake = Fake::default()
         .failing_lookup()
         .with_generation(generated("sk-service"));
@@ -153,6 +154,11 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
     .await
     .unwrap();
     assert_eq!(fake.steps(), vec!["team_lookup:team-1", "generate"]);
+    assert!(logs.contents().contains("entered /key/generate"));
+    assert!(
+        logs.contents()
+            .contains("Error getting team object in `/key/generate`")
+    );
 
     let fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))

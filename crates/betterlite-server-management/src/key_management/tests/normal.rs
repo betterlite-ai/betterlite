@@ -472,6 +472,7 @@ async fn writer_team_lookup_parent_span_and_debug_failure() {
         logs.contents()
             .contains("Error getting team object in `/key/generate`")
     );
+    assert!(logs.contents().contains("entered /key/generate"));
 
     let fake = Fake::default()
         .failing_lookup()
