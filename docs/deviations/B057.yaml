@@ -1,0 +1,21 @@
+task: B057
+deviations:
+  - what: The team object cache refresh after a write is a no-op (UnwiredTeamCache), so a newly registered or removed callback stays dormant for already-cached virtual keys until their team entry is filled again.
+    why: betterlite has no production team-object cache writer reachable from ServerState yet, and state.rs and routes.rs are outside this task. The port exists so the cache wiring task can drop in without touching the domain code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L401-L406
+  - what: Audit rows for team-callback changes are written straight to the audit-log table; configured audit callbacks (S3 and the rest) never see them.
+    why: Route state carries an audit policy and a Postgres writer but no constructed external audit sink, and building one needs configuration plumbing outside this task's files. The row content and its changed_by are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L208-L224
+  - what: The management wrapper gets otel_v2_enabled=false, so the newrelic callback is rejected with 400 even when the proxy runs with LITELLM_OTEL_V2=true.
+    why: No cost or config surface reaches this route to read the v2 flag, and routes.rs and state.rs are outside this task. Every other callback validation is unaffected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_config_validation.py#L254
+  - what: A stored metadata.logging list holding a non-object entry is skipped by add's duplicate check instead of failing the request.
+    why: LiteLLM iterates the raw list and calls .get on each entry, so a string entry raises AttributeError and becomes a 500 that keeps the team from registering any callback. The delete route already skips non-object entries and keeps them, so add now matches it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L369-L380
+kept_bugs:
+  - what: The audit row takes the litellm-changed-by header as changed_by without the allow-header opt-in that other LiteLLM audit paths check.
+    why: The team-callback endpoints granted that header this meaning in their own audit projection; a deployment using it for accountability keeps getting the attributed name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L215
+  - what: The catch-all 500 envelope reports param as the string "None" and code as the string "500".
+    why: Clients matching on the OpenAI-style error body see these values, because LiteLLM builds them from getattr(e, "param", "None") and str(status_code).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L427-L431
