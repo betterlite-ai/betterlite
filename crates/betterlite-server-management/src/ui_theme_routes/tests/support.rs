@@ -10,7 +10,6 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::AuthContext;
-use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
@@ -20,7 +19,7 @@ use crate::ui_theme_routes::ports::{
     ConfigOverlayPort, ConfigOverlayPortError, ReloadedConfig, ThemeAudit, ThemeAuditEntry,
     ThemeStorage, ThemeStorageError,
 };
-use crate::ui_theme_routes::{UiThemeRouters, UiThemeState, routes};
+use crate::ui_theme_routes::{UiThemeState, routes};
 
 pub(super) struct Setup {
     pub(super) config: BTreeMap<String, JsonValue>,
@@ -61,8 +60,13 @@ pub(super) fn setup(config: JsonValue) -> Setup {
     }
 }
 
-pub(super) fn config_with_theme(theme: JsonValue) -> Setup {
-    setup(json!({"litellm_settings": {"ui_theme_config": theme}}))
+pub(super) fn json(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("a JSON fixture")
+}
+
+pub(super) fn config_with_theme(theme: &str) -> Setup {
+    let source = format!(r#"{{"litellm_settings": {{"ui_theme_config": {theme}}}}}"#);
+    setup(json(&source))
 }
 
 pub(super) fn object(value: JsonValue) -> BTreeMap<String, JsonValue> {
@@ -119,10 +123,7 @@ impl ThemeStorage for FakeStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(config.baseline);
-        match self.config_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.config_error.map_or(Ok(()), Err)
     }
 
     async fn save_environment_variables(
@@ -133,10 +134,7 @@ impl ThemeStorage for FakeStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(changes);
-        match self.environment_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.environment_error.map_or(Ok(()), Err)
     }
 }
 
@@ -182,10 +180,7 @@ fn fake_overlay(
     values: BTreeMap<String, JsonValue>,
     baseline: Option<BTreeMap<String, JsonValue>>,
 ) -> Arc<FakeOverlay> {
-    let result = match error {
-        Some(overlay_error) => Err(overlay_error),
-        None => Ok(ReloadedConfig { values, baseline }),
-    };
+    let result = error.map_or(Ok(ReloadedConfig { values, baseline }), Err);
     Arc::new(FakeOverlay {
         result,
         reloads: AtomicUsize::new(0),
@@ -210,7 +205,7 @@ pub(super) fn harness(case: Setup) -> Harness {
         audit: audit_port,
         uploads,
     };
-    let routers: UiThemeRouters = routes(state.clone(), overlay_port);
+    let routers = routes(state.clone(), overlay_port);
     Harness {
         state,
         public: routers.public,

@@ -1,9 +1,8 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::ui_theme::UIThemeConfig;
 use rstest::rstest;
-use serde_json::json;
 
-use super::support::{multipart, object};
+use super::support::{json, multipart, object};
 use crate::ui_theme_routes::error::ThemeError;
 use crate::ui_theme_routes::logo::{MAX_LOGO_BYTES, decode_logo_upload, lowercase_extension};
 use crate::ui_theme_routes::model::{
@@ -16,9 +15,7 @@ const BOUNDED_READ: usize = 5_242_881;
 #[test]
 fn decodes_supplied_null_and_blank_values() {
     let theme = decode_ui_theme_request(
-        json!({"logo_url": null, "logo_url_dark": " ", "favicon_url": "https://cdn.example.com/f.ico"})
-            .to_string()
-            .as_bytes(),
+        br#"{"logo_url": null, "logo_url_dark": " ", "favicon_url": "https://cdn.example.com/f.ico"}"#,
     )
     .unwrap();
     assert_eq!(theme.logo_url, None);
@@ -171,26 +168,26 @@ fn environment_changes_keep_only_nonblank_values() {
 
 #[test]
 fn stored_theme_reads_absent_null_and_stored_blocks() {
-    let absent = stored_theme(&object(json!({}))).unwrap();
+    let absent = stored_theme(&object(json("{}"))).unwrap();
     assert_eq!(absent, UIThemeConfig::default());
-    let null_section = stored_theme(&object(json!({"litellm_settings": null}))).unwrap();
+    let null_section = stored_theme(&object(json(r#"{"litellm_settings": null}"#))).unwrap();
     assert_eq!(null_section, UIThemeConfig::default());
-    let null_block = stored_theme(&object(
-        json!({"litellm_settings": {"ui_theme_config": null}}),
-    ))
+    let null_block = stored_theme(&object(json(
+        r#"{"litellm_settings": {"ui_theme_config": null}}"#,
+    )))
     .unwrap();
     assert_eq!(null_block, UIThemeConfig::default());
-    let stored = stored_theme(&object(
-        json!({"litellm_settings": {"ui_theme_config": {"logo_url": "/srv/logo.png"}}}),
-    ))
+    let stored = stored_theme(&object(json(
+        r#"{"litellm_settings": {"ui_theme_config": {"logo_url": "/srv/logo.png"}}}"#,
+    )))
     .unwrap();
     assert_eq!(stored.logo_url.as_deref(), Some("/srv/logo.png"));
 }
 
 #[rstest]
-#[case::not_an_object(json!({"litellm_settings": "oops"}))]
-#[case::block_is_an_array(json!({"litellm_settings": {"ui_theme_config": []}}))]
-#[case::field_is_a_number(json!({"litellm_settings": {"ui_theme_config": {"logo_url": 5}}}))]
+#[case::not_an_object(json(r#"{"litellm_settings": "oops"}"#))]
+#[case::block_is_an_array(json(r#"{"litellm_settings": {"ui_theme_config": []}}"#))]
+#[case::field_is_a_number(json(r#"{"litellm_settings": {"ui_theme_config": {"logo_url": 5}}}"#))]
 fn stored_theme_reports_unreadable_blocks(#[case] values: JsonValue) {
     let error = stored_theme(&object(values)).unwrap_err();
     assert!(matches!(error, ThemeError::Internal(_)));
