@@ -88,9 +88,14 @@ async fn get_info(
     let deps = no_effect_deps(body_settings, &limits, &effects, &default_auth);
     let call = management_call(source_key.as_ref());
     let server = Arc::clone(&state.server);
-    let database = state.database.clone();
     let key = query.key;
-    let handler = single_info(&database, &tasks, &auth, server.as_ref(), key.as_deref());
+    let handler = single_info(
+        &state.database,
+        &tasks,
+        &auth,
+        server.as_ref(),
+        key.as_deref(),
+    );
     match management_endpoint_wrapper::<
         KeyInfoResponse,
         Response,
