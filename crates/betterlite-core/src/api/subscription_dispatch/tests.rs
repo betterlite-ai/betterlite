@@ -75,9 +75,12 @@ async fn each_chatgpt_login_reads_the_auth_file_again() {
     assert_eq!(token.expose_secret(), "first-chatgpt-token");
 
     fs::write(&auth_file, auth_record("second-chatgpt-token")).expect("the second auth file");
-    let mut login = runtime.chatgpt_login().expect("the second login");
-    let token = login.get_access_token().await.expect("the second token");
-    assert_eq!(token.expose_secret(), "second-chatgpt-token");
+    let mut second_login = runtime.chatgpt_login().expect("the second login");
+    let second_token = second_login
+        .get_access_token()
+        .await
+        .expect("the second token");
+    assert_eq!(second_token.expose_secret(), "second-chatgpt-token");
 }
 
 #[tokio::test]
@@ -97,12 +100,15 @@ async fn each_copilot_authenticator_reads_the_api_key_file_again() {
     );
 
     fs::write(&api_key_file, api_key_record("second-copilot-token")).expect("the second key file");
-    let mut authenticator = runtime
+    let mut second_authenticator = runtime
         .copilot_authenticator()
         .expect("the second authenticator");
-    let key = authenticator.get_api_key().await.expect("the second key");
+    let second_key = second_authenticator
+        .get_api_key()
+        .await
+        .expect("the second key");
     assert_eq!(
-        key.expect("a stored key").expose_secret(),
+        second_key.expect("a stored key").expose_secret(),
         "second-copilot-token"
     );
 }

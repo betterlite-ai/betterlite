@@ -44,7 +44,7 @@ pub struct SubscriptionRuntime {
     pub copilot_chat: CopilotChatSettings,
     // EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, read by main.py's Copilot stanza and its dispatch
     pub experimental_handler: bool,
-    client: ProxiedClient,
+    pub client: ProxiedClient,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -60,6 +60,7 @@ impl fmt::Debug for SubscriptionRuntime {
 }
 
 impl SubscriptionRuntime {
+    #[must_use]
     pub fn new(config: &Config, client: &ProxiedClient) -> Self {
         Self {
             chatgpt_token_store: config.sections.chatgpt_token_store.clone(),
