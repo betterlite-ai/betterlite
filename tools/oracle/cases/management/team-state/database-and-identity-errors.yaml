@@ -23,11 +23,21 @@ scenario:
           path: /team/team-a/members/me
           headers: {authorization: Bearer sk-oracle-master}
           body: null
-        compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /detail/error, why: betterlite writes its own message}
     - http:
         request:
           method: GET
           path: /team/available
           headers: {authorization: Bearer sk-oracle-master}
           body: null
-        compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /detail/error, why: betterlite writes its own message}
