@@ -125,7 +125,14 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
     };
     let store_ref: &dyn AliasStore = &store;
     let response = runtime()?.block_on(run_aliases(Some(store_ref), &scope, &caller, params))?;
-    let effect_values: Vec<Value> = store.queries().iter().map(query_value).collect();
+    let effect_values: Vec<Value> = store
+        .queries()
+        .iter()
+        .map(|query| {
+            let params: Vec<Value> = query.params.iter().map(param_value).collect();
+            json!({"sql": &query.sql, "params": params})
+        })
+        .collect();
     Ok(json!({
         "value": serde_json::to_value(&response)?,
         "error": null,
@@ -232,11 +239,6 @@ impl AliasStore for ScriptAliasStore {
             .push(query.clone());
         Ok(self.alias_rows.clone())
     }
-}
-
-fn query_value(query: &RenderedQuery) -> Value {
-    let params: Vec<Value> = query.params.iter().map(param_value).collect();
-    json!({"sql": &query.sql, "params": params})
 }
 
 fn param_value(value: &SqlValue) -> Value {
