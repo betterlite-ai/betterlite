@@ -50,19 +50,28 @@ where
         store: database.clone(),
     }));
     let resolved = pages.page(database, &request, users.clone()).await;
-    let page = match resolved {
-        Ok(page) => page,
-        Err(PageFailure::Public(error)) => {
-            return Err(UserActivityError::Public {
-                status_code: error.status_code,
-                error: error.detail.error,
-            });
-        }
+    let page = page_or_error(resolved)?;
+    record_failure(&users, page)
+}
+
+fn page_or_error<Page>(resolved: Result<Page, PageFailure>) -> Result<Page, UserActivityError> {
+    match resolved {
+        Ok(page) => Ok(page),
+        Err(PageFailure::Public(error)) => Err(UserActivityError::Public {
+            status_code: error.status_code,
+            error: error.detail.error,
+        }),
         Err(PageFailure::Failed { message }) => {
             tracing::error!("/spend/daily/analytics: Exception occured - {message}");
-            return Err(UserActivityError::Analytics { message });
+            Err(UserActivityError::Analytics { message })
         }
-    };
+    }
+}
+
+fn record_failure<Page>(
+    users: &UserMetadataResolver,
+    page: Page,
+) -> Result<Page, UserActivityError> {
     let failure = users
         .failure
         .lock()

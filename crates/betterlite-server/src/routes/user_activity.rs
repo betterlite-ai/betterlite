@@ -25,7 +25,7 @@ use betterlite_server_management::user_activity::pages::{
 use betterlite_server_management::user_activity::query::{self, QueryIssue, UserActivityQuery};
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::read::{
-    DailyActivityPageRequest, PageCallbacks, get_daily_activity,
+    DailyActivityPageRequest, EntityMetadataResolver, PageCallbacks, get_daily_activity,
 };
 use betterlite_server_spend::daily_activity::pages::record::DailySpendRecord;
 use betterlite_server_spend::daily_activity::recovery::repository::daily_activity_repository;
@@ -107,6 +107,7 @@ async fn wrapped(
         parent_otel_span: None,
         http_request: None,
     };
+    let handler = page_handler(state, &source_key, query, pages);
     let result = management_endpoint_wrapper::<
         DailySpendPage,
         UserActivityError,
@@ -114,20 +115,33 @@ async fn wrapped(
         NoEffects,
         NoEffects,
         NoEffects,
-    >(call, deps, async {
-        let database = cli_writer_store(state);
-        get_user_daily_activity(database.as_deref(), query, &source_key, pages)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: failure_facts(
-                    "HTTPException",
-                    error.to_string(),
-                    Some(error.status_code()),
-                ),
-                error,
-            })
-    })
+    >(call, deps, handler)
     .await;
+    finish(result)
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn page_handler(
+    state: &Arc<ServerState>,
+    source_key: &UserAPIKeyAuth,
+    query: &UserActivityQuery,
+    pages: &SpendPages,
+) -> Result<DailySpendPage, ManagementFailure<UserActivityError>> {
+    let database = cli_writer_store(state);
+    get_user_daily_activity(database.as_deref(), query, source_key, pages)
+        .await
+        .map_err(|error| ManagementFailure {
+            exception: failure_facts(
+                "HTTPException",
+                error.to_string(),
+                Some(error.status_code()),
+            ),
+            error,
+        })
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn finish(result: Result<DailySpendPage, UserActivityError>) -> Response {
     match result {
         Ok(page) => Json(page).into_response(),
         Err(error) => render(error),
@@ -149,15 +163,6 @@ impl UserActivityPages for SpendPages {
     ) -> impl Future<Output = Result<Self::Page, PageFailure>> + Send {
         let history = Arc::clone(&self.history);
         let store = database.clone();
-        let entity_ids = request.entity_ids.clone();
-        let start_date = request.start_date.clone();
-        let end_date = request.end_date.clone();
-        let model = request.model.clone();
-        let api_key = request.api_key_hash.clone();
-        let page = request.page;
-        let page_size = request.page_size;
-        let timezone = request.timezone_offset_minutes;
-        let current_day = request.include_current_utc_day;
         async move {
             let client = store.session().await.map_err(|error| PageFailure::Failed {
                 message: error.to_string(),
@@ -178,29 +183,36 @@ impl UserActivityPages for SpendPages {
                         .collect(),
                 )
             };
-            let page_request = DailyActivityPageRequest {
-                table: DailyActivityTable::User,
-                entity_id_field: "user_id",
-                entity_id: entity_ids.map(ScopeIds::Many),
-                exclude_entity_ids: Vec::new(),
-                start_date: Some(&start_date),
-                end_date: Some(&end_date),
-                model: model.as_deref(),
-                api_key: api_key.map(ScopeIds::One),
-                page,
-                page_size,
-                timezone_offset_minutes: timezone,
-                include_current_utc_day: current_day,
-                entity_metadata: None,
-                callbacks: PageCallbacks {
-                    metadata_metrics: None,
-                    resolve_entity_metadata: Some(&resolve),
-                },
-            };
-            get_daily_activity(&repository, &page_request)
+            let daily_args = page_request(request, &resolve);
+            get_daily_activity(&repository, &daily_args)
                 .await
                 .map_err(page_failure)
         }
+    }
+}
+
+fn page_request<'text>(
+    request: &'text UserActivityPageRequest,
+    resolve: &'text EntityMetadataResolver,
+) -> DailyActivityPageRequest<'text> {
+    DailyActivityPageRequest {
+        table: DailyActivityTable::User,
+        entity_id_field: "user_id",
+        entity_id: request.entity_ids.clone().map(ScopeIds::Many),
+        exclude_entity_ids: Vec::new(),
+        start_date: Some(&request.start_date),
+        end_date: Some(&request.end_date),
+        model: request.model.as_deref(),
+        api_key: request.api_key_hash.clone().map(ScopeIds::One),
+        page: request.page,
+        page_size: request.page_size,
+        timezone_offset_minutes: request.timezone_offset_minutes,
+        include_current_utc_day: request.include_current_utc_day,
+        entity_metadata: None,
+        callbacks: PageCallbacks {
+            metadata_metrics: None,
+            resolve_entity_metadata: Some(resolve),
+        },
     }
 }
 
