@@ -26,11 +26,15 @@ fn decode_reports_json_error_positions() {
         Err(PatchBodyError::JsonInvalid { position: 1 })
     );
     assert_eq!(
-        decode_ui_settings_patch(b"nope"),
-        Err(PatchBodyError::JsonInvalid { position: 0 })
+        decode_ui_settings_patch(br#"{"a" 1}"#),
+        Err(PatchBodyError::JsonInvalid { position: 5 })
     );
     assert_eq!(
         decode_ui_settings_patch(br#"{"a": }"#),
+        Err(PatchBodyError::JsonInvalid { position: 6 })
+    );
+    assert_eq!(
+        decode_ui_settings_patch(b"{\"\xc3\xa9\": }"),
         Err(PatchBodyError::JsonInvalid { position: 6 })
     );
 }
@@ -40,6 +44,10 @@ fn decode_reports_positions_after_the_first_line() {
     assert_eq!(
         decode_ui_settings_patch(b"{\n  \"a\": }"),
         Err(PatchBodyError::JsonInvalid { position: 9 })
+    );
+    assert_eq!(
+        decode_ui_settings_patch(b"{\n \"a\": "),
+        Err(PatchBodyError::JsonInvalid { position: 8 })
     );
 }
 

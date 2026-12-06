@@ -22,11 +22,20 @@ deviations:
       callers can tell an outage from a bug.
     link: ""
   - what: >-
-      A stored ui_settings row is decoded strictly through B1659: null reads as an empty dict and a
-      JSON string holding an object is parsed, while other stored JSON (an empty string, 0, false, an
-      array) is a decode error that surfaces as a 500.
+      A stored ui_settings row is decoded strictly through B1659: null and the empty JSON string read
+      as an empty dict, and a JSON string holding an object is parsed, while other stored JSON (0,
+      false, an array, a JSON string holding anything else) is a decode error that surfaces as a 500.
     why: >-
-      LiteLLM reaches the column through Python truthiness (`or "{}"`, `dict(raw)`), so a falsy stored
-      value silently reads as empty; docs/compatibility.md keeps Python truthiness out of the contract.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1693-L1697
+      LiteLLM reaches the column through Python truthiness (`or "{}"`, `dict(raw)`), so any falsy
+      stored value silently reads as empty; docs/compatibility.md keeps Python truthiness out of the
+      contract, and only the empty document keeps LiteLLM's fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1767-L1768
+  - what: >-
+      A malformed PATCH body answers 422 with FastAPI's json_invalid issue, but its loc position points
+      at the offending character or the end of an unfinished document, where Python's json module
+      points at the start of an invalid literal or unterminated string, or at a trailing comma.
+    why: >-
+      betterlite decodes the body with serde_json and derives the position from its line and column
+      instead of running Python's json scanner; the position only describes the rejected input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1823-L1830
 kept_bugs: []

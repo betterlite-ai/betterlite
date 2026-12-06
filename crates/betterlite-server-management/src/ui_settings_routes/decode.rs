@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::{ALLOWED_UI_SETTINGS_FIELDS, UiSettingsDict};
 use serde::Serialize;
+use serde_json::error::Category;
 use thiserror::Error;
 
 use crate::ui_settings_state::decode::{StoredUiSettingsError, decode_stored_ui_settings};
@@ -121,25 +122,32 @@ pub fn validation_issue(error: &UiSettingsError) -> ValidationIssue {
     ValidationIssue { kind, loc, msg }
 }
 
-// Python's json.JSONDecodeError.pos, which serde reports as a line and a column.
+// Python's json.JSONDecodeError.pos, which serde reports as a line and a one-based byte column:
+// an unfinished document points past its last line, and an offending character points at itself.
 fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
-    let column = error.column().saturating_sub(1);
-    if error.line() == 1 {
-        return column;
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return column;
+    let offset = match error.classify() {
+        Category::Eof => error.column(),
+        Category::Syntax | Category::Data | Category::Io => error.column().saturating_sub(1),
     };
-    let mut position = 0;
-    for (index, line) in text.split('\n').enumerate() {
-        if index.saturating_add(1) == error.line() {
-            return position.saturating_add(column);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return offset;
+    };
+    let mut line = 1;
+    let mut line_start = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        if line == error.line() {
+            break;
         }
-        position = position
-            .saturating_add(line.chars().count())
-            .saturating_add(1);
+        if *byte == b'\n' {
+            line = line.saturating_add(1);
+            line_start = index.saturating_add(1);
+        }
     }
-    column
+    let target = line_start.saturating_add(offset).min(bytes.len());
+    match text.get(..target) {
+        Some(prefix) => prefix.chars().count(),
+        None => offset,
+    }
 }
 
 // The HTTPException detail renders Python's list repr of the sorted names.
