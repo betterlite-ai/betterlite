@@ -1,8 +1,6 @@
 use std::time::Duration;
 
 use betterlite_config::sections::llm_classifier as section;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::classifier_context::images::{ClassifierGate, VisionSettings};
 use crate::classifier_context::settings::ContextSettings;
@@ -60,9 +58,10 @@ pub struct SettingsInputs<'input> {
 
 impl Settings {
     pub fn resolve(input: &SettingsInputs<'_>) -> Result<Self, ClassifierError> {
-        let classifier_type: ClassifierKind = converted(input.classifier.classifier_type)?;
-        let classifier_fallback: ClassifierFallback =
-            converted(input.classifier.classifier_fallback)?;
+        let value = serde_json::to_value(input.classifier.classifier_type)?;
+        let classifier_type: ClassifierKind = serde_json::from_value(value)?;
+        let fallback = serde_json::to_value(input.classifier.classifier_fallback)?;
+        let classifier_fallback: ClassifierFallback = serde_json::from_value(fallback)?;
         let configured = input.classifier.classifier_llm_config.as_ref();
         let llm = configured.map(|llm| llm_settings(llm, input)).transpose()?;
         let heuristic_first_max_tier = input
@@ -122,8 +121,13 @@ fn system_prompt(
     window: u64,
 ) -> Result<String, ClassifierError> {
     let labeled = input.tiers.labeled_tiers();
-    let rubric: Option<ClassificationRubric> =
-        llm.classification_rubric.map(converted).transpose()?;
+    let rubric: Option<ClassificationRubric> = llm
+        .classification_rubric
+        .map(|rubric| {
+            let value = serde_json::to_value(rubric)?;
+            serde_json::from_value(value)
+        })
+        .transpose()?;
     if let Some(definitions) = &input.tiers.definitions {
         return Ok(custom_tier_prompt(
             definitions,
@@ -147,14 +151,4 @@ fn system_prompt(
             rubric,
         )?),
     }
-}
-
-// both sides spell the same wire values, so the serde round-trip is the conversion and proves the parity
-fn converted<Declared, Resolved>(declared: Declared) -> Result<Resolved, ClassifierError>
-where
-    Declared: Serialize,
-    Resolved: DeserializeOwned,
-{
-    let value = serde_json::to_value(declared)?;
-    Ok(serde_json::from_value(value)?)
 }
