@@ -1,5 +1,8 @@
 task: B3886
 deviations:
+  - what: "A refused scrape answers LiteLLM's JSON string with the error message and the require_auth_for_metrics_endpoint hint, not betterlite's error object envelope."
+    why: "Clients that parse the metrics auth failure expect LiteLLM's message shape, and the hint tells an operator how to turn the check off."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L76-L101
   - what: "GET /metrics and every path under it answer the scrape directly, where Starlette's mount first answers 307 to /metrics/."
     why: "Scrapers follow the redirect, so the answer they end up with is the same, one round trip sooner."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L4591
