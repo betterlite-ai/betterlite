@@ -1,5 +1,6 @@
 name: service-id-and-policy-order
 config: |-
+  model_list: []
   general_settings:
     master_key: sk-test
   litellm_settings:

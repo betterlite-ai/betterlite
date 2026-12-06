@@ -1,5 +1,6 @@
 name: normal-and-service-success
 config: |-
+  model_list: []
   general_settings:
     master_key: sk-test
 env: {}

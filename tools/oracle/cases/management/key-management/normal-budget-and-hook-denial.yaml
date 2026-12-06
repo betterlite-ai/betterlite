@@ -1,5 +1,6 @@
 name: normal-budget-and-hook-denial
 config: |-
+  model_list: []
   general_settings:
     master_key: sk-test
 env: {}
