@@ -38,7 +38,7 @@ struct ResetStatus {
 struct NullResponse;
 
 // the maintenance routes answer 401 for an unknown caller, then again when the server has no database
-struct AuthorizedStore(Arc<dyn DiagnosticsStore>);
+pub(super) struct AuthorizedStore(Arc<dyn DiagnosticsStore>);
 
 impl FromRequestParts<DiagnosticsState> for AuthorizedStore {
     type Rejection = Response;

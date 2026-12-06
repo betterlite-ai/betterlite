@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 
 // LiteLLM opens the refresh client with http_client={"timeout": 6000}
-pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(6000);
+pub const REFRESH_TIMEOUT: Duration = Duration::from_mins(100);
 
 const REFRESH_SQL: &str = r#"REFRESH MATERIALIZED VIEW "MonthlyGlobalSpend""#;
 

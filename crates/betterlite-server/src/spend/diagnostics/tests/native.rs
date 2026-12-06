@@ -220,7 +220,7 @@ async fn a_team_reset_failure_keeps_the_key_write() {
         .await
         .unwrap()
         .get("spend");
-    assert_eq!(key_spend, 0.0);
+    assert_eq!(key_spend.to_bits(), 0_u64);
     client
         .batch_execute(r#"DROP TABLE "LiteLLM_TeamTable""#)
         .await
@@ -240,7 +240,7 @@ async fn a_team_reset_failure_keeps_the_key_write() {
         .await
         .unwrap()
         .get("spend");
-    assert_eq!(remaining, 0.0);
+    assert_eq!(remaining.to_bits(), 0_u64);
 }
 
 #[tokio::test]

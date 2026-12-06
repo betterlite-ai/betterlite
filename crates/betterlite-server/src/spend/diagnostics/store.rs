@@ -159,7 +159,7 @@ impl PostgresDiagnosticsStore {
     async fn decoded<T, Q>(&self, query: &Q) -> Result<Option<Vec<T>>, DiagnosticsStoreError>
     where
         T: ChartRow,
-        Q: QueryParameters,
+        Q: QueryParameters + Sync,
     {
         let rows = self.fetch(T::SQL, &query.parameters()).await?;
         let mut values = Vec::with_capacity(rows.len());

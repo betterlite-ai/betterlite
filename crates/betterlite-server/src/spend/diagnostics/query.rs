@@ -55,8 +55,8 @@ impl PartialEq for EndUserSpendBody {
     }
 }
 
-fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
-    match (left, right) {
+fn same_api_key(left_key: Option<&SecretString>, right_key: Option<&SecretString>) -> bool {
+    match (left_key, right_key) {
         (None, None) => true,
         (Some(left), Some(right)) => left.expose_secret() == right.expose_secret(),
         (None, Some(_)) | (Some(_), None) => false,

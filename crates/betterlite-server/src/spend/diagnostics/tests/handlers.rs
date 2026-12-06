@@ -149,9 +149,9 @@ async fn a_chart_store_failure_uses_the_route_caught_status(
     #[case] path: &str,
     #[case] status: u16,
 ) {
-    let mut store = fake_store();
-    store.failing = true;
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.failing = true;
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         &chart_uri(path),
@@ -191,10 +191,10 @@ async fn a_none_chart_result_is_an_empty_array(#[case] path: &str) {
 )]
 #[tokio::test]
 async fn an_empty_chart_result_keeps_the_route_shape(#[case] path: &str, #[case] body: &str) {
-    let mut store = fake_store();
-    store.deployment = Some(Vec::new());
-    store.exceptions = Some(Vec::new());
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.deployment = Some(Vec::new());
+    fake.exceptions = Some(Vec::new());
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         &chart_uri(path),
@@ -226,9 +226,9 @@ fn ranked_deployment_rows() -> Vec<DeploymentExceptionRow> {
 
 #[tokio::test]
 async fn the_deployment_chart_ranks_deployments_and_keeps_the_top_ten() {
-    let mut store = fake_store();
-    store.deployment = Some(ranked_deployment_rows());
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.deployment = Some(ranked_deployment_rows());
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         &chart_uri(DEPLOYMENT_PATH),
@@ -255,12 +255,12 @@ async fn the_deployment_chart_ranks_deployments_and_keeps_the_top_ten() {
 
 #[tokio::test]
 async fn the_deployment_chart_sorts_each_deployments_days() {
-    let mut store = fake_store();
-    store.deployment = Some(vec![
+    let mut fake = fake_store();
+    fake.deployment = Some(vec![
         deployment_row("https://alpha", day(1, 23), 2),
         deployment_row("https://alpha", day(1, 22), 1),
     ]);
-    let store = Arc::new(store);
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         &chart_uri(DEPLOYMENT_PATH),
@@ -282,13 +282,13 @@ async fn the_deployment_chart_sorts_each_deployments_days() {
 
 #[tokio::test]
 async fn the_ungrouped_chart_sorts_month_day_labels_and_sums() {
-    let mut store = fake_store();
-    store.exceptions = Some(vec![
+    let mut fake = fake_store();
+    fake.exceptions = Some(vec![
         exception_row(day(1, 22), 10),
         exception_row(day(2, 1), 5),
         exception_row(day(1, 23), 12),
     ]);
-    let store = Arc::new(store);
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         &chart_uri(EXCEPTIONS_PATH),
@@ -310,9 +310,9 @@ async fn the_ungrouped_chart_sorts_month_day_labels_and_sums() {
 
 #[tokio::test]
 async fn all_end_users_returns_distinct_values_including_null() {
-    let mut store = fake_store();
-    store.end_users = Some(vec![Some("alice".to_owned()), None, Some("bob".to_owned())]);
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.end_users = Some(vec![Some("alice".to_owned()), None, Some("bob".to_owned())]);
+    let store = Arc::new(fake);
     let reply = call(
         Method::GET,
         ALL_END_USERS_PATH,
@@ -485,9 +485,9 @@ async fn a_body_over_one_mebibyte_is_rejected_before_decoding() {
 
 #[tokio::test]
 async fn an_end_user_store_failure_is_the_internal_error() {
-    let mut store = fake_store();
-    store.failing = true;
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.failing = true;
+    let store = Arc::new(fake);
     let reply = call(
         Method::POST,
         END_USERS_SPEND_PATH,
@@ -523,9 +523,9 @@ async fn reset_writes_keys_then_teams_and_reports_success() {
 
 #[tokio::test]
 async fn a_team_reset_failure_keeps_the_key_reset() {
-    let mut store = fake_store();
-    store.team_write_fails = true;
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.team_write_fails = true;
+    let store = Arc::new(fake);
     let reply = call(
         Method::POST,
         RESET_PATH,
@@ -541,9 +541,9 @@ async fn a_team_reset_failure_keeps_the_key_reset() {
 
 #[tokio::test]
 async fn a_key_reset_failure_stops_before_the_team_write() {
-    let mut store = fake_store();
-    store.failing = true;
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.failing = true;
+    let store = Arc::new(fake);
     let reply = call(
         Method::POST,
         RESET_PATH,
@@ -583,9 +583,9 @@ async fn the_spend_maintenance_routes_without_a_database_are_the_proxy_exception
 async fn refresh_returns_null_unless_the_relation_is_a_materialized_view(
     #[case] relkind: Option<&str>,
 ) {
-    let mut store = fake_store();
-    store.relkind = relkind.map(str::to_owned);
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.relkind = relkind.map(str::to_owned);
+    let store = Arc::new(fake);
     let refresh = Arc::new(fake_refresh(false));
     let reply = call(
         Method::POST,
@@ -603,9 +603,9 @@ async fn refresh_returns_null_unless_the_relation_is_a_materialized_view(
 
 #[tokio::test]
 async fn a_probe_failure_reads_as_no_view() {
-    let mut store = fake_store();
-    store.failing = true;
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.failing = true;
+    let store = Arc::new(fake);
     let refresh = Arc::new(fake_refresh(false));
     let reply = call(
         Method::POST,
@@ -631,9 +631,9 @@ async fn a_probe_failure_reads_as_no_view() {
 )]
 #[tokio::test]
 async fn refresh_reports_success_and_failure_with_200(#[case] failure: bool, #[case] body: &str) {
-    let mut store = fake_store();
-    store.relkind = Some("m".to_owned());
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.relkind = Some("m".to_owned());
+    let store = Arc::new(fake);
     let refresh = Arc::new(fake_refresh(failure));
     let reply = call(
         Method::POST,
@@ -651,9 +651,9 @@ async fn refresh_reports_success_and_failure_with_200(#[case] failure: bool, #[c
 
 #[tokio::test]
 async fn a_missing_refresh_connection_answers_the_failure_body() {
-    let mut store = fake_store();
-    store.relkind = Some("m".to_owned());
-    let store = Arc::new(store);
+    let mut fake = fake_store();
+    fake.relkind = Some("m".to_owned());
+    let store = Arc::new(fake);
     let reply = call(
         Method::POST,
         REFRESH_PATH,

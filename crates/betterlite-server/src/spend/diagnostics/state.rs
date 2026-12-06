@@ -38,7 +38,7 @@ pub fn production_state(
     environment: &BTreeMap<String, String>,
     secrets: &SecretLookup,
 ) -> DiagnosticsState {
-    let store: Option<Arc<dyn DiagnosticsStore>> = store.map(|database| {
+    let diagnostics: Option<Arc<dyn DiagnosticsStore>> = store.map(|database| {
         let handle: Arc<dyn DiagnosticsStore> =
             Arc::new(PostgresDiagnosticsStore { store: database });
         handle
@@ -49,7 +49,7 @@ pub fn production_state(
             handle
         });
     DiagnosticsState {
-        store,
+        store: diagnostics,
         refresh,
         clock: Arc::new(SystemClock),
     }

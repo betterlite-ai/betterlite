@@ -55,12 +55,12 @@ fn spend_window<'request>(
 pub(super) async fn end_users_spend_respond(
     State(state): State<DiagnosticsState>,
     identity: Option<Extension<AuthContext>>,
-    body: Bytes,
+    raw_body: Bytes,
 ) -> Response {
     if identity.is_none() {
         return unauthenticated();
     }
-    let body = match decode_end_users_body(&body) {
+    let body = match decode_end_users_body(&raw_body) {
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };

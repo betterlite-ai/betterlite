@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -51,7 +51,10 @@ impl FakeStore {
     }
 
     fn record(&self, call: String) -> Result<(), DiagnosticsStoreError> {
-        self.calls.lock().unwrap().push(call);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
         if self.failing {
             return Err(DiagnosticsStoreError::Database(DbError::NoDbConnected));
         }
@@ -59,7 +62,7 @@ impl FakeStore {
     }
 }
 
-fn chart_call(name: &str, request: ChartRequest<'_>) -> String {
+fn chart_call(name: &str, request: &ChartRequest<'_>) -> String {
     format!(
         "{name}({},{},{})",
         request.start.to_rfc3339(),
@@ -68,7 +71,7 @@ fn chart_call(name: &str, request: ChartRequest<'_>) -> String {
     )
 }
 
-fn spend_call(request: EndUserSpendRequest<'_>) -> String {
+fn spend_call(request: &EndUserSpendRequest<'_>) -> String {
     let start = request.start.to_rfc3339();
     let end = request.end.to_rfc3339();
     let api_key = request.api_key.unwrap_or("<none>");
@@ -81,7 +84,7 @@ impl DiagnosticsStore for FakeStore {
         &self,
         request: ChartRequest<'_>,
     ) -> Result<Option<Vec<DeploymentExceptionRow>>, DiagnosticsStoreError> {
-        self.record(chart_call("deployment_exceptions", request))?;
+        self.record(chart_call("deployment_exceptions", &request))?;
         Ok(self.deployment.clone())
     }
 
@@ -89,7 +92,7 @@ impl DiagnosticsStore for FakeStore {
         &self,
         request: ChartRequest<'_>,
     ) -> Result<Option<Vec<ExceptionRow>>, DiagnosticsStoreError> {
-        self.record(chart_call("exceptions", request))?;
+        self.record(chart_call("exceptions", &request))?;
         Ok(self.exceptions.clone())
     }
 
@@ -102,7 +105,7 @@ impl DiagnosticsStore for FakeStore {
         &self,
         request: EndUserSpendRequest<'_>,
     ) -> Result<Vec<EndUserSpendRow>, DiagnosticsStoreError> {
-        self.record(spend_call(request))?;
+        self.record(spend_call(&request))?;
         Ok(self.spend.clone())
     }
 
@@ -173,17 +176,17 @@ pub(super) fn state(
     refresh: Option<&Arc<FakeRefresh>>,
     now: DateTime<Utc>,
 ) -> DiagnosticsState {
-    let store: Option<Arc<dyn DiagnosticsStore>> = store.map(|fake| {
+    let store_port: Option<Arc<dyn DiagnosticsStore>> = store.map(|fake| {
         let handle: Arc<dyn DiagnosticsStore> = Arc::<FakeStore>::clone(fake);
         handle
     });
-    let refresh: Option<Arc<dyn MaterializedViewRefresh>> = refresh.map(|fake| {
+    let refresh_port: Option<Arc<dyn MaterializedViewRefresh>> = refresh.map(|fake| {
         let handle: Arc<dyn MaterializedViewRefresh> = Arc::<FakeRefresh>::clone(fake);
         handle
     });
     DiagnosticsState {
-        store,
-        refresh,
+        store: store_port,
+        refresh: refresh_port,
         clock: Arc::new(FixedClock(now)),
     }
 }
