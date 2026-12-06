@@ -68,10 +68,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         let built: Arc<dyn TeamLoggingStore> = Arc::new(PostgresTeamLoggingStore { store: cloned });
         built
     });
-    let audit_store = writer.as_ref().map_or_else(
-        || PostgresStore { pool: None },
-        |connection| PostgresStore::clone(connection),
-    );
+    let audit_store = writer
+        .as_ref()
+        .map_or_else(|| PostgresStore { pool: None }, PostgresStore::clone);
     let team_logging = TeamLoggingState {
         store,
         cipher: stored_cipher(state.config.general_settings.cipher.clone()),
