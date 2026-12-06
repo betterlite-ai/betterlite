@@ -10,12 +10,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::passthrough_websocket::Settings;
 
 use super::helpers::{MISSING_AUTHENTICATION, internal_error, is_websocket_upgrade};
-use super::openai_proxy_route;
 use super::ports::PassThroughRoutePort;
 use super::socket::{
     ModelAllowlistPort, SocketAuth, SocketRoute, SocketServePort, WebSocketRelayPort,
 };
 use super::websocket::{OpenAiWebSocketDeps, openai_websocket_route};
+use super::{OpenAiProxyRouteArgs, openai_proxy_route};
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 
 pub struct OpenAiRouterDeps {
@@ -52,14 +52,14 @@ async fn openai_route(
     if request.method() == Method::GET && is_websocket_upgrade(&request) {
         return openai_socket(deps, endpoint, request, key).await;
     }
-    openai_proxy_route(
-        &endpoint,
+    openai_proxy_route(OpenAiProxyRouteArgs {
+        endpoint: &endpoint,
         request,
-        Response::new(Body::empty()),
-        &key,
-        Arc::clone(&deps.handler),
-        &deps.credentials,
-    )
+        response: Response::new(Body::empty()),
+        key: &key,
+        handler: Arc::clone(&deps.handler),
+        credentials: deps.credentials.as_ref(),
+    })
     .await
 }
 

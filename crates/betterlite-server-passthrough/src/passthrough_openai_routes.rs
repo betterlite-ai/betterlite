@@ -146,24 +146,26 @@ pub async fn openai_pass_through(args: OpenAiPassThroughArgs<'_>) -> Response {
         .await
 }
 
-pub async fn openai_proxy_route(
-    endpoint: &str,
-    request: Request,
-    response: Response,
-    key: &UserAPIKeyAuth,
-    handler: Arc<dyn PassThroughRoutePort>,
-    credentials: &PassthroughEndpointRouter,
-) -> Response {
-    let base_target_url = openai_base_target_url(credentials);
-    let Some(api_key) = credentials.get_credentials("openai", None) else {
+pub struct OpenAiProxyRouteArgs<'args> {
+    pub endpoint: &'args str,
+    pub request: Request,
+    pub response: Response,
+    pub key: &'args UserAPIKeyAuth,
+    pub handler: Arc<dyn PassThroughRoutePort>,
+    pub credentials: &'args PassthroughEndpointRouter,
+}
+
+pub async fn openai_proxy_route(args: OpenAiProxyRouteArgs<'_>) -> Response {
+    let base_target_url = openai_base_target_url(args.credentials);
+    let Some(api_key) = args.credentials.get_credentials("openai", None) else {
         return internal_error(MISSING_OPENAI_KEY);
     };
     openai_pass_through(OpenAiPassThroughArgs {
-        endpoint,
-        request,
-        response,
-        key,
-        handler,
+        endpoint: args.endpoint,
+        request: args.request,
+        response: args.response,
+        key: args.key,
+        handler: args.handler,
         base_target_url: &base_target_url,
         api_key: Some(&api_key),
         provider: ProviderId::Openai,
@@ -188,6 +190,7 @@ pub async fn openai_ws_refusal(
     restricted.then_some(RESTRICTED_REFUSAL)
 }
 
+#[must_use]
 pub fn negotiated_subprotocol(socket: &dyn RouteSocket) -> Option<String> {
     let header = socket
         .headers()

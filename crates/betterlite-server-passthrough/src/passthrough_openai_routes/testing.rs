@@ -139,7 +139,8 @@ impl StaticAllowlists {
 #[async_trait]
 impl ModelAllowlistPort for StaticAllowlists {
     async fn model_allowlists(&self, _auth: &UserAPIKeyAuth) -> Vec<Vec<String>> {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
         self.lists.clone()
     }
 }
