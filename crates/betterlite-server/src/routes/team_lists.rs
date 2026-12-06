@@ -159,7 +159,10 @@ async fn ui_list(state: &TeamListState, params: &UiParams) -> Response {
         return no_db(StatusCode::INTERNAL_SERVER_ERROR, UI_NO_DB);
     };
     match ui_view_teams(client, params).await {
-        Ok(teams) => Json(teams).into_response(),
+        Ok(teams) => {
+            let fields: Vec<_> = teams.iter().map(|team| &team.fields).collect();
+            Json(fields).into_response()
+        }
         Err(error) => ui_failure(&error),
     }
 }

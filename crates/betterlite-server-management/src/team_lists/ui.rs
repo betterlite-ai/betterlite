@@ -44,7 +44,7 @@ pub async fn ui_view_teams(
         params.page.saturating_sub(1).saturating_mul(page_size),
     ));
     values.push(SqlValue::BigInt(page_size));
-    let offset_index = values.len() - 1;
+    let offset_index = values.len().saturating_sub(1);
     let limit_index = values.len();
     let predicate = &rendered.sql;
     let sql = format!(

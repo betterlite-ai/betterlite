@@ -206,7 +206,6 @@ pub(super) fn team_insert(
     team_alias: &str,
     organization_id: Option<&str>,
     roster: &[&str],
-    access_group_ids: &[&str],
     created_at: &str,
 ) -> String {
     let organization =
@@ -216,9 +215,15 @@ pub(super) fn team_insert(
         .map(|user_id| format!("{{\"user_id\":\"{user_id}\",\"role\":\"user\"}}"))
         .collect();
     format!(
-        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, team_alias, organization_id, admins, members, members_with_roles, models, access_group_ids, created_at) VALUES ('{team_id}', '{team_alias}', {organization}, ARRAY[]::text[], {}, '[{}]'::jsonb, ARRAY[]::text[], {}, '{created_at}');",
+        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, team_alias, organization_id, admins, members, members_with_roles, models, created_at) VALUES ('{team_id}', '{team_alias}', {organization}, ARRAY[]::text[], {}, '[{}]'::jsonb, ARRAY[]::text[], '{created_at}');",
         text_array(roster),
-        members.join(","),
+        members.join(",")
+    )
+}
+
+pub(super) fn team_access_groups(team_id: &str, access_group_ids: &[&str]) -> String {
+    format!(
+        "UPDATE \"LiteLLM_TeamTable\" SET access_group_ids = {} WHERE team_id = '{team_id}';",
         text_array(access_group_ids)
     )
 }

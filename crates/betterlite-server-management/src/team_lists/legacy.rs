@@ -48,32 +48,10 @@ pub async fn list_team(
         all_team_memberships(client.writer, &team_ids, params.user_id.as_deref()).await?;
     let mut responses = Vec::with_capacity(teams.len());
     for record in &teams {
-        let id = team_id_of(record);
-        let keys = match id.as_deref() {
-            Some(team_id) => read_keys(client, team_id).await?,
-            None => Vec::new(),
+        let Some(row) = response_row(client, record, &memberships).await? else {
+            continue;
         };
-        let team = match decode_team_record(Some(record)) {
-            Ok(Some(team)) => team,
-            Ok(None) => continue,
-            Err(error) => {
-                let team_id = id.as_deref().unwrap_or("");
-                tracing::error!(
-                    "Invalid team object for team_id: {team_id}. team_object={record:?}. Error: {error}"
-                );
-                continue;
-            }
-        };
-        let team_memberships = memberships
-            .iter()
-            .filter(|membership| Some(membership.team_id.as_str()) == id.as_deref())
-            .cloned()
-            .collect();
-        responses.push(TeamListResponseObject {
-            team,
-            team_memberships,
-            keys,
-        });
+        responses.push(row);
     }
     responses.sort_by(|left, right| {
         let left_alias = left.team.fields.base.team_alias.as_deref().unwrap_or("");
@@ -84,6 +62,39 @@ pub async fn list_team(
         responses,
         params.organization_id.as_deref(),
     ))
+}
+
+async fn response_row(
+    client: PrismaClient<'_>,
+    record: &TeamRecord,
+    memberships: &[LiteLLMTeamMembership],
+) -> Result<Option<TeamListResponseObject>, TeamListError> {
+    let id = team_id_of(record);
+    let keys = match id.as_deref() {
+        Some(team_id) => read_keys(client, team_id).await?,
+        None => Vec::new(),
+    };
+    let team = match decode_team_record(Some(record)) {
+        Ok(Some(team)) => team,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            let missing = id.as_deref().unwrap_or("");
+            tracing::error!(
+                "Invalid team object for team_id: {missing}. team_object={record:?}. Error: {error}"
+            );
+            return Ok(None);
+        }
+    };
+    let team_memberships = memberships
+        .iter()
+        .filter(|membership| Some(membership.team_id.as_str()) == id.as_deref())
+        .cloned()
+        .collect();
+    Ok(Some(TeamListResponseObject {
+        team,
+        team_memberships,
+        keys,
+    }))
 }
 
 fn filter_organization(
@@ -115,37 +126,57 @@ async fn authorized_teams(
         (user_id, identity.user_id.as_deref()),
         (Some(wanted), Some(owner)) if wanted == owner
     );
-    let mut allowed_org_ids: Option<Vec<String>> = None;
-    if !user_api_key_has_admin_view(caller) {
-        if let Some(owner) = identity.user_id.as_deref() {
-            let request = UserLookupRequest {
-                user_id: Some(owner),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: None,
-            };
-            let found = lookup
-                .get_user_object(request)
-                .await
-                .map_err(TeamListQueryError::from)?;
-            let org_ids = found.as_ref().map(administered_org_ids).unwrap_or_default();
-            allowed_org_ids = (!org_ids.is_empty()).then_some(org_ids);
-        }
-        if allowed_org_ids.is_none() && !is_own_query {
-            let role = identity
-                .user_role
-                .map_or_else(|| String::from("None"), |role| role.to_string());
-            return Err(TeamListError::Query(TeamListQueryError::Rejected(
-                TeamListRejection::OtherTeams { role },
-            )));
-        }
-    }
+    let allowed_org_ids = legacy_org_scope(lookup, caller, &identity, is_own_query).await?;
     let records = match allowed_org_ids.as_deref() {
         Some(org_ids) if !is_own_query => read_records(client, ORG_TEAMS_SQL, &[&org_ids]).await?,
         Some(_) | None => read_records(client, ALL_TEAMS_SQL, &[]).await?,
     };
     Ok(roster_filter(records, user_id))
+}
+
+async fn legacy_org_scope(
+    lookup: &UserLookup,
+    caller: &UserAPIKeyAuth,
+    identity: &TeamCaller,
+    is_own_query: bool,
+) -> Result<Option<Vec<String>>, TeamListError> {
+    if user_api_key_has_admin_view(caller) {
+        return Ok(None);
+    }
+    if let Some(owner) = identity.user_id.as_deref() {
+        let scope = administered_scope(lookup, owner).await?;
+        if scope.is_some() {
+            return Ok(scope);
+        }
+    }
+    if is_own_query {
+        return Ok(None);
+    }
+    let role = identity
+        .user_role
+        .map_or_else(|| String::from("None"), |role| role.to_string());
+    Err(TeamListError::Query(TeamListQueryError::Rejected(
+        TeamListRejection::OtherTeams { role },
+    )))
+}
+
+async fn administered_scope(
+    lookup: &UserLookup,
+    owner: &str,
+) -> Result<Option<Vec<String>>, TeamListQueryError> {
+    let request = UserLookupRequest {
+        user_id: Some(owner),
+        sso_user_id: None,
+        user_email: None,
+        user_id_upsert: false,
+        check_db_only: None,
+    };
+    let found = lookup
+        .get_user_object(request)
+        .await
+        .map_err(TeamListQueryError::from)?;
+    let org_ids = found.as_ref().map(administered_org_ids).unwrap_or_default();
+    Ok((!org_ids.is_empty()).then_some(org_ids))
 }
 
 fn administered_org_ids(user: &LiteLLMUserTable) -> Vec<String> {

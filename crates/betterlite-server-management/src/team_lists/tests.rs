@@ -26,7 +26,7 @@ use super::{TeamListError, UiError};
 use support::{
     FailingStore, Fixture, access_group_insert, auth, capture_logs, database, deleted_team_insert,
     key_insert, lookup_with, membership_insert, membership_row_insert, organization_insert,
-    raw_team_insert, team_insert, user_insert, user_lookup,
+    raw_team_insert, team_access_groups, team_insert, user_insert, user_lookup,
 };
 
 fn v2_params() -> V2Params {
@@ -112,18 +112,7 @@ async fn v2_ids(
     enriched_ids(&response)
 }
 
-#[tokio::test]
-async fn v2_defaults_and_bounds() {
-    let fixture = database(
-        &[
-            team_insert("t1", "one", None, &[], &[], "2024-01-01 00:00:00"),
-            team_insert("t2", "two", None, &[], &[], "2024-01-02 00:00:00"),
-        ]
-        .concat(),
-    )
-    .await;
-    let users = user_lookup(&fixture.store);
-    let params = V2Params::default();
+fn assert_v2_defaults(params: &V2Params) {
     assert_eq!(params.page, 1);
     assert_eq!(params.page_size, 10);
     assert_eq!(params.sort_order, "asc");
@@ -135,6 +124,48 @@ async fn v2_defaults_and_bounds() {
     assert!(params.search.is_none());
     assert!(params.sort_by.is_none());
     assert!(params.status.is_none());
+}
+
+async fn assert_v2_window(users: &UserLookup, fixture: &Fixture) {
+    // an exact team_id filter narrows the page
+    let mut filtered = v2_params();
+    filtered.team_id = Some("t1".to_owned());
+    assert_eq!(
+        v2_ids(users, &admin(), fixture, &filtered).await,
+        vec!["t1".to_owned()]
+    );
+    // the second page's offset is (page - 1) * page_size
+    let mut second = v2_params();
+    second.page = 2;
+    second.page_size = 1;
+    assert_eq!(
+        v2_ids(users, &admin(), fixture, &second).await,
+        vec!["t1".to_owned()]
+    );
+    // the page size zero the route rejects cannot divide by zero here
+    let mut guarded = v2_params();
+    guarded.page_size = 0;
+    let response = list_team_v2(users, &admin(), fixture.client(), &guarded)
+        .await
+        .unwrap();
+    assert_eq!(response.page_size, 0);
+    assert_eq!(response.total_pages, 2);
+    assert_eq!(response.teams.len(), 1);
+}
+
+#[tokio::test]
+async fn v2_defaults_and_bounds() {
+    let fixture = database(
+        &[
+            team_insert("t1", "one", None, &[], "2024-01-01 00:00:00"),
+            team_insert("t2", "two", None, &[], "2024-01-02 00:00:00"),
+        ]
+        .concat(),
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    let params = V2Params::default();
+    assert_v2_defaults(&params);
     let page = list_team_v2(&users, &admin(), fixture.client(), &params)
         .await
         .unwrap();
@@ -143,64 +174,53 @@ async fn v2_defaults_and_bounds() {
     assert_eq!(page.total, 2);
     assert_eq!(page.total_pages, 1);
     assert_eq!(enriched_ids(&page), vec!["t2".to_owned(), "t1".to_owned()]);
-    // an exact team_id filter narrows the page
-    let mut filtered = v2_params();
-    filtered.team_id = Some("t1".to_owned());
-    assert_eq!(
-        v2_ids(&users, &admin(), &fixture, &filtered).await,
-        vec!["t1".to_owned()]
-    );
-    // the second page's offset is (page - 1) * page_size
-    let mut second = v2_params();
-    second.page = 2;
-    second.page_size = 1;
-    assert_eq!(
-        v2_ids(&users, &admin(), &fixture, &second).await,
-        vec!["t1".to_owned()]
-    );
-    // the page size zero the route rejects cannot divide by zero here
-    let mut guarded = v2_params();
-    guarded.page_size = 0;
-    let response = list_team_v2(&users, &admin(), fixture.client(), &guarded)
-        .await
-        .unwrap();
-    assert_eq!(response.page_size, 0);
-    assert_eq!(response.total_pages, 2);
-    assert_eq!(response.teams.len(), 1);
+    assert_v2_window(&users, &fixture).await;
     fixture.close().await;
 }
 
-#[tokio::test]
-async fn scope_before_status() {
-    let fixture = database(
-        &[
-            user_insert("u1", &[]),
-            user_insert("u3", &[]),
-            team_insert("t1", "one", None, &[], &[], "2024-01-01 00:00:00"),
-        ]
-        .concat(),
-    )
-    .await;
-    let users = user_lookup(&fixture.store);
+async fn assert_status_rejections(users: &UserLookup, fixture: &Fixture) {
     let mut active = v2_params();
     active.status = Some("active".to_owned());
-    let admin_error = list_team_v2(&users, &admin(), fixture.client(), &active)
+    let admin_error = list_team_v2(users, &admin(), fixture.client(), &active)
         .await
         .unwrap_err();
     assert!(matches!(admin_error, TeamListError::InvalidStatus));
     let mut deleted = v2_params();
     deleted.status = Some("Deleted".to_owned());
     assert!(matches!(
-        list_team_v2(&users, &admin(), fixture.client(), &deleted)
+        list_team_v2(users, &admin(), fixture.client(), &deleted)
             .await
             .unwrap_err(),
         TeamListError::InvalidStatus
     ));
+    // a proxy viewer has the admin view and reaches the same status literal
+    assert!(matches!(
+        list_team_v2(users, &viewer(), fixture.client(), &active)
+            .await
+            .unwrap_err(),
+        TeamListError::InvalidStatus
+    ));
+}
+
+async fn assert_own_scope_before_status(users: &UserLookup, fixture: &Fixture) {
+    // the caller's own id passes the scope and then meets the status literal
+    let mut own = v2_params();
+    own.user_id = Some("u1".to_owned());
+    own.status = Some("active".to_owned());
+    assert!(matches!(
+        list_team_v2(users, &regular("u1"), fixture.client(), &own)
+            .await
+            .unwrap_err(),
+        TeamListError::InvalidStatus
+    ));
+}
+
+async fn assert_foreign_before_status(users: &UserLookup, fixture: &Fixture) {
     // another user's id is refused before the status literal is read
     let mut foreign = v2_params();
     foreign.user_id = Some("u3".to_owned());
     foreign.status = Some("active".to_owned());
-    let denied = list_team_v2(&users, &regular("u1"), fixture.client(), &foreign)
+    let denied = list_team_v2(users, &regular("u1"), fixture.client(), &foreign)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -208,28 +228,12 @@ async fn scope_before_status() {
         Some(TeamListRejection::OtherTeams { .. })
     ));
     assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
-    // the caller's own id passes the scope and then meets the status literal
-    let mut own = v2_params();
-    own.user_id = Some("u1".to_owned());
-    own.status = Some("active".to_owned());
-    assert!(matches!(
-        list_team_v2(&users, &regular("u1"), fixture.client(), &own)
-            .await
-            .unwrap_err(),
-        TeamListError::InvalidStatus
-    ));
-    // a proxy viewer has the admin view and reaches the same status literal
-    assert!(matches!(
-        list_team_v2(&users, &viewer(), fixture.client(), &active)
-            .await
-            .unwrap_err(),
-        TeamListError::InvalidStatus
-    ));
-    let seen = list_team_v2(&users, &viewer(), fixture.client(), &V2Params::default())
-        .await
-        .unwrap();
-    assert_eq!(seen.total, 1);
+}
+
+async fn assert_lookup_failure_before_status(fixture: &Fixture) {
     // a failing user read escapes before the status literal
+    let mut active = v2_params();
+    active.status = Some("active".to_owned());
     let failing: Arc<dyn UserStore> = Arc::new(FailingStore);
     let broken = lookup_with(failing);
     let lookup_error = list_team_v2(&broken, &regular("u1"), fixture.client(), &active)
@@ -240,6 +244,28 @@ async fn scope_before_status() {
         &lookup_error,
         TeamListError::Query(TeamListQueryError::Lookup(_))
     ));
+}
+
+#[tokio::test]
+async fn scope_before_status() {
+    let fixture = database(
+        &[
+            user_insert("u1", &[]),
+            user_insert("u3", &[]),
+            team_insert("t1", "one", None, &[], "2024-01-01 00:00:00"),
+        ]
+        .concat(),
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    assert_status_rejections(&users, &fixture).await;
+    assert_own_scope_before_status(&users, &fixture).await;
+    assert_foreign_before_status(&users, &fixture).await;
+    assert_lookup_failure_before_status(&fixture).await;
+    let seen = list_team_v2(&users, &viewer(), fixture.client(), &V2Params::default())
+        .await
+        .unwrap();
+    assert_eq!(seen.total, 1);
     fixture.close().await;
 }
 
@@ -278,9 +304,9 @@ async fn sort_column_order_matrix(
 ) {
     let fixture = database(
         &[
-            team_insert("t1", "b", None, &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t2", "a", None, &[], &[], "2024-01-03 00:00:00"),
-            team_insert("t3", "c", None, &[], &[], "2024-01-01 00:00:00"),
+            team_insert("t1", "b", None, &[], "2024-01-02 00:00:00"),
+            team_insert("t2", "a", None, &[], "2024-01-03 00:00:00"),
+            team_insert("t3", "c", None, &[], "2024-01-01 00:00:00"),
         ]
         .concat(),
     )
@@ -305,9 +331,9 @@ async fn sort_column_order_matrix(
 async fn unknown_sort_column_uses_created_at_desc(#[case] sort_by: Option<&str>) {
     let fixture = database(
         &[
-            team_insert("t1", "b", None, &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t2", "a", None, &[], &[], "2024-01-03 00:00:00"),
-            team_insert("t3", "c", None, &[], &[], "2024-01-01 00:00:00"),
+            team_insert("t1", "b", None, &[], "2024-01-02 00:00:00"),
+            team_insert("t2", "a", None, &[], "2024-01-03 00:00:00"),
+            team_insert("t3", "c", None, &[], "2024-01-01 00:00:00"),
         ]
         .concat(),
     )
@@ -323,19 +349,39 @@ async fn unknown_sort_column_uses_created_at_desc(#[case] sort_by: Option<&str>)
     fixture.close().await;
 }
 
+fn assert_enriched_first(first: &TeamListItem) {
+    assert_eq!(first.members_count, 2);
+    assert_eq!(first.keys_count, 3);
+    assert_eq!(
+        first.access_group_models.as_deref(),
+        Some(["m1".to_owned(), "m2".to_owned(), "m3".to_owned()].as_slice())
+    );
+    assert_eq!(
+        first.access_group_mcp_server_ids.as_deref(),
+        Some(["s1".to_owned()].as_slice())
+    );
+    assert_eq!(
+        first.access_group_agent_ids.as_deref(),
+        Some(["a1".to_owned()].as_slice())
+    );
+    assert!(first.team.fields.litellm_model_table.is_none());
+}
+
+fn assert_plain_second(second: &TeamListItem) {
+    assert_eq!(second.members_count, 0);
+    assert_eq!(second.keys_count, 1);
+    assert!(second.access_group_models.is_none());
+    assert!(second.access_group_mcp_server_ids.is_none());
+    assert!(second.access_group_agent_ids.is_none());
+}
+
 #[tokio::test]
 async fn live_counts_and_group_unions() {
     let fixture = database(
         &[
-            team_insert(
-                "t1",
-                "one",
-                None,
-                &["u1", "u2"],
-                &["g1", "g2", "missing"],
-                "2024-01-01 00:00:00",
-            ),
-            team_insert("t2", "two", None, &[], &[], "2024-01-02 00:00:00"),
+            team_insert("t1", "one", None, &["u1", "u2"], "2024-01-01 00:00:00"),
+            team_insert("t2", "two", None, &[], "2024-01-02 00:00:00"),
+            team_access_groups("t1", &["g1", "g2", "missing"]),
             key_insert("k1", "t1"),
             key_insert("k2", "t1"),
             key_insert("k3", "t1"),
@@ -357,28 +403,8 @@ async fn live_counts_and_group_unions() {
         enriched_ids(&response),
         vec!["t1".to_owned(), "t2".to_owned()]
     );
-    let first = item(&response.teams[0]);
-    assert_eq!(first.members_count, 2);
-    assert_eq!(first.keys_count, 3);
-    assert_eq!(
-        first.access_group_models.as_deref(),
-        Some(["m1".to_owned(), "m2".to_owned(), "m3".to_owned()].as_slice())
-    );
-    assert_eq!(
-        first.access_group_mcp_server_ids.as_deref(),
-        Some(["s1".to_owned()].as_slice())
-    );
-    assert_eq!(
-        first.access_group_agent_ids.as_deref(),
-        Some(["a1".to_owned()].as_slice())
-    );
-    assert!(first.team.fields.litellm_model_table.is_none());
-    let second = item(&response.teams[1]);
-    assert_eq!(second.members_count, 0);
-    assert_eq!(second.keys_count, 1);
-    assert!(second.access_group_models.is_none());
-    assert!(second.access_group_mcp_server_ids.is_none());
-    assert!(second.access_group_agent_ids.is_none());
+    assert_enriched_first(item(&response.teams[0]));
+    assert_plain_second(item(&response.teams[1]));
     fixture.close().await;
 }
 
@@ -387,7 +413,7 @@ async fn deleted_page_projection() {
     let fixture = database(
         &[
             deleted_team_insert("gone", &["u1"]),
-            team_insert("live", "live", None, &[], &[], "2024-01-01 00:00:00"),
+            team_insert("live", "live", None, &[], "2024-01-01 00:00:00"),
         ]
         .concat(),
     )
@@ -422,13 +448,28 @@ async fn deleted_page_projection() {
     fixture.close().await;
 }
 
+async fn assert_saturated_page(users: &UserLookup, fixture: &Fixture) {
+    // a page beyond i64 saturates the offset instead of overflowing (documented deviation)
+    let mut saturated = v2_params();
+    saturated.page = i64::MAX;
+    saturated.page_size = 100;
+    let response = list_team_v2(users, &admin(), fixture.client(), &saturated)
+        .await
+        .unwrap();
+    assert!(response.teams.is_empty());
+    assert_eq!(response.total, 3);
+    assert_eq!(response.page, i64::MAX);
+    assert_eq!(response.page_size, 100);
+    assert_eq!(response.total_pages, 1);
+}
+
 #[tokio::test]
 async fn page_beyond_total() {
     let fixture = database(
         &[
-            team_insert("t1", "one", None, &[], &[], "2024-01-01 00:00:00"),
-            team_insert("t2", "two", None, &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t3", "three", None, &[], &[], "2024-01-03 00:00:00"),
+            team_insert("t1", "one", None, &[], "2024-01-01 00:00:00"),
+            team_insert("t2", "two", None, &[], "2024-01-02 00:00:00"),
+            team_insert("t3", "three", None, &[], "2024-01-03 00:00:00"),
         ]
         .concat(),
     )
@@ -449,105 +490,80 @@ async fn page_beyond_total() {
     assert_eq!(response.page, 5);
     assert_eq!(response.page_size, 2);
     assert_eq!(response.total_pages, 2);
-    // a page beyond i64 saturates the offset instead of overflowing (documented deviation)
-    let mut saturated = v2_params();
-    saturated.page = i64::MAX;
-    saturated.page_size = 100;
-    let response = list_team_v2(&users, &admin(), fixture.client(), &saturated)
-        .await
-        .unwrap();
-    assert!(response.teams.is_empty());
-    assert_eq!(response.total, 3);
-    assert_eq!(response.page, i64::MAX);
-    assert_eq!(response.page_size, 100);
-    assert_eq!(response.total_pages, 1);
+    assert_saturated_page(&users, &fixture).await;
     fixture.close().await;
 }
 
-#[tokio::test]
-async fn legacy_explicit_self_scope() {
-    let fixture = database(
-        &[
-            organization_insert("org-1"),
-            organization_insert("org-2"),
-            user_insert("u1", &[]),
-            user_insert("u3", &[]),
-            membership_insert("u1", "org-1", "org_admin"),
-            team_insert(
-                "shared",
-                "shared",
-                Some("org-1"),
-                &["u2"],
-                &[],
-                "2024-01-01 00:00:00",
-            ),
-            team_insert(
-                "outside",
-                "outside",
-                Some("org-2"),
-                &["u1"],
-                &[],
-                "2024-01-02 00:00:00",
-            ),
-        ]
-        .concat(),
-    )
-    .await;
-    let users = user_lookup(&fixture.store);
+async fn assert_org_admin_scope(users: &UserLookup, fixture: &Fixture) {
     // an org admin without a user filter sees the administered organization's teams
-    let org_admin = list_team(
-        &users,
+    let rows = list_team(
+        users,
         &regular("u1"),
         fixture.client(),
         &LegacyParams::default(),
     )
     .await
     .unwrap();
-    assert_eq!(legacy_ids(&org_admin), vec!["shared".to_owned()]);
+    assert_eq!(legacy_ids(&rows), vec!["shared".to_owned()]);
+}
+
+async fn assert_own_query_scope(users: &UserLookup, fixture: &Fixture) {
     // the caller's own query reads every team, then keeps the roster hits
     let own = LegacyParams {
         user_id: Some("u1".to_owned()),
         organization_id: None,
     };
-    let own_rows = list_team(&users, &regular("u1"), fixture.client(), &own)
+    let rows = list_team(users, &regular("u1"), fixture.client(), &own)
         .await
         .unwrap();
-    assert_eq!(legacy_ids(&own_rows), vec!["outside".to_owned()]);
+    assert_eq!(legacy_ids(&rows), vec!["outside".to_owned()]);
+}
+
+async fn assert_blank_user_unrestricted(users: &UserLookup, fixture: &Fixture) {
     // an empty user id is falsy and adds no roster restriction
     let blank = LegacyParams {
         user_id: Some(String::new()),
         organization_id: None,
     };
-    let blank_rows = list_team(&users, &admin(), fixture.client(), &blank)
+    let rows = list_team(users, &admin(), fixture.client(), &blank)
         .await
         .unwrap();
     assert_eq!(
-        legacy_ids(&blank_rows),
+        legacy_ids(&rows),
         vec!["outside".to_owned(), "shared".to_owned()]
     );
+}
+
+async fn assert_foreign_user_refused(users: &UserLookup, fixture: &Fixture) {
     // an ordinary user naming another user gets no explicit scope
     let foreign = LegacyParams {
         user_id: Some("u1".to_owned()),
         organization_id: None,
     };
-    let denied = list_team(&users, &regular("u3"), fixture.client(), &foreign)
+    let denied = list_team(users, &regular("u3"), fixture.client(), &foreign)
         .await
         .unwrap_err();
     assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
+}
+
+async fn assert_plain_own_query(users: &UserLookup, fixture: &Fixture) {
     // a plain user without an org admin role may still read their own query
-    let own_plain = LegacyParams {
+    let own = LegacyParams {
         user_id: Some("u3".to_owned()),
         organization_id: None,
     };
     assert!(
-        list_team(&users, &regular("u3"), fixture.client(), &own_plain)
+        list_team(users, &regular("u3"), fixture.client(), &own)
             .await
             .unwrap()
             .is_empty()
     );
-    // and without a user filter the ordinary user is refused outright
+}
+
+async fn assert_plain_refused_without_filter(users: &UserLookup, fixture: &Fixture) {
+    // without a user filter the ordinary user is refused outright
     let refused = list_team(
-        &users,
+        users,
         &regular("u3"),
         fixture.client(),
         &LegacyParams::default(),
@@ -558,18 +574,54 @@ async fn legacy_explicit_self_scope() {
         refused.rejection(),
         Some(TeamListRejection::OtherTeams { .. })
     ));
-    let seen = list_team(
-        &users,
-        &viewer(),
-        fixture.client(),
-        &LegacyParams::default(),
-    )
-    .await
-    .unwrap();
+}
+
+fn legacy_scope_seed() -> String {
+    [
+        organization_insert("org-1"),
+        organization_insert("org-2"),
+        user_insert("u1", &[]),
+        user_insert("u3", &[]),
+        membership_insert("u1", "org-1", "org_admin"),
+        team_insert(
+            "shared",
+            "shared",
+            Some("org-1"),
+            &["u2"],
+            "2024-01-01 00:00:00",
+        ),
+        team_insert(
+            "outside",
+            "outside",
+            Some("org-2"),
+            &["u1"],
+            "2024-01-02 00:00:00",
+        ),
+    ]
+    .concat()
+}
+
+async fn assert_viewer_sees_all(users: &UserLookup, fixture: &Fixture) {
+    let rows = list_team(users, &viewer(), fixture.client(), &LegacyParams::default())
+        .await
+        .unwrap();
     assert_eq!(
-        legacy_ids(&seen),
+        legacy_ids(&rows),
         vec!["outside".to_owned(), "shared".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn legacy_explicit_self_scope() {
+    let fixture = database(&legacy_scope_seed()).await;
+    let users = user_lookup(&fixture.store);
+    assert_org_admin_scope(&users, &fixture).await;
+    assert_own_query_scope(&users, &fixture).await;
+    assert_blank_user_unrestricted(&users, &fixture).await;
+    assert_foreign_user_refused(&users, &fixture).await;
+    assert_plain_own_query(&users, &fixture).await;
+    assert_plain_refused_without_filter(&users, &fixture).await;
+    assert_viewer_sees_all(&users, &fixture).await;
     fixture.close().await;
 }
 
@@ -578,8 +630,8 @@ async fn legacy_memberships_and_keys() {
     let fixture = database(
         &[
             user_insert("u1", &["t1"]),
-            team_insert("t1", "z", None, &["u1"], &[], "2024-01-01 00:00:00"),
-            team_insert("t2", "a", None, &[], &[], "2024-01-02 00:00:00"),
+            team_insert("t1", "z", None, &["u1"], "2024-01-01 00:00:00"),
+            team_insert("t2", "a", None, &[], "2024-01-02 00:00:00"),
             membership_row_insert("u1", "t1"),
             key_insert("k1", "t1"),
             key_insert("k2", "t1"),
@@ -622,10 +674,10 @@ async fn legacy_alias_sort() {
         &[
             organization_insert("org-1"),
             organization_insert("org-2"),
-            team_insert("t-null", "", None, &[], &[], "2024-01-01 00:00:00"),
-            team_insert("t-a", "a", Some("org-1"), &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t-b", "b", None, &[], &[], "2024-01-03 00:00:00"),
-            team_insert("t-c", "c", Some("org-2"), &[], &[], "2024-01-04 00:00:00"),
+            team_insert("t-null", "", None, &[], "2024-01-01 00:00:00"),
+            team_insert("t-a", "a", Some("org-1"), &[], "2024-01-02 00:00:00"),
+            team_insert("t-b", "b", None, &[], "2024-01-03 00:00:00"),
+            team_insert("t-c", "c", Some("org-2"), &[], "2024-01-04 00:00:00"),
         ]
         .concat(),
     )
@@ -657,10 +709,10 @@ async fn legacy_organization_filter(#[case] organization_id: &str, #[case] expec
         &[
             organization_insert("org-1"),
             organization_insert("org-2"),
-            team_insert("t-null", "", None, &[], &[], "2024-01-01 00:00:00"),
-            team_insert("t-a", "a", Some("org-1"), &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t-b", "b", None, &[], &[], "2024-01-03 00:00:00"),
-            team_insert("t-c", "c", Some("org-2"), &[], &[], "2024-01-04 00:00:00"),
+            team_insert("t-null", "", None, &[], "2024-01-01 00:00:00"),
+            team_insert("t-a", "a", Some("org-1"), &[], "2024-01-02 00:00:00"),
+            team_insert("t-b", "b", None, &[], "2024-01-03 00:00:00"),
+            team_insert("t-c", "c", Some("org-2"), &[], "2024-01-04 00:00:00"),
         ]
         .concat(),
     )
@@ -686,7 +738,7 @@ async fn legacy_organization_filter(#[case] organization_id: &str, #[case] expec
 async fn invalid_team_logged_and_dropped() {
     let fixture = database(
         &[
-            team_insert("good", "good", None, &[], &[], "2024-01-01 00:00:00"),
+            team_insert("good", "good", None, &[], "2024-01-01 00:00:00"),
             raw_team_insert(
                 "bad-team",
                 "bad",
@@ -719,22 +771,8 @@ async fn invalid_team_logged_and_dropped() {
 
 fn ui_fixture_rows() -> Vec<String> {
     vec![
-        team_insert(
-            "alpha",
-            "Alpha Team",
-            None,
-            &["u1"],
-            &[],
-            "2024-01-01 00:00:00",
-        ),
-        team_insert(
-            "beta",
-            "Beta Team",
-            None,
-            &["u2"],
-            &[],
-            "2024-01-02 00:00:00",
-        ),
+        team_insert("alpha", "Alpha Team", None, &["u1"], "2024-01-01 00:00:00"),
+        team_insert("beta", "Beta Team", None, &["u2"], "2024-01-02 00:00:00"),
         raw_team_insert(
             "raw",
             "Raw Team",
@@ -745,9 +783,7 @@ fn ui_fixture_rows() -> Vec<String> {
     ]
 }
 
-#[tokio::test]
-async fn ui_defaults_and_and_search() {
-    let fixture = database(&ui_fixture_rows().concat()).await;
+async fn assert_ui_defaults(fixture: &Fixture) {
     let defaults = ui_view_teams(fixture.client(), &UiParams::default())
         .await
         .unwrap();
@@ -761,6 +797,9 @@ async fn ui_defaults_and_and_search() {
             "empty".to_owned()
         ]
     );
+}
+
+async fn assert_ui_and_search(fixture: &Fixture) {
     // both filters are case-insensitive contains predicates joined with AND
     let mut params = ui_params();
     params.team_id = Some("ALP".to_owned());
@@ -776,62 +815,57 @@ async fn ui_defaults_and_and_search() {
             .unwrap()
             .is_empty()
     );
-    // the row is the generated Prisma model: the stored empty roster object stays an object, the relations the query did not include are null, and Float columns serialize as floats
-    let mut empty = ui_params();
-    empty.team_id = Some("empty".to_owned());
-    let rows = ui_view_teams(fixture.client(), &empty).await.unwrap();
+}
+
+fn assert_ui_null_relations(row: &TeamRecord) {
+    for name in [
+        "litellm_organization_table",
+        "litellm_model_table",
+        "object_permission",
+        "projects",
+    ] {
+        assert_eq!(row.fields.get(name), Some(&JsonData::Null), "{name}");
+    }
+}
+
+fn assert_ui_empty_lists(row: &TeamRecord) {
+    for name in [
+        "admins",
+        "members",
+        "models",
+        "team_member_permissions",
+        "access_group_ids",
+        "policies",
+        "default_team_member_models",
+    ] {
+        assert_eq!(
+            row.fields.get(name),
+            Some(&JsonData::Array(Vec::new())),
+            "{name}"
+        );
+    }
+}
+
+async fn assert_prisma_row_shape(fixture: &Fixture) {
+    // the row is the generated Prisma model: unused relations are null, NULL required lists are [] and Float columns stay floats
+    let mut params = ui_params();
+    params.team_id = Some("empty".to_owned());
+    let rows = ui_view_teams(fixture.client(), &params).await.unwrap();
     assert_eq!(
         rows[0].fields.get("members_with_roles"),
         Some(&JsonData::Object(BTreeMap::new()))
     );
-    assert_eq!(
-        rows[0].fields.get("litellm_organization_table"),
-        Some(&JsonData::Null)
-    );
-    assert_eq!(
-        rows[0].fields.get("litellm_model_table"),
-        Some(&JsonData::Null)
-    );
-    assert_eq!(
-        rows[0].fields.get("object_permission"),
-        Some(&JsonData::Null)
-    );
-    assert_eq!(rows[0].fields.get("projects"), Some(&JsonData::Null));
-    // a NULL required list is the empty list in the Prisma model FastAPI serializes
-    assert_eq!(
-        rows[0].fields.get("admins"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("members"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("models"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("team_member_permissions"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("access_group_ids"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("policies"),
-        Some(&JsonData::Array(Vec::new()))
-    );
-    assert_eq!(
-        rows[0].fields.get("default_team_member_models"),
-        Some(&JsonData::Array(Vec::new()))
-    );
+    assert_ui_null_relations(&rows[0]);
+    assert_ui_empty_lists(&rows[0]);
     assert!(
-        serde_json::to_string(&rows[0])
+        serde_json::to_string(&rows[0].fields)
             .unwrap()
             .contains("\"spend\":0.0")
     );
-    // and a stored member comes back as stored, without a field the database never wrote
+}
+
+async fn assert_stored_roster(fixture: &Fixture) {
+    // a stored member comes back as stored, without a field the database never wrote
     let mut raw = ui_params();
     raw.team_id = Some("raw".to_owned());
     let raw_rows = ui_view_teams(fixture.client(), &raw).await.unwrap();
@@ -839,47 +873,48 @@ async fn ui_defaults_and_and_search() {
         panic!("a stored roster is a list");
     };
     assert_eq!(members.len(), 1);
-    let JsonData::Object(member) = &members[0] else {
+    let JsonData::Object(stored) = &members[0] else {
         panic!("a stored member is an object");
     };
     assert_eq!(
-        member.get("user_id"),
+        stored.get("user_id"),
         Some(&JsonData::String("u7".to_owned()))
     );
     assert_eq!(
-        member.get("role"),
+        stored.get("role"),
         Some(&JsonData::String("user".to_owned()))
     );
-    assert!(!member.contains_key("user_email"));
-    fixture.close().await;
+    assert!(!stored.contains_key("user_email"));
 }
 
 #[tokio::test]
-async fn ui_empty_filter_and_page() {
-    let fixture = database(
-        &[
-            team_insert("t1", "one", None, &[], &[], "2024-01-01 00:00:00"),
-            team_insert("t2", "two", None, &[], &[], "2024-01-02 00:00:00"),
-            team_insert("t3", "three", None, &[], &[], "2024-01-03 00:00:00"),
-        ]
-        .concat(),
-    )
-    .await;
+async fn ui_defaults_and_and_search() {
+    let fixture = database(&ui_fixture_rows().concat()).await;
+    assert_ui_defaults(&fixture).await;
+    assert_ui_and_search(&fixture).await;
+    assert_prisma_row_shape(&fixture).await;
+    assert_stored_roster(&fixture).await;
+    fixture.close().await;
+}
+
+async fn assert_empty_filters(fixture: &Fixture) {
     // empty filters are falsy in LiteLLM and add no predicate
     let mut unfiltered = ui_params();
     unfiltered.team_id = Some(String::new());
     unfiltered.team_alias = Some(String::new());
+    let rows = ui_view_teams(fixture.client(), &unfiltered).await.unwrap();
     assert_eq!(
-        ui_ids(&ui_view_teams(fixture.client(), &unfiltered).await.unwrap()),
+        ui_ids(&rows),
         vec!["t3".to_owned(), "t2".to_owned(), "t1".to_owned()]
     );
+}
+
+async fn assert_ui_page_window(fixture: &Fixture) {
     let mut second = ui_params();
     second.page = 2;
     second.page_size = 1;
-    assert_eq!(
-        ui_ids(&ui_view_teams(fixture.client(), &second).await.unwrap()),
-        vec!["t2".to_owned()]
-    );
+    let rows = ui_view_teams(fixture.client(), &second).await.unwrap();
+    assert_eq!(ui_ids(&rows), vec!["t2".to_owned()]);
     let mut beyond = ui_params();
     beyond.page = 9;
     beyond.page_size = 1;
@@ -899,20 +934,27 @@ async fn ui_empty_filter_and_page() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn ui_empty_filter_and_page() {
+    let fixture = database(
+        &[
+            team_insert("t1", "one", None, &[], "2024-01-01 00:00:00"),
+            team_insert("t2", "two", None, &[], "2024-01-02 00:00:00"),
+            team_insert("t3", "three", None, &[], "2024-01-03 00:00:00"),
+        ]
+        .concat(),
+    )
+    .await;
+    assert_empty_filters(&fixture).await;
+    assert_ui_page_window(&fixture).await;
     fixture.close().await;
 }
 
 #[tokio::test]
 async fn ui_middleware_policy() {
-    let fixture = database(&team_insert(
-        "t1",
-        "one",
-        None,
-        &[],
-        &[],
-        "2024-01-01 00:00:00",
-    ))
-    .await;
+    let fixture = database(&team_insert("t1", "one", None, &[], "2024-01-01 00:00:00")).await;
     // the ui route takes no caller and applies no local role check
     let rows = ui_view_teams(fixture.client(), &UiParams::default())
         .await

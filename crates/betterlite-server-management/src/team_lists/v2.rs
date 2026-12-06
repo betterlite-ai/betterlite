@@ -8,13 +8,13 @@ use tokio_postgres::types::ToSql;
 
 use crate::key_query_plan::sql::{RenderedQuery, SqlValue};
 use crate::team_list_query::TeamListQueryError;
-use crate::team_list_query::access::enforce_v2_access;
+use crate::team_list_query::access::{V2Access, enforce_v2_access};
 use crate::team_list_query::conditions::{TeamListScope, build_where_conditions};
 use crate::team_list_query::read::key_counts_by_team;
 // ast-grep-ignore: no-long-names - LiteLLM's name, defined in team_list_query::response
 use crate::team_list_query::response::convert_teams_to_response_models as to_entries;
 use crate::team_list_query::sql::render_where;
-use crate::team_request_contracts::team_list::TeamListResponse;
+use crate::team_request_contracts::team_list::{TeamListEntry, TeamListResponse};
 
 use self::access_groups::enrich_access_groups;
 use super::params::V2Params;
@@ -67,7 +67,30 @@ pub async fn list_team_v2(
         return Err(TeamListError::InvalidStatus);
     }
     let use_deleted_table = params.status.as_deref() == Some("deleted");
+    let Some((teams, total)) =
+        read_page(lookup, client, params, &access, use_deleted_table).await?
+    else {
+        return Ok(sentinel(params));
+    };
     // FastAPI's ge=1 already rejected a zero page size; the guard keeps the division total
+    let page_size = params.page_size.max(1);
+    let padded = total.saturating_add(page_size.saturating_sub(1));
+    Ok(TeamListResponse {
+        teams,
+        total,
+        page: params.page,
+        page_size: params.page_size,
+        total_pages: padded.checked_div(page_size).unwrap_or(i64::MAX),
+    })
+}
+
+async fn read_page(
+    lookup: &UserLookup,
+    client: PrismaClient<'_>,
+    params: &V2Params,
+    access: &V2Access,
+    use_deleted_table: bool,
+) -> Result<Option<(Vec<TeamListEntry>, i64)>, TeamListQueryError> {
     let page_size = params.page_size.max(1);
     let scope = TeamListScope {
         org_admin_org_ids: access.org_admin_org_ids.as_deref(),
@@ -77,7 +100,7 @@ pub async fn list_team_v2(
     let mut filters = params.filters(use_deleted_table);
     filters.user_id = access.user_id.clone();
     let Some(clause) = build_where_conditions(lookup, &filters, scope).await? else {
-        return Ok(sentinel(params));
+        return Ok(None);
     };
     let rendered = render_where(&clause);
     let mut values = rendered.params.clone();
@@ -89,6 +112,15 @@ pub async fn list_team_v2(
     let count_sql = count_sql(&rendered, use_deleted_table);
     let (records, total) =
         read_page_and_total(client, &page_sql, &values, &count_sql, &rendered.params).await?;
+    let teams = enrich_page(client, records, use_deleted_table).await?;
+    Ok(Some((teams, total)))
+}
+
+async fn enrich_page(
+    client: PrismaClient<'_>,
+    records: Vec<TeamRecord>,
+    use_deleted_table: bool,
+) -> Result<Vec<TeamListEntry>, TeamListQueryError> {
     let counts = if use_deleted_table {
         None
     } else {
@@ -98,17 +130,11 @@ pub async fn list_team_v2(
     if !use_deleted_table {
         enrich_access_groups(client, &mut teams).await?;
     }
-    Ok(TeamListResponse {
-        teams,
-        total,
-        page: params.page,
-        page_size: params.page_size,
-        total_pages: total.div_ceil(page_size),
-    })
+    Ok(teams)
 }
 
 // _build_team_list_where_conditions answered None: no query runs and the page echoes the request
-fn sentinel(params: &V2Params) -> TeamListResponse {
+const fn sentinel(params: &V2Params) -> TeamListResponse {
     TeamListResponse {
         teams: Vec::new(),
         total: 0,
@@ -126,8 +152,8 @@ fn sort_of(params: &V2Params) -> Sort {
         Some(_) | None => None,
     };
     match column {
-        Some(column) => Sort {
-            column,
+        Some(wanted) => Sort {
+            column: wanted,
             direction: direction_of(&params.sort_order),
         },
         None => Sort {
@@ -145,7 +171,7 @@ fn direction_of(sort_order: &str) -> &'static str {
     "asc"
 }
 
-fn table_of(use_deleted_table: bool) -> &'static str {
+const fn table_of(use_deleted_table: bool) -> &'static str {
     if use_deleted_table {
         return DELETED_TABLE;
     }
@@ -153,8 +179,8 @@ fn table_of(use_deleted_table: bool) -> &'static str {
 }
 
 fn page_sql(rendered: &RenderedQuery, sort: Sort, use_deleted_table: bool) -> String {
-    let offset_index = rendered.params.len() + 1;
-    let limit_index = rendered.params.len() + 2;
+    let offset_index = rendered.params.len().saturating_add(1);
+    let limit_index = rendered.params.len().saturating_add(2);
     let column = sort.column.wire();
     let direction = sort.direction;
     let predicate = &rendered.sql;

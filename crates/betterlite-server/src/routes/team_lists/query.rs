@@ -39,17 +39,7 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
         status: None,
     };
     let mut issues = Vec::new();
-    if let Some(wanted) = values.get("search_team_id_match") {
-        match wanted.as_str() {
-            "exact" => params.search_team_id_match = TeamIdSearchMatch::Exact,
-            "prefix" => params.search_team_id_match = TeamIdSearchMatch::Prefix,
-            _ => issues.push(issue(
-                "literal_error",
-                "search_team_id_match",
-                SEARCH_MATCH_LITERAL,
-            )),
-        }
-    }
+    bind_search_match(&values, &mut params, &mut issues);
     bind_paging(
         &values,
         &mut params.page,
@@ -65,6 +55,25 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
         return Err(ValidationBody { detail: issues });
     }
     Ok(params)
+}
+
+fn bind_search_match(
+    values: &IndexMap<String, String>,
+    params: &mut V2Params,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(wanted) = values.get("search_team_id_match") else {
+        return;
+    };
+    match wanted.as_str() {
+        "exact" => params.search_team_id_match = TeamIdSearchMatch::Exact,
+        "prefix" => params.search_team_id_match = TeamIdSearchMatch::Prefix,
+        _ => issues.push(issue(
+            "literal_error",
+            "search_team_id_match",
+            SEARCH_MATCH_LITERAL,
+        )),
+    }
 }
 
 pub(super) fn decode_ui_query(raw: Option<&str>) -> Result<UiParams, ValidationBody> {
@@ -151,7 +160,7 @@ fn fractional_int(text: &str) -> Option<i64> {
     }
     let magnitude: i64 = digits.parse().ok()?;
     if negative {
-        return Some(-magnitude);
+        return magnitude.checked_neg();
     }
     Some(magnitude)
 }
