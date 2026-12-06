@@ -287,8 +287,8 @@ impl LangfuseRelay for FakeRelay {
             .push(RelayRecord {
                 endpoint: invocation.endpoint.to_owned(),
                 target: invocation.target.to_owned(),
-                headers: invocation.custom_headers.clone(),
-                query_params: invocation.query_params.clone(),
+                headers: invocation.custom_headers,
+                query_params: invocation.query_params,
                 auth: serde_json::to_string(invocation.auth).expect("the caller auth serializes"),
             });
         let failure = self.failure.lock().expect("the relay failure lock").clone();
