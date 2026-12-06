@@ -8,8 +8,16 @@
       "embedding_model": "replay-embedding",
       "top_k": 10,
       "similarity_threshold": 0.3,
-      "vectors": {},
-      "seed_tools": [],
+      "vectors": {
+        "seed": [1.0, 0.0],
+        "get the local tool": [1.0, 0.0],
+        "get the second tool": [0.0, 1.0],
+        "which tool should I use": [1.0, 0.0]
+      },
+      "seed_tools": [
+        {"name": "local_tool", "description": "get the local tool"},
+        {"name": "second_tool", "description": "get the second tool"}
+      ],
       "expanded": [],
       "request": {
         "messages": [{"role": "user", "content": "which tool should I use"}],

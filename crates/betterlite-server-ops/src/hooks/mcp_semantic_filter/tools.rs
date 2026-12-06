@@ -27,7 +27,7 @@ pub(super) fn mcp_config(tool: &JsonValue) -> McpToolConfig {
 
 fn text_field(fields: Option<&JsonMap>, key: &str) -> Option<String> {
     fields
-        .and_then(|fields| fields.get(key))
+        .and_then(|object| object.get(key))
         .and_then(JsonValue::as_str)
         .map(str::to_owned)
 }
@@ -86,8 +86,8 @@ pub(super) fn narrow(
 ) -> Vec<JsonValue> {
     let mut narrowed = Vec::with_capacity(tools.len());
     for (index, tool) in tools.iter().enumerate() {
-        let routed = routes.get(index).copied().unwrap_or(false);
-        match tool.as_object().filter(|_fields| routed) {
+        let is_proxied = routes.get(index).copied().unwrap_or(false);
+        match tool.as_object().filter(|_fields| is_proxied) {
             Some(fields) => narrowed.push(narrowed_tool(fields, selected_names)),
             None => narrowed.push(tool.clone()),
         }

@@ -11,6 +11,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use rstest::rstest;
 use serde_json::json;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
@@ -93,7 +94,8 @@ impl SemanticFilterRuntime for FakeRuntime {
         match &self.build_failure {
             Some(error) => Err(error.clone()),
             None => {
-                let index: Arc<dyn SemanticToolIndex> = Arc::clone(&self.index);
+                let concrete: Arc<FakeIndex> = Arc::clone(&self.index);
+                let index: Arc<dyn SemanticToolIndex> = concrete;
                 Ok(index)
             }
         }
@@ -135,11 +137,25 @@ fn settings(enabled: bool) -> SemanticToolFilterSettings {
 }
 
 fn hook(index: Arc<FakeIndex>, runtime: Arc<FakeRuntime>) -> SemanticToolFilterHook {
-    SemanticToolFilterHook::new(settings(true), index, runtime)
+    build_hook(settings(true), index, runtime)
 }
 
 fn disabled_hook(index: Arc<FakeIndex>, runtime: Arc<FakeRuntime>) -> SemanticToolFilterHook {
-    SemanticToolFilterHook::new(settings(false), index, runtime)
+    build_hook(settings(false), index, runtime)
+}
+
+fn build_hook(
+    resolved: SemanticToolFilterSettings,
+    index: Arc<FakeIndex>,
+    runtime: Arc<FakeRuntime>,
+) -> SemanticToolFilterHook {
+    let tool_port: Arc<dyn SemanticToolIndex> = index;
+    let execution_port: Arc<dyn SemanticFilterRuntime> = runtime;
+    SemanticToolFilterHook {
+        settings: resolved,
+        index: tool_port,
+        runtime: execution_port,
+    }
 }
 
 fn principal() -> UserAPIKeyAuth {
@@ -167,10 +183,6 @@ fn stat(request: &JsonMap, key: &str) -> Option<String> {
         .and_then(|metadata| metadata.get(key))
         .and_then(JsonValue::as_str)
         .map(str::to_owned)
-}
-
-fn dyn_runtime(runtime: &Arc<FakeRuntime>) -> Arc<dyn SemanticFilterRuntime> {
-    Arc::clone(runtime)
 }
 
 #[derive(Clone, Default)]
@@ -272,7 +284,12 @@ async fn pre_call_skips_an_empty_tools_array() {
 #[tokio::test]
 async fn pre_call_leaves_gateway_references_when_disabled() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
-    let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(json!([
+        {"type": "function", "name": "weather_tool", "description": "weather"},
+        {"type": "function", "name": "search_tool", "description": "search"}
+    ]));
+    let runtime = Arc::new(fake);
     let hook = disabled_hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
@@ -305,8 +322,12 @@ async fn pre_call_leaves_plain_tools_when_disabled() {
     assert_eq!(request, before);
 }
 
+#[rstest]
+#[case::completion(CallType::Completion)]
+#[case::acompletion(CallType::Acompletion)]
+#[case::aresponses(CallType::Aresponses)]
 #[tokio::test]
-async fn pre_call_keeps_only_the_selected_plain_mcp_tools() {
+async fn pre_call_keeps_only_the_selected_plain_mcp_tools(#[case] call_type: CallType) {
     let index = Arc::new(index(
         "what is the weather",
         &["weather_tool"],
@@ -322,7 +343,7 @@ async fn pre_call_keeps_only_the_selected_plain_mcp_tools() {
         ],
         "messages": [{"role": "user", "content": "what is the weather"}]
     }));
-    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+    hook.pre_call(&principal(), &mut request, call_type)
         .await
         .expect("the tools are filtered");
     assert_eq!(
@@ -461,12 +482,12 @@ async fn pre_call_reads_the_query_from_responses_input() {
 #[tokio::test]
 async fn pre_call_expands_from_a_string_messages_value() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expanded = tools(json!([
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
-    let runtime = Arc::new(runtime);
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
@@ -630,12 +651,12 @@ async fn pre_call_expands_and_narrows_gateway_references() {
         &["weather_tool"],
         &["weather_tool", "search_tool"],
     ));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expanded = tools(json!([
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
-    let runtime = Arc::new(runtime);
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [
@@ -688,13 +709,13 @@ async fn pre_call_narrows_only_the_served_proxy_path_references() {
         &["weather_tool"],
         &["weather_tool", "search_tool"],
     ));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expanded = tools(json!([
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
-    runtime.served = BTreeSet::from(["weather".to_owned()]);
-    let runtime = Arc::new(runtime);
+    fake.served = BTreeSet::from(["weather".to_owned()]);
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [
@@ -722,12 +743,12 @@ async fn pre_call_narrows_only_the_served_proxy_path_references() {
 #[tokio::test]
 async fn pre_call_without_a_query_keeps_every_expanded_name() {
     let index = Arc::new(index("", &[], &[]));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expanded = tools(json!([
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
-    let runtime = Arc::new(runtime);
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}]
@@ -769,9 +790,9 @@ async fn pre_call_leaves_references_when_nothing_expands() {
 async fn pre_call_leaves_references_when_the_expansion_fails() {
     let (logs, _guard) = capture_logs();
     let index = Arc::new(index("weather", &[], &[]));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expand_failure = Some(SemanticFilterError::Failed("boom".to_owned()));
-    let runtime = Arc::new(runtime);
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expand_failure = Some(SemanticFilterError::Failed("boom".to_owned()));
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
@@ -791,9 +812,9 @@ async fn pre_call_leaves_references_when_the_expansion_fails() {
 #[tokio::test]
 async fn pre_call_returns_a_context_window_error_from_the_expansion() {
     let index = Arc::new(index("weather", &[], &[]));
-    let mut runtime = FakeRuntime::new(Arc::clone(&index));
-    runtime.expand_failure = Some(SemanticFilterError::ContextWindow("too long".to_owned()));
-    let runtime = Arc::new(runtime);
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expand_failure = Some(SemanticFilterError::ContextWindow("too long".to_owned()));
+    let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
     let mut request = data(json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
@@ -844,22 +865,24 @@ fn config(text: &str) -> SemanticToolFilterConfig {
 #[tokio::test]
 async fn initialize_returns_none_without_a_config() {
     let index = Arc::new(index("weather", &[], &[]));
-    let runtime = dyn_runtime(&Arc::new(FakeRuntime::new(index)));
-    let hook = SemanticToolFilterHook::initialize_from_config(None, Some(&runtime)).await;
+    let concrete: Arc<FakeRuntime> = Arc::new(FakeRuntime::new(index));
+    let port: Arc<dyn SemanticFilterRuntime> = concrete;
+    let hook = SemanticToolFilterHook::initialize_from_config(None, Some(&port)).await;
     assert!(hook.is_none());
 }
 
 #[tokio::test]
 async fn initialize_returns_none_when_disabled() {
     let index = Arc::new(index("weather", &[], &[]));
-    let runtime = dyn_runtime(&Arc::new(FakeRuntime::new(index)));
+    let concrete: Arc<FakeRuntime> = Arc::new(FakeRuntime::new(index));
+    let port: Arc<dyn SemanticFilterRuntime> = concrete;
     let disabled = config(r#"{"enabled": false}"#);
-    let hook =
-        SemanticToolFilterHook::initialize_from_config(Some(&disabled), Some(&runtime)).await;
+    let hook = SemanticToolFilterHook::initialize_from_config(Some(&disabled), Some(&port)).await;
     assert!(hook.is_none());
     let missing = config(r#"{"embedding_model": "custom"}"#);
-    let hook = SemanticToolFilterHook::initialize_from_config(Some(&missing), Some(&runtime)).await;
-    assert!(hook.is_none());
+    let missing_hook =
+        SemanticToolFilterHook::initialize_from_config(Some(&missing), Some(&port)).await;
+    assert!(missing_hook.is_none());
 }
 
 #[tokio::test]
@@ -877,15 +900,14 @@ async fn initialize_returns_none_without_a_router() {
 #[tokio::test]
 async fn initialize_builds_the_hook_with_defaults() {
     let index = Arc::new(index("weather", &[], &[]));
-    let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
+    let runtime = Arc::new(FakeRuntime::new(index));
     let expected = settings(true);
     let enabled = config(r#"{"enabled": true}"#);
-    let hook = SemanticToolFilterHook::initialize_from_config(
-        Some(&enabled),
-        Some(&dyn_runtime(&runtime)),
-    )
-    .await
-    .expect("the hook initializes");
+    let concrete: Arc<FakeRuntime> = Arc::clone(&runtime);
+    let port: Arc<dyn SemanticFilterRuntime> = concrete;
+    let hook = SemanticToolFilterHook::initialize_from_config(Some(&enabled), Some(&port))
+        .await
+        .expect("the hook initializes");
     assert_eq!(hook.settings, expected);
     assert_eq!(
         runtime
@@ -901,16 +923,14 @@ async fn initialize_builds_the_hook_with_defaults() {
 #[tokio::test]
 async fn initialize_uses_the_configured_values() {
     let index = Arc::new(index("weather", &[], &[]));
-    let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let configured = config(
         r#"{"enabled": true, "embedding_model": "custom", "top_k": 3, "similarity_threshold": 0.7}"#,
     );
-    let hook = SemanticToolFilterHook::initialize_from_config(
-        Some(&configured),
-        Some(&dyn_runtime(&runtime)),
-    )
-    .await
-    .expect("the hook initializes");
+    let concrete: Arc<FakeRuntime> = Arc::new(FakeRuntime::new(index));
+    let port: Arc<dyn SemanticFilterRuntime> = concrete;
+    let hook = SemanticToolFilterHook::initialize_from_config(Some(&configured), Some(&port))
+        .await
+        .expect("the hook initializes");
     assert_eq!(hook.settings.embedding_model, "custom");
     assert_eq!(hook.settings.top_k, 3_usize);
     assert_eq!(
@@ -925,9 +945,10 @@ async fn initialize_returns_none_when_the_build_fails() {
     let index = Arc::new(index("weather", &[], &[]));
     let mut runtime = FakeRuntime::new(index);
     runtime.build_failure = Some(SemanticFilterError::Failed("boom".to_owned()));
-    let runtime = dyn_runtime(&Arc::new(runtime));
+    let concrete: Arc<FakeRuntime> = Arc::new(runtime);
+    let port: Arc<dyn SemanticFilterRuntime> = concrete;
     let enabled = config(r#"{"enabled": true}"#);
-    let hook = SemanticToolFilterHook::initialize_from_config(Some(&enabled), Some(&runtime)).await;
+    let hook = SemanticToolFilterHook::initialize_from_config(Some(&enabled), Some(&port)).await;
     assert!(hook.is_none());
     assert!(
         logs.text()

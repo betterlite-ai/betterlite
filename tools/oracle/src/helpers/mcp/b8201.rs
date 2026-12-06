@@ -104,7 +104,11 @@ async fn pre_call(case: &PreCallInput) -> HelperResult {
         case.expanded.clone(),
     ));
     let index = runtime.build_index(&settings).await.or_value_error()?;
-    let hook = SemanticToolFilterHook::new(settings, index, Arc::clone(&runtime));
+    let hook = SemanticToolFilterHook {
+        settings,
+        index,
+        runtime,
+    };
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).or_value_error()?;
     let mut data = case.request.clone();
     hook.pre_call(&principal, &mut data, case.call_type)

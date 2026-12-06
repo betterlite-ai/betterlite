@@ -8,12 +8,23 @@
       "embedding_model": "replay-embedding",
       "top_k": 10,
       "similarity_threshold": 0.3,
-      "vectors": {},
-      "seed_tools": [],
+      "vectors": {
+        "seed": [1.0, 0.0],
+        "get the weather forecast": [1.0, 0.0],
+        "search the web": [0.0, 1.0],
+        "weather today": [1.0, 0.0]
+      },
+      "seed_tools": [
+        {"name": "weather", "description": "get the weather forecast"},
+        {"name": "search", "description": "search the web"}
+      ],
       "expanded": [],
       "request": {
         "messages": [{"role": "user", "content": "weather today"}],
-        "tools": [{"name": "weather", "description": "get the weather forecast"}]
+        "tools": [
+          {"name": "weather", "description": "get the weather forecast"},
+          {"name": "search", "description": "search the web"}
+        ]
       },
       "call_type": "embedding"
     }

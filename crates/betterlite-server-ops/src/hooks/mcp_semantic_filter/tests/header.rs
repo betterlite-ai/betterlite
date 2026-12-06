@@ -15,6 +15,11 @@ fn truncate_csv_drops_the_name_that_crosses_the_limit() {
 }
 
 #[test]
+fn truncate_csv_keeps_every_whole_name_before_the_cut() {
+    assert_eq!(truncate_csv_at_name("aa,bb,cc", 6_usize), "aa,bb");
+}
+
+#[test]
 fn truncate_csv_returns_empty_when_the_first_name_does_not_fit() {
     let csv = "a".repeat(151_usize);
     assert_eq!(truncate_csv_at_name(&csv, 150_usize), "");

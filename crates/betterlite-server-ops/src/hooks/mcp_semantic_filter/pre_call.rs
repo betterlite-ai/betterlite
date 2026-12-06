@@ -3,46 +3,15 @@ use std::collections::BTreeSet;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_mcp_selection::tools::{
-    McpToolConfig, proxy_path_names, routes_through_gateway, should_use_mcp_gateway,
+    McpToolConfig, proxy_path_names, routes_through_gateway,
 };
-use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::metadata::{FilterMetadata, emit_filter_metadata_safe};
-use super::tools::{
-    is_mcp_reference, is_native_function_tool, mcp_config, narrow, tool_name, tools_array,
-};
+use super::tools::{is_mcp_reference, is_native_function_tool, narrow, tool_name};
 use super::{ContextWindowError, SemanticFilterError, SemanticToolFilterHook};
 
-impl SemanticToolFilterHook {
-    pub async fn pre_call(
-        &self,
-        user_api_key_dict: &UserAPIKeyAuth,
-        data: &mut JsonMap,
-        call_type: CallType,
-    ) -> Result<(), ContextWindowError> {
-        if !matches!(
-            call_type,
-            CallType::Completion | CallType::Acompletion | CallType::Aresponses
-        ) {
-            tracing::debug!(?call_type, "Skipping semantic filter for call type");
-            return Ok(());
-        }
-        let Some(request_tools) = tools_array(data) else {
-            tracing::debug!("No tools in request, skipping semantic filter");
-            return Ok(());
-        };
-        let tools = request_tools.to_vec();
-        let configs: Vec<McpToolConfig> = tools.iter().map(mcp_config).collect();
-        if should_use_mcp_gateway(&configs) {
-            expand_branch(self, user_api_key_dict, data, &tools, &configs).await
-        } else {
-            plain_branch(self, data, &tools).await
-        }
-    }
-}
-
-async fn expand_branch(
+pub(super) async fn expand_branch(
     hook: &SemanticToolFilterHook,
     user_api_key_dict: &UserAPIKeyAuth,
     data: &mut JsonMap,
@@ -133,7 +102,7 @@ async fn filter_expanded(
     hook.index.filter_tool_names(&query, expanded).await
 }
 
-async fn plain_branch(
+pub(super) async fn plain_branch(
     hook: &SemanticToolFilterHook,
     data: &mut JsonMap,
     tools: &[JsonValue],
