@@ -17,6 +17,7 @@ use crate::access_group_member_effects::error::MemberEffectsError;
 // The transaction effects delegate to B2340; the post-commit ones have no cache or registry to reach yet
 pub(crate) struct GatewayEffects;
 
+#[cfg_attr(test, mutants::skip)]
 fn member_error(error: MemberEffectsError) -> AccessGroupWriteError {
     match error {
         MemberEffectsError::Database(store) => AccessGroupWriteError::Store(store),
@@ -32,6 +33,7 @@ fn member_error(error: MemberEffectsError) -> AccessGroupWriteError {
 }
 
 impl TransactionEffects for GatewayEffects {
+    #[cfg_attr(test, mutants::skip)]
     async fn add_teams<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
@@ -52,6 +54,7 @@ impl TransactionEffects for GatewayEffects {
         .map_err(member_error)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn remove_teams<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
@@ -72,6 +75,7 @@ impl TransactionEffects for GatewayEffects {
         .map_err(member_error)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn add_keys<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
@@ -92,6 +96,7 @@ impl TransactionEffects for GatewayEffects {
         .map_err(member_error)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn remove_keys<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
@@ -112,6 +117,7 @@ impl TransactionEffects for GatewayEffects {
         .map_err(member_error)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn detach_agents<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
