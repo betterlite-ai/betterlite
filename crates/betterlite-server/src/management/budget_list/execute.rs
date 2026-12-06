@@ -1,0 +1,48 @@
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+use crate::list_api::plan::types::ListExecutor;
+use crate::list_api::plan::types::Predicate;
+use crate::list_api::plan::types::QueryPlan;
+
+use super::item::BudgetListItem;
+use super::store::BudgetListError;
+use super::store::BudgetListStore;
+
+// B1702's executor cannot fail, so a store failure is recorded here and the handler answers 500 after handle_list returns
+pub(crate) struct StoreExecutor<'store> {
+    pub(crate) store: &'store dyn BudgetListStore,
+    pub(crate) failed: AtomicBool,
+}
+
+impl StoreExecutor<'_> {
+    fn record_failure(&self, error: &BudgetListError) {
+        tracing::error!(%error, "the budget list query failed");
+        self.failed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl ListExecutor<BudgetListItem> for StoreExecutor<'_> {
+    async fn count(&self, where_: &[Predicate]) -> u64 {
+        match self.store.count(where_).await {
+            Ok(count) => count,
+            Err(error) => {
+                self.record_failure(&error);
+                0
+            }
+        }
+    }
+
+    async fn find_many(&self, plan: &QueryPlan) -> Vec<BudgetListItem> {
+        if self.failed.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        match self.store.find_many(plan).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.record_failure(&error);
+                Vec::new()
+            }
+        }
+    }
+}

@@ -155,6 +155,25 @@ async fn model_prompt_preview_passes_the_route_match_stage() {
 }
 
 #[rstest]
+#[case::base("/scim/v2", true)]
+#[case::base_slash("/scim/v2/", true)]
+#[case::resource_types("/scim/v2/ResourceTypes", true)]
+#[case::resource_type("/scim/v2/ResourceTypes/User", true)]
+#[case::schemas("/scim/v2/Schemas", true)]
+#[case::schema("/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User", true)]
+#[case::nested_schema("/scim/v2/Schemas/a/b/c", true)]
+#[case::provider_config("/scim/v2/ServiceProviderConfig", true)]
+#[case::bulk("/scim/v2/Bulk", false)]
+#[case::me("/scim/v2/Me", false)]
+#[case::users("/scim/v2/Users", false)]
+#[case::empty_resource_type("/scim/v2/ResourceTypes/", false)]
+#[case::deep_resource_type("/scim/v2/ResourceTypes/User/extra", false)]
+#[case::empty_schema("/scim/v2/Schemas/", false)]
+fn scim_discovery_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[rstest]
 #[case::slash("/a%2Fb", Some("/a/b"))]
 #[case::newline("/a%0Ab", Some("/a\nb"))]
 #[case::unicode("/%C3%A9", Some("/\u{e9}"))]
