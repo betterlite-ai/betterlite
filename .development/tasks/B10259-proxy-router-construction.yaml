@@ -125,6 +125,8 @@ out_of_scope:
   - "Model_info and litellm_params keys outside the typed config still never reach an entry (row 7 of docs/deviations/B8611.yaml); B851 lays its own keys over the entries for its route."
 pitfalls:
   - "Every port must answer a ready future; one real await makes now_or_never answer None, and build has to report that as an error, not drop the deployments."
+  - "cached_group_info in source.rs answers Ok(None) with a debug line when its read doesn't finish at once; don't copy that into build, since a None there means a port awaited something real and the fix belongs in that port, and keep a mapped model in mapped_model_keeps_the_bundled_prices so the registration lookup's metadata path runs under now_or_never."
+  - "LiteLLM builds no provider client while it adds a deployment (the set_client call in _add_deployment is commented out, router.py L9707), so a helper case deployment needs no api_key."
   - "LiteLLM registers pricing before the environment gate and the provider check, so a deployment that is skipped afterwards still leaves its entries in litellm.model_cost; B401's create_deployment already keeps that order, so don't move the registration after admit."
   - "A BadRequestError from get_llm_provider is the only failure queued in _provider_unresolved_deployments; \"Unsupported provider - X\" is a plain Exception and only logged."
   - "The prompt management check compares only the text before the first \"/\" with the callback names, so langfuse/support-prompt skips the provider check and langfuse alone does not."
