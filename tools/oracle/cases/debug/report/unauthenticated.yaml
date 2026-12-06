@@ -9,8 +9,14 @@ request:
   headers: {}
   body: null
 upstream: []
+database:
+  seed:
+    users: [{user_id: viewer}]
+    keys: [{token: sk-viewer-token, user_id: viewer, role: proxy_admin_viewer}]
 compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore: []
+  ignore:
+    - pointer: ""
+      why: LiteLLM returns an unstructured internal-server-error body for this generic exception
