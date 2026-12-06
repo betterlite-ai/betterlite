@@ -12,6 +12,7 @@ request:
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users:
       - {user_id: u_alice, user_email: alice@example.com}
       - {user_id: u_bob, user_email: bob@example.com}
@@ -58,16 +59,6 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - pointer: /team_info/access_group_ids
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /team_info/team_member_permissions
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /team_info/policies
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /team_info/default_team_member_models
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /team_info/router_settings
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
     - pointer: /team_info/created_at
       why: each peer stamps the seeded team row with its own clock
     - pointer: /team_info/updated_at
@@ -80,12 +71,6 @@ compare:
       why: betterlite's shared token decoder carries LiteLLM's domain-model org_id instead, and neither fixture seeds an organization
     - pointer: /keys/0/org_id
       why: betterlite's shared token decoder carries LiteLLM's domain-model org_id instead, and neither fixture seeds an organization
-    - pointer: /keys/0/policies
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /keys/0/access_group_ids
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-    - pointer: /keys/0/router_settings
-      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
     - pointer: /keys/0/litellm_organization_table
       why: Prisma serializes an unloaded relation as null, while betterlite's shared token row has no such field
     - pointer: /keys/0/litellm_project_table

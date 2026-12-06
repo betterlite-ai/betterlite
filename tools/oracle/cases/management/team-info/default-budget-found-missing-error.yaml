@@ -6,6 +6,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users:
       - {user_id: u_alice, user_email: alice@example.com}
       - {user_id: u_carol, user_email: carol@example.com}
@@ -42,44 +43,11 @@ scenario:
           headers_present: []
           upstream_headers: []
           ignore:
-            - pointer: /team_info/access_group_ids
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/team_member_permissions
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/policies
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/default_team_member_models
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/router_settings
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
             - pointer: /team_info/created_at
               why: each peer stamps the seeded team row with its own clock
             - pointer: /team_info/updated_at
               why: each peer stamps the seeded team row with its own clock
-            - {pointer: /team_info/team_member_budget_table/soft_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/max_parallel_requests, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/tpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/rpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/tpd_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/model_max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/budget_duration, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/allowed_models, why: "the fixture schema lacks this column for betterlite's database, while LiteLLM reads its schema default"}
-            - {pointer: /team_info/team_member_budget_table/temp_budget_increase, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/temp_budget_expiry, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/budget_reset_at, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
             - {pointer: /team_info/team_member_budget_table/created_at, why: "each peer stamps the seeded budget row with its own clock"}
-            - {pointer: /team_info/team_member_budget_table/created_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/updated_at, why: "each peer stamps the seeded budget row with its own clock"}
-            - {pointer: /team_info/team_member_budget_table/updated_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/organization, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/projects, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/keys, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/end_users, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/tags, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/model_access_groups, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/team_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/organization_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
     - http:
         request:
           method: GET
@@ -92,41 +60,8 @@ scenario:
           headers_present: []
           upstream_headers: []
           ignore:
-            - pointer: /team_info/access_group_ids
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/team_member_permissions
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/policies
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/default_team_member_models
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
-            - pointer: /team_info/router_settings
-              why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
             - pointer: /team_info/created_at
               why: each peer stamps the seeded team row with its own clock
             - pointer: /team_info/updated_at
               why: each peer stamps the seeded team row with its own clock
-            - {pointer: /team_info/team_member_budget_table/soft_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/max_parallel_requests, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/tpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/rpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/tpd_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/model_max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/budget_duration, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/allowed_models, why: "the fixture schema lacks this column for betterlite's database, while LiteLLM reads its schema default"}
-            - {pointer: /team_info/team_member_budget_table/temp_budget_increase, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/temp_budget_expiry, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/budget_reset_at, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
             - {pointer: /team_info/team_member_budget_table/created_at, why: "each peer stamps the seeded budget row with its own clock"}
-            - {pointer: /team_info/team_member_budget_table/created_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/updated_at, why: "each peer stamps the seeded budget row with its own clock"}
-            - {pointer: /team_info/team_member_budget_table/updated_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
-            - {pointer: /team_info/team_member_budget_table/organization, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/projects, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/keys, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/end_users, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/tags, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/model_access_groups, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/team_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
-            - {pointer: /team_info/team_member_budget_table/organization_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}

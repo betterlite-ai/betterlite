@@ -12,6 +12,7 @@ request:
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users:
       - {user_id: u_alice, user_email: alice@example.com}
       - {user_id: u_bob, user_email: bob@example.com}
