@@ -5,7 +5,7 @@ config: |
 env: {ORACLE_CASE_GROUP: team-activity-daily-defaults-and-forwarded-scope}
 request:
   method: GET
-  path: "/team/daily/activity?team_ids=team-red,team-blue&exclude_team_ids=team-blue&start_date=2024-01-01&end_date=2024-01-31&api_key=0fbf84fa8f19a72bde4f7d26b0b11b54ab1734bb687134b046680d68190fbaee"
+  path: "/team/daily/activity?team_ids=team-red,team-blue&exclude_team_ids=team-blue&start_date=2023-01-01&end_date=2025-02-04&api_key=0fbf84fa8f19a72bde4f7d26b0b11b54ab1734bb687134b046680d68190fbaee"
   headers:
     Authorization: Bearer oracle-master
   body: null
