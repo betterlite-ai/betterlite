@@ -316,6 +316,10 @@ async fn pre_call_denial_stops_the_upstream_call() {
         panic!("the denial keeps its pre-check type");
     };
     assert_eq!(response.status, 403_u16);
+    let http = error
+        .http_response()
+        .expect("the denial has an HTTP response");
+    assert_eq!(http.status, 403_u16);
     assert!(
         harness
             .local
@@ -695,6 +699,60 @@ async fn warm_up_runs_before_dispatch() {
 }
 
 #[tokio::test]
+async fn warm_up_with_a_requested_bare_name_uses_the_requested_server() {
+    let mut harness = Harness::new(vec![srv()]);
+    harness.routing.exposes = false;
+    let call_arguments = arguments_fixture("{}");
+    let allowed = [srv()];
+    let engine = harness.operations();
+    let request_data = RequestData::new();
+    let mut request = tool_call_request("unknown-tool", &call_arguments, &allowed, &request_data);
+    request.requested_server_id = Some("srv-1");
+    engine
+        .execute_mcp_tool(request)
+        .await
+        .expect("the managed call completes");
+    let state = harness
+        .warm
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        state
+            .first()
+            .map(|(server, tool)| (server.as_str(), tool.as_str())),
+        Some(("srv", "unknown-tool"))
+    );
+}
+
+#[tokio::test]
+async fn warm_up_with_a_requested_prefixed_name_strips_the_prefix() {
+    let mut harness = Harness::new(vec![srv()]);
+    harness.routing.exposes = false;
+    let call_arguments = arguments_fixture("{}");
+    let allowed = [srv()];
+    let engine = harness.operations();
+    let request_data = RequestData::new();
+    let mut request = tool_call_request("srv-read", &call_arguments, &allowed, &request_data);
+    request.requested_server_id = Some("srv-1");
+    engine
+        .execute_mcp_tool(request)
+        .await
+        .expect("the managed call completes");
+    let state = harness
+        .warm
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        state
+            .first()
+            .map(|(server, tool)| (server.as_str(), tool.as_str())),
+        Some(("srv", "read"))
+    );
+}
+
+#[tokio::test]
 async fn input_required_skips_post_guardrails() {
     let harness = Harness::new(vec![srv()]);
     harness
@@ -728,7 +786,7 @@ async fn input_required_skips_post_guardrails() {
 #[tokio::test]
 async fn metadata_carries_the_server_cost_info() {
     let harness = Harness::new(vec![server_fixture(
-        r#"{"server_id":"srv-1","name":"srv","transport":"http","mcp_info":{"server_name":"Srv","mcp_server_cost_info":{"input_cost_per_token":0.5}}}"#,
+        r#"{"server_id":"srv-1","name":"srv","transport":"http","mcp_info":{"server_name":"Srv","logo_url":"https://logo.test/srv.png","mcp_server_cost_info":{"input_cost_per_token":0.5}}}"#,
     )]);
     let call_arguments = arguments_fixture("{}");
     let allowed = [srv()];
@@ -758,6 +816,11 @@ async fn metadata_carries_the_server_cost_info() {
     assert_eq!(
         metadata.mcp_server_cost_info,
         Some(json_fixture(r#"{"input_cost_per_token":0.5}"#))
+    );
+    assert_eq!(metadata.mcp_server_name.as_deref(), Some("Srv"));
+    assert_eq!(
+        metadata.mcp_server_logo_url.as_deref(),
+        Some("https://logo.test/srv.png")
     );
 }
 
