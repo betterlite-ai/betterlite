@@ -127,8 +127,11 @@ pub(super) fn apply_memberships<T>(
     T: MemberRow + SetGroups,
 {
     for row_id in ids {
-        if let Some(row) = rows.iter_mut().find(|row| row.owner() == row_id) {
-            row.set_groups(updated_groups(row.groups(), access_group_id, direction));
+        let Some(row) = rows.iter_mut().find(|row| row.owner() == row_id) else {
+            continue;
+        };
+        if let Some(groups) = updated_groups(row.groups(), access_group_id, direction) {
+            row.set_groups(Some(groups));
         }
     }
 }

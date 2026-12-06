@@ -79,7 +79,7 @@ pub(crate) fn admin() -> AuthContext {
 }
 
 pub(crate) fn member() -> AuthContext {
-    caller("user")
+    caller("internal_user")
 }
 
 fn caller(user_role: &str) -> AuthContext {

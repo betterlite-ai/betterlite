@@ -73,7 +73,8 @@ impl TestEffects {
 
     fn recorded(&self, label: &str, failure: Failure) -> Result<(), AccessGroupWriteError> {
         self.record(label);
-        if self.failure != failure {
+        // Failure::None marks an effect no test can make fail, not a script that matches it
+        if failure == Failure::None || self.failure != failure {
             return Ok(());
         }
         let message = match failure {
@@ -728,7 +729,10 @@ async fn delete_failures_keep_rows<C>(
         .await
         .expect_err("the invalidation fails after the commit");
     assert_eq!(invalidate_error.to_string(), "invalidate failed");
-    assert_eq!(invalidate_write.effects.calls(), vec!["invalidate_group"]);
+    assert_eq!(
+        invalidate_write.effects.calls(),
+        vec!["detach_agents", "invalidate_group"]
+    );
     assert_eq!(stored_group(tables, committed_id).await, None);
     assert_membership(tables, committed_id, &["t1"], &["k1"], false).await;
 }
