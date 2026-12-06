@@ -1,6 +1,7 @@
 use std::error::Error as StdError;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::server_record::MCPServer;
@@ -10,12 +11,12 @@ use secrecy::SecretString;
 
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_auth::byok::CredentialRead;
-use crate::mcp::ops_execution::error::ExecutionError;
+use crate::mcp::ops_execution::error::{ExecutionError, ToolResult, USER_NOT_ALLOWED};
 use crate::mcp::ops_execution::execute::Operations;
 use crate::mcp::ops_execution::guardrails::PostCallGuardrails;
 use crate::mcp::ops_execution::local::LocalTools;
 use crate::mcp::ops_execution::logging::{
-    LogError, ToolCallLog, fire_mcp_tool_call_failure_logging, fire_mcp_tool_call_logging,
+    LogError, ToolCallLog, fire_failure_logging, fire_mcp_tool_call_logging,
 };
 use crate::mcp::ops_execution::managed::ManagedTools;
 use crate::mcp::ops_execution::route::Routing;
@@ -45,6 +46,45 @@ pub struct CallToolRequest<'call> {
     pub start_time: DateTime<FixedOffset>,
 }
 
+impl<'call> CallToolRequest<'call> {
+    // LiteLLM's two checks before execute_mcp_tool: arguments are required and some server must be allowed
+    fn to_call<Access>(&self) -> Result<Call<'call>, ExecutionError<Access>>
+    where
+        Access: StdError + Send + Sync + 'static,
+    {
+        let Some(arguments) = self.arguments else {
+            return Err(ExecutionError::http(
+                400,
+                JsonValue::String(MISSING_ARGUMENTS.to_owned()),
+            ));
+        };
+        if self.allowed_servers.is_empty() {
+            return Err(ExecutionError::http(
+                403,
+                JsonValue::String(USER_NOT_ALLOWED.to_owned()),
+            ));
+        }
+        Ok(Call {
+            name: self.name,
+            arguments,
+            allowed_servers: self.allowed_servers,
+            requested_server_id: self.requested_server_id,
+            auth: self.auth,
+            mcp_auth_header: self.mcp_auth_header.clone(),
+            server_auth_headers: self.server_auth_headers,
+            oauth2_headers: self.oauth2_headers,
+            raw_headers: self.raw_headers,
+            client_ip: self.client_ip,
+            root_path: self.root_path,
+            scalar_root_path: self.scalar_root_path,
+            guardrail_context: self.guardrail_context,
+            request_data: self.request_data,
+            wire_compat: self.wire_compat,
+            start_time: self.start_time,
+        })
+    }
+}
+
 impl<Route, Managed, Local, Post, Log, Warm, Store, Access>
     Operations<'_, Route, Managed, Local, Post, Log, Warm, Store, Access>
 where
@@ -57,16 +97,16 @@ where
     Store: CredentialRead,
     Access: StdError + Send + Sync + 'static,
 {
-    pub async fn call_mcp_tool(
-        &self,
-        request: CallToolRequest<'_>,
-    ) -> Result<ToolCallResult, ExecutionError<Access>> {
-        match self.run_call(&request).await {
+    pub async fn call_mcp_tool(&self, request: CallToolRequest<'_>) -> ToolResult<Access> {
+        match self.execute_mcp_tool(request.to_call()?).await {
             Ok(ToolCallResult::InputRequired(result)) => {
                 self.log.suppress_completed_success();
                 Ok(ToolCallResult::InputRequired(result))
             }
-            Ok(ToolCallResult::Complete(result)) => self.fire_success(&request, result).await,
+            Ok(ToolCallResult::Complete(result)) => {
+                let result = self.logged_success(&request, result).await?;
+                Ok(ToolCallResult::Complete(result))
+            }
             Err(error) => {
                 self.fire_failure(&request, &error).await;
                 Err(error)
@@ -74,73 +114,53 @@ where
         }
     }
 
-    async fn run_call(
-        &self,
-        request: &CallToolRequest<'_>,
-    ) -> Result<ToolCallResult, ExecutionError<Access>> {
-        let Some(arguments) = request.arguments else {
-            return Err(ExecutionError::bad_request(MISSING_ARGUMENTS));
-        };
-        if request.allowed_servers.is_empty() {
-            return Err(ExecutionError::user_not_allowed());
-        }
-        self.execute_mcp_tool(Call {
-            name: request.name,
-            arguments,
-            allowed_servers: request.allowed_servers,
-            requested_server_id: request.requested_server_id,
-            auth: request.auth,
-            mcp_auth_header: request.mcp_auth_header.clone(),
-            server_auth_headers: request.server_auth_headers,
-            oauth2_headers: request.oauth2_headers,
-            raw_headers: request.raw_headers,
-            client_ip: request.client_ip,
-            root_path: request.root_path,
-            scalar_root_path: request.scalar_root_path,
-            guardrail_context: request.guardrail_context,
-            request_data: request.request_data,
-            wire_compat: request.wire_compat,
-            start_time: request.start_time,
-        })
-        .await
-    }
-
-    async fn fire_success(
+    async fn logged_success(
         &self,
         request: &CallToolRequest<'_>,
         result: CallToolResult,
-    ) -> Result<ToolCallResult, ExecutionError<Access>> {
-        let end = Utc::now().fixed_offset();
-        match fire_mcp_tool_call_logging(
+    ) -> Result<CallToolResult, ExecutionError<Access>> {
+        fire_mcp_tool_call_logging(
             &self.log,
             result,
             request.start_time,
-            end,
+            Utc::now().fixed_offset(),
             request.auth,
             request.request_data,
         )
         .await
-        {
-            Ok(result) => Ok(ToolCallResult::Complete(result)),
-            Err(LogError::Guardrail(error)) => Err(ExecutionError::Guardrail(error)),
-            Err(LogError::Cancelled) => Err(ExecutionError::Cancelled),
-            Err(LogError::Failed(message)) => {
-                Err(ExecutionError::internal("LoggingError", message))
-            }
-        }
+        .map_err(log_error)
     }
 
     async fn fire_failure(&self, request: &CallToolRequest<'_>, error: &ExecutionError<Access>) {
-        let end = Utc::now().fixed_offset();
-        let failure = CallFailure::new(error.error_type(), &error.to_string(), "");
-        fire_mcp_tool_call_failure_logging(
+        let error_type = match error {
+            ExecutionError::Http { .. }
+            | ExecutionError::PreCheck(_)
+            | ExecutionError::Access(_) => "HTTPException",
+            ExecutionError::UpstreamAuth(_) => "MCPUpstreamAuthError",
+            ExecutionError::Guardrail(_) => "GuardrailRaisedException",
+            ExecutionError::Log(_) => "LoggingError",
+            ExecutionError::Cancelled => "CancelledError",
+            ExecutionError::Internal { error_type, .. } => error_type.as_str(),
+        };
+        let failure = CallFailure::new(error_type, &error.to_string(), "");
+        fire_failure_logging(
             &self.log,
             &failure,
             request.start_time,
-            end,
+            Utc::now().fixed_offset(),
             request.auth,
             request.request_data,
         )
         .await;
+    }
+}
+
+fn log_error<Access: StdError + Send + Sync + 'static>(
+    failure: LogError,
+) -> ExecutionError<Access> {
+    match failure {
+        LogError::Guardrail(hook) => ExecutionError::Guardrail(hook),
+        LogError::Cancelled => ExecutionError::Cancelled,
+        LogError::Failed(message) => ExecutionError::internal("LoggingError", message),
     }
 }

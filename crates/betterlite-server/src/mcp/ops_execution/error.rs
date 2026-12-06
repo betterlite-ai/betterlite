@@ -1,18 +1,20 @@
 use std::error::Error as StdError;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::client::tools::result::ToolCallResult;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use thiserror::Error;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::ops_auth::byok::ByokError;
-use crate::mcp::ops_auth::subject::SubjectError;
 use crate::mcp::ops_execution::logging::LogError;
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
 
 pub const USER_NOT_ALLOWED: &str = "User not allowed to call this tool.";
 const INTERNAL_STATUS: u16 = 500;
+
+pub type ToolResult<Access> = Result<ToolCallResult, ExecutionError<Access>>;
 
 #[derive(Debug, Error)]
 pub enum ExecutionError<Access>
@@ -72,26 +74,11 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 
     #[must_use]
-    pub fn bad_request(detail: &str) -> Self {
-        Self::http(400, JsonValue::String(detail.to_owned()))
-    }
-
-    #[must_use]
-    pub fn user_not_allowed() -> Self {
-        Self::http(403, JsonValue::String(USER_NOT_ALLOWED.to_owned()))
-    }
-
-    #[must_use]
     pub fn mismatch(mcp_server: &str, requested_server: &str, tool: &str) -> Self {
         Self::http(
             403,
             super::types::tool_server_mismatch(tool, mcp_server, requested_server),
         )
-    }
-
-    #[must_use]
-    pub fn tool_not_found(name: &str) -> Self {
-        Self::http(404, JsonValue::String(format!("Tool '{name}' not found")))
     }
 
     #[must_use]
@@ -113,38 +100,13 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                 www_authenticate,
             } => {
                 let detail = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
-                Self::Http {
-                    response: McpHttpError {
-                        status: *status,
-                        detail: detail.clone(),
-                        headers: www_authenticate
-                            .iter()
-                            .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
-                            .collect(),
-                    },
-                    message: detail_message(&detail),
-                }
+                let headers = www_authenticate
+                    .iter()
+                    .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
+                    .collect();
+                challenge(*status, detail, headers)
             }
             ByokError::Store(error) => Self::internal("CredentialError", error.to_string()),
-        }
-    }
-
-    #[must_use]
-    pub fn from_subject(error: &SubjectError) -> Self {
-        match error {
-            SubjectError::Challenge(exception) => Self::Http {
-                response: McpHttpError {
-                    status: exception.status_code,
-                    detail: JsonValue::String(exception.detail.clone()),
-                    headers: exception
-                        .headers
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value.clone()))
-                        .collect(),
-                },
-                message: exception.detail.clone(),
-            },
-            SubjectError::Auth(error) => Self::internal("AuthError", error.to_string()),
         }
     }
 
@@ -173,18 +135,6 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                 headers: Vec::new(),
             }),
             Self::Guardrail(_) | Self::Log(_) | Self::Cancelled => None,
-        }
-    }
-
-    #[must_use]
-    pub fn error_type(&self) -> &str {
-        match self {
-            Self::Http { .. } | Self::PreCheck(_) | Self::Access(_) => "HTTPException",
-            Self::UpstreamAuth(_) => "MCPUpstreamAuthError",
-            Self::Guardrail(_) => "GuardrailRaisedException",
-            Self::Log(_) => "LoggingError",
-            Self::Cancelled => "CancelledError",
-            Self::Internal { error_type, .. } => error_type,
         }
     }
 }
@@ -234,6 +184,22 @@ fn upstream_response(error: &UpstreamAuthError) -> McpHttpError {
             .iter()
             .map(|value| ("www-authenticate".to_owned(), value.clone()))
             .collect(),
+    }
+}
+
+fn challenge<Access: StdError + Send + Sync + 'static>(
+    status: u16,
+    detail: JsonValue,
+    headers: Vec<(String, String)>,
+) -> ExecutionError<Access> {
+    let message = detail_message(&detail);
+    ExecutionError::Http {
+        response: McpHttpError {
+            status,
+            detail,
+            headers,
+        },
+        message,
     }
 }
 

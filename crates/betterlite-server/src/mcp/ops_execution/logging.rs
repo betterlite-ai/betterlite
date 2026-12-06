@@ -21,43 +21,15 @@ pub enum LogError {
     Failed(String),
 }
 
-// LiteLLM's litellm_logging_obj as these functions use it; a disabled handle keeps every call a no-op
-#[async_trait]
-pub trait ToolCallLog: Send + Sync {
-    fn suppress_completed_success(&self);
-    fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str);
-    fn call_details(&self) -> Option<&RequestData>;
-    async fn post_mcp_tool_call_hook(
-        &self,
-        result: CallToolResult,
-        start_time: DateTime<FixedOffset>,
-        end_time: DateTime<FixedOffset>,
-    ) -> Result<CallToolResult, LogError>;
-    async fn success(
-        &self,
-        result: &CallToolResult,
-        start_time: DateTime<FixedOffset>,
-        end_time: DateTime<FixedOffset>,
-    ) -> Result<(), LogError>;
-    async fn failure(
-        &self,
-        failure: &CallFailure,
-        start_time: DateTime<FixedOffset>,
-        end_time: DateTime<FixedOffset>,
-    ) -> Result<(), LogError>;
-    async fn post_call_failure(
-        &self,
-        failure: &CallFailure,
-        request_data: &RequestData,
-        auth: &UserAPIKeyAuth,
-        route: &str,
-    ) -> Result<(), LogError>;
+// The row LiteLLM writes after a tool call: success_logging or failure_handler
+pub enum CallRecord<'record> {
+    Success(&'record CallToolResult),
+    Failure(&'record CallFailure),
 }
 
-pub struct NoLogging;
-
+// LiteLLM's litellm_logging_obj as these functions use it; every method defaults to a no-op handle
 #[async_trait]
-impl ToolCallLog for NoLogging {
+pub trait ToolCallLog: Send + Sync {
     fn suppress_completed_success(&self) {}
 
     fn set_tool_metadata(&self, _metadata: &StandardLoggingMcpToolCall, _model: &str) {}
@@ -75,18 +47,9 @@ impl ToolCallLog for NoLogging {
         Ok(result)
     }
 
-    async fn success(
+    async fn record(
         &self,
-        _result: &CallToolResult,
-        _start_time: DateTime<FixedOffset>,
-        _end_time: DateTime<FixedOffset>,
-    ) -> Result<(), LogError> {
-        Ok(())
-    }
-
-    async fn failure(
-        &self,
-        _failure: &CallFailure,
+        _record: CallRecord<'_>,
         _start_time: DateTime<FixedOffset>,
         _end_time: DateTime<FixedOffset>,
     ) -> Result<(), LogError> {
@@ -128,12 +91,18 @@ pub async fn fire_mcp_tool_call_logging(
         }
     };
     let Some(message) = result_error_message(&result) else {
-        warn_logging(log.success(&result, start_time, end_time).await);
+        warn_logging(
+            log.record(CallRecord::Success(&result), start_time, end_time)
+                .await,
+        );
         return Ok(result);
     };
     log.suppress_completed_success();
     let failure = CallFailure::new("MCPToolResultError", &message, "");
-    warn_logging(log.failure(&failure, start_time, end_time).await);
+    warn_logging(
+        log.record(CallRecord::Failure(&failure), start_time, end_time)
+            .await,
+    );
     let Some(auth) = auth else {
         return Ok(result);
     };
@@ -146,7 +115,7 @@ pub async fn fire_mcp_tool_call_logging(
 }
 
 // LiteLLM's fire_mcp_tool_call_failure_logging: the failure row first, then the failure hooks unless the caller must reauth
-pub async fn fire_mcp_tool_call_failure_logging(
+pub async fn fire_failure_logging(
     log: &dyn ToolCallLog,
     failure: &CallFailure,
     start_time: DateTime<FixedOffset>,
@@ -154,7 +123,10 @@ pub async fn fire_mcp_tool_call_failure_logging(
     auth: Option<&UserAPIKeyAuth>,
     request_data: &RequestData,
 ) {
-    warn_logging(log.failure(failure, start_time, end_time).await);
+    warn_logging(
+        log.record(CallRecord::Failure(failure), start_time, end_time)
+            .await,
+    );
     if failure.error_type == "MCPUpstreamAuthError" {
         return;
     }

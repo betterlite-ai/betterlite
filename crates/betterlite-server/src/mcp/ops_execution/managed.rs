@@ -1,24 +1,15 @@
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client::tools::result::ToolCallResult;
-use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
-use secrecy::SecretString;
 
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
-use crate::mcp::upstream_auth::{Headers, RawHeaders};
+use crate::mcp::ops_execution::calls::CallContext;
 
 pub struct ManagedCall<'call> {
+    pub context: CallContext<'call>,
     pub server_name: &'call str,
     pub name: &'call str,
     pub arguments: &'call ToolArguments,
-    pub auth: Option<&'call UserAPIKeyAuth>,
-    pub mcp_auth_header: Option<SecretString>,
-    pub server_auth_headers: Option<&'call ServerAuthHeaders>,
-    pub oauth2_headers: Option<&'call Headers>,
-    pub raw_headers: &'call RawHeaders,
-    pub client_ip: Option<&'call str>,
-    pub root_path: &'call str,
     pub guardrail_context: Option<&'call GuardrailContext>,
 }
 

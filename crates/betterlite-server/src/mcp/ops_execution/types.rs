@@ -90,7 +90,11 @@ impl StandardLoggingMcpToolCall {
         session_id: Option<String>,
         server: &MCPServer,
     ) -> Self {
-        let info = mcp_info(server);
+        let info = server
+            .fields
+            .mcp_info
+            .as_ref()
+            .and_then(|info| serde_json::to_value(info).ok());
         let namespaced_tool_name = if server_name.is_empty() {
             name.to_owned()
         } else {
@@ -113,18 +117,15 @@ impl StandardLoggingMcpToolCall {
     }
 }
 
-fn mcp_info(server: &MCPServer) -> Option<JsonValue> {
-    let info = server.fields.mcp_info.as_ref()?;
-    serde_json::to_value(info).ok()
-}
-
 // LiteLLM stores (server.mcp_info or {}).get("mcp_server_cost_info") on the logging call
 #[must_use]
 pub fn mcp_server_cost_info(server: &MCPServer) -> Option<JsonValue> {
-    match mcp_info(server) {
-        Some(info) => info.get("mcp_server_cost_info").cloned(),
-        None => None,
-    }
+    server
+        .fields
+        .mcp_info
+        .as_ref()
+        .and_then(|info| serde_json::to_value(info).ok())
+        .and_then(|info| info.get("mcp_server_cost_info").cloned())
 }
 
 fn info_text(info: Option<&JsonValue>, key: &str) -> Option<String> {
