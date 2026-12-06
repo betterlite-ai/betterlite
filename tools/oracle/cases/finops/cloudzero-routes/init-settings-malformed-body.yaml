@@ -8,4 +8,7 @@ call:
         connected: true
         body_text: "{"
 env: {}
-compare: {ignore: ["/calls/0/body/detail"]}
+compare:
+  ignore:
+    - pointer: /value/calls/0/body/detail
+      why: pydantic answers a malformed body as json_invalid and prefixes the parser text with Invalid JSON, while betterlite answers value_error with serde_json's text
