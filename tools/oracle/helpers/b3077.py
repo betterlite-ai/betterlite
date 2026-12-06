@@ -9,7 +9,6 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from litellm.integrations.vantage.vantage_logger import VantageLogger
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
-from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
 from litellm.proxy.spend_tracking.vantage_endpoints import router
 from pydantic import JsonValue, TypeAdapter
@@ -184,7 +183,7 @@ def table_for(row: SettingsRow | None) -> ConfigTable:
     return ConfigTable(ConfigRow(stored_json(row)))
 
 
-def prepare_loggers(registered: bool) -> None:
+def prepare_loggers(*, registered: bool) -> None:
     if registered:
         litellm.callbacks = [
             VantageLogger(
@@ -226,11 +225,12 @@ def ask(caller: UserAPIKeyAuth, method: str, url: str, content: bytes | None) ->
 
 
 def after_answer() -> AnswerBody:
-    return ask(admin_caller(), "GET", SETTINGS_PATH, None)
+    reader = admin_caller()
+    return ask(reader, "GET", SETTINGS_PATH, None)
 
 
 def answer_for(call: RouteCall) -> Answer:
-    prepare_loggers(call["registered"])
+    prepare_loggers(registered=call["registered"])
     PROXY.prisma_client = FakePrisma(table_for(call["settings"])) if call["database"] else None
     method, url, content = request_of(call)
     reply = ask(caller_of(call["caller"]), method, url, content)
@@ -244,4 +244,7 @@ def answer_for(call: RouteCall) -> Answer:
 
 
 def run(input_value: Input) -> list[Answer]:
-    return [answer_for(call) for call in input_value["calls"]]
+    return [
+        answer_for(call)
+        for call in input_value["calls"]
+    ]
