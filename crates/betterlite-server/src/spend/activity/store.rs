@@ -126,9 +126,15 @@ async fn fetch_provider_spend(
     Ok(decoded)
 }
 
+// Postgres prints tiny double sums in exponent notation, which Decimal::from_str refuses
 fn spend(row: &tokio_postgres::Row) -> Result<Decimal, ActivityStoreError> {
     let text: String = row.try_get("spend_text").map_err(backend)?;
-    Decimal::from_str(&text).map_err(|source| ActivityStoreError::Spend {
+    let parsed = if text.contains(['e', 'E']) {
+        Decimal::from_scientific(&text)
+    } else {
+        Decimal::from_str(&text)
+    };
+    parsed.map_err(|source| ActivityStoreError::Spend {
         column: "spend_text",
         source,
     })

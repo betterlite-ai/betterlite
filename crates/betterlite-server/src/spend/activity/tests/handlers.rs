@@ -341,6 +341,19 @@ async fn model_activity_no_rows_answers_an_empty_array() {
     assert_eq!(reply.text(), "[]");
 }
 
+#[tokio::test]
+async fn a_none_model_result_answers_an_empty_array() {
+    let store = store(Some(Vec::new()), None, Some(Vec::new()));
+    let reply = call(
+        &format!("{MODEL}{DATES}"),
+        Some(&master_key()),
+        state(Some(&store), None),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), "[]");
+}
+
 #[rstest]
 #[case::activity(ACTIVITY, StatusCode::BAD_REQUEST)]
 #[case::model(MODEL, StatusCode::INTERNAL_SERVER_ERROR)]
@@ -406,6 +419,24 @@ async fn provider_spend_without_a_live_router_answers_an_empty_array() {
     .await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.text(), "[]");
+}
+
+#[tokio::test]
+async fn provider_spend_writes_integral_money_as_a_python_float() {
+    let store = store(
+        Some(Vec::new()),
+        Some(Vec::new()),
+        Some(vec![spend_row("m1", "3")]),
+    );
+    let lookup = deployments(&[("m1", "zeta")]);
+    let reply = call(
+        &format!("{PROVIDER}{DATES}"),
+        Some(&master_key()),
+        state(Some(&store), Some(&lookup)),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), r#"[{"provider":"zeta","spend":3.0}]"#);
 }
 
 #[tokio::test]

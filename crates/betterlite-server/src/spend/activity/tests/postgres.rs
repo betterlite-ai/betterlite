@@ -44,12 +44,27 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn database() -> (PostgresFixture, PostgresActivityStore) {
+// a double sum below 1e-4 comes back from Postgres in exponent notation
+const TINY_SPEND_SQL: &str = r#"
+CREATE TABLE "LiteLLM_SpendLogs" (
+    request_id TEXT PRIMARY KEY,
+    spend DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    "startTime" TIMESTAMP(3) NOT NULL,
+    model_group TEXT,
+    model_id TEXT,
+    "user" TEXT
+);
+INSERT INTO "LiteLLM_SpendLogs" (request_id, spend, total_tokens, "startTime", model_group, model_id, "user") VALUES
+    ('tiny', 0.000007, 1, '2024-01-01 10:00:00', 'gpt', 'm1', 'u1');
+"#;
+
+async fn database_with(schema: &str) -> (PostgresFixture, PostgresActivityStore) {
     let url = Environment::parse_from(["activity-tests"])
         .url
         .map(SecretString::from);
     let fixture =
-        PostgresFixture::provision_with_statements(url.as_ref(), vec![String::from(SCHEMA_SQL)])
+        PostgresFixture::provision_with_statements(url.as_ref(), vec![String::from(schema)])
             .resolve()
             .await
             .unwrap();
@@ -59,6 +74,10 @@ async fn database() -> (PostgresFixture, PostgresActivityStore) {
         store: PostgresStore { pool: Some(pool) },
     };
     (fixture, store)
+}
+
+async fn database() -> (PostgresFixture, PostgresActivityStore) {
+    database_with(SCHEMA_SQL).await
 }
 
 fn window() -> ActivityWindow {
@@ -254,5 +273,19 @@ async fn provider_attribution_drops_a_deployment_the_catalog_no_longer_has() {
     assert_eq!(
         spending,
         BTreeMap::from([(String::from("openai"), String::from("3"))])
+    );
+}
+
+#[tokio::test]
+async fn a_tiny_provider_spend_sum_is_read_from_exponent_notation() {
+    let (_fixture, store) = database_with(TINY_SPEND_SQL).await;
+    let rows = store
+        .provider_spend(&ActivityScope::Global, &window())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        spending_by_model(&rows),
+        BTreeMap::from([(String::from("m1"), String::from("0.000007"))])
     );
 }
