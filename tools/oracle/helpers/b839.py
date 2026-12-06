@@ -17,6 +17,7 @@ from litellm.types.proxy.management_endpoints.model_management_endpoints import 
 )
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
+from typing_extensions import override
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 BODY: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
@@ -70,11 +71,13 @@ class FakeProxyConfig(ConfigStore):
     def __init__(self) -> None:
         self.stored: JsonValue = None
 
+    @override
     async def get_config(self) -> dict[str, JsonValue]:
         if self.stored is None:
             return {}
         return {"litellm_settings": copy.deepcopy(self.stored)}
 
+    @override
     async def save_config(self, new_config: dict[str, JsonValue]) -> None:
         self.stored = copy.deepcopy(new_config.get("litellm_settings"))
 
@@ -116,10 +119,10 @@ async def invoke(
 ) -> tuple[int, JsonValue]:
     if call["route"] == "public_groups":
         groups = UpdatePublicModelGroupsRequest(model_groups=call["model_groups"])
-        groups_body: JsonValue = BODY.validate_python(await update_public_model_groups(request=groups, user_api_key_dict=caller))  # type: ignore[misc, no-untyped-call]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2789-L2792
+        groups_body: JsonValue = BODY.validate_python(await update_public_model_groups(request=groups, user_api_key_dict=caller))  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2789-L2792
         return 200, groups_body
-    links = UpdateUsefulLinksRequest.model_validate({"useful_links": call["useful_links"]})
-    links_body: JsonValue = BODY.validate_python(await update_useful_links(request=links, user_api_key_dict=caller))  # type: ignore[misc, no-untyped-call]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2876-L2879
+    links = UpdateUsefulLinksRequest.model_validate({"useful_links": call["useful_links"]})  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/model_management_endpoints.py#L16-L20
+    links_body: JsonValue = BODY.validate_python(await update_useful_links(request=links, user_api_key_dict=caller))  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2876-L2879
     return 200, links_body
 
 
