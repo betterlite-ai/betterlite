@@ -1,8 +1,10 @@
+mod tests;
+
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -36,8 +38,24 @@ const DATABASE_NOT_CONNECTED: &str = "Database not connected.";
 
 struct BudgetRouteState {
     store: Option<Arc<PostgresStore>>,
+    availability: Availability,
     settings: BudgetResetSettings,
     timezones: TimeZoneDatabase,
+}
+
+impl BudgetRouteState {
+    // the writer pool borrowed per request, with the store the PUT path hands to the budget writes
+    fn parts(&self) -> Option<(Arc<PostgresStore>, PostgresGroupData<'_>)> {
+        let store = self.store.as_ref()?;
+        let database = PostgresGroupData {
+            client: Some(PrismaClient {
+                writer: store.as_ref(),
+                reader: store.as_ref(),
+                availability: &self.availability,
+            }),
+        };
+        Some((Arc::clone(store), database))
+    }
 }
 
 // _evict_model_access_group_cache_keys has no cache to reach until the access-group auth cache is wired
@@ -51,44 +69,47 @@ impl ModelAccessGroupCache for UnwiredModelAccessGroupCache {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let shared = Arc::new(BudgetRouteState {
         store: cli_writer_store(state),
+        availability: Availability::default(),
         settings: state.config.sections.budget_reset.clone(),
         timezones: TimeZoneDatabase::from_env(),
     });
     Router::new()
-        .route(BUDGET_PATH, get(without_body).put(set).delete(without_body))
+        .route(BUDGET_PATH, get(get_route).put(set).delete(delete_route))
         .with_state(shared)
 }
 
-// GET and DELETE check the key and the database before the group's existence; only the call after them differs
-async fn without_body(
+// GET checks the key and the database before the group's existence and its joined budget
+async fn get_route(
     State(state): State<Arc<BudgetRouteState>>,
     caller: Option<Extension<AuthContext>>,
     Path(access_group): Path<String>,
-    method: Method,
 ) -> Response {
     let Some(_caller) = caller else {
         return unauthenticated();
     };
-    let Some(store) = state.store.clone() else {
+    let Some((_, database)) = state.parts() else {
         return failure(database_missing());
     };
-    let availability = Availability::default();
-    let database = PostgresGroupData {
-        client: Some(client(&store, &availability)),
+    match read_budget(&database, &access_group).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+// DELETE runs the same gate and database checks, then clears the group's link row
+async fn delete_route(
+    State(state): State<Arc<BudgetRouteState>>,
+    caller: Option<Extension<AuthContext>>,
+    Path(access_group): Path<String>,
+) -> Response {
+    let Some(_caller) = caller else {
+        return unauthenticated();
     };
-    let cache = UnwiredModelAccessGroupCache;
-    let outcome: Result<Response, BudgetRouteError> =
-        if method == Method::HEAD || method == Method::GET {
-            read_budget(&database, &access_group)
-                .await
-                .map(|body| Json(body).into_response())
-        } else {
-            clear_budget(&database, &cache, &access_group)
-                .await
-                .map(|body| Json(body).into_response())
-        };
-    match outcome {
-        Ok(response) => response,
+    let Some((_, database)) = state.parts() else {
+        return failure(database_missing());
+    };
+    match clear_budget(&database, &UnwiredModelAccessGroupCache, &access_group).await {
+        Ok(body) => Json(body).into_response(),
         Err(error) => failure(error),
     }
 }
@@ -107,14 +128,10 @@ async fn set(
         Ok(request) => request,
         Err(error) => return failure(error),
     };
-    let Some(store) = state.store.clone() else {
+    let Some((store, database)) = state.parts() else {
         return failure(database_missing());
     };
-    let availability = Availability::default();
-    let database = PostgresGroupData {
-        client: Some(client(&store, &availability)),
-    };
-    let writes = PostgresSharedBudgets::new(Arc::clone(&store));
+    let writes = PostgresSharedBudgets::new(store);
     let cache = UnwiredModelAccessGroupCache;
     let user_id = extension
         .0
@@ -140,17 +157,6 @@ async fn set(
     match outcome {
         Ok(body) => Json(body).into_response(),
         Err(error) => failure(error),
-    }
-}
-
-fn client<'store>(
-    store: &'store Arc<PostgresStore>,
-    availability: &'store Availability,
-) -> PrismaClient<'store> {
-    PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability,
     }
 }
 
