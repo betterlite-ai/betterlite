@@ -1,0 +1,27 @@
+name: team-activity-admin-view-all
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-admin-view-all}
+request:
+  method: GET
+  path: "/team/daily/activity?start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    teams:
+      - {team_id: team-red, team_alias: Red}
+      - {team_id: team-blue, team_alias: Blue}
+    daily_usage:
+      - {table: team, id: dt-red, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.5, prompt_tokens: 10, completion_tokens: 20, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue, entity_id: team-blue, date: "2024-01-10", key_index: 0, spend: 2.5, prompt_tokens: 30, completion_tokens: 40, api_requests: 1, successful_requests: 1}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

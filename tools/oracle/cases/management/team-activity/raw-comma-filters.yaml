@@ -1,0 +1,26 @@
+name: team-activity-raw-comma-filters
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-raw-comma-filters}
+request:
+  method: GET
+  path: "/team/daily/activity?team_ids=team-red,&start_date=2024-01-01&end_date=2024-01-02"
+  headers:
+    Authorization: Bearer sk-dave-token
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: dave}]
+    keys: [{token: sk-dave-token, user_id: dave}]
+    teams:
+      - {team_id: team-red, team_alias: Red}
+      - {team_id: team-blue, team_alias: Blue}
+    scim:
+      users: [{user_id: dave, teams: [team-red], user_role: internal_user}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

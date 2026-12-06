@@ -1,0 +1,26 @@
+name: team-activity-explicit-membership-404
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-explicit-membership-404}
+request:
+  method: GET
+  path: "/team/daily/activity?team_ids=team-blue&start_date=2024-01-01&end_date=2024-01-02"
+  headers:
+    Authorization: Bearer sk-bob-token
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: bob}]
+    keys: [{token: sk-bob-token, user_id: bob}]
+    teams:
+      - {team_id: team-red, team_alias: Red}
+      - {team_id: team-blue, team_alias: Blue}
+    scim:
+      users: [{user_id: bob, teams: [team-red], user_role: internal_user}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

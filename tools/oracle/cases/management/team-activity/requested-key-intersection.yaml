@@ -1,0 +1,29 @@
+name: team-activity-requested-key-intersection
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-requested-key-intersection}
+request:
+  method: GET
+  path: "/team/daily/activity?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10&api_key=85a37ea70e7b4a4856659bdc31660449aacbff95211dc98c0b133530390a84ba"
+  headers:
+    Authorization: Bearer sk-erin-token
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: erin}]
+    keys: [{token: sk-erin-token, user_id: erin, team_id: team-red}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    scim:
+      users:
+        - {user_id: erin, teams: [team-red], user_role: internal_user}
+      teams:
+        - {team_id: team-red, members_with_roles: [{user_id: erin, role: user}]}
+    daily_usage:
+      - {table: team, id: dt-red-erin, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 5.0, api_requests: 1, successful_requests: 1}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

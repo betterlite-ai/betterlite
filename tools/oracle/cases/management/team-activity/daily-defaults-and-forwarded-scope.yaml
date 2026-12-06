@@ -1,0 +1,40 @@
+name: team-activity-daily-defaults-and-forwarded-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-daily-defaults-and-forwarded-scope}
+request:
+  method: GET
+  path: "/team/daily/activity?team_ids=team-red,team-blue&exclude_team_ids=team-blue&start_date=2024-01-01&end_date=2024-01-31&api_key=0fbf84fa8f19a72bde4f7d26b0b11b54ab1734bb687134b046680d68190fbaee"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-alice-token, user_id: alice, team_id: team-red}
+      - {token: sk-bob-token, user_id: bob, team_id: team-red}
+    teams:
+      - {team_id: team-red, team_alias: Red}
+      - {team_id: team-blue, team_alias: Blue}
+    daily_usage:
+      - {table: team, id: dt-red-01, entity_id: team-red, date: "2024-01-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-02, entity_id: team-red, date: "2024-01-02", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-03, entity_id: team-red, date: "2024-01-03", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-04, entity_id: team-red, date: "2024-01-04", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-05, entity_id: team-red, date: "2024-01-05", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-06, entity_id: team-red, date: "2024-01-06", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-07, entity_id: team-red, date: "2024-01-07", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-08, entity_id: team-red, date: "2024-01-08", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-09, entity_id: team-red, date: "2024-01-09", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-10, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-11, entity_id: team-red, date: "2024-01-11", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-other-key, entity_id: team-red, date: "2024-01-10", key_index: 1, spend: 9.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue-01, entity_id: team-blue, date: "2024-01-05", key_index: 0, spend: 7.0, api_requests: 1, successful_requests: 1}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []
