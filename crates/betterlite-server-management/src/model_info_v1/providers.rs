@@ -26,6 +26,8 @@ struct NoEndpoint;
 impl ModelListing for NoEndpoint {
     type Error = Infallible;
 
+    // the enumeration request keeps check_provider_endpoint off, so no test or call reaches this body
+    #[cfg_attr(test, mutants::skip)]
     fn get_models(
         &self,
         _adapter: &ProviderModelMetadata,

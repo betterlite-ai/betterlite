@@ -113,6 +113,8 @@ fn row_serves(row: &JsonObject, model: &str, team_id: Option<&str>) -> bool {
     fields.name == Some(model)
 }
 
+mod tests;
+
 impl DeploymentLookup for RowLookup<'_> {
     fn model_rows(
         &self,

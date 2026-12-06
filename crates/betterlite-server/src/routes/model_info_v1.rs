@@ -22,6 +22,7 @@ use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 mod effects;
+mod tests;
 mod world;
 
 // GET /model/info and GET /v1/model/info are the same handler, as LiteLLM stacks both decorators on model_info_v1.

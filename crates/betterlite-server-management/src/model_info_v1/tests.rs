@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -14,6 +15,7 @@ use serde_json::Number;
 use super::error::{MODEL_LIST_MISSING, ModelInfoError, ROUTER_MISSING};
 use super::pipeline::rows::{model_access_groups, proxy_model_names};
 use super::pipeline::{Effects, Loaded, Query, Request, Settings, by_id, list, user_model};
+use super::providers::CatalogProviders;
 use super::public_name::{matches_allowed, translate_for_response};
 
 fn object(entries: Vec<(&str, Json)>) -> JsonObject {
@@ -861,6 +863,14 @@ fn proxy_names_skip_team_rows_and_keep_order() {
         row("first", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     assert_eq!(proxy_model_names(&rows), vec!["first"]);
+}
+
+#[test]
+fn valid_models_knows_only_bundled_providers() {
+    let providers = CatalogProviders::bundled();
+    let openai = providers.valid_models(Some("openai"), None).unwrap();
+    assert!(openai.iter().any(|model| model == "gpt-4o"));
+    assert_eq!(providers.valid_models(Some("nope"), None), None);
 }
 
 #[test]
