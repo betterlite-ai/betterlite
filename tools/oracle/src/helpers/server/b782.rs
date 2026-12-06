@@ -127,8 +127,9 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
     let response = runtime()?
         .block_on(run_aliases(Some(store_ref), &scope, &caller, params))
         .map_err(|error| *error)?;
+    let value = serde_json::to_value(&response)?;
     Ok(json!({
-        "value": serde_json::to_value(&response)?,
+        "value": value,
         "error": null,
         "warnings": [],
         "effects": call_effects(&store),
@@ -212,7 +213,7 @@ struct ScriptAliasStore {
 }
 
 impl ScriptAliasStore {
-    fn new(total_count: i64, alias_rows: Vec<String>) -> Self {
+    const fn new(total_count: i64, alias_rows: Vec<String>) -> Self {
         Self {
             total_count,
             alias_rows,
