@@ -345,18 +345,24 @@ impl Harness {
     }
 }
 
-fn environment_harness(environment: BTreeMap<String, String>) -> Harness {
+fn build_harness(environment: BTreeMap<String, String>, user_url_validation: bool) -> Harness {
     Harness {
+        key_auth: Arc::default(),
+        logging: Arc::default(),
+        secrets: Arc::default(),
+        guard: Arc::default(),
+        relay: Arc::default(),
         environment,
-        ..Harness::default()
+        user_url_validation,
     }
 }
 
+fn environment_harness(environment: BTreeMap<String, String>) -> Harness {
+    build_harness(environment, false)
+}
+
 fn dynamic_harness() -> Harness {
-    let harness = Harness {
-        user_url_validation: true,
-        ..Harness::default()
-    };
+    let harness = build_harness(BTreeMap::new(), true);
     harness
         .guard
         .allow("http://10.0.0.7/api/public/projects", "langfuse.internal");
