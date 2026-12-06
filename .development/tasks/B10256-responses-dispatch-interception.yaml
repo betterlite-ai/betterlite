@@ -1,0 +1,92 @@
+id: B10256
+title: B955's MCP and file-search dispatch becomes the Responses create interception
+description: >-
+  B1078's create service asks its CreateInterception port (crates/betterlite-core/src/api/responses_create/interception.rs) for two arms before it calls the provider: mcp when a tool names the gateway and the call carries no `_skip_mcp_handler`, and file_search when the request takes emulated file search. These are LiteLLM's _responses_try_dispatch_mcp_gateway and _responses_try_dispatch_emulated_file_search (responses/main.py L967-L1124, called from responses() at L1262 and L1331). B955 built both arms as ResponsesMcpDispatch in crates/betterlite-core/src/api/responses_mcp_dispatch.rs, but its input takes the gateway tool discovery already fetched, and nothing implements the port with it, so the route still runs B080's RefusingInterception. This task writes that implementation once in core, generic over its ports, so the gateway route (B140) and the Python binding (B7841) both plug their own ports in instead of each assembling the dispatch. It touches no server file.
+
+
+  DispatchInterception goes in crates/betterlite-core/src/api/responses_mcp_dispatch/interception.rs, declared with `pub mod interception;` in responses_mcp_dispatch.rs, and implements `CreateInterception<()>`: B955 answers Created<()>, and the route's create deps already use () as their context (crates/betterlite-server/src/api/responses_routes/provider.rs, RouteDeps). Its constructor takes B948's McpServerRegistry and ToolsetCatalog for the served names; B949's McpToolListing (with Auth = UserAPIKeyAuth, the type B955's DispatchDiscovery holds) and ToolsetPermissionSource for ResponsesMcpDiscovery, plus DiscoverySettings; an `Arc<dyn ToolExecutor>` (B954's trait; B950's ResponsesMcpExecute implements it); B955's GatewayCreate; B953's `Arc<dyn InitialProvider>` and `Arc<dyn RoundLog>`; IdSource, ClockSource, ApiLimits and B955's DispatchSettings; the stream loop's timeout; and an Option of the file-search pair, B947's ResponsesFollowUp and VectorStoreSearches. A GatewayCreate outside core (B140's, over the route's Provider) has to turn a DispatchCall into a ResponsesCreateCall, and B955's prepare.rs does that in the pub(crate) create_call; make that one conversion public, as a method on DispatchCall, so nobody copies it.
+
+
+  mcp_requested parses the tools into B948's McpToolConfig and answers should_use_mcp_gateway, LiteLLM's _should_use_litellm_mcp_gateway (litellm_proxy_mcp_handler.py L153-L156). B080's names_gateway in crates/betterlite-core/src/api/responses_routes/interception.rs is a copy of that predicate that B140 deletes with RefusingInterception, so don't call it.
+
+
+  The mcp arm is aresponses_api_with_mcp's front half (main.py L203-L235) followed by B955's run. Read the served names with B948's served_mcp_path_names over the registry and the catalog, then call ResponsesMcpDiscovery::discover with the user_api_key_auth, secret_fields, litellm_trace_id and request tags that the DispatchArgs kwargs and their litellm_metadata carry, and fill ResponsesMcpDispatchInput from DispatchArgs and the discovery result: request and call from the named DispatchArgs fields, kwargs as given, discovery from the result, auth and execution from the same kwargs, file_search with has_file_search_tool false (this arm never searches), skip_mcp_handler false. Then ResponsesMcpDispatch::run. Direct answers Interception::Continue(()), Handled with a Created answers Interception::Handled with it, and Handled with Streaming answers Handled with Created::Live: build B954's ResponsesMcpStreamLoop from the round, the executor Arc, the tool round's CallContext, the limits, the timeout and a fresh CancellationToken, and wrap the loop as a PayloadSource whose payloads are each event's JSON, the shape B953's PayloadEvents decodes, with a StreamSetup that names the request's model and provider the way B1078's own Live answers do. B955's execute.rs builds that CallContext privately for the finished tool round; make the construction one pub(super) function both callers use rather than a second copy.
+
+
+  The second listing. LiteLLM lists the gateway tools again only after a finished follow-up answers a ResponsesAPIResponse (main.py L404-L421), so the upstreams see the tool listing, the model call, the tool call, the follow-up model call and the listing again, in that order. B955 takes those tools up front in ResponsesMcpDispatchInput.refetched_tools. Whoever fills the input would then list twice before the first model call, and since the oracle's scripted upstream answers requests in arrival order, each side would get the wrong reply. Replace that field with a port on ResponsesMcpDispatch that flow.rs's follow_up calls at that point, with its own variant in B955's error enum. DispatchInterception implements it with the same discover call it made first. The oracle helper's Rust side (tools/oracle/src/helpers/core_ops/responses_mcp_dispatch/support.rs) implements it over the scripted refetched_tools its input already reads, so the helper input, B955's five helper cases, its seed and the Python helper stay as they are. Update B955's tests.rs for the new field.
+
+
+  The file-search arm takes the Option. With no ports it answers `InterceptionError { message: FILE_SEARCH_ENTRY }` (the const in crates/betterlite-core/src/api/responses_routes/interception.rs) before any port runs, exactly what RefusingInterception answers today, so the route's NotBuilt mapping and B080's interceptions_refuse_before_http emulated case keep their behavior until a production vector search exists. With ports it fills the input's FileSearchDispatch from FileSearchArgs (has_file_search_tool true, since B1078 already decided the request is emulated, use_chat_completions_api, and the four extra parameters) and runs B955's dispatch, whose FileSearch result answers Created::Responses with the loop's response and hidden_params, the value aresponses_with_emulated_file_search returns (emulated_handler.py L616-L629). B955's dispatch borrows a ResponsesFollowUp and a VectorStoreSearches in every arm though only this one calls them, so the mcp arm (and the type a caller names for an absent pair) needs a value for both: add `NoFileSearch`, a public unit struct in this module implementing both traits, whose call and asearch answer an error naming responses_emulated_file_search. It is never reached in the mcp arm, since that arm passes has_file_search_tool false.
+
+
+  Tests in api::responses_mcp_dispatch::interception::tests use in-memory ports that record each call in order: gateway_round_in_order (a finished call with one litellm_proxy tool and require_approval never: listing, create, tool execution, follow-up create, listing again, and the answer carries the mcp output items), gateway_without_tool_calls (the first answer has no tool call: one listing, one create, no second listing, that answer back), stream_answer_is_live (stream true: Created::Live whose payloads start with the mcp_list_tools events and end with response.completed), gateway_predicate (rstest cases: litellm_proxy, litellm_proxy/mcp/alpha and https://host.example/mcp/alpha are requested; a function tool, https://host.example/other, https://host.example/mcp/alpha/sub and no tools are not), file_search_without_ports (the refusal, with no port called) and file_search_with_ports (B947's loop runs: create, asearch, follow-up, then Created::Responses).
+scope:
+  paths:
+    - crates/betterlite-core/src/api/responses_mcp_dispatch.rs
+    - crates/betterlite-core/src/api/responses_mcp_dispatch/**
+    - tools/oracle/src/helpers/core_ops/responses_mcp_dispatch/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L157-L424
+    why: aresponses_api_with_mcp; L203-L235 is the discovery this task runs before B955's dispatch, L404-L421 the second listing it moves behind a port.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
+    why: The two dispatch entries the CreateInterception arms stand for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1255-L1345
+    why: Where responses() calls the two entries, MCP before file search.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L100-L188
+    why: The served-name lookup, _should_use_litellm_mcp_gateway and the split the mcp arm reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/file_search/emulated_handler.py#L515-L629
+    why: aresponses_with_emulated_file_search and the response it returns.
+dod:
+  - text: A finished gateway MCP call runs discovery, the initial create, the tool round, the follow-up and the second listing in LiteLLM's order, and answers the follow-up with its mcp output items.
+    proof: [case-gateway-round, dispatch-tests, dispatch-helper-cases]
+  - text: A gateway call whose first answer has no tool call lists the tools once and answers that first response.
+    proof: [case-gateway-no-calls]
+  - text: A streamed gateway call answers Created::Live over B954's stream loop.
+    proof: [case-stream-live]
+  - text: mcp_requested answers B948's should_use_mcp_gateway.
+    proof: [case-gateway-predicate]
+  - text: Without the file-search ports the file-search arm answers the responses_emulated_file_search refusal before any port runs, and with them it runs B947's loop through B955's dispatch.
+    proof: [case-file-search]
+  - text: B955's dispatch tests and helper cases still pass with the second listing behind the port.
+    proof: [dispatch-tests, dispatch-helper-cases]
+checks:
+  optional: []
+  commands:
+    - id: case-gateway-round
+      why: the interception's gateway round, or its port order with the second listing last, is missing
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::interception::tests::gateway_round_in_order($|::)/)'
+    - id: case-gateway-no-calls
+      why: a gateway answer without tool calls lists twice or loses the first response
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::interception::tests::gateway_without_tool_calls($|::)/)'
+    - id: case-stream-live
+      why: the streamed gateway answer does not reach the route as a live stream
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::interception::tests::stream_answer_is_live($|::)/)'
+    - id: case-gateway-predicate
+      why: mcp_requested drifts from LiteLLM's gateway predicate
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::interception::tests::gateway_predicate($|::)/)'
+    - id: case-file-search
+      why: the file-search arm refuses late, calls a port before refusing, or never reaches B947's loop
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::interception::tests::file_search_without_ports($|::)/) | test(/^api::responses_mcp_dispatch::interception::tests::file_search_with_ports($|::)/)'
+    - id: dispatch-tests
+      why: moving the second listing behind a port broke B955's dispatch tests
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-core/src/api/responses_mcp_dispatch/flow.rs)" && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_mcp_dispatch::tests::/)'
+    - id: dispatch-helper-cases
+      why: the helper adapter's listing port no longer matches LiteLLM on B955's cases
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/src/helpers/core_ops/responses_mcp_dispatch)" && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/responses-mcp-dispatch
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "litellm/responses/main.py aresponses_api_with_mcp L157-L424 and the dispatch entries L967-L1124 stay B955's; this task moves the L404-L421 listing behind a port and runs L203-L235 through B949's discovery in front of it."
+  - "Implementing the ports over the gateway (McpLlmTools, GatewayCreate and InitialProvider over the route's Provider) and swapping RefusingInterception out of the route: B140."
+  - "A production VectorStoreSearches for the emulated file-search arm: no task owns it yet; the server has no vector store registry before B9998 and no search deps before B1067."
+  - "Binding the interception into the Python wheel: B7841."
+pitfalls:
+  - "B954's ResponsesMcpStreamLoop takes `Arc<dyn ToolExecutor + 'call>`, and Created::Live holds a `Box<dyn PayloadSource>` that must be 'static, so the executor this interception takes must own its ports; B950's ResponsesMcpExecute borrows `&dyn McpToolExecution` and can't go in directly."
+  - "Only a finished follow-up that answers a Responses response lists the tools again (main.py L386-L421); a streamed follow-up and a follow-up that answers something else return without it."
+  - "The mcp arm must pass has_file_search_tool false, or a tools list that B955's selection doesn't route through the gateway falls through to the file-search branch and hits NoFileSearch instead of answering Continue."
+  - "B955's run puts `_skip_mcp_handler: true` into every create it asks GatewayCreate for (params.rs mcp_call_params), and B1078's preparation pops it; never strip it, or the nested create re-enters this arm."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
