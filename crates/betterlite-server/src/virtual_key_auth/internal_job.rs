@@ -203,7 +203,9 @@ async fn admit_job(
             master: state.config.general_settings.master_key.as_ref(),
             force_virtual_key_checks: true,
             stage_loop: false,
-            api_key: key_hash(auth),
+            api_key: SecretString::from(
+                key_identity(auth).token_hash.unwrap_or_default().to_owned(),
+            ),
             cli_model: None,
         },
     )
@@ -219,11 +221,6 @@ async fn admit_job(
         .get::<Arc<AuthAdmissionRule>>()
         .cloned()
         .ok_or(StageFailure::Unhandled)
-}
-
-fn key_hash(auth: &UserAPIKeyAuth) -> SecretString {
-    let hash = key_identity(auth).token_hash.unwrap_or_default();
-    SecretString::from(hash.to_owned())
 }
 
 fn denied(request_data: JsonObject, source: AuthFailure) -> InternalJobError {
