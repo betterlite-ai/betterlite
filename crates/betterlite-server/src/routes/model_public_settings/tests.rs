@@ -1,0 +1,187 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Extension, State};
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_management::model_public_settings::service::{Memory, ModelPublicSettings};
+use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
+use tower::ServiceExt as _;
+
+use super::{MAKE_PUBLIC_PATH, Operation, handle, routes};
+use crate::routes::tests::{empty_config, state_for};
+
+#[derive(Default)]
+struct Store {
+    section: Mutex<Option<JsonData>>,
+}
+
+impl Store {
+    fn seeded(value: JsonData) -> Self {
+        Self {
+            section: Mutex::new(Some(value)),
+        }
+    }
+}
+
+#[async_trait]
+impl SettingsStore for Store {
+    async fn litellm_settings(&self) -> Result<Option<JsonData>, StoreError> {
+        Ok(self.section.lock().expect("store lock").clone())
+    }
+
+    async fn save_litellm_settings(&self, value: JsonData) -> Result<(), StoreError> {
+        *self.section.lock().expect("store lock") = Some(value);
+        Ok(())
+    }
+}
+
+fn token(user_id: &str, role: UserRole) -> UserAPIKeyAuth {
+    let fields = BTreeMap::from([
+        ("user_id".to_owned(), JsonData::String(user_id.to_owned())),
+        ("user_role".to_owned(), JsonData::String(role.to_string())),
+    ]);
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the token builds")
+}
+
+fn service(store: Arc<Store>, store_model_in_db: bool) -> Arc<ModelPublicSettings> {
+    Arc::new(ModelPublicSettings::new(
+        store,
+        Memory::default(),
+        store_model_in_db,
+    ))
+}
+
+async fn invoke(
+    settings: &Arc<ModelPublicSettings>,
+    operation: Operation,
+    caller: Option<UserAPIKeyAuth>,
+    body: &'static [u8],
+) -> Response {
+    handle(
+        State(Arc::clone(settings)),
+        Extension(operation),
+        caller.map(Extension),
+        Bytes::from_static(body),
+    )
+    .await
+}
+
+async fn body_of(response: Response) -> Bytes {
+    to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads")
+}
+
+#[tokio::test]
+async fn routes_answer_a_missing_caller() {
+    let application = routes(&state_for(&empty_config()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(MAKE_PUBLIC_PATH)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model_groups":["gpt-4o"]}"#))
+        .expect("the request builds");
+    let response = application
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+    );
+}
+
+#[tokio::test]
+async fn public_groups_success_response() {
+    let settings = service(Arc::new(Store::default()), true);
+    let response = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(token("admin-user", UserRole::ProxyAdmin)),
+        br#"{"model_groups":["gpt-4o","claude-3"]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"message":"Successfully updated public model groups","public_model_groups":["gpt-4o","claude-3"],"updated_by":"admin-user"}"#
+    );
+}
+
+#[tokio::test]
+async fn useful_links_success_response() {
+    let settings = service(Arc::new(Store::default()), true);
+    let response = invoke(
+        &settings,
+        Operation::UsefulLinks,
+        Some(token("admin-user", UserRole::ProxyAdmin)),
+        br#"{"useful_links":{"Docs":"https://example.com/docs"}}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"message":"Successfully updated useful links","useful_links":{"Docs":"https://example.com/docs"},"updated_by":"admin-user"}"#
+    );
+}
+
+#[tokio::test]
+async fn forbidden_caller_gets_403() {
+    let settings = service(Arc::new(Store::default()), true);
+    let response = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(token("plain-user", UserRole::InternalUser)),
+        br#"{"model_groups":["gpt-4o"]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"detail":{"error":"Only proxy admins can update public model groups. Your role=internal_user"}}"#
+    );
+}
+
+#[tokio::test]
+async fn store_model_in_db_off_gets_500() {
+    let settings = service(Arc::new(Store::default()), false);
+    let response = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(token("admin-user", UserRole::ProxyAdmin)),
+        br#"{"model_groups":["gpt-4o"]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"detail":{"error":"Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature."}}"#
+    );
+}
+
+#[tokio::test]
+async fn section_not_object_gets_proxy_exception() {
+    let store = Arc::new(Store::seeded(JsonData::Array(Vec::new())));
+    let settings = service(store, true);
+    let response = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(token("admin-user", UserRole::ProxyAdmin)),
+        br#"{"model_groups":["gpt-4o"]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"error":{"message":"Error updating public model groups: the stored litellm_settings are not an object","type":"internal_server_error","param":null,"code":"500"}}"#
+    );
+}

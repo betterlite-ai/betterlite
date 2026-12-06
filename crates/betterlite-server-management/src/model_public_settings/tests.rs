@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::postgres_store::session::PostgresStore;
 use indexmap::IndexMap;
 
 use super::error::UpdateError;
@@ -15,7 +17,7 @@ use super::service::{
     Caller, Memory, ModelPublicSettings, PUBLIC_MODEL_GROUPS, PUBLIC_MODEL_GROUPS_LINKS,
     PublicGroupsResponse, UsefulLinksResponse,
 };
-use super::store::{SettingsStore, StoreError};
+use super::store::{DatabaseSettingsStore, DisconnectedStore, SettingsStore, StoreError};
 
 #[derive(Default)]
 struct MemoryStore {
@@ -388,4 +390,37 @@ async fn a_null_section_starts_empty_and_a_scalar_section_fails() {
         .expect_err("a list is not a settings object");
     assert!(matches!(error, UpdateError::SectionNotObject));
     assert_eq!(scalar_store.writes(), 0);
+}
+
+#[tokio::test]
+async fn disconnected_store_reports_its_error() {
+    let store = DisconnectedStore;
+    let read = store
+        .litellm_settings()
+        .await
+        .expect_err("no database can answer the read");
+    assert!(matches!(read, StoreError::Disconnected));
+    let write = store
+        .save_litellm_settings(JsonData::Null)
+        .await
+        .expect_err("no database can answer the write");
+    assert!(matches!(write, StoreError::Disconnected));
+}
+
+#[tokio::test]
+async fn database_store_reports_a_pool_less_error() {
+    let store = DatabaseSettingsStore {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Availability::default(),
+    };
+    let read = store
+        .litellm_settings()
+        .await
+        .expect_err("the pool is missing");
+    assert!(matches!(read, StoreError::Config(_)));
+    let write = store
+        .save_litellm_settings(JsonData::Null)
+        .await
+        .expect_err("the pool is missing");
+    assert!(matches!(write, StoreError::Config(_)));
 }

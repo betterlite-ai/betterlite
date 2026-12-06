@@ -28,6 +28,8 @@ use crate::search_tool_routes::body::decode_body;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
+mod tests;
+
 pub(crate) const MAKE_PUBLIC_PATH: &str = "/model_group/make_public";
 pub(crate) const USEFUL_LINKS_PATH: &str = "/model_hub/update_useful_links";
 const PROXY_ERROR_TYPE: &str = "internal_server_error";
