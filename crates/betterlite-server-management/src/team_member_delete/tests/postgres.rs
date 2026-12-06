@@ -458,7 +458,7 @@ async fn two_removals_keep_each_others_members() {
 }
 
 pub(super) async fn failure_effects() {
-    assert_eq!(MEMBER_TX_TIMEOUT, Duration::from_secs(60));
+    assert_eq!(MEMBER_TX_TIMEOUT, Duration::from_secs(5));
     timeout_rolls_back().await;
     write_failures_roll_back().await;
     archive_precedes_delete().await;

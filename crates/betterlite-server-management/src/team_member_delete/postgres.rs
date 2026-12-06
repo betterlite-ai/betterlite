@@ -26,8 +26,8 @@ use crate::key_archive::clock::ArchiveClock;
 use crate::key_archive::persist_deleted_verification_tokens;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 
-// prisma_client.tx measures the whole callback, and a timeout rolls the transaction back
-pub const MEMBER_TX_TIMEOUT: Duration = Duration::from_secs(60);
+// prisma_client.tx defaults to five seconds; a timeout rolls the transaction back
+pub const MEMBER_TX_TIMEOUT: Duration = Duration::from_secs(5);
 
 const USERS_BY_IDS_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_UserTable" AS entry WHERE entry."user_id" = ANY($1::TEXT[]) ORDER BY entry."user_id""#;
 const USERS_BY_EMAIL_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_UserTable" AS entry WHERE entry."user_email" = $1 ORDER BY entry."user_id""#;
