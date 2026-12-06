@@ -525,15 +525,9 @@ async fn deleted_user_left_join() {
     null_row.user = None;
     null_row.prompt_tokens = 2;
     null_row.completion_tokens = 2;
-    let seed = [
-        spend_insert(&SpendRow::success(
-            "r-deleted",
-            "2024-01-10 12:00:00",
-            "1.0",
-        )),
-        spend_insert(&null_row),
-    ]
-    .concat();
+    let mut deleted_row = SpendRow::success("r-deleted", "2024-01-10 12:00:00", "1.0");
+    deleted_row.user = Some("deleted-user");
+    let seed = [spend_insert(&deleted_row), spend_insert(&null_row)].concat();
     let fixture = database(&seed).await;
 
     let rows = read_team_user_spend(
