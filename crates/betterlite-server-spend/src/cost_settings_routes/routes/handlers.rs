@@ -16,6 +16,7 @@ use betterlite_server_base::error_body::unauthenticated;
 
 use super::super::decode::CostManagementBody;
 use super::super::decode::CostManagementKind;
+use super::super::decode::DecodeError;
 use super::super::decode::decode_request_body;
 use super::super::port::ConfigOverlayPort;
 use super::super::validate::ValidationFailure;
@@ -90,7 +91,11 @@ pub(super) async fn get_cost_adjustment(
     OriginalUri(uri): OriginalUri,
     _authorized: Authorized,
 ) -> Response {
-    get_adjustment_config(&state, uri.path()).await
+    let settings = adjustments_for(uri.path());
+    if !state.port.database_connected() {
+        return configuration_failure(NO_DATABASE);
+    }
+    read_adjustment(&state, settings).await
 }
 
 pub(super) async fn cost_adjustment(
@@ -101,7 +106,11 @@ pub(super) async fn cost_adjustment(
     body: Bytes,
 ) -> Response {
     let settings = adjustments_for(uri.path());
-    update_adjustment(&state, settings, &headers, &body).await
+    let managed = match decode_managed(&headers, &body, settings.kind) {
+        Ok(managed) => managed,
+        Err(error) => return error.into_response(),
+    };
+    update_adjustment(&state, settings, &managed).await
 }
 
 fn adjustments_for(path: &str) -> Adjustments {
@@ -131,11 +140,7 @@ pub(super) async fn update_unpriced_switch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    let enabled = match decode_request_body(&body, content_type, CostManagementKind::BlockUnpriced)
-    {
+    let enabled = match decode_managed(&headers, &body, CostManagementKind::BlockUnpriced) {
         Ok(CostManagementBody::BlockUnpriced { enabled }) => enabled,
         Ok(CostManagementBody::Discount(_) | CostManagementBody::Margin(_)) => {
             return configuration_failure(MISMATCH_DETAIL);
@@ -158,26 +163,53 @@ pub(super) async fn update_unpriced_switch(
     (StatusCode::OK, Json(SwitchReply { enabled })).into_response()
 }
 
-async fn update_adjustment(
-    state: &CostSettingsState,
-    settings: Adjustments,
+fn decode_managed(
     headers: &HeaderMap,
     body: &[u8],
-) -> Response {
+    kind: CostManagementKind,
+) -> Result<CostManagementBody, DecodeError> {
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let managed = match decode_request_body(body, content_type, settings.kind) {
-        Ok(managed) => managed,
-        Err(error) => return error.into_response(),
+    decode_request_body(body, content_type, kind)
+}
+
+// the adjustment GET body: the persisted map, or {} when the load fails
+async fn read_adjustment(state: &CostSettingsState, settings: Adjustments) -> Response {
+    let snapshot = match state.port.reload_config().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::error!("Error fetching {} config: {error}", settings.label);
+            return (
+                StatusCode::OK,
+                Json(ValuesReply {
+                    values: serde_json::json!({}),
+                }),
+            )
+                .into_response();
+        }
     };
+    (
+        StatusCode::OK,
+        Json(ValuesReply {
+            values: map_value(&snapshot, settings.key),
+        }),
+    )
+        .into_response()
+}
+
+async fn update_adjustment(
+    state: &CostSettingsState,
+    settings: Adjustments,
+    managed: &CostManagementBody,
+) -> Response {
     if let Some(response) = require_writable(state.port.as_ref()) {
         return response;
     }
-    if let Err(failure) = validate_body(&managed) {
+    if let Err(failure) = validate_body(managed) {
         return failure.into_response();
     }
-    let values = match stored_values(&managed) {
+    let values = match stored_values(managed) {
         Ok(values) => values,
         Err(error) => return error.into_response(),
     };
@@ -215,33 +247,6 @@ async fn store_map(
             message,
             status: SUCCESS_STATUS,
             values,
-        }),
-    )
-        .into_response()
-}
-
-async fn get_adjustment_config(state: &CostSettingsState, path: &str) -> Response {
-    let settings = adjustments_for(path);
-    if !state.port.database_connected() {
-        return configuration_failure(NO_DATABASE);
-    }
-    let snapshot = match state.port.reload_config().await {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            tracing::error!("Error fetching {} config: {error}", settings.label);
-            return (
-                StatusCode::OK,
-                Json(ValuesReply {
-                    values: serde_json::json!({}),
-                }),
-            )
-                .into_response();
-        }
-    };
-    (
-        StatusCode::OK,
-        Json(ValuesReply {
-            values: map_value(&snapshot, settings.key),
         }),
     )
         .into_response()
