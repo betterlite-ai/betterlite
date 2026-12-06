@@ -1,0 +1,28 @@
+name: master-key-rotation-dry-count
+config: |
+  general_settings:
+    master_key: oracle-master
+    encryption_algorithm: aes-256-gcm
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-ordinary-token, user_id: alice}
+      - {token: sk-admin-token, user_id: bob, role: proxy_admin}
+    teams: [{team_id: team-red}]
+steps:
+  - request:
+      method: POST
+      path: /credentials/migrate-encryption?dry_run=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /credentials/migrate-encryption/check
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
