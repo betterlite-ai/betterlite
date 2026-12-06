@@ -10,7 +10,7 @@ use crate::team_list_query::conditions::{TeamListColumn, TeamListWhere, TeamList
 use crate::team_list_query::sql::render_where;
 
 use super::UiError;
-use super::params::{UiParams, skip};
+use super::params::UiParams;
 
 // the relations the generated Prisma model dumps as null when the query did not include them
 const UI_RELATION_FIELDS: [&str; 4] = [
@@ -32,8 +32,7 @@ const UI_REQUIRED_LIST_FIELDS: [&str; 7] = [
     "default_team_member_models",
 ];
 
-// ui_view_teams returns the stored team rows; FastAPI serializes the generated Prisma model,
-// whose relation fields stay null and whose Float columns serialize as floats
+// ui_view_teams returns the stored rows; FastAPI serializes the generated Prisma model with its relations null and Float columns as floats
 pub async fn ui_view_teams(
     client: PrismaClient<'_>,
     params: &UiParams,
@@ -41,7 +40,9 @@ pub async fn ui_view_teams(
     let rendered = render_where(&ui_where(params));
     let page_size = params.page_size.max(1);
     let mut values = rendered.params.clone();
-    values.push(SqlValue::BigInt(skip(params.page, page_size)));
+    values.push(SqlValue::BigInt(
+        params.page.saturating_sub(1).saturating_mul(page_size),
+    ));
     values.push(SqlValue::BigInt(page_size));
     let offset_index = values.len() - 1;
     let limit_index = values.len();

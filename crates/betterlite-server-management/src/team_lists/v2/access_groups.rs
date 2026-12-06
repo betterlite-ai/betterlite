@@ -54,7 +54,10 @@ struct AccessGroupResources {
 
 impl AccessGroupResources {
     // list({m for group ...}), whose set order Python does not promise; the sorted union is stable
-    fn union<'group>(groups: impl Iterator<Item = &'group Self>) -> Self {
+    fn union<'group, Groups>(groups: Groups) -> Self
+    where
+        Groups: Iterator<Item = &'group Self>,
+    {
         let mut models = BTreeSet::new();
         let mut mcp_server_ids = BTreeSet::new();
         let mut agent_ids = BTreeSet::new();

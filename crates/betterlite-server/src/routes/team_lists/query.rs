@@ -2,7 +2,8 @@ use std::num::IntErrorKind;
 
 use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
 use betterlite_server_management::team_lists::params::{
-    LegacyParams, MAX_PAGE_SIZE, MIN_PAGE_SIZE, UiParams, V2Params,
+    DEFAULT_PAGE, LegacyParams, MAX_PAGE_SIZE, MIN_PAGE_SIZE, UI_DEFAULT_PAGE_SIZE, UiParams,
+    V2_DEFAULT_PAGE_SIZE, V2Params,
 };
 use form_urlencoded::parse;
 use indexmap::IndexMap;
@@ -30,7 +31,12 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
         team_id: values.get("team_id").cloned(),
         team_alias: values.get("team_alias").cloned(),
         search: values.get("search").cloned(),
-        ..V2Params::default()
+        search_team_id_match: TeamIdSearchMatch::Exact,
+        page: DEFAULT_PAGE,
+        page_size: V2_DEFAULT_PAGE_SIZE,
+        sort_by: None,
+        sort_order: String::from("asc"),
+        status: None,
     };
     let mut issues = Vec::new();
     if let Some(wanted) = values.get("search_team_id_match") {
@@ -44,27 +50,12 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
             )),
         }
     }
-    if let Some(raw_page) = values.get("page") {
-        match query_int(raw_page) {
-            Some(page) if page < 1 => {
-                issues.push(issue("greater_than_equal", "page", PAGE_MINIMUM));
-            }
-            Some(page) => params.page = page,
-            None => issues.push(issue("int_parsing", "page", INT_PARSING)),
-        }
-    }
-    if let Some(raw_size) = values.get("page_size") {
-        match query_int(raw_size) {
-            Some(size) if size < MIN_PAGE_SIZE => {
-                issues.push(issue("greater_than_equal", "page_size", PAGE_MINIMUM));
-            }
-            Some(size) if size > MAX_PAGE_SIZE => {
-                issues.push(issue("less_than_equal", "page_size", PAGE_SIZE_MAXIMUM));
-            }
-            Some(size) => params.page_size = size,
-            None => issues.push(issue("int_parsing", "page_size", INT_PARSING)),
-        }
-    }
+    bind_paging(
+        &values,
+        &mut params.page,
+        &mut params.page_size,
+        &mut issues,
+    );
     params.sort_by = values.get("sort_by").cloned();
     if let Some(sort_order) = values.get("sort_order") {
         params.sort_order = sort_order.clone();
@@ -81,34 +72,50 @@ pub(super) fn decode_ui_query(raw: Option<&str>) -> Result<UiParams, ValidationB
     let mut params = UiParams {
         team_id: values.get("team_id").cloned(),
         team_alias: values.get("team_alias").cloned(),
-        ..UiParams::default()
+        page: DEFAULT_PAGE,
+        page_size: UI_DEFAULT_PAGE_SIZE,
     };
     let mut issues = Vec::new();
+    bind_paging(
+        &values,
+        &mut params.page,
+        &mut params.page_size,
+        &mut issues,
+    );
+    if !issues.is_empty() {
+        return Err(ValidationBody { detail: issues });
+    }
+    Ok(params)
+}
+
+// pydantic binds page and page_size the same way on both management queries
+fn bind_paging(
+    values: &IndexMap<String, String>,
+    page: &mut i64,
+    page_size: &mut i64,
+    issues: &mut Vec<ValidationIssue>,
+) {
     if let Some(raw_page) = values.get("page") {
         match query_int(raw_page) {
-            Some(page) if page < 1 => {
+            Some(chosen) if chosen < 1 => {
                 issues.push(issue("greater_than_equal", "page", PAGE_MINIMUM));
             }
-            Some(page) => params.page = page,
+            Some(chosen) => *page = chosen,
             None => issues.push(issue("int_parsing", "page", INT_PARSING)),
         }
     }
     if let Some(raw_size) = values.get("page_size") {
         match query_int(raw_size) {
-            Some(size) if size < MIN_PAGE_SIZE => {
+            Some(chosen) if chosen < MIN_PAGE_SIZE => {
                 issues.push(issue("greater_than_equal", "page_size", PAGE_MINIMUM));
             }
-            Some(size) if size > MAX_PAGE_SIZE => {
+            Some(chosen) if chosen > MAX_PAGE_SIZE => {
                 issues.push(issue("less_than_equal", "page_size", PAGE_SIZE_MAXIMUM));
             }
-            Some(size) => params.page_size = size,
+            Some(chosen) => *page_size = chosen,
             None => issues.push(issue("int_parsing", "page_size", INT_PARSING)),
         }
     }
-    if !issues.is_empty() {
-        return Err(ValidationBody { detail: issues });
-    }
-    Ok(params)
 }
 
 // Starlette keeps the last value of a repeated parameter, and so does collecting into a map

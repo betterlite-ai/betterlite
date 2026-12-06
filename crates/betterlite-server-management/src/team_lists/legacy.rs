@@ -21,8 +21,7 @@ use super::{TeamListError, team_session};
 // _raw_team_db(TeamRepository).find_many(include={"litellm_model_table": True})
 const ORG_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\" WHERE t.\"organization_id\" = ANY($1::text[])) x";
 const ALL_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\") x";
-// _tokens_db(prisma_client).find_many(where={"team_id": team.team_id}), no expiry filter and no
-// token stripping; a Prisma row without includes carries its relations as null
+// _tokens_db(prisma_client).find_many(where={"team_id": team.team_id}), no expiry filter and no token stripping; a Prisma row without includes carries its relations as null
 const TEAM_KEYS_SQL: &str = "SELECT (to_jsonb(t) || jsonb_build_object('litellm_budget_table', NULL, 'litellm_organization_table', NULL, 'litellm_project_table', NULL, 'object_permission', NULL, 'jwt_key_mappings', NULL))::text FROM \"LiteLLM_VerificationToken\" t WHERE t.\"team_id\" = $1";
 
 const ORG_ADMIN_ROLE: &str = "org_admin";
@@ -76,15 +75,15 @@ pub async fn list_team(
             keys,
         });
     }
-    responses.sort_by(|left, right| alias_of(left).cmp(alias_of(right)));
+    responses.sort_by(|left, right| {
+        let left_alias = left.team.fields.base.team_alias.as_deref().unwrap_or("");
+        let right_alias = right.team.fields.base.team_alias.as_deref().unwrap_or("");
+        left_alias.cmp(right_alias)
+    });
     Ok(filter_organization(
         responses,
         params.organization_id.as_deref(),
     ))
-}
-
-fn alias_of(row: &TeamListResponseObject) -> &str {
-    row.team.fields.base.team_alias.as_deref().unwrap_or("")
 }
 
 fn filter_organization(
@@ -104,8 +103,7 @@ fn filter_organization(
     }
 }
 
-// _authorize_and_filter_teams: a proxy admin sees every team, an org admin their orgs or own
-// membership union, an ordinary user only their own query
+// _authorize_and_filter_teams: a proxy admin sees every team, an org admin their orgs or own membership union, an ordinary user only their own query
 async fn authorized_teams(
     lookup: &UserLookup,
     caller: &UserAPIKeyAuth,

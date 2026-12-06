@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::team_list_query::TeamListRejectionDetail;
 use betterlite_server_management::team_lists::legacy::list_team;
+use betterlite_server_management::team_lists::params::{LegacyParams, UiParams, V2Params};
 use betterlite_server_management::team_lists::ui::ui_view_teams;
 use betterlite_server_management::team_lists::v2::list_team_v2;
 use betterlite_server_management::team_lists::{
@@ -24,11 +26,41 @@ use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::state::ServerState;
-use crate::tracing_routes::router::ValidationBody;
 
 struct TeamListState {
     store: Option<Arc<PostgresStore>>,
     lookup: Option<Arc<UserLookup>>,
+    availability: Availability,
+}
+
+struct NoStore;
+
+impl TeamListState {
+    fn client(&self) -> Result<PrismaClient<'_>, NoStore> {
+        let Some(store) = self.store.as_deref() else {
+            return Err(NoStore);
+        };
+        Ok(PrismaClient {
+            writer: store,
+            reader: store,
+            availability: &self.availability,
+        })
+    }
+}
+
+// the decoded query of a route that takes the management auth; both reach the same access check
+enum ManagedParams {
+    V2(V2Params),
+    Legacy(LegacyParams),
+}
+
+impl ManagedParams {
+    fn no_db(&self) -> Response {
+        match self {
+            Self::V2(_) => no_db(StatusCode::INTERNAL_SERVER_ERROR, V2_NO_DB),
+            Self::Legacy(_) => no_db(StatusCode::BAD_REQUEST, DB_NOT_CONNECTED),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -52,116 +84,114 @@ struct InternalMessage {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let lookup = state.auth_key_validation.user_lookup(state, None);
+    router(TeamListState {
+        store,
+        lookup,
+        availability: Availability::default(),
+    })
+}
+
+fn router(team_list: TeamListState) -> Router {
     Router::new()
-        .route("/v2/team/list", get(list_v2))
-        .route("/team/list", get(list_legacy))
-        .route("/team/filter/ui", get(list_ui))
-        .with_state(Arc::new(TeamListState { store, lookup }))
+        .route("/v2/team/list", get(team_list_route))
+        .route("/team/list", get(team_list_route))
+        .route("/team/filter/ui", get(team_list_route))
+        .with_state(Arc::new(team_list))
 }
 
 // FastAPI resolves the auth dependency (401), then binds the query (422), then runs the body
-async fn list_v2(
+async fn team_list_route(
     State(state): State<Arc<TeamListState>>,
     caller: Option<Extension<AuthContext>>,
+    matched: MatchedPath,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let params = match decode_v2_query(raw.as_deref()) {
-        Ok(params) => params,
-        Err(body) => return validation_failure(body),
-    };
-    let Some(store) = state.store.as_deref() else {
-        return v2_no_db();
+    match matched.as_str() {
+        "/v2/team/list" => {
+            let source = context.principal.source_key.0.as_ref();
+            match decode_v2_query(raw.as_deref()) {
+                Ok(params) => managed_list(&state, source, ManagedParams::V2(params)).await,
+                Err(body) => (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response(),
+            }
+        }
+        "/team/list" => {
+            let source = context.principal.source_key.0.as_ref();
+            let params = ManagedParams::Legacy(decode_legacy_query(raw.as_deref()));
+            managed_list(&state, source, params).await
+        }
+        "/team/filter/ui" => match decode_ui_query(raw.as_deref()) {
+            Ok(params) => ui_list(&state, &params).await,
+            Err(body) => (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response(),
+        },
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn managed_list(
+    state: &TeamListState,
+    source: Option<&UserAPIKeyAuth>,
+    params: ManagedParams,
+) -> Response {
+    let Ok(client) = state.client() else {
+        return params.no_db();
     };
     let Some(lookup) = state.lookup.as_deref() else {
         return internal_error();
     };
-    let Ok(auth) = default_management_auth(context.principal.source_key.0.as_ref()) else {
+    let Ok(auth) = default_management_auth(source) else {
         return internal_error();
     };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    match list_team_v2(lookup, &auth, client, &params).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => route_failure(&error),
+    match params {
+        ManagedParams::V2(params) => {
+            teams_response(list_team_v2(lookup, &auth, client, &params).await)
+        }
+        ManagedParams::Legacy(params) => {
+            teams_response(list_team(lookup, &auth, client, &params).await)
+        }
     }
 }
 
-async fn list_legacy(
-    State(state): State<Arc<TeamListState>>,
-    caller: Option<Extension<AuthContext>>,
-    RawQuery(raw): RawQuery,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    let params = decode_legacy_query(raw.as_deref());
-    let Some(store) = state.store.as_deref() else {
-        return no_db(StatusCode::BAD_REQUEST, DB_NOT_CONNECTED);
-    };
-    let Some(lookup) = state.lookup.as_deref() else {
-        return internal_error();
-    };
-    let Ok(auth) = default_management_auth(context.principal.source_key.0.as_ref()) else {
-        return internal_error();
-    };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    match list_team(lookup, &auth, client, &params).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => route_failure(&error),
-    }
-}
-
-async fn list_ui(
-    State(state): State<Arc<TeamListState>>,
-    caller: Option<Extension<AuthContext>>,
-    RawQuery(raw): RawQuery,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    let params = match decode_ui_query(raw.as_deref()) {
-        Ok(params) => params,
-        Err(body) => return validation_failure(body),
-    };
-    let Some(store) = state.store.as_deref() else {
+async fn ui_list(state: &TeamListState, params: &UiParams) -> Response {
+    let Ok(client) = state.client() else {
         return no_db(StatusCode::INTERNAL_SERVER_ERROR, UI_NO_DB);
     };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    match ui_view_teams(client, &params).await {
+    match ui_view_teams(client, params).await {
         Ok(teams) => Json(teams).into_response(),
         Err(error) => ui_failure(&error),
     }
 }
 
+fn teams_response<T: Serialize>(result: Result<T, TeamListError>) -> Response {
+    match result {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => route_failure(&error),
+    }
+}
+
 fn route_failure(error: &TeamListError) -> Response {
     if let Some(rejection) = error.rejection() {
-        return detail_response(status_of(rejection.status()), rejection.detail());
+        return (
+            status_of(rejection.status()),
+            Json(DetailBody {
+                detail: rejection.detail(),
+            }),
+        )
+            .into_response();
     }
     tracing::error!(%error, "the team list request failed");
     match error {
-        TeamListError::InvalidStatus => detail_response(
+        TeamListError::InvalidStatus => (
             StatusCode::BAD_REQUEST,
-            TeamListRejectionDetail {
-                error: error.to_string(),
-            },
-        ),
+            Json(DetailBody {
+                detail: TeamListRejectionDetail {
+                    error: error.to_string(),
+                },
+            }),
+        )
+            .into_response(),
         TeamListError::Query(_)
         | TeamListError::Memberships(_)
         | TeamListError::Database(_)
@@ -171,38 +201,26 @@ fn route_failure(error: &TeamListError) -> Response {
 
 fn ui_failure(error: &UiError) -> Response {
     tracing::error!(%error, "Error searching teams");
-    match error {
-        // the query's own try answers with the detail string; a row the response model rejects
-        // fails after the handler returns, in FastAPI's generic envelope
-        UiError::Record(_) => internal_error(),
-        UiError::Database(_) => {
-            let body = DetailBody {
-                detail: format!("Error searching teams: {error}"),
-            };
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
-        }
-    }
-}
-
-fn validation_failure(body: ValidationBody) -> Response {
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-}
-
-fn v2_no_db() -> Response {
-    no_db(StatusCode::INTERNAL_SERVER_ERROR, V2_NO_DB)
+    // the query's own try answers with the detail string; a row the model rejects fails after the handler returns
+    let UiError::Database(database) = error else {
+        return internal_error();
+    };
+    let body = DetailBody {
+        detail: format!("Error searching teams: {database}"),
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 fn no_db(status: StatusCode, message: &str) -> Response {
-    detail_response(
+    (
         status,
-        TeamListRejectionDetail {
-            error: message.to_owned(),
-        },
+        Json(DetailBody {
+            detail: TeamListRejectionDetail {
+                error: message.to_owned(),
+            },
+        }),
     )
-}
-
-fn detail_response(status: StatusCode, detail: TeamListRejectionDetail) -> Response {
-    (status, Json(DetailBody { detail })).into_response()
+        .into_response()
 }
 
 fn internal_error() -> Response {
@@ -227,5 +245,4 @@ fn status_of(code: u16) -> StatusCode {
 
 mod query;
 
-#[cfg(test)]
 mod tests;

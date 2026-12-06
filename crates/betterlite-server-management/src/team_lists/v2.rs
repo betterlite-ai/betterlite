@@ -11,12 +11,13 @@ use crate::team_list_query::TeamListQueryError;
 use crate::team_list_query::access::enforce_v2_access;
 use crate::team_list_query::conditions::{TeamListScope, build_where_conditions};
 use crate::team_list_query::read::key_counts_by_team;
-use crate::team_list_query::response::convert_teams_to_response_models;
+// ast-grep-ignore: no-long-names - LiteLLM's name, defined in team_list_query::response
+use crate::team_list_query::response::convert_teams_to_response_models as to_entries;
 use crate::team_list_query::sql::render_where;
 use crate::team_request_contracts::team_list::TeamListResponse;
 
 use self::access_groups::enrich_access_groups;
-use super::params::{V2Params, skip};
+use super::params::V2Params;
 use super::{TeamListError, team_session};
 
 const LIVE_TABLE: &str = "LiteLLM_TeamTable";
@@ -80,18 +81,20 @@ pub async fn list_team_v2(
     };
     let rendered = render_where(&clause);
     let mut values = rendered.params.clone();
-    values.push(SqlValue::BigInt(skip(params.page, page_size)));
+    values.push(SqlValue::BigInt(
+        params.page.saturating_sub(1).saturating_mul(page_size),
+    ));
     values.push(SqlValue::BigInt(page_size));
     let page_sql = page_sql(&rendered, sort_of(params), use_deleted_table);
-    let records = read_page(client, &page_sql, &values).await?;
     let count_sql = count_sql(&rendered, use_deleted_table);
-    let total = read_count(client, &count_sql, &rendered.params).await?;
+    let (records, total) =
+        read_page_and_total(client, &page_sql, &values, &count_sql, &rendered.params).await?;
     let counts = if use_deleted_table {
         None
     } else {
         Some(key_counts_by_team(Some(client), &records).await?)
     };
-    let mut teams = convert_teams_to_response_models(&records, use_deleted_table, counts.as_ref())?;
+    let mut teams = to_entries(&records, use_deleted_table, counts.as_ref())?;
     if !use_deleted_table {
         enrich_access_groups(client, &mut teams).await?;
     }
@@ -172,15 +175,27 @@ fn count_sql(rendered: &RenderedQuery, use_deleted_table: bool) -> String {
     format!("SELECT count(*) FROM \"{table}\" t WHERE {predicate}")
 }
 
-async fn read_page(
+async fn read_page_and_total(
     client: PrismaClient<'_>,
-    sql: &str,
-    values: &[SqlValue],
-) -> Result<Vec<TeamRecord>, TeamListQueryError> {
-    let bound: Vec<&(dyn ToSql + Sync)> = values.iter().map(SqlValue::bind).collect();
+    page_sql: &str,
+    page_values: &[SqlValue],
+    count_sql: &str,
+    count_values: &[SqlValue],
+) -> Result<(Vec<TeamRecord>, i64), TeamListQueryError> {
     let session = team_session(client).await?;
-    let rows = session.query(sql, &bound).await.map_err(backend)?;
-    records_of(&rows)
+    let page_bound: Vec<&(dyn ToSql + Sync)> = page_values.iter().map(SqlValue::bind).collect();
+    let rows = session
+        .query(page_sql, &page_bound)
+        .await
+        .map_err(backend)?;
+    let records = records_of(&rows)?;
+    let count_bound: Vec<&(dyn ToSql + Sync)> = count_values.iter().map(SqlValue::bind).collect();
+    let row = session
+        .query_one(count_sql, &count_bound)
+        .await
+        .map_err(backend)?;
+    let total = row.try_get(0).map_err(backend)?;
+    Ok((records, total))
 }
 
 fn records_of(rows: &[Row]) -> Result<Vec<TeamRecord>, TeamListQueryError> {
@@ -191,17 +206,6 @@ fn records_of(rows: &[Row]) -> Result<Vec<TeamRecord>, TeamListQueryError> {
         records.push(record);
     }
     Ok(records)
-}
-
-async fn read_count(
-    client: PrismaClient<'_>,
-    sql: &str,
-    values: &[SqlValue],
-) -> Result<i64, TeamListQueryError> {
-    let bound: Vec<&(dyn ToSql + Sync)> = values.iter().map(SqlValue::bind).collect();
-    let session = team_session(client).await?;
-    let row = session.query_one(sql, &bound).await.map_err(backend)?;
-    row.try_get(0).map_err(backend)
 }
 
 mod access_groups;

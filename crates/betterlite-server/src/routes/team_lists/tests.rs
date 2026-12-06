@@ -1,8 +1,12 @@
+#![cfg(test)]
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_server_management::team_list_query::{TeamListQueryError, TeamListRejection};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::query::{decode_legacy_query, decode_ui_query, decode_v2_query, query_int};
@@ -80,8 +84,8 @@ fn v2_query_reports_every_pydantic_issue() {
         r#"{"detail":[{"type":"literal_error","loc":["query","search_team_id_match"],"msg":"Input should be 'exact' or 'prefix'"},{"type":"greater_than_equal","loc":["query","page"],"msg":"Input should be greater than or equal to 1"},{"type":"less_than_equal","loc":["query","page_size"],"msg":"Input should be less than or equal to 100"}]}"#
     );
     let zero = decode_v2_query(Some("page_size=0")).unwrap_err();
-    let kinds: Vec<&str> = zero.detail.iter().map(|issue| issue.kind).collect();
-    assert_eq!(kinds, ["greater_than_equal"]);
+    let zero_kinds: Vec<&str> = zero.detail.iter().map(|issue| issue.kind).collect();
+    assert_eq!(zero_kinds, ["greater_than_equal"]);
     assert_eq!(
         zero.detail[0].loc,
         vec![String::from("query"), String::from("page_size")]
@@ -105,8 +109,8 @@ fn ui_query_reports_its_bounds() {
         vec![String::from("query"), String::from("page_size")]
     );
     let too_many = decode_ui_query(Some("page_size=101")).unwrap_err();
-    let kinds: Vec<&str> = too_many.detail.iter().map(|issue| issue.kind).collect();
-    assert_eq!(kinds, ["less_than_equal"]);
+    let too_many_kinds: Vec<&str> = too_many.detail.iter().map(|issue| issue.kind).collect();
+    assert_eq!(too_many_kinds, ["less_than_equal"]);
     assert_eq!(
         too_many.detail[0].loc,
         vec![String::from("query"), String::from("page_size")]
@@ -177,9 +181,6 @@ fn failures_map_to_their_status_codes() {
     );
     let ui = ui_failure(&UiError::Record(TeamRecordError::NotAnObject));
     assert_eq!(ui.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let validation = validation_failure(ValidationBody { detail: Vec::new() });
-    assert_eq!(validation.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(v2_no_db().status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         no_db(StatusCode::BAD_REQUEST, DB_NOT_CONNECTED).status(),
         StatusCode::BAD_REQUEST
@@ -187,17 +188,76 @@ fn failures_map_to_their_status_codes() {
     assert_eq!(internal_error().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[test]
+fn teams_response_serves_the_page_and_maps_the_error() {
+    let served = teams_response(Ok(Vec::<u8>::new()));
+    assert_eq!(served.status(), StatusCode::OK);
+    let failed = teams_response::<()>(Err(TeamListError::InvalidStatus));
+    assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
-async fn the_route_table_serves_three_paths_behind_auth() {
+async fn managed_list_answers_each_route_without_a_database() {
+    let state = TeamListState {
+        store: None,
+        lookup: None,
+        availability: Availability::default(),
+    };
+    let v2 = managed_list(&state, None, ManagedParams::V2(V2Params::default())).await;
+    assert_eq!(v2.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let legacy = managed_list(&state, None, ManagedParams::Legacy(LegacyParams::default())).await;
+    assert_eq!(legacy.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn ui_list_answers_without_a_database() {
+    let state = TeamListState {
+        store: None,
+        lookup: None,
+        availability: Availability::default(),
+    };
+    let response = ui_list(&state, &UiParams::default()).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[rstest]
+#[case::v2("/v2/team/list")]
+#[case::legacy("/team/list")]
+#[case::ui("/team/filter/ui")]
+#[tokio::test]
+async fn the_route_table_serves_each_path_behind_auth(#[case] path: &str) {
     let config = empty_config();
     let state = state_for(&config);
     let application = routes(&state);
-    for path in ["/v2/team/list", "/team/list", "/team/filter/ui"] {
-        let response = application
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-    }
+    let response = application
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+}
+
+fn caller() -> AuthContext {
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"user","roles":[],"auth_method":"api_key"}"#,
+    )
+    .expect("the test principal");
+    AuthContext { principal }
+}
+
+#[rstest]
+#[case::v2("/v2/team/list", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::legacy("/team/list", StatusCode::BAD_REQUEST)]
+#[case::ui("/team/filter/ui", StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn each_path_dispatches_to_its_own_route(#[case] path: &str, #[case] expected: StatusCode) {
+    let state = TeamListState {
+        store: None,
+        lookup: None,
+        availability: Availability::default(),
+    };
+    let application = router(state);
+    let mut request = Request::get(path).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(caller());
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected, "{path}");
 }

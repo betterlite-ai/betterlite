@@ -81,9 +81,3 @@ impl Default for UiParams {
         }
     }
 }
-
-// skip = (page - 1) * page_size, saturating where Python's unbounded int cannot fit the SQL offset
-#[must_use]
-pub fn skip(page: i64, page_size: i64) -> i64 {
-    page.saturating_sub(1).saturating_mul(page_size)
-}
