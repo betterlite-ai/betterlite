@@ -105,7 +105,7 @@ impl Harness {
                 behavior: managed_behavior(input),
             },
             local: FakeLocal {
-                exposed: exposed_name(input),
+                exposed: input.local.as_ref().map(|_reply| input.name.clone()),
                 behavior: local_behavior(input),
             },
             post: AllowAll,
@@ -171,20 +171,7 @@ impl ManagedTools for FakeManaged {
     async fn call(&self, request: ManagedCall<'_>) -> Result<ToolCallResult, ManagedError> {
         match &self.behavior {
             ManagedBehavior::UpstreamAuth(error) => Err(ManagedError::UpstreamAuth(error.clone())),
-            ManagedBehavior::Text => Ok(ToolCallResult::Complete(CallToolResult {
-                content: vec![ContentBlock::Text(TextContent {
-                    text: format!(
-                        "managed/{}/{}/{}",
-                        request.server_name,
-                        request.name,
-                        request.arguments.len(),
-                    ),
-                    extra: Object::new(),
-                })],
-                is_error: false,
-                structured_content: None,
-                meta: None,
-            })),
+            ManagedBehavior::Text => Ok(managed_reply(&request)),
         }
     }
 }
@@ -217,8 +204,22 @@ impl LocalTools for FakeLocal {
     }
 }
 
-fn exposed_name(input: &Input) -> Option<String> {
-    input.local.as_ref().map(|_reply| input.name.clone())
+fn managed_reply(request: &ManagedCall<'_>) -> ToolCallResult {
+    let text = format!(
+        "managed/{}/{}/{}",
+        request.server_name,
+        request.name,
+        request.arguments.len(),
+    );
+    ToolCallResult::Complete(CallToolResult {
+        content: vec![ContentBlock::Text(TextContent {
+            text,
+            extra: Object::new(),
+        })],
+        is_error: false,
+        structured_content: None,
+        meta: None,
+    })
 }
 
 fn managed_behavior(input: &Input) -> ManagedBehavior {

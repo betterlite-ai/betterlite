@@ -138,10 +138,11 @@ def register_local(input_value: Input) -> None:
         handler = AuthHandler(auth)
     else:
         handler = TextHandler()
+    schema: dict[str, JsonValue] = {}
     global_mcp_tool_registry.tools[input_value["name"]] = MCPTool(
         name=input_value["name"],
         description="",
-        input_schema={},
+        input_schema=schema,
         handler=handler,
     )
 
@@ -174,7 +175,7 @@ async def execute_answer(input_value: Input) -> dict[str, JsonValue]:
 
 def complete_answer(result: CallToolResult | InputRequiredResult) -> dict[str, JsonValue]:
     match result:
-        case CallToolResult():
+        case CallToolResult():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1822
             return {"outcome": "complete", "text": first_text(result), "is_error": result.is_error}
         case InputRequiredResult():
             return {"outcome": "input_required"}
