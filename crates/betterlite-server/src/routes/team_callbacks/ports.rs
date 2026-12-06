@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Json;
+use axum::extract::RawPathParams;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -32,7 +33,7 @@ use betterlite_server_management::team_callback_policy::audit::{
     TeamAuditWriter, TeamCallbackAudit,
 };
 use betterlite_server_management::team_callback_policy::error::{ErrorDetail, HttpFailure};
-use betterlite_server_management::team_callbacks::error::CallbackFailure;
+use betterlite_server_management::team_callbacks::error::{CallbackFailure, CallbackRoute};
 use betterlite_server_management::team_callbacks::store::{StoreError, TeamCallbackStore};
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_limits::write::write_team_update;
@@ -80,6 +81,25 @@ pub(super) fn store_of(
 ) -> Option<&dyn TeamCallbackStore> {
     let store: &dyn TeamCallbackStore = store?;
     Some(store)
+}
+
+// The captured path parameters, and the route shape the callback name decides.
+pub(super) fn path_capture(params: &RawPathParams) -> (String, Option<String>, CallbackRoute) {
+    let mut team_id = String::new();
+    let mut callback_name = None;
+    for (name, value) in params {
+        match name {
+            "team_id" => team_id = value.to_owned(),
+            "callback_name" => callback_name = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    let route = if callback_name.is_some() {
+        CallbackRoute::Delete
+    } else {
+        CallbackRoute::Add
+    };
+    (team_id, callback_name, route)
 }
 
 // The B801 cache start is wired with its own task; until then a registered callback waits for the next cache fill.

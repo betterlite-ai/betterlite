@@ -37,19 +37,17 @@ pub(super) struct World {
 }
 
 pub(super) fn build(call: &Call) -> Result<World, String> {
-    let team = match &call.team {
-        Some(value) => {
-            Some(LiteLLMTeamTable::try_from(value.clone()).map_err(|error| error.to_string())?)
-        }
-        None => None,
-    };
+    let team = call
+        .team
+        .as_ref()
+        .map(|value| LiteLLMTeamTable::try_from(value.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let organization = team
         .as_ref()
         .and_then(|row| row.fields.base.organization_id.clone());
     let admins = if call.caller.org_admin {
-        organization
-            .map(|organization| vec![(call.caller.user_id.clone(), organization)])
-            .unwrap_or_default()
+        organization.map_or_else(Vec::new, |org| vec![(call.caller.user_id.clone(), org)])
     } else {
         Vec::new()
     };

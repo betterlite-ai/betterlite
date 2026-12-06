@@ -1,12 +1,13 @@
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_secrets::secret_codec::CALLBACK_VAR_ENCRYPTED_PREFIX;
+use betterlite_server_management::team_callback_policy::error::HttpFailure;
 use betterlite_server_management::team_callbacks::delete::DeleteOutcome;
-use betterlite_server_management::team_callbacks::error::{CallbackFailure, HttpFailure};
+use betterlite_server_management::team_callbacks::error::CallbackFailure;
 use serde_json::{Value, json};
 
 pub(super) enum Outcome {
-    Added(LiteLLMTeamTable),
-    Deleted(DeleteOutcome),
+    Added(Box<LiteLLMTeamTable>),
+    Deleted(Box<DeleteOutcome>),
 }
 
 // one wire observation: the status, the body its handler sends, and the metadata left in the store

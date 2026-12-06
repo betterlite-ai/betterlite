@@ -44,7 +44,7 @@ use crate::tracing_routes::router::unauthenticated;
 
 use self::ports::{
     DenyAllOrgRoles, PostgresTeamCallbackStore, UnwiredTeamCache, exception_facts,
-    failure_response, store_of, team_callback_audit, validation_response,
+    failure_response, path_capture, store_of, team_callback_audit, validation_response,
 };
 
 const ADD_PATH: &str = "/team/{team_id}/callback";
@@ -85,8 +85,8 @@ struct DeleteReplyData {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum CallbackReply {
-    Added(AddReply),
-    Deleted(DeleteReply),
+    Added(Box<AddReply>),
+    Deleted(Box<DeleteReply>),
 }
 
 enum CallbackOperation {
@@ -105,10 +105,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     let audit_store = store.as_ref().map_or_else(
         || PostgresStore { pool: None },
-        |store| store.as_ref().clone(),
+        |writer| writer.as_ref().clone(),
     );
     let callback_state = TeamCallbackState {
-        store: store.map(|store| Arc::new(PostgresTeamCallbackStore { store })),
+        store: store.map(|concrete| Arc::new(PostgresTeamCallbackStore { store: concrete })),
         access,
         cipher: stored_cipher(state.config.general_settings.cipher.clone()),
         cache: Arc::new(UnwiredTeamCache),
@@ -134,20 +134,7 @@ async fn callback_handler(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let mut team_id = String::new();
-    let mut callback_name = None;
-    for (name, value) in &params {
-        match name {
-            "team_id" => team_id = value.to_owned(),
-            "callback_name" => callback_name = Some(value.to_owned()),
-            _ => {}
-        }
-    }
-    let route = if callback_name.is_some() {
-        CallbackRoute::Delete
-    } else {
-        CallbackRoute::Add
-    };
+    let (team_id, callback_name, route) = path_capture(&params);
     let source_key = context.principal.source_key.0;
     let auth = match default_management_auth(source_key.as_ref()) {
         Ok(auth) => auth,
@@ -243,14 +230,14 @@ async fn callback_with_deps(
     match operation {
         CallbackOperation::Add(data) => {
             let row = add_team_callback(&deps, team_id, &data).await?;
-            Ok(CallbackReply::Added(AddReply {
+            Ok(CallbackReply::Added(Box::new(AddReply {
                 status: "success",
                 data: row,
-            }))
+            })))
         }
         CallbackOperation::Delete(callback_name) => {
             let deleted = delete_team_callback(&deps, team_id, &callback_name).await?;
-            Ok(CallbackReply::Deleted(DeleteReply {
+            Ok(CallbackReply::Deleted(Box::new(DeleteReply {
                 status: "success",
                 message: deleted.message,
                 data: DeleteReplyData {
@@ -258,7 +245,7 @@ async fn callback_with_deps(
                     success_callbacks: deleted.success_callbacks,
                     failure_callbacks: deleted.failure_callbacks,
                 },
-            }))
+            })))
         }
     }
 }

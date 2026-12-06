@@ -12,6 +12,7 @@ use betterlite_server_management::member_request_contracts::callbacks::AddTeamCa
 use betterlite_server_management::team_callbacks::TeamCallbackDeps;
 use betterlite_server_management::team_callbacks::add::add_team_callback;
 use betterlite_server_management::team_callbacks::delete::delete_team_callback;
+use betterlite_server_management::team_callbacks::error::CallbackFailure;
 use betterlite_server_management::team_callbacks::store::TeamCallbackStore;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -39,8 +40,16 @@ impl Helper for Op {
     }
 }
 
-// one call: a fresh store, cache and access roster from the case, the one write, then what it left
-async fn answer(call: &Call) -> HelperResult {
+// one call: the world it runs in, the callback it registers or removes, and the member it acts as
+struct SetUp {
+    world: world::World,
+    callback: AddTeamCallback,
+    team_caller: TeamCaller,
+    identity: CallerIdentity,
+}
+
+// the case's world, the decoded callback body and the caller the route builds, in that order
+fn set_up(call: &Call) -> Result<SetUp, Box<HelperError>> {
     let world = world::build(call).map_err(failure)?;
     let callback = callback_of(call)?;
     let team_caller = TeamCaller {
@@ -55,37 +64,51 @@ async fn answer(call: &Call) -> HelperResult {
         metadata: None,
         team_metadata: None,
     };
-    let outcome = {
-        let store: Option<&dyn TeamCallbackStore> = if call.database {
-            Some(&world.store)
-        } else {
-            None
-        };
-        let deps = TeamCallbackDeps {
-            store,
-            access: &world.access,
-            cipher: &world.cipher,
-            cache: &world.cache,
-            audit: &world.audit,
-            flags: FeatureFlags {
-                otel_v2_enabled: false,
-            },
-            caller: &team_caller,
-            identity: &identity,
-            litellm_changed_by: call.litellm_changed_by.as_deref(),
-        };
-        match call.operation {
-            Operation::Add => add_team_callback(&deps, &call.team_id, &callback)
-                .await
-                .map(Outcome::Added),
-            Operation::Delete => {
-                delete_team_callback(&deps, &call.team_id, &call.callback.callback_name)
-                    .await
-                    .map(Outcome::Deleted)
-            }
-        }
+    Ok(SetUp {
+        world,
+        callback,
+        team_caller,
+        identity,
+    })
+}
+
+// the one domain call, with the deps the route builds around the state
+async fn run_operation(call: &Call, setup: &SetUp) -> Result<Outcome, CallbackFailure> {
+    let store: Option<&dyn TeamCallbackStore> = call.database.then_some(&setup.world.store);
+    let deps = TeamCallbackDeps {
+        store,
+        access: &setup.world.access,
+        cipher: &setup.world.cipher,
+        cache: &setup.world.cache,
+        audit: &setup.world.audit,
+        flags: FeatureFlags {
+            otel_v2_enabled: false,
+        },
+        caller: &setup.team_caller,
+        identity: &setup.identity,
+        litellm_changed_by: call.litellm_changed_by.as_deref(),
     };
-    Ok(project(&call.team_id, outcome, world::metadata(&world)))
+    match call.operation {
+        Operation::Add => add_team_callback(&deps, &call.team_id, &setup.callback)
+            .await
+            .map(|row| Outcome::Added(Box::new(row))),
+        Operation::Delete => {
+            delete_team_callback(&deps, &call.team_id, &call.callback.callback_name)
+                .await
+                .map(|deleted| Outcome::Deleted(Box::new(deleted)))
+        }
+    }
+}
+
+// one call: a fresh world from the case, the one operation, then what it left behind
+async fn answer(call: &Call) -> HelperResult {
+    let setup = set_up(call)?;
+    let outcome = run_operation(call, &setup).await;
+    Ok(project(
+        &call.team_id,
+        outcome,
+        world::metadata(&setup.world),
+    ))
 }
 
 // the route's AddTeamCallback decode, minus the HTTP 422 it turns a rejection into
