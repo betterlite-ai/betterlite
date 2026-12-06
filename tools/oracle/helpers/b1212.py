@@ -9,6 +9,7 @@ from litellm.models.organization_membership import LiteLLM_OrganizationMembershi
 from litellm.models.user import LiteLLM_UserTable
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.management_endpoints import organization_endpoints
 from litellm.proxy.utils import PrismaClient
@@ -132,9 +133,8 @@ def _matches(where: Mapping[str, JsonValue] | None, row: JsonValue) -> bool:
     filters = WHERE.validate_python(raw)
     keys = ROW_KEYS.validate_python(row)
     identifier = filters.organization_id
-    if identifier is None:
-        matched = True
-    else:
+    matched = True
+    if identifier is not None:
         match identifier:
             case InFilter():
                 matched = keys.organization_id in identifier.in_
@@ -170,7 +170,7 @@ class App(FastAPI):
         super().__init__()
         self.caller = caller
         self.dependency_overrides = {
-            cast(AuthCheck, organization_endpoints.user_api_key_auth): self.auth  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
+            user_api_key_auth: self.auth  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
         }
         self.include_router(organization_endpoints.router)
 
