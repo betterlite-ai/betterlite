@@ -18,7 +18,7 @@ use super::support::{
     FakeLog, arguments_fixture, auth_fixture, json_fixture, plain_result, server_fixture,
 };
 use crate::mcp::ops_execution::helpers::{raw_header_map, user_id};
-use crate::mcp::ops_execution::local::{LocalTools, NoLocalTools};
+use crate::mcp::ops_execution::local::{LocalTools as _, NoLocalTools};
 use crate::mcp::ops_execution::logging::{
     LogError, LogWindow, ToolCallLog, fire_mcp_tool_call_logging,
 };
@@ -27,37 +27,54 @@ use crate::mcp::ops_execution::types::{
     RequestData, StandardLoggingMcpToolCall, mcp_session_id_from_headers,
 };
 
-#[test]
-fn registry_routing_reads_the_live_registry() {
+struct LiveRegistry {
+    srv: MCPServer,
+    other: MCPServer,
+    registry: ServerRegistry,
+    owners: ToolOwners,
+    policy: PrefixPolicy,
+    stdio: StdioPolicy,
+}
+
+fn live_registry() -> LiveRegistry {
     let srv = server_fixture(
         r#"{"server_id":"srv-1","name":"srv","server_name":"srv","transport":"http"}"#,
     );
     let other = server_fixture(r#"{"server_id":"other-1","name":"other","transport":"http"}"#);
-    let policy = PrefixPolicy {
-        separator: "::".to_owned(),
-        short_prefix_enabled: false,
-    };
-    let stdio = StdioPolicy {
-        enabled: false,
-        allowed_commands: BTreeSet::new(),
-    };
-    let owners = ToolOwners {
-        mapping: BTreeMap::from([("probe".to_owned(), "srv".to_owned())]),
-    };
-    let registry = ServerRegistry::new(
-        RegistrySettings {
-            public_mcp_servers: Vec::new(),
-            public_hub_strict: false,
-            internal_ip_ranges: None,
+    LiveRegistry {
+        srv: srv.clone(),
+        other: other.clone(),
+        registry: ServerRegistry::new(
+            RegistrySettings {
+                public_mcp_servers: Vec::new(),
+                public_hub_strict: false,
+                internal_ip_ranges: None,
+            },
+            vec![srv, other],
+            Vec::new(),
+        ),
+        owners: ToolOwners {
+            mapping: BTreeMap::from([("probe".to_owned(), "srv".to_owned())]),
         },
-        vec![srv.clone(), other.clone()],
-        Vec::new(),
-    );
+        policy: PrefixPolicy {
+            separator: "::".to_owned(),
+            short_prefix_enabled: false,
+        },
+        stdio: StdioPolicy {
+            enabled: false,
+            allowed_commands: BTreeSet::new(),
+        },
+    }
+}
+
+#[test]
+fn registry_routing_reads_the_live_registry() {
+    let live = live_registry();
     let routing = RegistryRouting {
-        registry: &registry,
-        owners: &owners,
-        prefixes: &policy,
-        stdio: &stdio,
+        registry: &live.registry,
+        owners: &live.owners,
+        prefixes: &live.policy,
+        stdio: &live.stdio,
     };
     assert_eq!(routing.policy().separator, "::");
     let names: Vec<&str> = routing
@@ -68,7 +85,7 @@ fn registry_routing_reads_the_live_registry() {
     assert_eq!(names, ["srv", "other"]);
     assert!(
         routing
-            .prefixes_of(&srv)
+            .prefixes_of(&live.srv)
             .iter()
             .any(|prefix| prefix.as_str() == "srv")
     );
@@ -86,6 +103,17 @@ fn registry_routing_reads_the_live_registry() {
             .as_deref(),
         Some("srv")
     );
+}
+
+#[test]
+fn registry_routing_owns_prefixes_and_exposes_tools() {
+    let live = live_registry();
+    let routing = RegistryRouting {
+        registry: &live.registry,
+        owners: &live.owners,
+        prefixes: &live.policy,
+        stdio: &live.stdio,
+    };
     assert_eq!(
         routing
             .server_owning_prefix("srv::probe")
@@ -94,8 +122,8 @@ fn registry_routing_reads_the_live_registry() {
         Some("srv")
     );
     assert_eq!(routing.server_owning_prefix("probe"), None);
-    assert!(routing.exposes_tool(&srv, "probe"));
-    assert!(!routing.exposes_tool(&other, "probe"));
+    assert!(routing.exposes_tool(&live.srv, "probe"));
+    assert!(!routing.exposes_tool(&live.other, "probe"));
 }
 
 #[test]
