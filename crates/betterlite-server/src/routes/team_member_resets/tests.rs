@@ -4,10 +4,13 @@ use axum::body::{Bytes, to_bytes};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_management::team_member_resets::error::{
+    ACCESS_DENIED, NO_DATABASE, ResetError, SELF_RESET,
+};
 use rust_decimal::Decimal;
 
 use super::error::ResetRouteError;
-use super::{management_call, spend_target};
+use super::{BUDGET_PATH, SPEND_PATH, management_call, spend_target};
 
 #[test]
 fn spend_target_decodes_a_number() {
@@ -27,6 +30,40 @@ fn management_call_carries_the_function_name() {
     let call = management_call("reset_team_member_spend_fn", None);
     assert_eq!(call.function_name, "reset_team_member_spend_fn");
     assert!(call.user_api_key_dict.is_none());
+}
+
+#[test]
+fn the_reset_paths_are_litellms() {
+    assert_eq!(SPEND_PATH, "/team/{team_id}/member/{user_id}/reset_spend");
+    assert_eq!(BUDGET_PATH, "/team/{team_id}/member/{user_id}/reset_budget");
+}
+
+#[tokio::test]
+async fn reset_errors_render_fastapis_envelopes() {
+    let cases = [
+        (
+            ResetError::NoDatabase,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"error": NO_DATABASE}),
+        ),
+        (
+            ResetError::AccessDenied,
+            StatusCode::FORBIDDEN,
+            serde_json::json!(ACCESS_DENIED),
+        ),
+        (
+            ResetError::SelfReset,
+            StatusCode::FORBIDDEN,
+            serde_json::json!({"error": SELF_RESET}),
+        ),
+    ];
+    for (error, status, expected) in cases {
+        let response = ResetRouteError::Reset(error).into_response();
+        assert_eq!(response.status(), status);
+        let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
+        assert_eq!(detail, serde_json::json!({"detail": expected}));
+    }
 }
 
 #[tokio::test]
