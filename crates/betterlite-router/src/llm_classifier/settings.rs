@@ -56,12 +56,46 @@ pub struct SettingsInputs<'input> {
     pub model_declares_vision_support: bool,
 }
 
+impl From<section::ClassifierType> for ClassifierKind {
+    fn from(value: section::ClassifierType) -> Self {
+        match value {
+            section::ClassifierType::Heuristic => Self::Heuristic,
+            section::ClassifierType::HeuristicV2 => Self::HeuristicV2,
+            section::ClassifierType::Llm => Self::Llm,
+            section::ClassifierType::Capability => Self::Capability,
+            section::ClassifierType::LlmV2 => Self::LlmV2,
+            section::ClassifierType::Custom => Self::Custom,
+            section::ClassifierType::HeuristicFirst => Self::HeuristicFirst,
+            section::ClassifierType::Hybrid => Self::Hybrid,
+            section::ClassifierType::Jev => Self::Jev,
+        }
+    }
+}
+
+impl From<section::ClassifierFallback> for ClassifierFallback {
+    fn from(value: section::ClassifierFallback) -> Self {
+        match value {
+            section::ClassifierFallback::Heuristic => Self::Heuristic,
+            section::ClassifierFallback::DefaultModel => Self::DefaultModel,
+        }
+    }
+}
+
+impl From<section::Rubric> for ClassificationRubric {
+    fn from(value: section::Rubric) -> Self {
+        match value {
+            section::Rubric::Legacy => Self::Legacy,
+            section::Rubric::Agentic => Self::Agentic,
+            section::Rubric::Chat => Self::Chat,
+            section::Rubric::Business => Self::Business,
+        }
+    }
+}
+
 impl Settings {
     pub fn resolve(input: &SettingsInputs<'_>) -> Result<Self, ClassifierError> {
-        let value = serde_json::to_value(input.classifier.classifier_type)?;
-        let classifier_type: ClassifierKind = serde_json::from_value(value)?;
-        let fallback = serde_json::to_value(input.classifier.classifier_fallback)?;
-        let classifier_fallback: ClassifierFallback = serde_json::from_value(fallback)?;
+        let classifier_type = ClassifierKind::from(input.classifier.classifier_type);
+        let classifier_fallback = ClassifierFallback::from(input.classifier.classifier_fallback);
         let configured = input.classifier.classifier_llm_config.as_ref();
         let llm = configured.map(|llm| llm_settings(llm, input)).transpose()?;
         let heuristic_first_max_tier = input
@@ -110,7 +144,7 @@ fn llm_settings(
         system_prompt: system_prompt(llm, input, window)?,
         response_format: tier_classification_format(&input.tiers.wire_labels()),
         reasoning_effort: llm.reasoning_effort.map(|effort| effort.name().to_owned()),
-        timeout: Duration::from_millis(llm.timeout_ms),
+        timeout: Duration::from_millis(u64::try_from(llm.timeout_ms).unwrap_or(0)),
     })
 }
 
@@ -121,13 +155,7 @@ fn system_prompt(
     window: u64,
 ) -> Result<String, ClassifierError> {
     let labeled = input.tiers.labeled_tiers();
-    let rubric: Option<ClassificationRubric> = llm
-        .classification_rubric
-        .map(|rubric| {
-            let value = serde_json::to_value(rubric)?;
-            serde_json::from_value(value)
-        })
-        .transpose()?;
+    let rubric = llm.classification_rubric.map(ClassificationRubric::from);
     if let Some(definitions) = &input.tiers.definitions {
         return Ok(custom_tier_prompt(
             definitions,

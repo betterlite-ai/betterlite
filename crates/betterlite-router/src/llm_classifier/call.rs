@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::classifier_context::native::{NativePayload, NativeRequest, native_payload};
 use crate::classifier_context::payload::ClassifierContext;
 use crate::classifier_verdict::call::{
     RequestKwargs, effective_logging_off, parent_session_kwargs,
@@ -52,6 +53,8 @@ pub struct ClassifierCall {
     pub messages: Vec<ChatMessage>,
     pub response_format: TierClassificationFormat,
     pub reasoning_effort: Option<String>,
+    // the Responses form a delegated task takes; None sends the chat-completions form
+    pub native: Option<NativePayload>,
     pub timeout: Duration,
     pub metadata: RequestKwargs,
     pub proxy_server_request: Json,
@@ -132,6 +135,7 @@ pub(super) struct CallRequest<'call> {
     pub messages: &'call [ChatMessage],
     pub response_format: &'call TierClassificationFormat,
     pub reasoning_effort: Option<&'call str>,
+    pub encrypted_task: Option<&'call Json>,
     pub timeout: Duration,
 }
 
@@ -139,19 +143,27 @@ pub(super) struct CallRequest<'call> {
 pub(super) fn classifier_call(
     request: &CallRequest<'_>,
 ) -> Result<ClassifierCall, ClassifierError> {
-    let proxy_server_request = proxy_server_request(
-        request.kwargs,
-        request.model,
-        request.messages,
-        request.response_format,
-        request.reasoning_effort,
-    )?;
+    let native = match request.encrypted_task {
+        Some(task) => {
+            let format = serde_json::to_value(request.response_format)?;
+            let format: Json = serde_json::from_value(format)?;
+            Some(native_payload(&NativeRequest {
+                messages: request.messages,
+                response_format: &format,
+                encrypted_task: task,
+                reasoning_effort: request.reasoning_effort,
+            })?)
+        }
+        None => None,
+    };
+    let proxy_server_request = proxy_server_request(request, native.as_ref())?;
     let turn_off_message_logging = effective_logging_off(request.kwargs)?;
     Ok(ClassifierCall {
         model: request.model.to_owned(),
         messages: request.messages.to_vec(),
         response_format: request.response_format.clone(),
         reasoning_effort: request.reasoning_effort.map(str::to_owned),
+        native,
         timeout: request.timeout,
         metadata: forwarded_metadata(request.kwargs)?,
         proxy_server_request,
@@ -162,31 +174,32 @@ pub(super) fn classifier_call(
 
 // {"originating_request_masked": ..., "body": {"model": ..., **payload}}
 fn proxy_server_request(
-    request_kwargs: Option<&RequestKwargs>,
-    model: &str,
-    messages: &[ChatMessage],
-    response_format: &TierClassificationFormat,
-    reasoning_effort: Option<&str>,
+    request: &CallRequest<'_>,
+    native: Option<&NativePayload>,
 ) -> Result<Json, serde_json::Error> {
-    let body = serde_json::to_value(ProxyBody {
-        model,
-        messages,
-        response_format,
-        reasoning_effort,
-    })?;
-    let mut request = IndexMap::new();
-    request.insert(
+    let fields: IndexMap<String, Json> = match native {
+        Some(payload) => serde_json::from_value(serde_json::to_value(payload)?)?,
+        None => serde_json::from_value(serde_json::to_value(ChatBody {
+            messages: request.messages,
+            response_format: request.response_format,
+            reasoning_effort: request.reasoning_effort,
+        })?)?,
+    };
+    let mut body = IndexMap::with_capacity(fields.len().saturating_add(1));
+    body.insert("model".to_owned(), Json::Text(request.model.to_owned()));
+    body.extend(fields);
+    let mut request_body = IndexMap::new();
+    request_body.insert(
         "originating_request_masked".to_owned(),
-        masked_originating_request(request_kwargs),
+        masked_originating_request(request.kwargs),
     );
-    request.insert("body".to_owned(), body);
-    Ok(Json::Object(request))
+    request_body.insert("body".to_owned(), Json::Object(body));
+    Ok(Json::Object(request_body))
 }
 
 // key order is the pinned payload's: model, messages, response_format, then the optional effort
 #[derive(Serialize)]
-struct ProxyBody<'body> {
-    model: &'body str,
+struct ChatBody<'body> {
     messages: &'body [ChatMessage],
     response_format: &'body TierClassificationFormat,
     #[serde(skip_serializing_if = "Option::is_none")]

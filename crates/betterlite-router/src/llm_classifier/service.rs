@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use rust_decimal::Decimal;
 
@@ -28,7 +29,7 @@ pub struct ClassifierRequest<'request> {
     pub request_kwargs: Option<&'request RequestKwargs>,
     pub messages: &'request [ChatMessage],
     pub markers: &'request [MarkerPair<'request>],
-    pub encrypted_task: bool,
+    pub encrypted_task: Option<&'request Json>,
 }
 
 // the llm, heuristic_first and hybrid classifier paths over one router's resolved settings
@@ -67,13 +68,13 @@ impl ClassifierService {
         let llm_configured = self.settings.llm.is_some();
         match kind {
             ClassifierKind::HeuristicFirst if llm_configured => {
-                if request.encrypted_task {
+                if request.encrypted_task.is_some() {
                     return self.with_llm(request, None).await;
                 }
                 self.short_circuit(request, Gate::HeuristicFirst).await
             }
             ClassifierKind::Hybrid if llm_configured => {
-                if request.encrypted_task {
+                if request.encrypted_task.is_some() {
                     return self.with_llm(request, None).await;
                 }
                 self.short_circuit(request, Gate::Hybrid).await
@@ -147,6 +148,10 @@ impl ClassifierService {
 
     // _classify_with_llm plus its bounded await: the verdict, a cancellation, or a fallback-worthy failure
     async fn attempt(&self, request: &ClassifierRequest<'_>, llm: &LlmSettings) -> Attempt {
+        // a non-positive timeout is asyncio.wait_for's immediate TimeoutError, so the call never starts
+        if llm.timeout.is_zero() {
+            return Attempt::Failed { is_timeout: true };
+        }
         let call = match self.prepare_call(request, llm) {
             Ok(call) => call,
             Err(_error) => return Attempt::Failed { is_timeout: false },
@@ -179,7 +184,7 @@ impl ClassifierService {
             request_kwargs: request.request_kwargs,
             messages: request.messages,
             markers: request.markers,
-            encrypted_task: request.encrypted_task,
+            encrypted_task: request.encrypted_task.is_some(),
             settings: &self.settings.context,
             gate: self.settings.gate,
             vision: Some(&self.settings.vision),
@@ -191,6 +196,7 @@ impl ClassifierService {
             messages: &messages,
             response_format: &llm.response_format,
             reasoning_effort: llm.reasoning_effort.as_deref(),
+            encrypted_task: request.encrypted_task,
             timeout: llm.timeout,
         })
     }
