@@ -56,6 +56,22 @@ fn the_end_user_body_parses_an_offset_and_a_date_only() {
 }
 
 #[test]
+fn the_end_user_body_equality_reads_the_key_and_the_times() {
+    let base = decode_end_users_body(br#"{"api_key":"first","startTime":1704164645}"#).unwrap();
+    let same = decode_end_users_body(br#"{"api_key":"first","startTime":1704164645}"#).unwrap();
+    let key = decode_end_users_body(br#"{"api_key":"second","startTime":1704164645}"#).unwrap();
+    let start = decode_end_users_body(br#"{"api_key":"first","startTime":1704164646}"#).unwrap();
+    let end = decode_end_users_body(
+        br#"{"api_key":"first","startTime":1704164645,"endTime":1704164646}"#,
+    )
+    .unwrap();
+    assert_eq!(base, same);
+    assert_ne!(base, key);
+    assert_ne!(base, start);
+    assert_ne!(base, end);
+}
+
+#[test]
 fn a_numeric_epoch_counts_as_seconds() {
     let decoded = decode_end_users_body(br#"{"startTime":1704164645}"#).unwrap();
     assert_eq!(
