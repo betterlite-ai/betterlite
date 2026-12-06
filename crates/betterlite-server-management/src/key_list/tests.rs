@@ -5,6 +5,7 @@ mod support;
 use std::sync::Mutex;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use crate::key_list::aliases::run_aliases;
 use crate::key_list::list::run_list;
@@ -133,6 +134,7 @@ async fn list_selector_forwarding() {
         count_fault: None,
         plans: Mutex::new(Vec::new()),
         rows: vec![key_row("alice")],
+        users: vec![serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice"}"#).unwrap()],
     };
     let scope = FakeScope::default();
     let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&expand=user&return_full_object=true&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
@@ -183,6 +185,7 @@ async fn list_selector_forwarding() {
         count_fault: None,
         plans: Mutex::new(Vec::new()),
         rows: vec![key_row("alice")],
+        users: vec![serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice"}"#).unwrap()],
     };
     let full = parse_key_list_query("return_full_object=true").unwrap();
     let full_response = run_list(
@@ -229,6 +232,7 @@ async fn list_sort_error() {
         count_fault: None,
         plans: Mutex::new(Vec::new()),
         rows: Vec::new(),
+        users: Vec::new(),
     };
     let error = run_list(
         Some(&source),
@@ -253,6 +257,7 @@ async fn list_query_database_error() {
         count_fault: None,
         plans: Mutex::new(Vec::new()),
         rows: Vec::new(),
+        users: Vec::new(),
     };
     let error = run_list(
         Some(&source),

@@ -211,6 +211,7 @@ pub(super) struct FakeSource {
     pub(super) count_fault: Option<SourceFault>,
     pub(super) plans: Mutex<Vec<KeyQueryPlan>>,
     pub(super) rows: Vec<KeyRow>,
+    pub(super) users: Vec<LiteLLMUserTable>,
 }
 
 impl FakeSource {
@@ -248,14 +249,10 @@ impl KeyListSource for FakeSource {
 
     fn find_users(
         &self,
-        ids: Vec<String>,
+        _ids: Vec<String>,
     ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, KeyQueryPlanError>> + Send {
-        async move {
-            Ok(ids
-                .iter()
-                .map(|user_id| user_row(user_id.as_str()))
-                .collect())
-        }
+        let users = self.users.clone();
+        async move { Ok(users) }
     }
 
     fn attach_object_permission(
@@ -294,11 +291,6 @@ pub(super) fn entry_fields(entry: &KeyListEntry) -> BTreeMap<String, JsonData> {
         panic!("a full key entry serializes to an object");
     };
     fields
-}
-
-// the user row a key's owner reads as; only user_id is required, every other column defaults
-fn user_row(user_id: &str) -> LiteLLMUserTable {
-    serde_json::from_str(&format!(r#"{{"user_id":"{user_id}"}}"#)).unwrap()
 }
 
 #[derive(Default)]
