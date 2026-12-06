@@ -52,11 +52,6 @@ impl PostgresOrganizationStore {
     }
 }
 
-fn decode_organization(text: &str) -> Result<OrganizationTableWithMembers, OrganizationReadError> {
-    let value: Json = serde_json::from_str(text).map_err(OrganizationReadError::Row)?;
-    OrganizationTableWithMembers::from_value(&value).map_err(OrganizationReadError::Contract)
-}
-
 #[async_trait]
 impl OrganizationReadStore for PostgresOrganizationStore {
     async fn membership_organization_ids(
@@ -96,7 +91,10 @@ impl OrganizationReadStore for PostgresOrganizationStore {
             let text: String = row
                 .try_get(0)
                 .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
-            organizations.push(decode_organization(&text)?);
+            let value: Json = serde_json::from_str(&text).map_err(OrganizationReadError::Row)?;
+            let organization = OrganizationTableWithMembers::from_value(&value)
+                .map_err(OrganizationReadError::Contract)?;
+            organizations.push(organization);
         }
         Ok(organizations)
     }
@@ -117,7 +115,10 @@ impl OrganizationReadStore for PostgresOrganizationStore {
         let text: String = row
             .try_get(0)
             .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
-        decode_organization(&text).map(Some)
+        let value: Json = serde_json::from_str(&text).map_err(OrganizationReadError::Row)?;
+        let organization = OrganizationTableWithMembers::from_value(&value)
+            .map_err(OrganizationReadError::Contract)?;
+        Ok(Some(organization))
     }
 
     async fn find_organizations_by_ids(

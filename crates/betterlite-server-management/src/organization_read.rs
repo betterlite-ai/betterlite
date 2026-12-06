@@ -8,7 +8,6 @@ mod read;
 mod request;
 mod store;
 
-#[cfg(test)]
 mod tests;
 
 pub use access::{OrgAccessCheck, OrganizationAccessFailure};

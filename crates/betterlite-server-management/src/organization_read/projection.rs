@@ -1,5 +1,6 @@
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_models::decisions::Json;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
@@ -10,10 +11,10 @@ pub const PASSWORD_FIELD: &str = "password";
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RawBudget {
     pub budget_id: String,
-    #[serde(default)]
-    pub max_budget: Option<f64>,
-    #[serde(default)]
-    pub soft_budget: Option<f64>,
+    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
+    pub max_budget: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
+    pub soft_budget: Option<Decimal>,
     #[serde(default)]
     pub max_parallel_requests: Option<i64>,
     #[serde(default)]
@@ -30,8 +31,8 @@ pub struct RawBudget {
     pub budget_reset_at: Option<Timestamp>,
     #[serde(default)]
     pub allowed_models: Vec<String>,
-    #[serde(default)]
-    pub temp_budget_increase: Option<f64>,
+    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
+    pub temp_budget_increase: Option<Decimal>,
     #[serde(default)]
     pub temp_budget_expiry: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -64,7 +65,8 @@ pub struct RawOrganization {
     pub budget_id: String,
     pub metadata: Json,
     pub models: Vec<String>,
-    pub spend: f64,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
+    pub spend: Decimal,
     pub model_spend: Json,
     #[serde(default)]
     pub object_permission_id: Option<String>,

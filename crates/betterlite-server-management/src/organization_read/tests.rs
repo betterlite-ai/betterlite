@@ -11,6 +11,7 @@ use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::access::{OrgAccessCheck, OrganizationAccessFailure};
@@ -60,10 +61,9 @@ impl OrganizationReadStore for ScriptedStore {
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("info:{organization_id}"));
+        let label = format!("info:{organization_id}");
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(label);
         Ok(self.organization.clone())
     }
 
@@ -220,11 +220,8 @@ async fn text_answer(response: Response) -> (u16, String) {
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
-        .expect("the response body");
-    (
-        status,
-        String::from_utf8(bytes.to_vec()).expect("the response text"),
-    )
+        .expect("the body");
+    (status, String::from_utf8(bytes.to_vec()).expect("the text"))
 }
 
 fn object(value: &Json) -> &IndexMap<String, Json> {
@@ -743,29 +740,24 @@ async fn missing_bearer() {
     assert!(access.calls.lock().unwrap().is_empty());
 }
 
-fn post_validation_cases() -> [(Json, &'static str); 5] {
-    [
-        (
-            Json::Null,
-            r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":null}]}"#,
-        ),
-        (
-            json_object("[]"),
-            r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":[]}]}"#,
-        ),
-        (
-            json_object(r#"{"organizations":"x"}"#),
-            r#"{"detail":[{"type":"list_type","loc":["body","organizations"],"msg":"Input should be a valid list","input":"x"}]}"#,
-        ),
-        (
-            json_object(r#"{"organizations":[1]}"#),
-            r#"{"detail":[{"type":"string_type","loc":["body","organizations",0],"msg":"Input should be a valid string","input":1}]}"#,
-        ),
-        (
-            json_object("{}"),
-            r#"{"detail":[{"type":"missing","loc":["body","organizations"],"msg":"Field required","input":{}}]}"#,
-        ),
-    ]
+#[rstest]
+#[case::null_body("null", r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":null}]}"#)]
+#[case::list_body("[]", r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":[]}]}"#)]
+#[case::text_organizations(r#"{"organizations":"x"}"#, r#"{"detail":[{"type":"list_type","loc":["body","organizations"],"msg":"Input should be a valid list","input":"x"}]}"#)]
+#[case::non_text_id(r#"{"organizations":[1]}"#, r#"{"detail":[{"type":"string_type","loc":["body","organizations",0],"msg":"Input should be a valid string","input":1}]}"#)]
+#[case::missing_organizations("{}", r#"{"detail":[{"type":"missing","loc":["body","organizations"],"msg":"Field required","input":{}}]}"#)]
+#[tokio::test]
+async fn post_validation_422_shapes(#[case] body_json: &str, #[case] expected: &str) {
+    let store = ScriptedStore::default();
+    let access = ScriptedAccess::default();
+    let caller = caller(Some("u1"), true);
+    let body = json_object(body_json);
+    let (status, answer_body) =
+        answer(info_post_response(Some(&store), &access, Some(&caller), &body).await).await;
+    assert_eq!(status, 422);
+    assert_eq!(answer_body, json_object(expected));
+    assert_calls(&store, &[]);
+    assert!(access.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -784,22 +776,11 @@ async fn invalid_json_422_shape() {
 }
 
 #[tokio::test]
-async fn post_validation_422_shapes() {
-    let store = ScriptedStore::default();
-    let access = ScriptedAccess::default();
-    let caller = caller(Some("u1"), true);
-    for (body, expected) in post_validation_cases() {
-        let (status, answer_body) =
-            answer(info_post_response(Some(&store), &access, Some(&caller), &body).await).await;
-        assert_eq!(status, 422);
-        assert_eq!(answer_body, json_object(expected));
-    }
-    assert_calls(&store, &[]);
-    assert!(access.calls.lock().unwrap().is_empty());
-    let (status, answer_body) = answer(RequestValidationError::MissingBody.into_response()).await;
+async fn missing_body_422_shape() {
+    let (status, body) = answer(RequestValidationError::MissingBody.into_response()).await;
     assert_eq!(status, 422);
     assert_eq!(
-        answer_body,
+        body,
         json_object(
             r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]}"#
         )

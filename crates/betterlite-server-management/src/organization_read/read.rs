@@ -3,6 +3,7 @@ use axum::Json as AxumJson;
 use axum::response::{IntoResponse, Response};
 use betterlite_models::decisions::Json;
 use betterlite_server_base::error_body::{AuthenticationFailure, authentication_error};
+use serde::Serialize;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 use crate::organization_read::access::{OrgAccessCheck, OrganizationAccessFailure};
@@ -125,6 +126,13 @@ pub async fn deprecated_organization_info(
     store.find_organizations_by_ids(organization_ids).await
 }
 
+fn rendered<T: Serialize>(result: Result<T, OrganizationReadError>) -> Response {
+    match result {
+        Ok(value) => AxumJson(value).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
 pub async fn list_response(
     store: Option<&dyn OrganizationReadStore>,
     caller: Option<&OrganizationCaller>,
@@ -137,10 +145,7 @@ pub async fn list_response(
     let Some(store) = store else {
         return OrganizationReadError::DatabaseNotConnected.into_response();
     };
-    match list_organizations(store, caller, &filter).await {
-        Ok(rows) => AxumJson(rows).into_response(),
-        Err(error) => error.into_response(),
-    }
+    rendered(list_organizations(store, caller, &filter).await)
 }
 
 pub async fn info_get_response(
@@ -152,16 +157,12 @@ pub async fn info_get_response(
     if caller.is_none() {
         return authentication_error(&AuthenticationFailure::Missing);
     }
-    let query = match decode_info_query(raw_query) {
-        Ok(query) => query,
-        Err(error) => return error.into_response(),
-    };
-    let Some(store) = store else {
-        return OrganizationReadError::DatabaseNotConnected.into_response();
-    };
-    match organization_info(store, access, &query.organization_id).await {
-        Ok(row) => AxumJson(row).into_response(),
-        Err(error) => error.into_response(),
+    match (decode_info_query(raw_query), store) {
+        (Ok(query), Some(store)) => {
+            rendered(organization_info(store, access, &query.organization_id).await)
+        }
+        (Ok(_query), None) => OrganizationReadError::DatabaseNotConnected.into_response(),
+        (Err(error), _store) => error.into_response(),
     }
 }
 
