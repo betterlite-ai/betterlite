@@ -4,8 +4,9 @@ description: >-
   Add `betterlite.responses(...)` and `betterlite.aresponses(...)` so they work where LiteLLM's do, with the native side that
   runs them. Python collects arguments and builds a `ResponsesAPIResponse` (B7840) or a stream from the JSON that comes back.
   The create state machine, prompt management, the chat bridge, MCP and file-search interception live in Rust, in B1078 (the
-  whole sync `responses` function), B932 (`aresponses`) and B955 (`aresponses_api_with_mcp` and the interception port). This
-  task wires them to Python and adds nothing of their logic.
+  whole sync `responses` function), B932 (`aresponses`), B955 (`aresponses_api_with_mcp`) and B10256 (DispatchInterception,
+  the interception port built once over B955's dispatch). This task wires them to Python, plugs the SDK's ports into that
+  interception and adds nothing of their logic.
 
 
   Native side, the family `responses`, in `crates/betterlite-python`. It follows B5659's shape: `src/responses.rs` has
@@ -17,10 +18,37 @@ description: >-
   `to_call_payload` produces. The blocking one runs on the tokio runtime inside `py.detach`, and the others return awaitables
   through `future_into_py`. Each method returns a tuple `(kind, value)`: kind "response" with the response as JSON text, or
   kind "stream" with a `NativeResponsesStream`. The stream has `next_chunk()`, `anext_chunk()`, `close()` and `aclose()`, and a
-  chunk is one event as JSON text, or None at the end. The error JSON keys are the ones B5659 lists. Build the interception
-  port that B1078 defines from B955's dispatchers, the way B080 does, and read B1078's `responses_create` and B932's
-  `aresponses` for the exact entry names. Conversions sit in `src/responses/convert.rs` and need no interpreter, with tests
-  that start with `request_` and `error_`.
+  chunk is one event as JSON text, or None at the end. The error JSON keys are the ones B5659 lists. Read B1078's
+  `responses_create` and B932's `aresponses` for the exact entry names. Conversions sit in `src/responses/convert.rs` and need
+  no interpreter, with tests that start with `request_` and `error_`.
+
+
+  Interception. The create deps take B10256's DispatchInterception
+  (crates/betterlite-core/src/api/responses_mcp_dispatch/interception.rs) as their interception; never assemble B955's
+  ResponsesMcpDispatch here. Build a fresh one for every create call, so the nested create a gateway round makes gets its own.
+  The one model-call port this task writes is B955's GatewayCreate over the session: it turns the DispatchCall into a create
+  call with the conversion B10256 makes public and runs B932's aresponses with deps built for that call. B10256's
+  GatewayInitialProvider over it is the initial stream provider, B953's NoLog the round log, and IdSource, ClockSource, the
+  limits, DispatchSettings and DiscoverySettings come the way the SDK's runner.rs builds them for chat, since a Python process
+  has no general_settings. The MCP ports come from the SDK: add `crates/betterlite-sdk/src/mcp_loop/responses_ports.rs`
+  (declared with `pub mod responses_ports;` in mcp_loop.rs) with a public `ResponsesMcpPorts` built from the same inputs
+  ChatMcpRunner::new takes (the resolved server settings, the transports and the clock) and holding the McpService in an Arc.
+  It answers B948's McpServerRegistry and ToolsetCatalog and B949's ToolsetPermissionSource by delegating to the service, and
+  B949's McpToolListing with `Auth = UserAPIKeyAuth`, the type DispatchInterception takes: McpService's own listing has
+  `Auth = Json` and only reads whether an auth is present, so convert the auth to JSON and delegate. The executor is
+  B10256's OwnedMcpExecute over the service Arc as both its McpToolExecution and its ExecutionLog, with the settings, limits,
+  prefixes and timeout runner.rs gives ResponsesMcpExecute for chat. The session settings carry the `mcp_servers` field the
+  completion session reads (crates/betterlite-python/src/completion/convert.rs), so both sessions see the same servers.
+  Tests in mcp_loop::responses_ports::tests reuse mcp_loop/tests/support.rs: listing_with_proxy_auth (a UserAPIKeyAuth
+  caller gets the tools McpService lists when an auth is present) and executor_runs_tool_call (OwnedMcpExecute over the
+  service runs one tool call against a local MCP server and returns its result).
+
+
+  The file-search pair is Some: B10256's GatewayFollowUp over the session's GatewayCreate, and a VectorStoreSearches in
+  `src/responses/` that wraps the RagSearcher the RAG query session already builds (crate::vector_search::RagSearcher over a
+  SessionCore made from the same api_key, api_base and openai_key), turning each B947 SearchRequest into the
+  search call RagSearcher takes with only the store id and the query. That is LiteLLM's two-argument
+  `vs_main.asearch(vector_store_id=..., query=...)` (file_search/emulated_handler.py L154-L166).
 
 
   Python side, the package `python/betterlite/_responses/` with files under 300 lines and an explicit `__all__`:
@@ -65,13 +93,20 @@ description: >-
   server-sent events (`response.created`, `response.output_text.delta`, `response.completed`) when the body has `"stream":
   true`. It also answers the lifecycle routes B7842 tests: GET and DELETE `/v1/responses/{id}`, POST
   `/v1/responses/{id}/cancel`, POST `/v1/responses/compact`, GET `/v1/responses/{id}/input_items`. It records each request, counts calls per path, and
-  gives a 401 body in the OpenAI error shape when the bearer key is "bad-key". Tests call `litellm` and `betterlite` with the
-  same arguments against it and compare `model_dump()` of the results.
+  gives a 401 body in the OpenAI error shape when the bearer key is "bad-key". For the emulated file search it also answers
+  POST `/v1/chat/completions`, first with a tool call to the `litellm_file_search` function and then with the final message,
+  and POST `/v1/vector_stores/{id}/search` with one search result page. Tests call `litellm` and `betterlite` with the
+  same arguments against it and compare `model_dump()` of the results. test_responses_create.py's `file_search` test calls
+  `aresponses` with a file_search tool and `use_chat_completions_api=True` on an openai model, with OPENAI_API_BASE pointing
+  at the server for the search, and expects the same three requests in the same order on both sides.
 scope:
   paths:
   - crates/betterlite-python/Cargo.toml
   - crates/betterlite-python/src/responses.rs
   - crates/betterlite-python/src/responses/**
+  - crates/betterlite-sdk/src/mcp_loop.rs
+  - crates/betterlite-sdk/src/mcp_loop/responses_ports.rs
+  - crates/betterlite-sdk/src/mcp_loop/responses_ports/**
   - crates/betterlite-python/python/betterlite/_native_responses.pyi
   - crates/betterlite-python/python/betterlite/_responses/**
   - crates/betterlite-python/python/betterlite/responses/**
@@ -112,6 +147,10 @@ dod:
   proof: [responses-error]
 - text: "`aresponses_api_with_mcp` without MCP tools returns what `aresponses` returns."
   proof: [responses-mcp]
+- text: A file_search tool with `use_chat_completions_api=True` runs the emulated search through the session's DispatchInterception and gives the same `model_dump()` and the same three upstream requests as LiteLLM.
+  proof: [responses-file-search]
+- text: The SDK's ResponsesMcpPorts answer the tool listing for a UserAPIKeyAuth caller and run tool calls through OwnedMcpExecute.
+  proof: [sdk-ports-tests]
 - text: Both retry wrappers make the same number of calls and raise the same last error as LiteLLM.
   proof: [responses-retries]
 - text: The native register function adds the session, the stream and the error class, and conversion has tests without an interpreter.
@@ -142,6 +181,12 @@ checks:
   - id: responses-mcp
     why: The MCP entry point is missing or breaks a plain call.
     run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_create.py -k mcp
+  - id: responses-file-search
+    why: The session still refuses an emulated file search, or its search or follow-up differs from LiteLLM.
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_create.py -k file_search
+  - id: sdk-ports-tests
+    why: The SDK's MCP ports don't fit DispatchInterception, or the listing drops the caller's auth.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^mcp_loop::responses_ports::/)'
   - id: responses-retries
     why: Retries run too often or change the error.
     run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_retries.py
@@ -162,11 +207,12 @@ deviations:
 - what: "`litellm.responses.dispatch` and its rust_bridge selector do not exist."
   why: Every call already goes through the native session.
 out_of_scope:
-- The create state machine, prompt management, the chat bridge, MCP and file-search dispatch run in Rust (B1078, B932, B955, B931), and so do the private helpers in litellm/responses/main.py around them.
+- The create state machine, prompt management, the chat bridge, MCP and file-search dispatch run in Rust (B1078, B932, B955, B10256, B931), and so do the private helpers in litellm/responses/main.py around them.
 - "`_aresponses_websocket` (L2343-L2445) and the websocket helpers L2287-L2340 serve the proxy only. No Python user code calls them at the pin, and B943 owns the relay."
 - The retrieve, delete, cancel, compact and input-items functions are B7842.
 - The mock response and the result classes are B7840.
 - The error table and `UnsupportedCallArgument` are B158, and the payload, runner and settings helpers are B6040.
+- "DispatchInterception, GatewayFollowUp, GatewayInitialProvider and OwnedMcpExecute are B10256; the gateway's own file-search pair is B10257."
 pitfalls:
 - "A test that compares a private LiteLLM field, such as _hidden_params, carries a noqa for SLF001 with the pinned LiteLLM link on the same line, as crates/betterlite-python/tests/test_chat_response_objects.py does; four of the expects are for those lines."
 - 'The `responses` attribute of `betterlite` is the function, and the `betterlite.responses` package must still import, so `main.py` is reached by `import betterlite.responses.main` and the star line must come last.'
@@ -176,6 +222,8 @@ pitfalls:
 - 'The async retry wrapper defaults `original_function` to `aresponses` and awaits it, and the sync one calls `responses` and may get a coroutine back when `aresponses=True`, which the loop returns as it is.'
 - 'A stream must be closed once: `close` after the end of the stream does nothing and does not raise.'
 - "Ruff flags LiteLLM's own signatures here (PLR0913, PLR0917, FBT001, A002, ASYNC109). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
+- "McpService implements McpToolListing with `Auth = Json` and DispatchInterception takes `Auth = UserAPIKeyAuth`, so the service can't go in directly; the listing in responses_ports.rs converts the auth."
+- "A GatewayCreate that borrows deps holding the interception that owns it can't be built, so every create call builds its deps and its DispatchInterception afresh."
 review_level: standard
 budget:
   max_changed_lines: 1500
