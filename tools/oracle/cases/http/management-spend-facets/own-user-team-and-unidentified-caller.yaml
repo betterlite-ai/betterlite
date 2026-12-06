@@ -1,0 +1,74 @@
+name: b1705-own-user-team-and-unidentified-caller
+config: |
+  general_settings:
+    master_key: oracle-b1705-own
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u9}
+    teams: [{team_id: team-a}]
+    memberships: [{user_id: u1, team_id: team-a}]
+    keys:
+      - {token: sk-b1705-u1, user_id: u1, role: internal_user}
+      - {token: sk-b1705-u2, user_id: u2, team_id: team-a, role: internal_user}
+      - {token: sk-b1705-u9, user_id: u9, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: own-1, call_type: acompletion, start_time: "2026-07-23 01:00:00", end_time: "2026-07-23 01:00:01", key_index: 0, user: u1, team_id: team-a, end_user: e1}
+        - {request_id: own-2, call_type: acompletion, start_time: "2026-07-23 02:00:00", end_time: "2026-07-23 02:00:01", key_index: 1, user: u2, team_id: team-a, end_user: e2}
+        - {request_id: own-3, call_type: acompletion, start_time: "2026-07-23 03:00:00", end_time: "2026-07-23 03:00:01", key_index: 0, user: u1, end_user: e3}
+steps:
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer sk-b1705-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer sk-b1705-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer sk-b1705-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer oracle-b1705-own}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer sk-b1705-u9}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,14 @@
+task: B1705
+deviations:
+  - what: >-
+      A page whose (page - 1) * page_size offset does not fit a SQL bigint answers an empty 200
+      page with has_more false instead of the 500 LiteLLM's catch-all returns when its driver
+      cannot bind that offset. A page above u64::MAX answers the same empty page, and meta.page
+      carries u64::MAX for it.
+    why: >-
+      The inner scan stops at 10000 rows, so no page that far out can hold a value and an empty
+      result is what the query itself would return; a caller-supplied page must not turn into a
+      server error. LiteLLM's declared int accepts the value, so betterlite answers the page
+      instead of inventing an upper bound the reference does not declare.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/spend_logs.py#L128-L169
+kept_bugs: []
