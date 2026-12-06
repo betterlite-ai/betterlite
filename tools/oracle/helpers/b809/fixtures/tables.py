@@ -127,7 +127,7 @@ class ProxyServer(ModuleType):
     user_api_key_cache: UserApiKeyCache
     spend_counter_cache: DualCache
     redis_usage_cache: RedisCache | None
-    SPEND_DB_FLOOR_CACHE_TTL_SECONDS: int
+    SPEND_DB_FLOOR_CACHE_TTL_SECONDS: int  # ast-grep-ignore: no-long-names
 
 
 def team_row(call: Call) -> LiteLLM_TeamTable:
