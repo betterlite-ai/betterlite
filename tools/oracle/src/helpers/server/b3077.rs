@@ -188,11 +188,10 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     if call.registered {
         loggers.register(Arc::new(ProbeLogger), VantageCallbackList::Callbacks);
     }
-    let memory: Option<Arc<dyn VantageSettingsStore>> = if call.database {
-        Some(Arc::new(MemoryStore::new(call.settings.as_ref())))
-    } else {
-        None
-    };
+    let memory: Option<Arc<dyn VantageSettingsStore>> =
+        call.database.then(|| -> Arc<dyn VantageSettingsStore> {
+            Arc::new(MemoryStore::new(call.settings.as_ref()))
+        });
     let store = memory.as_ref().map(Arc::clone);
     let app = router(VantageRoutesState {
         store,
@@ -200,10 +199,10 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     });
     let context = caller(&call.caller.user_role);
     let (status, body) = send(app, route_request(call, &context)?).await?;
-    let after = match &memory {
-        Some(memory) => Some(after_view(memory).await?),
-        None => None,
-    };
+    let mut after = None;
+    if let Some(memory) = &memory {
+        after = Some(after_view(memory).await?);
+    }
     Ok(json!({
         "status": status.as_u16(),
         "body": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),

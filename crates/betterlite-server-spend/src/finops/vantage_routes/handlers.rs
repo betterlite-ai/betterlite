@@ -135,7 +135,7 @@ fn authenticated(
         .ok_or(VantageRoutesError::Unauthenticated)
 }
 
-fn has_update_fields(request: &VantageSettingsUpdate) -> bool {
+const fn has_update_fields(request: &VantageSettingsUpdate) -> bool {
     request.api_key.is_some() || request.integration_token.is_some() || request.base_url.is_some()
 }
 
@@ -187,7 +187,7 @@ fn settings_view(settings: Option<&VantageSettings>) -> VantageSettingsView {
     }
 }
 
-fn unconfigured_view() -> VantageSettingsView {
+const fn unconfigured_view() -> VantageSettingsView {
     VantageSettingsView {
         api_key_masked: None,
         integration_token_masked: None,
