@@ -341,8 +341,8 @@ async fn free_model_still_attaches_user_budget() {
     };
     assert_eq!(budget.len(), 1);
     assert_eq!(
-        serde_json::to_string(budget.get("free-model").unwrap()).unwrap(),
-        "2"
+        budget.get("free-model"),
+        Some(&JsonData::Number(serde_json::Number::from(2_i64)))
     );
 }
 

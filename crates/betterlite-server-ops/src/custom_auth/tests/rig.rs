@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_end_users::object::EndUserRequest;
@@ -217,7 +217,8 @@ impl RequestModels for ScriptedModels {
         _team_id: Option<&str>,
     ) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
         record(&self.log, "model".to_owned());
-        Ok(self.replies.lock().unwrap().pop_front().flatten())
+        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(replies.pop_front().flatten())
     }
 }
 
