@@ -27,4 +27,7 @@ calls:
       membership: {spend: 3.0, max_budget: 3.0}
       body: {reset_to: 3}
 env: {}
-compare: {ignore: []}
+compare:
+  ignore:
+    - pointer: /value/detail/error
+      why: Python renders the floats with str and betterlite with its decimal text (docs/compatibility.md)

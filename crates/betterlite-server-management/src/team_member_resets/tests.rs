@@ -251,7 +251,7 @@ async fn above_current_spend() {
     assert_eq!(error.status(), Some(400));
     assert_eq!(
         error.to_string(),
-        "reset_to (11.0) must be <= current spend (10.0)"
+        "reset_to (11) must be <= current spend (10)"
     );
 }
 
@@ -263,7 +263,7 @@ async fn above_budget() {
         .await
         .expect_err("past the member budget");
     assert_eq!(error.status(), Some(400));
-    assert_eq!(error.to_string(), "reset_to (5.0) must be <= budget (4.0)");
+    assert_eq!(error.to_string(), "reset_to (5) must be <= budget (4)");
 }
 
 #[tokio::test]

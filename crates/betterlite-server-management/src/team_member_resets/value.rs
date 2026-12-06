@@ -76,32 +76,15 @@ pub fn validate_reset_spend(
     let current_spend = membership.spend.0.unwrap_or(Decimal::ZERO);
     if reset_to > current_spend {
         return Err(ResetError::BadRequest {
-            message: format!(
-                "reset_to ({}) must be <= current spend ({})",
-                python_float(reset_to),
-                python_float(current_spend)
-            ),
+            message: format!("reset_to ({reset_to}) must be <= current spend ({current_spend})"),
         });
     }
     if let Some(max_budget) = membership_max_budget(membership) {
         if reset_to > max_budget {
             return Err(ResetError::BadRequest {
-                message: format!(
-                    "reset_to ({}) must be <= budget ({})",
-                    python_float(reset_to),
-                    python_float(max_budget)
-                ),
+                message: format!("reset_to ({reset_to}) must be <= budget ({max_budget})"),
             });
         }
     }
     Ok(reset_to)
-}
-
-// str(float): a whole number keeps its ".0", everything else prints its shortest exact form
-fn python_float(value: Decimal) -> String {
-    let normalized = value.normalize();
-    if normalized.scale() == 0 {
-        return format!("{normalized}.0");
-    }
-    normalized.to_string()
 }
