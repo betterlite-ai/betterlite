@@ -104,7 +104,10 @@ impl UiSessionState {
 }
 
 // B899's construction: one HIBP client for the router; a failure leaves the check failing open.
-fn breach_checker(environment: &BTreeMap<String, String>, enabled: bool) -> Option<BreachChecker> {
+pub(super) fn breach_checker(
+    environment: &BTreeMap<String, String>,
+    enabled: bool,
+) -> Option<BreachChecker> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
         .inspect_err(|error| {
             tracing::warn!("HIBP client: the proxy environment is invalid: {error}")
@@ -144,8 +147,8 @@ fn audit_sink(state: &Arc<ServerState>) -> AuditEventSink {
 }
 
 // The audit database is resolved per record, so a server that connects its writer later still audits.
-struct LazyAuditRepository {
-    store: Option<PostgresStore>,
+pub(super) struct LazyAuditRepository {
+    pub(super) store: Option<PostgresStore>,
 }
 
 #[async_trait]

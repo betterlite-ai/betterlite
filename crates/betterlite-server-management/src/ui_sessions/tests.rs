@@ -76,6 +76,7 @@ impl World {
 async fn postgres_rows_and_failures() {
     let world = World::open().await;
     check_reads(&world).await;
+    missing_database_is_not_an_outage().await;
     revoke_keeps_caller(&world).await;
     failed_revocation(&world, FailureStage::Archive).await;
     failed_revocation(&world, FailureStage::Delete).await;
@@ -116,6 +117,16 @@ async fn check_reads(world: &World) {
     assert_eq!(rows.len(), 2);
     assert!(sessions.find_session(CALLER_TOKEN).await.unwrap().is_some());
     assert!(sessions.find_session("absent").await.unwrap().is_none());
+}
+
+// A store with no pool answers a plain 500: B731 reserves the 503 projection for a driver outage.
+async fn missing_database_is_not_an_outage() {
+    let disconnected = PostgresUiSessions {
+        store: Arc::new(PostgresStore { pool: None }),
+    };
+    let error = disconnected.stored_password("u1").await.unwrap_err();
+    assert_eq!(error.status_code(), 500);
+    assert!(error.unavailable().is_none());
 }
 
 async fn revoke_keeps_caller(world: &World) {
@@ -173,7 +184,13 @@ async fn prepare_stage(world: &World, stage: FailureStage) {
         FailureStage::Delete => world.harness.exec(INSERT_FAILURE, &[&"delete"]).await,
         FailureStage::Read => {
             world.harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
-            assert!(world.sessions.sessions_for_user("u1").await.is_err());
+            let error = world.sessions.sessions_for_user("u1").await.unwrap_err();
+            assert_eq!(
+                error.status_code(),
+                503,
+                "a SQLSTATE from the driver is B731's outage classification"
+            );
+            assert!(error.unavailable().is_some());
         }
         FailureStage::Cache => {}
     }

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
 use axum::http::header::SET_COOKIE;
+use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
@@ -16,8 +16,12 @@ use betterlite_config::sections::password_policy::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_availability::projection::ServiceUnavailable;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::audit_events::sink::ObjectAuditLog;
+use betterlite_server_base::audit_events::record::AuditLogRecord;
+use betterlite_server_base::audit_events::sink::AuditLogRepository as _;
+use betterlite_server_base::audit_events::sink::{AuditRepositoryError, ObjectAuditLog};
 use betterlite_server_management::password_policy::error::PasswordError;
 use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionError};
 use betterlite_server_management::ui_sessions::ports::{
@@ -25,6 +29,7 @@ use betterlite_server_management::ui_sessions::ports::{
 };
 use secrecy::SecretString;
 use serde_json::json;
+use tower::ServiceExt as _;
 
 use super::error;
 use super::flow::{change_password, logout};
@@ -251,4 +256,81 @@ async fn unavailable_envelope_keeps_classification() {
         body_text(response).await,
         r#"{"error":{"message":"database unavailable","type":"no_db_connection","param":"None","code":"503"}}"#
     );
+}
+
+// The owned router mounts both endpoints without a database, so each answers its own error rather than axum's 404.
+#[tokio::test]
+async fn owned_endpoints_are_registered() {
+    let config = crate::routes::tests::empty_config();
+    let server = crate::routes::tests::state_for(&config);
+    let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
+    let application = super::routes(&server).layer(Extension(context(&caller)));
+    let logout = application
+        .clone()
+        .oneshot(
+            Request::post("/session/logout")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let change = application
+        .oneshot(
+            Request::post("/user/password/change")
+                .body(Body::from(
+                    r#"{"current_password": "old", "new_password": "new"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(change.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+// An empty environment still builds the HIBP client, and the policy flag decides whether it checks.
+#[test]
+fn breach_checker_is_built_from_the_environment() {
+    let disabled = super::state::breach_checker(&BTreeMap::new(), false)
+        .expect("an empty environment resolves to a client");
+    assert!(!disabled.enabled);
+    let enabled = super::state::breach_checker(&BTreeMap::new(), true)
+        .expect("an empty environment resolves to a client");
+    assert!(enabled.enabled);
+}
+
+// The audit repository follows the writer store resolved at startup: absent before a database connects, present after.
+#[tokio::test]
+async fn lazy_audit_repository_follows_the_writer_store() {
+    let without_db = super::state::LazyAuditRepository { store: None };
+    assert!(!without_db.available());
+    let record = AuditLogRecord {
+        id: "audit-1".to_owned(),
+        updated_at: chrono::Utc::now().fixed_offset(),
+        changed_by: None,
+        changed_by_api_key: None,
+        action: AuditAction::Updated,
+        table_name: AuditTable::User,
+        object_id: "u1".to_owned(),
+        before_value: None,
+        updated_values: None,
+    };
+    assert!(matches!(
+        without_db.insert_audit_log(&record).await,
+        Err(AuditRepositoryError::Unavailable)
+    ));
+    let config: tokio_postgres::Config = "postgresql://postgres:postgres@127.0.0.1:1/postgres"
+        .parse()
+        .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    let with_db = super::state::LazyAuditRepository {
+        store: Some(PostgresStore { pool: Some(pool) }),
+    };
+    assert!(with_db.available());
 }
