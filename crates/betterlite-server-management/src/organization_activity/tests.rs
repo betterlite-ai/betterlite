@@ -23,6 +23,8 @@ use super::scope::{
 };
 use super::split_ids;
 
+mod postgres;
+
 struct FakeStore {
     membership_read: Mutex<Result<Vec<OrganizationMembershipRow>, OrganizationActivityError>>,
     organization_read: Mutex<Result<Vec<OrganizationMetadataRow>, OrganizationActivityError>>,

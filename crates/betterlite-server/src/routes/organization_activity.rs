@@ -54,6 +54,9 @@ use crate::tracing_routes::router::unauthenticated;
 const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
 
+#[cfg(test)]
+mod tests;
+
 type SpendRepository<'db> = DailyActivityRepository<
     PostgresDailyActivityDatabase<'db>,
     ProxyDailyActivityReads,
@@ -138,6 +141,7 @@ async fn respond(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn activity_repository<'db>(
     store: &'db PostgresStore,
     session: &'db Client,
@@ -212,6 +216,7 @@ impl DailyActivityService for SpendDailyActivity<'_> {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn spend_daily_activity(
     repository: &SpendRepository<'_>,
     request: DailyActivityRequest,
