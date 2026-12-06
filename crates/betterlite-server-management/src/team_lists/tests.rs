@@ -17,7 +17,7 @@ use crate::team_list_query::{TeamListQueryError, TeamListRejection};
 use crate::team_request_contracts::team_list::{TeamListEntry, TeamListItem, TeamListResponse};
 
 use super::legacy::{TeamListResponseObject, list_team};
-use super::params::{LegacyParams, UiParams, V2Params};
+use super::params::{LegacyParams, UiParams, V2Params, skip};
 use super::ui::ui_view_teams;
 use super::v2::list_team_v2;
 use super::{TeamListError, UiError};
@@ -455,6 +455,8 @@ async fn page_beyond_total() {
     assert_eq!(response.page, 5);
     assert_eq!(response.page_size, 2);
     assert_eq!(response.total_pages, 2);
+    // a page beyond i64 saturates the offset instead of overflowing (documented deviation)
+    assert_eq!(skip(i64::MAX, 100), i64::MAX);
     fixture.close().await;
 }
 
