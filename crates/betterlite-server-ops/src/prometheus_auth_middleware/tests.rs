@@ -30,7 +30,7 @@ use super::{
     metrics_router, prometheus_auth,
 };
 
-const BODY_LIMIT: usize = 65_536;
+const BODY_LIMIT: usize = 0x0001_0000;
 const REGISTRY_SCRAPE: &str =
     "# HELP requests_total requests\n# TYPE requests_total counter\nrequests_total 3.0\n";
 
@@ -85,7 +85,7 @@ impl MetricsAuthenticator for ReplayAuth {
         let (parts, body) = request.into_parts();
         self.saw_authorization.store(
             parts.headers.contains_key(header::AUTHORIZATION),
-            Ordering::AcqRel,
+            Ordering::Release,
         );
         let bytes = to_bytes(body, BODY_LIMIT).await.unwrap();
         *self.seen.lock().unwrap() = bytes.to_vec();
