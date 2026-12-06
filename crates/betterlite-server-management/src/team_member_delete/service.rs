@@ -59,7 +59,17 @@ impl<Gauge: Collector + Send + Sync> TeamMemberDelete<'_, Gauge> {
         team.fields.base.members_with_roles = outcome.after_members.clone();
         self.apply_post_commit(team_id, &team, &outcome, &caller)
             .await?;
-        self.schedule_membership_audit(&team, &outcome, &caller)?;
+        if let Some(membership_audit) = self.membership_audit {
+            let identity = caller.identity();
+            membership_audit.schedule(&TeamMembershipAudit {
+                team_id: &team.fields.base.team_id,
+                team_alias: team.fields.base.team_alias.as_deref(),
+                before_members: &outcome.before_members,
+                after_members: &outcome.after_members,
+                caller: &identity,
+                litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
+            })?;
+        }
         Ok(TeamMemberDeleteResult {
             team,
             before_members: outcome.before_members,
@@ -143,27 +153,6 @@ impl<Gauge: Collector + Send + Sync> TeamMemberDelete<'_, Gauge> {
             return Ok(());
         }
         audit.schedule_deleted(&outcome.deleted_keys, &caller.key_event_caller())
-    }
-
-    fn schedule_membership_audit(
-        &self,
-        team: &LiteLLMTeamTable,
-        outcome: &DeletionOutcome,
-        caller: &RemovalCaller,
-    ) -> Result<(), MemberDeleteError> {
-        let Some(membership_audit) = self.membership_audit else {
-            return Ok(());
-        };
-        let identity = caller.identity();
-        membership_audit.schedule(&TeamMembershipAudit {
-            team_id: &team.fields.base.team_id,
-            team_alias: team.fields.base.team_alias.as_deref(),
-            before_members: &outcome.before_members,
-            after_members: &outcome.after_members,
-            caller: &identity,
-            litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
-        })?;
-        Ok(())
     }
 }
 

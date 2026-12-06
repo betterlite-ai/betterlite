@@ -183,15 +183,10 @@ impl MemberDeleteTables for MemoryTables {
     ) -> Result<Vec<LiteLLMVerificationToken>, MemberDeleteError> {
         self.exec(format!("tokens:{}", user_ids.join(",")));
         let state = self.state();
-        let mut found = Vec::new();
-        for token in state.tokens.values() {
-            let Some(owner) = token.user_id.as_deref() else {
-                continue;
-            };
-            if token.team_id.as_deref() == Some(team_id) && user_ids.iter().any(|id| id == owner) {
-                found.push(token.clone());
-            }
-        }
+        let found = matching_token_keys(&state, team_id, user_ids)
+            .iter()
+            .filter_map(|key| state.tokens.get(key).cloned())
+            .collect();
         Ok(found)
     }
 
@@ -245,30 +240,27 @@ impl MemberDeleteTables for MemoryTables {
         user_ids: &[String],
     ) -> Result<(), MemberDeleteError> {
         self.exec(format!("delete-keys:{}", user_ids.join(",")));
-        let doomed: Vec<String> = self
-            .state()
-            .tokens
-            .values()
-            .filter(|token| {
-                token.team_id.as_deref() == Some(team_id)
-                    && token
-                        .user_id
-                        .as_deref()
-                        .is_some_and(|user_id| user_ids.iter().any(|id| id == user_id))
-            })
-            .filter_map(|token| {
-                token
-                    .token
-                    .as_ref()
-                    .map(|value| value.expose_secret().to_owned())
-            })
+        let doomed: BTreeSet<String> = matching_token_keys(&self.state(), team_id, user_ids)
+            .into_iter()
             .collect();
-        let mut state = self.state();
-        for token in doomed {
-            state.tokens.remove(&token);
-        }
+        self.state().tokens.retain(|key, _| !doomed.contains(key));
         Ok(())
     }
+}
+
+fn matching_token_keys(state: &MemoryState, team_id: &str, user_ids: &[String]) -> Vec<String> {
+    state
+        .tokens
+        .iter()
+        .filter(|(_, token)| {
+            token.team_id.as_deref() == Some(team_id)
+                && token
+                    .user_id
+                    .as_deref()
+                    .is_some_and(|owner| user_ids.iter().any(|id| id == owner))
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 pub(crate) struct OrgAdmins {
