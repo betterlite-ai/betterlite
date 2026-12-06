@@ -1,0 +1,225 @@
+use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::postgres_store::errors::backend;
+use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
+use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use serde::Serialize;
+use tokio_postgres::types::ToSql;
+
+use crate::team_limits::memberships::all_team_memberships;
+use crate::team_list_query::TeamListQueryError;
+use crate::team_list_query::TeamListRejection;
+
+use super::params::LegacyParams;
+use super::{TeamListError, team_session};
+
+// _raw_team_db(TeamRepository).find_many(include={"litellm_model_table": True})
+const ORG_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\" WHERE t.\"organization_id\" = ANY($1::text[])) x";
+const ALL_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\") x";
+// _tokens_db(prisma_client).find_many(where={"team_id": team.team_id}), no expiry filter and no
+// token stripping; a Prisma row without includes carries its relations as null
+const TEAM_KEYS_SQL: &str = "SELECT (to_jsonb(t) || jsonb_build_object('litellm_budget_table', NULL, 'litellm_organization_table', NULL, 'litellm_project_table', NULL, 'object_permission', NULL, 'jwt_key_mappings', NULL))::text FROM \"LiteLLM_VerificationToken\" t WHERE t.\"team_id\" = $1";
+
+const ORG_ADMIN_ROLE: &str = "org_admin";
+const DEFAULT_ORGANIZATION: &str = "default_organization";
+
+// TeamListResponseObject: the team row, its memberships and every stored key row
+#[derive(Debug, Serialize)]
+pub struct TeamListResponseObject {
+    #[serde(flatten)]
+    pub team: LiteLLMTeamTable,
+    pub team_memberships: Vec<LiteLLMTeamMembership>,
+    pub keys: Vec<JsonData>,
+}
+
+pub async fn list_team(
+    lookup: &UserLookup,
+    caller: &UserAPIKeyAuth,
+    client: PrismaClient<'_>,
+    params: &LegacyParams,
+) -> Result<Vec<TeamListResponseObject>, TeamListError> {
+    let teams = authorized_teams(lookup, caller, client, params.user_id.as_deref()).await?;
+    let team_ids: Vec<String> = teams.iter().filter_map(team_id_of).collect();
+    let memberships =
+        all_team_memberships(client.writer, &team_ids, params.user_id.as_deref()).await?;
+    let mut responses = Vec::with_capacity(teams.len());
+    for record in &teams {
+        let id = team_id_of(record);
+        let keys = match id.as_deref() {
+            Some(team_id) => read_keys(client, team_id).await?,
+            None => Vec::new(),
+        };
+        let team = match decode_team_record(Some(record)) {
+            Ok(Some(team)) => team,
+            Ok(None) => continue,
+            Err(error) => {
+                let team_id = id.as_deref().unwrap_or("");
+                tracing::error!(
+                    "Invalid team object for team_id: {team_id}. team_object={record:?}. Error: {error}"
+                );
+                continue;
+            }
+        };
+        let team_memberships = memberships
+            .iter()
+            .filter(|membership| Some(membership.team_id.as_str()) == id.as_deref())
+            .cloned()
+            .collect();
+        responses.push(TeamListResponseObject {
+            team,
+            team_memberships,
+            keys,
+        });
+    }
+    responses.sort_by(|left, right| alias_of(left).cmp(alias_of(right)));
+    Ok(filter_organization(
+        responses,
+        params.organization_id.as_deref(),
+    ))
+}
+
+fn alias_of(row: &TeamListResponseObject) -> &str {
+    row.team.fields.base.team_alias.as_deref().unwrap_or("")
+}
+
+fn filter_organization(
+    responses: Vec<TeamListResponseObject>,
+    organization_id: Option<&str>,
+) -> Vec<TeamListResponseObject> {
+    match organization_id {
+        None => responses,
+        Some(DEFAULT_ORGANIZATION) => responses
+            .into_iter()
+            .filter(|row| row.team.fields.base.organization_id.is_none())
+            .collect(),
+        Some(wanted) => responses
+            .into_iter()
+            .filter(|row| row.team.fields.base.organization_id.as_deref() == Some(wanted))
+            .collect(),
+    }
+}
+
+// _authorize_and_filter_teams: a proxy admin sees every team, an org admin their orgs or own
+// membership union, an ordinary user only their own query
+async fn authorized_teams(
+    lookup: &UserLookup,
+    caller: &UserAPIKeyAuth,
+    client: PrismaClient<'_>,
+    user_id: Option<&str>,
+) -> Result<Vec<TeamRecord>, TeamListError> {
+    let identity = TeamCaller::try_from(caller).map_err(TeamListQueryError::from)?;
+    let is_own_query = matches!(
+        (user_id, identity.user_id.as_deref()),
+        (Some(wanted), Some(owner)) if wanted == owner
+    );
+    let mut allowed_org_ids: Option<Vec<String>> = None;
+    if !user_api_key_has_admin_view(caller) {
+        if let Some(owner) = identity.user_id.as_deref() {
+            let request = UserLookupRequest {
+                user_id: Some(owner),
+                sso_user_id: None,
+                user_email: None,
+                user_id_upsert: false,
+                check_db_only: None,
+            };
+            let found = lookup
+                .get_user_object(request)
+                .await
+                .map_err(TeamListQueryError::from)?;
+            let org_ids = found.as_ref().map(administered_org_ids).unwrap_or_default();
+            allowed_org_ids = (!org_ids.is_empty()).then_some(org_ids);
+        }
+        if allowed_org_ids.is_none() && !is_own_query {
+            let role = identity
+                .user_role
+                .map_or_else(|| String::from("None"), |role| role.to_string());
+            return Err(TeamListError::Query(TeamListQueryError::Rejected(
+                TeamListRejection::OtherTeams { role },
+            )));
+        }
+    }
+    let records = match allowed_org_ids.as_deref() {
+        Some(org_ids) if !is_own_query => read_records(client, ORG_TEAMS_SQL, &[&org_ids]).await?,
+        Some(_) | None => read_records(client, ALL_TEAMS_SQL, &[]).await?,
+    };
+    Ok(roster_filter(records, user_id))
+}
+
+fn administered_org_ids(user: &LiteLLMUserTable) -> Vec<String> {
+    let memberships = user.organization_memberships.as_deref().unwrap_or(&[]);
+    memberships
+        .iter()
+        .filter(|membership| membership.user_role.as_deref() == Some(ORG_ADMIN_ROLE))
+        .map(|membership| membership.organization_id.clone())
+        .collect()
+}
+
+async fn read_records(
+    client: PrismaClient<'_>,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<TeamRecord>, TeamListError> {
+    let session = team_session(client).await?;
+    let rows = session.query(sql, params).await.map_err(backend)?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let text: String = row.try_get(0).map_err(backend)?;
+        let record = TeamRecord::parse(text.as_bytes())
+            .map_err(TeamListQueryError::from)?
+            .ok_or(TeamListQueryError::from(TeamRecordError::NotAnObject))?;
+        records.push(record);
+    }
+    Ok(records)
+}
+
+fn roster_filter(records: Vec<TeamRecord>, user_id: Option<&str>) -> Vec<TeamRecord> {
+    let Some(wanted) = user_id.filter(|value| !value.is_empty()) else {
+        return records;
+    };
+    records
+        .into_iter()
+        .filter(|record| roster_has_member(record, wanted))
+        .collect()
+}
+
+fn roster_has_member(record: &TeamRecord, user_id: &str) -> bool {
+    match record.fields.get("members_with_roles") {
+        Some(JsonData::Array(members)) if !members.is_empty() => members.iter().any(|member| {
+            matches!(
+                member,
+                JsonData::Object(fields)
+                    if matches!(fields.get("user_id"), Some(JsonData::String(id)) if id == user_id)
+            )
+        }),
+        Some(_) | None => false,
+    }
+}
+
+fn team_id_of(record: &TeamRecord) -> Option<String> {
+    match record.fields.get("team_id") {
+        Some(JsonData::String(team_id)) => Some(team_id.clone()),
+        Some(_) | None => None,
+    }
+}
+
+async fn read_keys(
+    client: PrismaClient<'_>,
+    team_id: &str,
+) -> Result<Vec<JsonData>, TeamListError> {
+    let session = client.writer.session().await?;
+    let rows = session
+        .query(TEAM_KEYS_SQL, &[&team_id])
+        .await
+        .map_err(backend)?;
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let text: String = row.try_get(0).map_err(backend)?;
+        keys.push(serde_json::from_str(&text).map_err(TeamListError::KeyRow)?);
+    }
+    Ok(keys)
+}

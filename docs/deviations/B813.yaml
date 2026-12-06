@@ -1,0 +1,38 @@
+task: B813
+deviations:
+  - what: >-
+      A team row's inherited access-group models, MCP server IDs and agent IDs come back in
+      sorted order, where LiteLLM builds each list from a Python set whose iteration order the
+      language does not promise and which changes with hash randomization.
+    why: >-
+      The three unions are set-like: duplicates vanish and no caller can rely on an order Python
+      itself refuses to guarantee. A stable sorted list makes the response comparable across
+      runs, and the Rust Postgres test pins the union members.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5764-L5771'
+  - what: >-
+      A page value larger than i64 saturates the SQL offset and the echoed page, where LiteLLM
+      passes Python's unbounded int to Prisma.
+    why: >-
+      The query binding uses i64, and PostgreSQL's OFFSET is a bigint; a value beyond that range
+      cannot reach a query either way. LiteLLM's Prisma call rejects the out-of-range integer and
+      the request answers the generic 500, while betterlite keeps the query and echoes the largest
+      representable page. The route's own bounds (page >= 1, 1 <= page_size <= 100) are unaffected.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5666-L5667'
+kept_bugs:
+  - what: >-
+      The legacy /team/list embeds every stored key row for a team, including the hashed token,
+      spend and budget fields, with no expiry filter and no token stripping.
+    why: >-
+      The endpoint has always returned the team's key rows this way, and a caller that reads team
+      budgets or key metadata from this response depends on it. The task explicitly asks for the
+      same behavior, and the Rust Postgres test pins one key per team and the unchanged fields.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5893-L5899'
+  - what: >-
+      GET /team/filter/ui has no role check even though its docstring calls it proxy-admin only,
+      so any authenticated caller the middleware admits can list every team.
+    why: >-
+      LiteLLM itself has only the authentication dependency on this route, and the task says to
+      use the middleware policy rather than the docstring. A deployment whose internal users use
+      this filter would break if betterlite added a check LiteLLM never had, so the oracle case
+      and the domain test keep the open behavior.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5977-L5981'
