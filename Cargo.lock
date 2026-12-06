@@ -5513,6 +5513,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-roi",
+ "betterlite-secrets",
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-server-management",
@@ -5523,6 +5524,7 @@ dependencies = [
  "deadpool-postgres",
  "futures-util",
  "hex",
+ "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
  "mutants",
@@ -5532,12 +5534,14 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -5548,6 +5552,7 @@ dependencies = [
 name = "betterlite-server-spend-fuzz"
 version = "0.0.0"
 dependencies = [
+ "betterlite-models",
  "betterlite-server-spend",
  "libfuzzer-sys",
  "rust_decimal",

@@ -1,0 +1,14 @@
+kind: helper
+name: cloudzero-update-settings-malformed-body
+call:
+  b3076:
+    scenarios:
+      - route: update_settings
+        role: proxy_admin
+        connected: true
+        body_text: "{"
+env: {}
+compare:
+  ignore:
+    - pointer: /value/calls/0/body/detail
+      why: pydantic answers a malformed body as json_invalid and prefixes the parser text with Invalid JSON, while betterlite answers value_error with serde_json's text

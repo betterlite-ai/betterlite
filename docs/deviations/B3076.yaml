@@ -1,0 +1,17 @@
+task: B3076
+deviations:
+  - what: >-
+      A PUT /cloudzero/settings whose stored row is missing, or lacks a field the request does not supply, returns 404 with "CloudZero settings not found. Please initialize settings first using /cloudzero/init". LiteLLM returns 500 "Failed to update CloudZero settings: 'api_key'" there, because the 404 conversion at lines 251-260 is unreachable: the 400 check at 223-227 sits outside the try, so a missing row (an empty dict from lines 107-109) hits current_settings["api_key"] and the KeyError lands in the generic handler at 261.
+    why: Betterlite builds the 404 the dead branch intends. A KeyError's text is not a contract a working setup can rely on, and a 500 where a 404 belongs is a bug fixed under the owned-behavior rule.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L229-L266
+  - what: An export request whose operation is neither "replace_hourly" nor "sum" is answered with 422 and a value_error issue at ["body", "operation"]. LiteLLM declares operation as a free string and passes it into the billing drop payload unchecked.
+    why: B3071's ExportOperation enum has exactly the two operations CloudZero's API accepts, so the route cannot represent another value, and CloudZero would refuse it at delivery. docs/compatibility.md makes a value of the declared type that cannot be used an error naming the field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L494-L499
+  - what: A dry run whose request carries no limit loads at most 10,000 usage rows, the DEFAULT_DRY_RUN_LIMIT of B3071's dry_run_export_usage_data. LiteLLM passes limit=None to get_usage_data there and reads every row, because the function's own 10000 default applies only when the argument is omitted and the route always passes it.
+    why: The route forwards request.limit unchanged; the bound is B3071's, out of this task's scope, and matches the default LiteLLM's function signature declares. An unbounded preview over a large spend table is what the bound avoids.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L434
+  - what: >-
+      GET /cloudzero/settings answers a stored row that holds no api_key, connection_id or timezone value (explicit JSON nulls, or keys the route does not read) with the unconfigured view: every field null and status null. LiteLLM treats any non-empty settings dict as configured, renders a null api_key as "" through its masker, and answers status "configured".
+    why: B3075's accessor reads api_key, connection_id and timezone into Option fields, so an explicit null and an absent field look alike at the route, while the empty dict LiteLLM's own setters answer with stays the unconfigured view. Neither init nor update can store a row whose three values are all missing, so no working setup reaches the difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L163-L178
+kept_bugs: []
