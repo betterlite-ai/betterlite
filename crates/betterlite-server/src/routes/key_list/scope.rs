@@ -49,7 +49,7 @@ impl KeyListScope for ProductionListScope<'_> {
         };
         validate_key_list_check(self.auth, &selection, filters, teams)
             .await
-            .map_err(scope_failure)
+            .map_err(|error| scope_failure(&error))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -62,7 +62,7 @@ impl KeyListScope for ProductionListScope<'_> {
         };
         teams::fetch_user_team_objects(user, read)
             .await
-            .map_err(scope_failure)
+            .map_err(|error| scope_failure(&error))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -105,7 +105,7 @@ impl AliasScope for ProductionAliasScope<'_> {
             &mut where_parts,
         )
         .await
-        .map_err(scope_failure)?;
+        .map_err(|error| scope_failure(&error))?;
         let mut appended = Vec::new();
         for value in params.into_iter().skip(before) {
             let JsonData::String(text) = value else {
@@ -124,7 +124,7 @@ impl AliasScope for ProductionAliasScope<'_> {
 
 // a ProxyException denial keeps its own type and param, the two HTTPException-like failures take the route's mapping
 #[cfg_attr(test, mutants::skip)]
-fn scope_failure(error: KeyListFiltersError) -> ScopeFailure {
+fn scope_failure(error: &KeyListFiltersError) -> ScopeFailure {
     if let Some(exception) = error.proxy_exception() {
         return ScopeFailure::Proxy(Box::new(exception));
     }

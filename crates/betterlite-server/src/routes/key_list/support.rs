@@ -93,7 +93,7 @@ fn management_auth(
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn manage<R, Body, Fut>(
     state: &Arc<ServerState>,
-    caller: &Option<Extension<AuthContext>>,
+    caller: Option<&Extension<AuthContext>>,
     request: RouteRequest<'_>,
     function_name: &'static str,
     body: Body,
@@ -103,9 +103,7 @@ where
     Body: FnOnce(UserAPIKeyAuth) -> Fut + Send,
     Fut: Future<Output = Result<R, Box<ProxyException>>> + Send,
 {
-    let source_key = caller
-        .as_ref()
-        .and_then(|extension| extension.0.principal.source_key.0.clone());
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0.clone());
     let auth = management_auth(state, request, source_key.as_ref())?;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
@@ -184,11 +182,11 @@ pub(super) fn team_lookup(
     auth: &UserAPIKeyAuth,
 ) -> Result<Arc<TeamLookup>, Box<ProxyException>> {
     let rule = production_rule(state, auth, &TaskTracker::new(), None::<&NoCatalog>)?;
-    match rule.teams.clone() {
-        Some(teams) => Ok(teams),
-        None => Err(Box::new(http_exception(
+    let Some(teams) = rule.teams.clone() else {
+        return Err(Box::new(http_exception(
             String::from("Authentication Error, Database not connected"),
             500,
-        ))),
-    }
+        )));
+    };
+    Ok(teams)
 }

@@ -44,7 +44,7 @@ pub(super) async fn key_aliases(
     let body_state = Arc::clone(&state);
     let outcome = manage(
         &state,
-        &caller,
+        caller.as_ref(),
         request,
         "key_aliases",
         move |auth| async move { execute_aliases(&body_state, &auth, params).await },
@@ -66,14 +66,14 @@ async fn execute_aliases(
         .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
     let store = cli_writer_store(state);
     let availability = Availability::default();
-    let alias_store = store.as_deref().map(|store| PostgresAliasStore {
-        writer: store,
-        reader: store,
+    let alias_store = store.as_deref().map(|pg| PostgresAliasStore {
+        writer: pg,
+        reader: pg,
         availability: &availability,
     });
-    let filters = store.as_deref().map(|store| PostgresKeyListFiltersStore {
-        store: store.clone(),
-    });
+    let filters = store
+        .as_deref()
+        .map(|pg| PostgresKeyListFiltersStore { store: pg.clone() });
     let scope = ProductionAliasScope {
         caller: &caller,
         filters: filters.as_ref(),

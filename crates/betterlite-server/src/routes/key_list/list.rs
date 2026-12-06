@@ -47,7 +47,7 @@ pub(super) async fn list_keys(
     let body_state = Arc::clone(&state);
     let outcome = manage(
         &state,
-        &caller,
+        caller.as_ref(),
         request,
         "list_keys",
         move |auth| async move { execute_list(&body_state, &auth, params).await },
@@ -69,17 +69,17 @@ async fn execute_list(
         .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
     let store = cli_writer_store(state);
     let availability = Availability::default();
-    let client = store.as_deref().map(|store| PrismaClient {
-        writer: store,
-        reader: store,
+    let client = store.as_deref().map(|pg| PrismaClient {
+        writer: pg,
+        reader: pg,
         availability: &availability,
     });
-    let filters = store.as_deref().map(|store| PostgresKeyListFiltersStore {
-        store: store.clone(),
-    });
-    let team_reads = store.as_deref().map(|store| PostgresTeamReads {
-        store: store.clone(),
-    });
+    let filters = store
+        .as_deref()
+        .map(|pg| PostgresKeyListFiltersStore { store: pg.clone() });
+    let team_reads = store
+        .as_deref()
+        .map(|pg| PostgresTeamReads { store: pg.clone() });
     let teams = store
         .as_deref()
         .map(|_store| team_lookup(state, auth))
