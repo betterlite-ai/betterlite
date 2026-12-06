@@ -8,7 +8,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
+use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_reporting::bug_report::record::{EnvironmentReport, Surface};
@@ -16,8 +16,8 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::routes;
+use crate::app::edge::openapi::document_inputs;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::routes::tests::state_for;
 
 fn config() -> Config {
@@ -30,7 +30,7 @@ fn config() -> Config {
     .unwrap()
 }
 
-fn caller() -> AuthContext {
+fn caller(roles: Vec<Role>) -> AuthContext {
     AuthContext {
         principal: Principal {
             principal_type: PrincipalType::ServiceAccount,
@@ -42,7 +42,7 @@ fn caller() -> AuthContext {
             teams: Vec::new(),
             project: None,
             end_user: None,
-            roles: Vec::new(),
+            roles,
             scopes: Vec::new(),
             auth_method: AuthMethod::ApiKey,
             credential_ref: CredentialRef::default(),
@@ -95,7 +95,7 @@ async fn get(application: Router, auth: Option<AuthContext>) -> (StatusCode, Str
 #[tokio::test]
 async fn an_admin_reads_the_environment_report_of_the_running_config() {
     let application = routes(&state_for(&config()));
-    let (status, text) = get(application, Some(master_caller())).await;
+    let (status, text) = get(application, Some(caller(vec![Role::PlatformAdmin]))).await;
     assert_eq!(status, StatusCode::OK);
     let report: EnvironmentReport = serde_json::from_str(&text).expect("the environment report");
     assert_eq!(report.surface, Surface::Proxy);
@@ -113,7 +113,7 @@ async fn an_admin_reads_the_environment_report_of_the_running_config() {
 #[tokio::test]
 async fn a_non_admin_is_forbidden_with_the_litellm_detail() {
     let application = routes(&state_for(&config()));
-    let (status, text) = get(application, Some(caller())).await;
+    let (status, text) = get(application, Some(caller(Vec::new()))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let body: DetailBody = serde_json::from_str(&text).expect("the 403 detail");
     assert_eq!(body.detail, "Only proxy admins can read /debug/report");
@@ -121,7 +121,7 @@ async fn a_non_admin_is_forbidden_with_the_litellm_detail() {
 
 #[test]
 fn the_route_stays_out_of_the_openapi_document() {
-    let inputs = crate::app::edge::openapi::document_inputs("", "test");
+    let inputs = document_inputs("", "test");
     assert!(!inputs.routes.is_empty());
     assert!(
         inputs

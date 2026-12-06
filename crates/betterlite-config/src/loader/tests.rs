@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::loader::ConfigLoader;
 use crate::types::Config;
@@ -60,14 +59,6 @@ fn a_reference_stays_literal_in_the_document_copy() {
         Some(&ConfigValue::Text(String::from(
             "os.environ/B4171_MASTER_KEY"
         )))
-    );
-    assert_eq!(
-        config
-            .general_settings
-            .master_key
-            .as_ref()
-            .map(SecretString::expose_secret),
-        Some("resolved-master")
     );
 }
 

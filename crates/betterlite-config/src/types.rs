@@ -33,8 +33,8 @@ pub struct LoadedDocument {
 
 // the document feeds the bug report, so printing it would put every loaded key into the shared config debug snapshots
 impl fmt::Debug for LoadedDocument {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("LoadedDocument")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoadedDocument")
     }
 }
 
