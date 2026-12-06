@@ -10,14 +10,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_analytics::canonical_date::InvalidDateRange;
-use betterlite_auth::auth_identity::records::CredentialRef;
-use betterlite_auth::auth_identity::records::NetworkContext;
-use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::auth_identity::records::SourceKey;
-use betterlite_auth::auth_identity::records::UserIdentity;
-use betterlite_auth::auth_identity::roles::AuthMethod;
-use betterlite_auth::auth_identity::roles::PrincipalType;
-use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -30,39 +22,7 @@ use super::activity_error;
 use super::daily_activity;
 use super::organization_metadata;
 use super::pages_failure;
-use crate::auth::auth_identity::AuthContext;
-
-fn principal(user_id: &str, roles: &[Role]) -> Principal {
-    Principal {
-        principal_type: PrincipalType::Human,
-        subject: user_id.to_owned(),
-        issuer: None,
-        audience: Vec::new(),
-        user: Some(UserIdentity {
-            id: user_id.to_owned(),
-            external_id: None,
-            user_name: None,
-            email: None,
-            display_name: None,
-        }),
-        organization: None,
-        teams: Vec::new(),
-        project: None,
-        end_user: None,
-        roles: roles.to_vec(),
-        scopes: Vec::new(),
-        auth_method: AuthMethod::ApiKey,
-        credential_ref: CredentialRef::default(),
-        network: NetworkContext::default(),
-        source_key: SourceKey::default(),
-    }
-}
-
-fn caller(user_id: &str) -> Extension<AuthContext> {
-    Extension(AuthContext {
-        principal: principal(user_id, &[]),
-    })
-}
+use crate::auth_context::testing::master_caller;
 
 async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -81,7 +41,7 @@ async fn an_unauthenticated_caller_is_refused_before_the_query_is_read() {
 async fn an_invalid_page_answers_int_parsing_422() {
     let response = daily_activity(
         State(None),
-        Some(caller("user-1")),
+        Some(Extension(master_caller())),
         RawQuery(Some("page=seven".to_owned())),
     )
     .await;
@@ -96,7 +56,12 @@ async fn an_invalid_page_answers_int_parsing_422() {
 
 #[tokio::test]
 async fn a_missing_database_answers_500() {
-    let response = daily_activity(State(None), Some(caller("user-1")), RawQuery(None)).await;
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(None),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;
     assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
@@ -107,7 +72,7 @@ async fn a_pool_less_database_answers_500_from_the_handler() {
     let database = Arc::new(PostgresStore { pool: None });
     let response = daily_activity(
         State(Some(database)),
-        Some(caller("user-1")),
+        Some(Extension(master_caller())),
         RawQuery(None),
     )
     .await;
