@@ -17,7 +17,7 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
 use super::store::DatabaseVantageSettings;
-use super::store::VantageSettingsStore;
+use super::store::VantageSettingsStore as _;
 
 const POOL_SIZE: usize = 2;
 const NULL_INSERT: &str =

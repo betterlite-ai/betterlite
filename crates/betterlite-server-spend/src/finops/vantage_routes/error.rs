@@ -54,12 +54,14 @@ pub(super) enum VantageRoutesError {
 impl VantageRoutesError {
     // A stored credential that will not decrypt is LiteLLM's own 500 detail, not the route's generic failure
     pub(super) fn store(message: &'static str, source: VantageStoreError) -> Self {
-        if let VantageStoreError::Settings(SettingsRowError::Decrypt { field }) = &source {
-            return Self::Decrypt { field: *field };
-        }
-        Self::Store {
-            message,
-            source: Box::new(source),
+        match source {
+            VantageStoreError::Settings(SettingsRowError::Decrypt { field }) => {
+                Self::Decrypt { field }
+            }
+            other => Self::Store {
+                message,
+                source: Box::new(other),
+            },
         }
     }
 }

@@ -88,14 +88,16 @@ impl FakeStore {
 #[async_trait]
 impl VantageSettingsStore for FakeStore {
     async fn load(&self) -> Result<Option<VantageSettings>, VantageStoreError> {
-        if let Some(error) = lock(&self.load_failure).take() {
+        let failure = lock(&self.load_failure).take();
+        if let Some(error) = failure {
             return Err(VantageStoreError::Settings(error));
         }
         Ok(lock(&self.state).clone())
     }
 
     async fn save(&self, settings: &VantageSettingsWrite) -> Result<(), VantageStoreError> {
-        if let Some(error) = lock(&self.save_failure).take() {
+        let failure = lock(&self.save_failure).take();
+        if let Some(error) = failure {
             return Err(VantageStoreError::Settings(error));
         }
         lock(&self.saves).push(settings.clone());
@@ -108,10 +110,12 @@ impl VantageSettingsStore for FakeStore {
     }
 
     async fn delete(&self) -> Result<bool, VantageStoreError> {
-        if let Some(error) = lock(&self.delete_failure).take() {
+        let failure = lock(&self.delete_failure).take();
+        if let Some(error) = failure {
             return Err(VantageStoreError::Delete(error));
         }
-        *lock(&self.deletes) += 1;
+        let mut deletes = lock(&self.deletes);
+        *deletes = deletes.saturating_add(1);
         Ok(lock(&self.state).take().is_some())
     }
 }
