@@ -88,18 +88,22 @@ impl Default for RecordingHandler {
     }
 }
 
+fn recorded(params: RouteParams, request: &Request) -> RecordedCall {
+    RecordedCall {
+        endpoint: params.endpoint,
+        target: params.target,
+        streaming: params.is_streaming_request,
+        provider: params.custom_llm_provider,
+        headers: recorded_headers(&params.custom_headers),
+        query: None,
+        request_uri: request.uri().to_string(),
+    }
+}
+
 #[async_trait]
 impl PassThroughRoutePort for RecordingHandler {
     async fn call_route(&self, params: RouteParams, call: RouteCall<'_>) -> Response {
-        self.record(RecordedCall {
-            endpoint: params.endpoint,
-            target: params.target,
-            streaming: params.is_streaming_request,
-            provider: params.custom_llm_provider,
-            headers: recorded_headers(&params.custom_headers),
-            query: None,
-            request_uri: call.request.uri().to_string(),
-        });
+        self.record(recorded(params, call.request));
         (StatusCode::CREATED, "relayed").into_response()
     }
 }
@@ -107,15 +111,11 @@ impl PassThroughRoutePort for RecordingHandler {
 #[async_trait]
 impl QueryRoutePort for RecordingHandler {
     async fn call_route(&self, params: QueryRouteParams, call: RouteCall<'_>) -> Response {
-        self.record(RecordedCall {
-            endpoint: params.endpoint,
-            target: params.target,
-            streaming: params.is_streaming_request,
-            provider: params.custom_llm_provider,
-            headers: recorded_headers(&params.custom_headers),
+        let recorded_call = RecordedCall {
             query: params.query_params,
-            request_uri: call.request.uri().to_string(),
-        });
+            ..recorded(params.route, call.request)
+        };
+        self.record(recorded_call);
         (StatusCode::CREATED, "relayed").into_response()
     }
 }

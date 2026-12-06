@@ -90,8 +90,8 @@ pub(super) fn secret_header_map(
     Ok(map)
 }
 
-// ast-grep-ignore: no-one-line-functions - the task names is_url_streaming and the Gemini and Cohere routes call it
 #[must_use]
+// ast-grep-ignore: no-one-line-functions - the task names is_url_streaming and the Gemini and Cohere routes call it
 pub(super) fn is_url_streaming(target: &str) -> bool {
     target.contains("stream")
 }

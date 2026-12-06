@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Path, Request, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -11,7 +11,7 @@ use betterlite_config::credentials::CredentialItem;
 
 use super::alias::openai_passthrough;
 use super::anthropic::anthropic_route;
-use super::bearer_routes::{cohere_route, mistral_route, openrouter_route, typesafe_route};
+use super::bearer_routes::{COHERE, MISTRAL, OPENROUTER, TYPESAFE, bearer_route};
 use super::cursor::cursor_route;
 use super::gemini::gemini_route;
 use super::ports::{
@@ -35,38 +35,57 @@ pub struct CommonRoutesDeps {
 
 // the six provider routes plus the alias's non-GET methods; the Gemini route and the alias GET are mounted apart
 pub fn common_routes_router(deps: Arc<CommonRoutesDeps>) -> Router {
+    let cohere =
+        |State(state): State<Arc<CommonRoutesDeps>>,
+         Path(endpoint): Path<String>,
+         request: Request| async move { bearer_route(&state, endpoint, request, &COHERE).await };
+    let mistral = |State(state): State<Arc<CommonRoutesDeps>>,
+                   Path(endpoint): Path<String>,
+                   request: Request| async move {
+        bearer_route(&state, endpoint, request, &MISTRAL).await
+    };
+    let typesafe = |State(state): State<Arc<CommonRoutesDeps>>,
+                    Path(endpoint): Path<String>,
+                    request: Request| async move {
+        bearer_route(&state, endpoint, request, &TYPESAFE).await
+    };
+    let openrouter = |State(state): State<Arc<CommonRoutesDeps>>,
+                      Path(endpoint): Path<String>,
+                      request: Request| async move {
+        bearer_route(&state, endpoint, request, &OPENROUTER).await
+    };
     Router::new()
         .route(
             "/cohere/{*endpoint}",
-            get(cohere_route)
-                .post(cohere_route)
-                .put(cohere_route)
-                .delete(cohere_route)
-                .patch(cohere_route),
+            get(cohere)
+                .post(cohere)
+                .put(cohere)
+                .delete(cohere)
+                .patch(cohere),
         )
         .route(
             "/mistral/{*endpoint}",
-            get(mistral_route)
-                .post(mistral_route)
-                .put(mistral_route)
-                .delete(mistral_route)
-                .patch(mistral_route),
+            get(mistral)
+                .post(mistral)
+                .put(mistral)
+                .delete(mistral)
+                .patch(mistral),
         )
         .route(
             "/typesafe/{*endpoint}",
-            get(typesafe_route)
-                .post(typesafe_route)
-                .put(typesafe_route)
-                .delete(typesafe_route)
-                .patch(typesafe_route),
+            get(typesafe)
+                .post(typesafe)
+                .put(typesafe)
+                .delete(typesafe)
+                .patch(typesafe),
         )
         .route(
             "/openrouter/{*endpoint}",
-            get(openrouter_route)
-                .post(openrouter_route)
-                .put(openrouter_route)
-                .delete(openrouter_route)
-                .patch(openrouter_route),
+            get(openrouter)
+                .post(openrouter)
+                .put(openrouter)
+                .delete(openrouter)
+                .patch(openrouter),
         )
         .route(
             "/anthropic/{*endpoint}",

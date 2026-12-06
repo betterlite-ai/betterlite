@@ -11,7 +11,7 @@ use super::helpers::{
     gemini_query_params, is_url_streaming, provider_target,
 };
 use super::ports::QueryRouteParams;
-use super::router::CommonRoutesDeps;
+use super::router::{CommonRoutesDeps, route_params};
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_openai_routes::ports::RouteCall;
 
@@ -44,11 +44,13 @@ pub(super) async fn gemini_route(
     let query_params = gemini_query_params(request.uri().query(), &api_key);
     let streaming = is_url_streaming(&target);
     let params = QueryRouteParams {
-        endpoint,
-        target,
-        custom_headers: HeaderMap::new(),
-        is_streaming_request: streaming,
-        custom_llm_provider: Some("gemini".to_owned()),
+        route: route_params(
+            endpoint,
+            target,
+            HeaderMap::new(),
+            streaming,
+            Some("gemini".to_owned()),
+        ),
         query_params: Some(query_params),
     };
     deps.gemini_handler

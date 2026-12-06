@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use axum::extract::{Path, Request, State};
+use axum::extract::Request;
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
@@ -14,130 +12,114 @@ use super::helpers::{
 use super::router::{CommonRoutesDeps, call_route, route_params};
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
-// cohere_proxy_route
-pub(super) async fn cohere_route(
-    State(deps): State<Arc<CommonRoutesDeps>>,
-    Path(endpoint): Path<String>,
-    request: Request,
-) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
-    };
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        "COHERE_API_BASE",
-        DEFAULT_COHERE_BASE,
-    );
-    let target = match provider_target(&deps, &base, &endpoint) {
-        Ok(target) => target,
-        Err(response) => return response,
-    };
-    let api_key = deps.credentials.get_credentials("cohere", None);
-    let headers = match authorization_header(&bearer_value(api_key.as_ref())) {
-        Ok(headers) => headers,
-        Err(response) => return response,
-    };
-    let streaming = is_url_streaming(&target);
-    let params = route_params(endpoint, target, headers, streaming, None);
-    call_route(deps.handler.as_ref(), params, request, &key).await
+pub(super) enum BaseJoin {
+    Plain,
+    OpenRouterRoot,
 }
 
-// mistral_proxy_route: the streaming flag comes from the request body
-pub(super) async fn mistral_route(
-    State(deps): State<Arc<CommonRoutesDeps>>,
-    Path(endpoint): Path<String>,
+pub(super) enum StreamingRule {
+    TargetText,
+    RequestBody,
+    Never,
+}
+
+pub(super) struct BearerRouteSpec {
+    pub(super) credential_provider: &'static str,
+    pub(super) base_variable: &'static str,
+    pub(super) default_base: &'static str,
+    pub(super) custom_llm_provider: Option<&'static str>,
+    pub(super) base_join: BaseJoin,
+    pub(super) streaming: StreamingRule,
+    pub(super) content_type: Option<&'static str>,
+}
+
+pub(super) const COHERE: BearerRouteSpec = BearerRouteSpec {
+    credential_provider: "cohere",
+    base_variable: "COHERE_API_BASE",
+    default_base: DEFAULT_COHERE_BASE,
+    custom_llm_provider: None,
+    base_join: BaseJoin::Plain,
+    streaming: StreamingRule::TargetText,
+    content_type: None,
+};
+
+pub(super) const MISTRAL: BearerRouteSpec = BearerRouteSpec {
+    credential_provider: "mistral",
+    base_variable: "MISTRAL_API_BASE",
+    default_base: DEFAULT_MISTRAL_BASE,
+    custom_llm_provider: None,
+    base_join: BaseJoin::Plain,
+    streaming: StreamingRule::RequestBody,
+    content_type: None,
+};
+
+pub(super) const TYPESAFE: BearerRouteSpec = BearerRouteSpec {
+    credential_provider: "typesafe",
+    base_variable: "TYPESAFE_API_BASE",
+    default_base: DEFAULT_TYPESAFE_BASE,
+    custom_llm_provider: Some("typesafe"),
+    base_join: BaseJoin::Plain,
+    streaming: StreamingRule::Never,
+    content_type: Some("application/json"),
+};
+
+pub(super) const OPENROUTER: BearerRouteSpec = BearerRouteSpec {
+    credential_provider: "openrouter",
+    base_variable: "OPENROUTER_API_BASE",
+    default_base: DEFAULT_OPENROUTER_BASE,
+    custom_llm_provider: Some("openrouter"),
+    base_join: BaseJoin::OpenRouterRoot,
+    streaming: StreamingRule::Never,
+    content_type: Some("application/json"),
+};
+
+// the four bearer routes differ only in their base, credential, streaming rule and provider
+pub(super) async fn bearer_route(
+    deps: &CommonRoutesDeps,
+    endpoint: String,
     mut request: Request,
+    spec: &BearerRouteSpec,
 ) -> Response {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
     let base = environment_base(
         deps.credentials.environment.as_ref(),
-        "MISTRAL_API_BASE",
-        DEFAULT_MISTRAL_BASE,
+        spec.base_variable,
+        spec.default_base,
     );
-    let target = match provider_target(&deps, &base, &endpoint) {
+    let base = match spec.base_join {
+        BaseJoin::Plain => base,
+        BaseJoin::OpenRouterRoot => openrouter_api_root(&base),
+    };
+    let target = match provider_target(deps, &base, &endpoint) {
         Ok(target) => target,
         Err(response) => return response,
     };
-    let api_key = deps.credentials.get_credentials("mistral", None);
-    let streaming = match deps.streaming.is_streaming(&mut request).await {
-        Ok(streaming) => streaming,
-        Err(response) => return response,
+    let api_key = deps
+        .credentials
+        .get_credentials(spec.credential_provider, None);
+    let streaming = match spec.streaming {
+        StreamingRule::TargetText => is_url_streaming(&target),
+        StreamingRule::RequestBody => match deps.streaming.is_streaming(&mut request).await {
+            Ok(streaming) => streaming,
+            Err(response) => return response,
+        },
+        StreamingRule::Never => false,
     };
-    let headers = match authorization_header(&bearer_value(api_key.as_ref())) {
-        Ok(headers) => headers,
-        Err(response) => return response,
-    };
-    let params = route_params(endpoint, target, headers, streaming, None);
-    call_route(deps.handler.as_ref(), params, request, &key).await
-}
-
-// typesafe_proxy_route
-pub(super) async fn typesafe_route(
-    State(deps): State<Arc<CommonRoutesDeps>>,
-    Path(endpoint): Path<String>,
-    request: Request,
-) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
-    };
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        "TYPESAFE_API_BASE",
-        DEFAULT_TYPESAFE_BASE,
-    );
-    let target = match provider_target(&deps, &base, &endpoint) {
-        Ok(target) => target,
-        Err(response) => return response,
-    };
-    let api_key = deps.credentials.get_credentials("typesafe", None);
     let mut headers = match authorization_header(&bearer_value(api_key.as_ref())) {
         Ok(headers) => headers,
         Err(response) => return response,
     };
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Some(content_type) = spec.content_type {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    }
     let params = route_params(
         endpoint,
         target,
         headers,
-        false,
-        Some("typesafe".to_owned()),
-    );
-    call_route(deps.handler.as_ref(), params, request, &key).await
-}
-
-// openrouter_proxy_route: the base loses one trailing slash and one /v1 before the path join
-pub(super) async fn openrouter_route(
-    State(deps): State<Arc<CommonRoutesDeps>>,
-    Path(endpoint): Path<String>,
-    request: Request,
-) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
-    };
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        "OPENROUTER_API_BASE",
-        DEFAULT_OPENROUTER_BASE,
-    );
-    let api_root = openrouter_api_root(&base);
-    let target = match provider_target(&deps, &api_root, &endpoint) {
-        Ok(target) => target,
-        Err(response) => return response,
-    };
-    let api_key = deps.credentials.get_credentials("openrouter", None);
-    let mut headers = match authorization_header(&bearer_value(api_key.as_ref())) {
-        Ok(headers) => headers,
-        Err(response) => return response,
-    };
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let params = route_params(
-        endpoint,
-        target,
-        headers,
-        false,
-        Some("openrouter".to_owned()),
+        streaming,
+        spec.custom_llm_provider.map(str::to_owned),
     );
     call_route(deps.handler.as_ref(), params, request, &key).await
 }

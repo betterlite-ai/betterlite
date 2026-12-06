@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use axum::extract::Request;
-use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::dev_auth_mode::AuthModeFlags;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -8,15 +7,11 @@ use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::passthrough_openai_routes::ports::RouteCall;
+use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
 // create_pass_through_route's arguments for the Gemini route, which alone passes query_params
 pub struct QueryRouteParams {
-    pub endpoint: String,
-    pub target: String,
-    pub custom_headers: HeaderMap,
-    pub is_streaming_request: bool,
-    pub custom_llm_provider: Option<String>,
+    pub route: RouteParams,
     pub query_params: Option<IndexMap<String, String>>,
 }
 
