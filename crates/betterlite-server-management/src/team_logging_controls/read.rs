@@ -46,17 +46,18 @@ where
     D: SecretDiagnostics,
 {
     let Some(store) = deps.store else {
-        return Err(TeamCallbackError::Callback {
+        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: String::from("No db connected"),
-        }
-        .into());
+        }));
     };
     // a missing team stays hidden from every caller who could not manage it either way
     let Some(team) = store.find_team(call.team_id).await? else {
-        return Err(
-            unknown_team_error(call.team_id, call.caller.user_role, StatusCode::NOT_FOUND).into(),
-        );
+        return Err(TeamLoggingError::from(unknown_team_error(
+            call.team_id,
+            call.caller.user_role,
+            StatusCode::NOT_FOUND,
+        )));
     };
     let allowed = deps
         .access
@@ -67,7 +68,7 @@ where
         )
         .await?;
     if !allowed {
-        return Err(TeamCallbackError::TeamAccessDenied.into());
+        return Err(TeamLoggingError::from(TeamCallbackError::TeamAccessDenied));
     }
     let metadata = stored_metadata(team.fields.base.metadata.as_ref())?;
     let settings = resolve_team_callbacks(&metadata, cipher)?;

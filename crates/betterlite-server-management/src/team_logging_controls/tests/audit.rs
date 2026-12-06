@@ -1,3 +1,5 @@
+use futures_util::future::join_all;
+
 use super::*;
 
 #[tokio::test]
@@ -48,9 +50,7 @@ async fn changed_by_audit() {
     )
     .await
     .unwrap();
-    for task in tasks.take() {
-        task.await;
-    }
+    join_all(tasks.take()).await;
     let rows = writer.rows();
     assert_eq!(rows.len(), 3);
     let row = &rows[0];
@@ -101,9 +101,7 @@ async fn postwrite_failure_keeps_row() {
     .unwrap();
     assert_eq!(response.status, "success");
     assert_eq!(store.written().len(), 1);
-    for task in tasks.take() {
-        task.await;
-    }
+    join_all(tasks.take()).await;
     let second = fake_store(Some(team("team-1", METADATA)));
     let cache = RecordingCache::new(Arc::clone(&events));
     let (failing_audit, tasks) = audit_with_writer(Arc::new(FailingWriter));
@@ -121,7 +119,5 @@ async fn postwrite_failure_keeps_row() {
     .unwrap();
     assert_eq!(response.status, "success");
     assert_eq!(second.written().len(), 1);
-    for task in tasks.take() {
-        task.await;
-    }
+    join_all(tasks.take()).await;
 }

@@ -24,8 +24,7 @@ pub fn stored_metadata(
     serde_json::from_value(value).map_err(|source| TeamLoggingError::Metadata { source })
 }
 
-// disable_team_logging's metadata rewrite: TeamCallbackMetadata(**callback_settings), both callback slots reset,
-// the object written back over callback_settings, logging cleared, then encrypt_callback_vars before serialization.
+// disable_team_logging's rewrite: the callback slots reset, logging cleared, then callback_vars encrypted
 pub fn disable_callbacks<N, D>(
     before: &Json,
     cipher: &StoredCipher<N, D>,

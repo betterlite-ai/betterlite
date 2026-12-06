@@ -51,19 +51,17 @@ where
     D: SecretDiagnostics,
 {
     let Some(store) = deps.store else {
-        return Err(TeamCallbackError::Callback {
+        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: String::from("No db connected"),
-        }
-        .into());
+        }));
     };
     // the existence check comes before authorization here: disable must not hide a missing team from any caller
     let Some(team) = store.find_team(call.team_id).await? else {
-        return Err(TeamCallbackError::Callback {
+        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
             status: StatusCode::NOT_FOUND,
             message: format!("Team id = {} does not exist.", call.team_id),
-        }
-        .into());
+        }));
     };
     let allowed = deps
         .access
@@ -74,26 +72,25 @@ where
         )
         .await?;
     if !allowed {
-        return Err(TeamCallbackError::TeamAccessDenied.into());
+        return Err(TeamLoggingError::from(TeamCallbackError::TeamAccessDenied));
     }
     let before = stored_metadata(team.fields.base.metadata.as_ref())?;
     let after = disable_callbacks(&before, cipher)?;
     let encoded =
         serde_json::to_string(&after).map_err(|source| TeamLoggingError::Metadata { source })?;
     let Some(updated) = store.update_metadata(call.team_id, &encoded).await? else {
-        return Err(TeamCallbackError::Callback {
+        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
             status: StatusCode::NOT_FOUND,
             message: format!(
                 "Team id = {} does not exist. Error updating team logging",
                 call.team_id
             ),
-        }
-        .into());
+        }));
     };
     let updated_record =
         serde_json::to_vec(&updated).map_err(|source| TeamLoggingError::Metadata { source })?;
     let Some(record) = TeamRecord::parse(&updated_record)? else {
-        return Err(TeamRecordError::NotAnObject.into());
+        return Err(TeamLoggingError::from(TeamRecordError::NotAnObject));
     };
     // DualCache swallows a cache write failure, so the committed update still succeeds without the refresh
     if let Err(error) = refresh_cached_team(&record, deps.cache).await {

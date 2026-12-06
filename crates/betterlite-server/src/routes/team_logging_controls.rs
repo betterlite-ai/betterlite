@@ -132,15 +132,21 @@ async fn disable_logging(
     succeeded(outcome)
 }
 
-// GET /team/{team_id:path}/callback: the path check comes first, as Starlette answers an unmatched path before dependencies
+// GET /team/{team_id:path}/callback: the path check comes first; {team_id:path} keeps slashes, so /team/a/b/callback asks for team "a/b"
 #[cfg_attr(test, mutants::skip)]
 async fn team_callbacks(
     State(state): State<TeamLoggingState>,
     caller: Option<Extension<AuthContext>>,
     Path(rest): Path<String>,
 ) -> Response {
-    let Some(team_id) = callback_team_id(&rest) else {
-        return not_found();
+    let Some(team_id) = rest.strip_suffix("/callback") else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(DetailBody {
+                detail: "Not Found",
+            }),
+        )
+            .into_response();
     };
     if caller.is_none() {
         return unauthenticated();
@@ -248,38 +254,33 @@ fn changed_by_header(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-// Starlette's {team_id:path} keeps slashes, so /team/a/b/callback asks for team "a/b"
-#[cfg_attr(test, mutants::skip)]
-fn callback_team_id(rest: &str) -> Option<&str> {
-    rest.strip_suffix("/callback")
-}
-
 #[cfg_attr(test, mutants::skip)]
 async fn method_not_allowed() -> Response {
-    detail_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(DetailBody {
+            detail: "Method Not Allowed",
+        }),
+    )
+        .into_response()
 }
 
 // any other method under /team: a callback path matches the GET route, everything else matches no route at all
 #[cfg_attr(test, mutants::skip)]
 async fn catch_all_fallback(Path(rest): Path<String>) -> Response {
-    if callback_team_id(&rest).is_some() {
+    if rest.strip_suffix("/callback").is_some() {
         return method_not_allowed().await;
     }
-    not_found()
+    (
+        StatusCode::NOT_FOUND,
+        Json(DetailBody {
+            detail: "Not Found",
+        }),
+    )
+        .into_response()
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn not_found() -> Response {
-    detail_response(StatusCode::NOT_FOUND, "Not Found")
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn detail_response(status: StatusCode, text: &'static str) -> Response {
-    (status, Json(DetailBody { detail: text })).into_response()
-}
-
-// ServerState carries no team-object cache yet, so the refresh call has nowhere to write
-struct NoTeamCache;
+struct NoTeamCache; // ServerState carries no team-object cache yet, so the refresh call has nowhere to write
 
 #[async_trait]
 impl TeamObjectCache for NoTeamCache {
