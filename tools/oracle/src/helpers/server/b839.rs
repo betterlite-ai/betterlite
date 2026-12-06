@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -45,7 +44,7 @@ enum Route {
 #[derive(Deserialize)]
 struct InputCaller {
     #[serde(default)]
-    user_role: Option<UserRole>,
+    user_role: Option<String>,
     #[serde(default)]
     user_id: Option<String>,
 }
@@ -113,7 +112,7 @@ impl Helper for Op {
                     call.store_model_in_db,
                 );
                 let caller = Caller {
-                    user_role: call.caller.user_role,
+                    user_role: call.caller.user_role.clone(),
                     user_id: call.caller.user_id.clone(),
                 };
                 let (status, body) = match call.route {

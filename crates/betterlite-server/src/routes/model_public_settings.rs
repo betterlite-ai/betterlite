@@ -7,8 +7,6 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_auth::auth_key_lookup::key_identity;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::model_public_settings::error::UpdateError;
 use betterlite_server_management::model_public_settings::request::{
@@ -24,6 +22,8 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
+use crate::auth::auth_identity::AuthContext;
+use crate::plugin_routes::routes::caller_identity;
 use crate::search_tool_routes::body::decode_body;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
@@ -78,18 +78,25 @@ fn build(state: &Arc<ServerState>) -> Arc<ModelPublicSettings> {
 async fn handle(
     State(settings): State<Arc<ModelPublicSettings>>,
     Extension(operation): Extension<Operation>,
-    caller: Option<Extension<UserAPIKeyAuth>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let Some(caller) = caller else {
+    let Some(Extension(context)) = auth else {
         return unauthenticated();
     };
-    let identity = caller_from(&caller);
+    let identity = match caller_identity(&context.principal) {
+        Ok(identity) => identity,
+        Err(error) => return proxy_exception(&error.to_string()),
+    };
+    let caller = Caller {
+        user_role: identity.user_role,
+        user_id: identity.user_id,
+    };
     match operation {
         Operation::PublicGroups => match decode_body::<UpdatePublicModelGroupsRequest>(&body) {
             Ok(request) => respond(
                 settings
-                    .update_public_groups(&identity, request.model_groups)
+                    .update_public_groups(&caller, request.model_groups)
                     .await,
             ),
             Err(error) => error.into_response(),
@@ -97,7 +104,7 @@ async fn handle(
         Operation::UsefulLinks => match decode_body::<UpdateUsefulLinksRequest>(&body) {
             Ok(request) => respond(
                 settings
-                    .update_useful_links(&identity, request.useful_links)
+                    .update_useful_links(&caller, request.useful_links)
                     .await,
             ),
             Err(error) => error.into_response(),
@@ -109,14 +116,6 @@ fn respond<T: Serialize>(result: Result<T, UpdateError>) -> Response {
     match result {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(error) => failure(&error),
-    }
-}
-
-fn caller_from(token: &UserAPIKeyAuth) -> Caller {
-    let identity = key_identity(token);
-    Caller {
-        user_role: identity.user_role,
-        user_id: identity.user_id,
     }
 }
 
@@ -142,21 +141,26 @@ fn failure(error: &UpdateError) -> Response {
         )
             .into_response(),
         UpdateError::SectionNotObject | UpdateError::Store(_) => {
-            tracing::error!("Error updating public model groups: {error}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ProxyErrorBody {
-                    error: ProxyErrorFields {
-                        message: format!("Error updating public model groups: {error}"),
-                        kind: PROXY_ERROR_TYPE,
-                        param: None,
-                        code: PROXY_ERROR_CODE,
-                    },
-                }),
-            )
-                .into_response()
+            proxy_exception(&error.to_string())
         }
     }
+}
+
+// LiteLLM's catch-all logs the public-model-groups text in both endpoints and answers a ProxyException 500
+fn proxy_exception(message: &str) -> Response {
+    tracing::error!("Error updating public model groups: {message}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ProxyErrorBody {
+            error: ProxyErrorFields {
+                message: format!("Error updating public model groups: {message}"),
+                kind: PROXY_ERROR_TYPE,
+                param: None,
+                code: PROXY_ERROR_CODE,
+            },
+        }),
+    )
+        .into_response()
 }
 
 #[derive(Serialize)]

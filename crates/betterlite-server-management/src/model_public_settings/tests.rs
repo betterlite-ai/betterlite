@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -72,7 +71,7 @@ impl SettingsStore for MemoryStore {
 
 fn admin() -> Caller {
     Caller {
-        user_role: Some(UserRole::ProxyAdmin),
+        user_role: Some(String::from("proxy_admin")),
         user_id: Some(String::from("admin-user")),
     }
 }
@@ -224,7 +223,7 @@ async fn non_admin_denied() {
     let store = Arc::new(MemoryStore::default());
     let settings = service(&store, true);
     let internal_user = Caller {
-        user_role: Some(UserRole::InternalUser),
+        user_role: Some(String::from("internal_user")),
         user_id: Some(String::from("plain-user")),
     };
     let denied = settings
@@ -241,7 +240,7 @@ async fn non_admin_denied() {
     );
     // a proxy admin viewer is not a proxy admin
     let viewer = Caller {
-        user_role: Some(UserRole::ProxyAdminViewer),
+        user_role: Some(String::from("proxy_admin_viewer")),
         user_id: None,
     };
     let refused = settings

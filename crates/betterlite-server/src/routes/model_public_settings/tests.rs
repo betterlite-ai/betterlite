@@ -8,6 +8,8 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
+use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -16,6 +18,7 @@ use betterlite_server_management::model_public_settings::store::{SettingsStore, 
 use tower::ServiceExt as _;
 
 use super::{MAKE_PUBLIC_PATH, Operation, handle, routes};
+use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Default)]
@@ -43,12 +46,24 @@ impl SettingsStore for Store {
     }
 }
 
-fn token(user_id: &str, role: UserRole) -> UserAPIKeyAuth {
+fn caller(user_id: &str, role: UserRole) -> AuthContext {
     let fields = BTreeMap::from([
         ("user_id".to_owned(), JsonData::String(user_id.to_owned())),
         ("user_role".to_owned(), JsonData::String(role.to_string())),
     ]);
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the token builds")
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the token builds");
+    let principal = principal_from_key(
+        &key,
+        Projection {
+            auth_method: AuthMethod::ApiKey,
+            issuer: None,
+            subject_fallback: None,
+            scopes: &[],
+            credential_ref: None,
+            network: None,
+        },
+    );
+    AuthContext { principal }
 }
 
 fn service(store: Arc<Store>, store_model_in_db: bool) -> Arc<ModelPublicSettings> {
@@ -62,13 +77,13 @@ fn service(store: Arc<Store>, store_model_in_db: bool) -> Arc<ModelPublicSetting
 async fn invoke(
     settings: &Arc<ModelPublicSettings>,
     operation: Operation,
-    caller: Option<UserAPIKeyAuth>,
+    auth: Option<AuthContext>,
     body: &'static [u8],
 ) -> Response {
     handle(
         State(Arc::clone(settings)),
         Extension(operation),
-        caller.map(Extension),
+        auth.map(Extension),
         Bytes::from_static(body),
     )
     .await
@@ -106,7 +121,7 @@ async fn public_groups_success_response() {
     let response = invoke(
         &settings,
         Operation::PublicGroups,
-        Some(token("admin-user", UserRole::ProxyAdmin)),
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
         br#"{"model_groups":["gpt-4o","claude-3"]}"#,
     )
     .await;
@@ -123,7 +138,7 @@ async fn useful_links_success_response() {
     let response = invoke(
         &settings,
         Operation::UsefulLinks,
-        Some(token("admin-user", UserRole::ProxyAdmin)),
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
         br#"{"useful_links":{"Docs":"https://example.com/docs"}}"#,
     )
     .await;
@@ -140,7 +155,7 @@ async fn forbidden_caller_gets_403() {
     let response = invoke(
         &settings,
         Operation::PublicGroups,
-        Some(token("plain-user", UserRole::InternalUser)),
+        Some(caller("plain-user", UserRole::InternalUser)),
         br#"{"model_groups":["gpt-4o"]}"#,
     )
     .await;
@@ -157,7 +172,7 @@ async fn store_model_in_db_off_gets_500() {
     let response = invoke(
         &settings,
         Operation::PublicGroups,
-        Some(token("admin-user", UserRole::ProxyAdmin)),
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
         br#"{"model_groups":["gpt-4o"]}"#,
     )
     .await;
@@ -175,7 +190,7 @@ async fn section_not_object_gets_proxy_exception() {
     let response = invoke(
         &settings,
         Operation::PublicGroups,
-        Some(token("admin-user", UserRole::ProxyAdmin)),
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
         br#"{"model_groups":["gpt-4o"]}"#,
     )
     .await;

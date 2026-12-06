@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use indexmap::IndexMap;
 use serde::Serialize;
 
@@ -19,7 +19,7 @@ const USEFUL_LINKS_MESSAGE: &str = "Successfully updated useful links";
 // The facts LiteLLM reads from user_api_key_dict: the role decides access, the user_id lands in updated_by
 #[derive(Debug, Clone)]
 pub struct Caller {
-    pub user_role: Option<UserRole>,
+    pub user_role: Option<String>,
     pub user_id: Option<String>,
 }
 
@@ -122,15 +122,13 @@ impl ModelPublicSettings {
     }
 }
 
-// LiteLLM compares the role by identity, so only the proxy admin role passes; the text is the enum's value
+// LiteLLM compares the role by identity, so only the proxy admin role passes; the f-string prints the stored text
 fn authorize(caller: &Caller) -> Result<(), UpdateError> {
-    if caller.user_role == Some(UserRole::ProxyAdmin) {
+    if caller.user_role.as_deref() == Some(PROXY_ADMIN_ROLE) {
         return Ok(());
     }
     Err(UpdateError::Forbidden {
-        role: caller
-            .user_role
-            .map_or_else(|| String::from("None"), |role| role.to_string()),
+        role: caller.user_role.as_deref().unwrap_or("None").to_owned(),
     })
 }
 
