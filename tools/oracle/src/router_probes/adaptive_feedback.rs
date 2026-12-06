@@ -181,8 +181,9 @@ fn run_headers(step: &HeadersStep) -> StepOutput {
 }
 
 fn run_bulk(service: &mut AdaptiveFeedback, step: &BulkStep) {
+    let prefix = step.prefix.as_str();
     for index in 0..step.count {
-        let session_id = format!("{}{index}", step.prefix);
+        let session_id = format!("{prefix}{index}");
         service.get_or_create_session_state(
             &session_id,
             &step.model_name,

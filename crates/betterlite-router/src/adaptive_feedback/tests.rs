@@ -168,6 +168,7 @@ fn transcript_observation() -> CallObservation {
 #[case::initial_failure(records_an_initial_failure_from_tool_results)]
 #[case::awards_credit_once(awards_clean_credit_once)]
 #[case::reads_headers(reads_the_adaptive_model_header)]
+#[case::first_text_part(last_user_content_reads_the_first_text_part)]
 fn adaptive_feedback_behaviors(#[case] scenario: fn()) {
     scenario();
 }
@@ -218,6 +219,19 @@ fn derives_the_session_key_from_the_first_four_messages() {
     assert_eq!(recorded.session_key, expected);
     assert_eq!(recorded.request_type, RequestType::CodeGeneration);
     assert!(service.session_state(&expected, "fast").is_some());
+}
+
+fn last_user_content_reads_the_first_text_part() {
+    let mut image_part = IndexMap::new();
+    image_part.insert("type".to_owned(), text("image_url"));
+    let mut text_part = IndexMap::new();
+    text_part.insert("type".to_owned(), text("text"));
+    text_part.insert("text".to_owned(), text("hello there"));
+    let messages = vec![message(
+        "user",
+        Json::List(vec![Json::Object(image_part), Json::Object(text_part)]),
+    )];
+    assert_eq!(last_user_content(&messages).as_deref(), Some("hello there"));
 }
 
 fn attributes_feedback_to_the_previous_model() {
@@ -746,8 +760,16 @@ fn gates_derived_session_keys_on_four_messages() {
     assert_eq!(resolve_session_key(&explicit).as_deref(), Some("explicit"));
     let mut longer = messages;
     longer.push(message("user", text("write a python function")));
-    let derived = call_observation(params("fast", None, &[]), longer, Some("ok"), Vec::new());
+    let derived = call_observation(
+        params("fast", None, &[]),
+        longer.clone(),
+        Some("ok"),
+        Vec::new(),
+    );
     assert_eq!(resolve_session_key(&derived).unwrap().len(), 64);
+    longer.push(message("assistant", text("ok")));
+    let extended = call_observation(params("fast", None, &[]), longer, Some("ok"), Vec::new());
+    assert_eq!(resolve_session_key(&extended).unwrap().len(), 64);
 }
 
 fn maps_failure_statuses() {
