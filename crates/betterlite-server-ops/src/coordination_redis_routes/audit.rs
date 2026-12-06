@@ -42,6 +42,8 @@ pub struct QueuedCoordinationRedisAudit {
 }
 
 impl CoordinationRedisAudit for QueuedCoordinationRedisAudit {
+    // the setting needs a live audit service; every route test fakes CoordinationRedisAudit
+    #[cfg_attr(test, mutants::skip)]
     fn enabled(&self) -> bool {
         self.service.settings.config.is_audit_logging_enabled(None)
     }

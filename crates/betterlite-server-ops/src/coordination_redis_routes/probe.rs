@@ -58,6 +58,8 @@ struct UsageRedisConnection {
 
 #[async_trait]
 impl DisposableRedis for UsageRedisConnection {
+    // the ping needs a live Redis; every route test fakes DisposableRedis
+    #[cfg_attr(test, mutants::skip)]
     async fn ping(&self) -> Result<(), ProbeFailure> {
         // LiteLLM ignores ping's return value: only a raised error makes the verdict unhealthy.
         self.cache
@@ -70,6 +72,8 @@ impl DisposableRedis for UsageRedisConnection {
             })
     }
 
+    // the client needs a live Redis; every route test fakes DisposableRedis
+    #[cfg_attr(test, mutants::skip)]
     async fn disconnect(&self) -> Result<(), ProbeFailure> {
         self.cache.admin.disconnect().await;
         Ok(())
