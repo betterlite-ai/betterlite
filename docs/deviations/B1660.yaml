@@ -1,0 +1,32 @@
+task: B1660
+deviations:
+  - what: >-
+      enable_projects_ui still answers 403 because its implementation is absent, but the detail says
+      the setting is unavailable on this build without advertising a LiteLLM Enterprise upgrade.
+    why: >-
+      LiteLLM's enterprise extension code is excluded from betterlite, which has no paid tier, so the
+      Enterprise feature is unsupported here rather than sold.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1892-L1905
+  - what: >-
+      A successful UI settings patch may omit its audit record when the audit queue is overloaded; the
+      handoff warns and counts the drop instead of blocking the response.
+    why: >-
+      The audit record goes through B065's bounded task ownership, while LiteLLM schedules an unbounded
+      asyncio task, so the response never waits for the audit row and a full queue loses it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1946-L1955
+  - what: >-
+      A native database transport failure while reading or writing the row answers 503 with type
+      no_db_connection; LiteLLM lets the driver error escape to its generic 500 handler.
+    why: >-
+      betterlite projects native transport errors through the B1217 database-unavailable envelope so
+      callers can tell an outage from a bug.
+    link: ""
+  - what: >-
+      A stored ui_settings row is decoded strictly through B1659: null reads as an empty dict and a
+      JSON string holding an object is parsed, while other stored JSON (an empty string, 0, false, an
+      array) is a decode error that surfaces as a 500.
+    why: >-
+      LiteLLM reaches the column through Python truthiness (`or "{}"`, `dict(raw)`), so a falsy stored
+      value silently reads as empty; docs/compatibility.md keeps Python truthiness out of the contract.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1693-L1697
+kept_bugs: []
