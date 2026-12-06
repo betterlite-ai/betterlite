@@ -328,14 +328,14 @@ impl ScriptedEndUserModelBudget {
 
 // the post checks ignore the boolean answer unless it raises, as LiteLLM's limiter raises
 macro_rules! scripted_limiter {
-    ($fake:ident, $port:ident, $method:ident, $id:ident, $label:literal) => {
+    ($fake:ident, $port:ident, $method:ident, $id:ident, $model:ident, $label:literal) => {
         #[async_trait]
         impl $port for $fake {
             async fn $method(
                 &self,
                 $id: &str,
                 _budget: &BTreeMap<String, JsonData>,
-                model: &str,
+                $model: &str,
             ) -> Result<bool, ErrorClass> {
                 record(&self.log, format!($label));
                 self.failure.clone().map_or(Ok(true), Err)
@@ -349,6 +349,7 @@ scripted_limiter!(
     UserModelBudgetLimiter,
     is_user_within_model_budget,
     user_id,
+    model,
     "user_model:{user_id}:{model}"
 );
 
@@ -357,6 +358,7 @@ scripted_limiter!(
     EndUserModelBudgetLimiter,
     is_end_user_within_model_budget,
     end_user_id,
+    model,
     "end_user_model:{end_user_id}:{model}"
 );
 
