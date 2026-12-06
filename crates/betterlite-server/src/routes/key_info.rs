@@ -88,41 +88,22 @@ async fn get_info(
     let body_settings = &state.server.config.sections.request_body;
     let deps = no_effect_deps(body_settings, &limits, &effects, &default_auth);
     let call = management_call(source_key.as_ref());
-    let server = Arc::clone(&state.server);
-    let key = query.key;
-    let handler = single_info(
-        state.database.as_ref(),
-        &tasks,
-        &auth,
-        server.as_ref(),
-        key.as_deref(),
-    );
-    match management_endpoint_wrapper::<
-        KeyInfoResponse,
-        Response,
-        _,
-        NoEffects,
-        NoEffects,
-        NoEffects,
-    >(call, deps, handler)
-    .await
-    {
+    let handler = async {
+        outcome(
+            state.database.as_ref(),
+            &tasks,
+            &auth,
+            KeyInfoLookup::Single {
+                key: query.key.as_deref(),
+            },
+        )
+        .await
+        .map_err(|error| failure(state.server.as_ref(), &error))
+    };
+    match management_endpoint_wrapper(call, deps, handler).await {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,
     }
-}
-
-// the wrapped handler get_info hands the management wrapper, one key at a time
-async fn single_info(
-    database: Option<&Arc<PostgresStore>>,
-    tasks: &TaskTracker,
-    auth: &UserAPIKeyAuth,
-    server: &ServerState,
-    key: Option<&str>,
-) -> Result<KeyInfoResponse, ManagementFailure<Response>> {
-    outcome(database, tasks, auth, KeyInfoLookup::Single { key })
-        .await
-        .map_err(|error| failure(server, &error))
 }
 
 // the management call get_info hands the wrapper: key info reads nothing from the request
