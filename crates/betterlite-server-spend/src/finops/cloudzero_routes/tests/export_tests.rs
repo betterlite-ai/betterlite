@@ -7,6 +7,7 @@ use secrecy::ExposeSecret as _;
 
 use super::support::{FakeCloudZero, admin, call, post_request, stored_settings, viewer};
 use crate::finops::cloudzero::schedule::ExportOperation;
+use crate::finops::cloudzero::schedule::error::CloudZeroExportError;
 use crate::finops::cloudzero_routes::backend::CloudZeroRunError;
 use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
@@ -78,7 +79,9 @@ async fn export_passes_no_settings_when_none_are_stored() {
 
 #[tokio::test]
 async fn export_wraps_a_missing_configuration_error() {
-    let fake = FakeCloudZero::default().with_export_error(CloudZeroRunError::MissingConfiguration);
+    let fake = FakeCloudZero::default().with_export_error(CloudZeroRunError::Export(Box::new(
+        CloudZeroExportError::MissingConfiguration,
+    )));
     let reply = call(
         &fake.state(),
         post_request("/cloudzero/export", Some(admin()), "{}"),

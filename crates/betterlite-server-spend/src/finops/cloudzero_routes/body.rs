@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 use serde_path_to_error::Segment;
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ValidationIssue {
+pub struct ValidationIssue {
     #[serde(rename = "type")]
     pub(crate) issue_type: &'static str,
     pub(crate) loc: Vec<String>,
@@ -16,14 +16,17 @@ pub(crate) struct ValidationBody {
 }
 
 // FastAPI's 422 for a body its pydantic model refuses, down to a loc that names the field.
-pub(crate) fn decode_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Vec<ValidationIssue>> {
+pub fn decode_body<T>(bytes: &[u8]) -> Result<T, Vec<ValidationIssue>>
+where
+    T: DeserializeOwned,
+{
     serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
         .map_err(|error| vec![issue(&error)])
 }
 
 fn issue(error: &serde_path_to_error::Error<serde_json::Error>) -> ValidationIssue {
     let mut loc = vec![String::from("body")];
-    for segment in error.path().iter() {
+    for segment in error.path() {
         loc.push(match segment {
             Segment::Map { key } => key.clone(),
             Segment::Seq { index } => index.to_string(),

@@ -11,7 +11,7 @@ use super::backend::CloudZeroStoreError;
 use super::body::{ValidationBody, ValidationIssue};
 
 #[derive(Debug, thiserror::Error)]
-pub enum CloudZeroRoutesError {
+pub(crate) enum CloudZeroRoutesError {
     #[error("the caller is not authenticated")]
     Unauthenticated,
     #[error("{}", CommonProxyErrors::NotAllowedAccess.as_str())]
@@ -42,7 +42,9 @@ impl CloudZeroRoutesError {
         match error {
             CloudZeroStoreError::DatabaseMissing => Self::DatabaseMissing,
             CloudZeroStoreError::DecryptFailed => Self::DecryptFailed,
-            other => Self::Failed {
+            other @ CloudZeroStoreError::Row(_)
+            | other @ CloudZeroStoreError::Table(_)
+            | other @ CloudZeroStoreError::Database(_) => Self::Failed {
                 action,
                 message: other.to_string(),
             },
@@ -50,7 +52,10 @@ impl CloudZeroRoutesError {
     }
 
     // init, dry-run and export catch every failure, the database's and the decrypt's included.
-    pub(crate) fn failed<Message: Display>(action: &'static str, message: Message) -> Self {
+    pub(crate) fn failed<Message>(action: &'static str, message: Message) -> Self
+    where
+        Message: Display,
+    {
         Self::Failed {
             action,
             message: message.to_string(),
@@ -90,7 +95,13 @@ impl IntoResponse for CloudZeroRoutesError {
                 Json(ValidationBody { detail: issues }),
             )
                 .into_response(),
-            other => (
+            other @ Self::Forbidden
+            | other @ Self::NoUpdateFields
+            | other @ Self::SettingsMissing
+            | other @ Self::DeleteMissing
+            | other @ Self::DecryptFailed
+            | other @ Self::DatabaseMissing
+            | other @ Self::Failed { .. } => (
                 other.status(),
                 Json(DetailBody {
                     detail: DetailMessage {

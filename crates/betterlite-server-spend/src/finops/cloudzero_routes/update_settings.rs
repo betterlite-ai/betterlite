@@ -1,6 +1,15 @@
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Extension, State};
+use betterlite_db::finops::cloudzero_settings::{CloudZeroSettings, CloudZeroSettingsWrite};
+use betterlite_models::cloudzero_endpoints::{CloudZeroInitResponse, CloudZeroSettingsUpdate};
+use betterlite_server_base::auth_context::AuthContext;
 use secrecy::ExposeSecret as _;
 
-use super::prelude::*;
+use super::auth::{caller_principal, require_proxy_admin};
+use super::body::decode_body;
+use super::error::CloudZeroRoutesError;
+use super::state::CloudZeroRoutesState;
 
 pub(crate) async fn update_settings(
     State(state): State<CloudZeroRoutesState>,
@@ -27,8 +36,10 @@ pub(crate) async fn update_settings(
         .write_settings(write)
         .await
         .map_err(|error| CloudZeroRoutesError::store(error, "update CloudZero settings"))?;
-    let response = init_response("CloudZero settings updated successfully");
-    Ok(Json(response))
+    Ok(Json(CloudZeroInitResponse {
+        message: String::from("CloudZero settings updated successfully"),
+        status: String::from("success"),
+    }))
 }
 
 fn has_update_field(request: &CloudZeroSettingsUpdate) -> bool {
@@ -54,17 +65,26 @@ fn merged_settings(
     let api_key = request
         .api_key
         .clone()
-        .or_else(|| current.and_then(|settings| settings.api_key.clone()))
+        .or_else(|| {
+            let stored = current?;
+            stored.api_key.clone()
+        })
         .ok_or(CloudZeroRoutesError::SettingsMissing)?;
     let connection_id = request
         .connection_id
         .clone()
-        .or_else(|| current.and_then(|settings| settings.connection_id.clone()))
+        .or_else(|| {
+            let stored = current?;
+            stored.connection_id.clone()
+        })
         .ok_or(CloudZeroRoutesError::SettingsMissing)?;
     let timezone = request
         .timezone
         .clone()
-        .or_else(|| current.and_then(|settings| settings.timezone.clone()))
+        .or_else(|| {
+            let stored = current?;
+            stored.timezone.clone()
+        })
         .ok_or(CloudZeroRoutesError::SettingsMissing)?;
     Ok(CloudZeroSettingsWrite {
         api_key,

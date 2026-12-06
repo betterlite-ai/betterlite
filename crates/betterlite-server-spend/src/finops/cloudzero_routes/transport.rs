@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_http::proxy::ProxiedClient;
@@ -8,19 +7,19 @@ use betterlite_logging::finops::cloudzero::delivery::transport::{
     BillingDropRequest, BillingTransport, Clock,
 };
 use chrono::{DateTime, Utc};
-use http::header::{AUTHORIZATION, HeaderValue};
+use http::header::{AUTHORIZATION, HeaderValue, InvalidHeaderValue};
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use url::Url;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BillingPostError {
+pub enum BillingPostError {
     #[error("the CloudZero billing drop is not serializable")]
     Json(#[from] serde_json::Error),
     #[error("the CloudZero billing endpoint URL is invalid")]
     Url(#[from] url::ParseError),
     #[error("the CloudZero authorization header is invalid")]
-    Header(#[from] http::header::InvalidHeaderValue),
+    Header(#[from] InvalidHeaderValue),
     #[error("the CloudZero billing endpoint is unreachable")]
     Transport(#[from] TransportError),
     #[error("the CloudZero billing endpoint answered with status {status}")]
@@ -35,36 +34,34 @@ pub(crate) struct ProxiedBillingTransport {
 impl BillingTransport for ProxiedBillingTransport {
     type Error = BillingPostError;
 
-    fn post<'request>(
+    async fn post<'request>(
         &'request self,
         request: &'request BillingDropRequest<'request>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'request {
-        async move {
-            let url = Url::parse(request.url.expose_secret())?;
-            let body = serde_json::to_vec(request.body)?;
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(request.authorization.expose_secret())?,
-            );
-            let response = self
-                .client
-                .send_buffered(OutboundRequest {
-                    method: Method::POST,
-                    url,
-                    query: Vec::new(),
-                    headers,
-                    body: RequestBody::Json(body),
-                    deadline: request.timeout,
-                })
-                .await?;
-            if (200..300).contains(&response.status) {
-                return Ok(());
-            }
-            Err(BillingPostError::Status {
-                status: response.status,
+    ) -> Result<(), Self::Error> {
+        let url = Url::parse(request.url.expose_secret())?;
+        let body = serde_json::to_vec(request.body)?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(request.authorization.expose_secret())?,
+        );
+        let response = self
+            .client
+            .send_buffered(OutboundRequest {
+                method: Method::POST,
+                url,
+                query: Vec::new(),
+                headers,
+                body: RequestBody::Json(body),
+                deadline: request.timeout,
             })
+            .await?;
+        if (200..300).contains(&response.status) {
+            return Ok(());
         }
+        Err(BillingPostError::Status {
+            status: response.status,
+        })
     }
 }
 

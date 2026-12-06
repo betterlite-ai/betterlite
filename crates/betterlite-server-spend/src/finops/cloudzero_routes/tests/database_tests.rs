@@ -123,5 +123,5 @@ fn an_invalid_number_in_the_environment_is_an_error() {
         &environment(&[("CLOUDZERO_EXPORT_INTERVAL_MINUTES", "soon")]),
     )
     .expect_err("a non-numeric interval fails");
-    assert!(matches!(error, CloudZeroRunError::Failed { .. }));
+    assert!(matches!(error, CloudZeroRunError::Settings(_)));
 }

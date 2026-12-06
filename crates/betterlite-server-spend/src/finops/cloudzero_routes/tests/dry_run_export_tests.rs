@@ -9,6 +9,7 @@ use super::support::{
     FakeCloudZero, admin, call, decimal, empty_export, number, post_request, row, viewer,
 };
 use crate::finops::cloudzero::schedule::dry_run::{DryRunExport, DryRunSummary};
+use crate::finops::cloudzero::schedule::error::CloudZeroExportError;
 use crate::finops::cloudzero_routes::backend::CloudZeroRunError;
 use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
@@ -90,9 +91,9 @@ async fn dry_run_export_passes_no_limit_when_absent() {
 
 #[tokio::test]
 async fn dry_run_export_wraps_a_logger_failure() {
-    let fake = FakeCloudZero::default().with_dry_run_error(CloudZeroRunError::Failed {
-        message: String::from("no usage table"),
-    });
+    let fake = FakeCloudZero::default().with_dry_run_error(CloudZeroRunError::Export(Box::new(
+        CloudZeroExportError::WindowOutOfRange,
+    )));
     let reply = call(
         &fake.state(),
         post_request("/cloudzero/dry-run", Some(admin()), "{}"),
@@ -101,7 +102,7 @@ async fn dry_run_export_wraps_a_logger_failure() {
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         reply.detail(),
-        "Failed to perform CloudZero dry run export: no usage table"
+        "Failed to perform CloudZero dry run export: the export window is outside the supported date range"
     );
 }
 

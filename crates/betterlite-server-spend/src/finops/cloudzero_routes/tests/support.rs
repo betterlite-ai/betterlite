@@ -127,7 +127,7 @@ impl CloudZeroBackend for FakeCloudZero {
     async fn dry_run(&self, limit: Option<i64>) -> Result<DryRunExport, CloudZeroRunError> {
         let mut state = self.lock();
         state.dry_run_limits.push(limit);
-        if let Some(error) = state.dry_run_error.clone() {
+        if let Some(error) = state.dry_run_error.take() {
             return Err(error);
         }
         Ok(state.dry_run_result.clone().unwrap_or_else(empty_export))
@@ -140,7 +140,7 @@ impl CloudZeroBackend for FakeCloudZero {
     ) -> Result<(), CloudZeroRunError> {
         let mut state = self.lock();
         state.export_calls.push((settings, request));
-        if let Some(error) = state.export_error.clone() {
+        if let Some(error) = state.export_error.take() {
             return Err(error);
         }
         drop(state);

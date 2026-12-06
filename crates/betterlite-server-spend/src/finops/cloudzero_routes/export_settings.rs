@@ -1,4 +1,15 @@
-use super::prelude::*;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Extension, State};
+use betterlite_models::cloudzero_endpoints::{CloudZeroExportRequest, CloudZeroExportResponse};
+use betterlite_server_base::auth_context::AuthContext;
+
+use super::auth::{caller_principal, require_proxy_admin};
+use super::backend::{CloudZeroRunError, ExportRequest};
+use super::body::{ValidationIssue, decode_body};
+use super::error::CloudZeroRoutesError;
+use super::state::CloudZeroRoutesState;
+use crate::finops::cloudzero::schedule::ExportOperation;
 
 pub(crate) async fn export_settings(
     State(state): State<CloudZeroRoutesState>,
@@ -32,7 +43,13 @@ pub(crate) async fn export_settings(
         )
         .await
         .map_err(|error| CloudZeroRoutesError::failed("perform CloudZero export", error))?;
-    Ok(Json(export_response()))
+    Ok(Json(CloudZeroExportResponse {
+        message: String::from("CloudZero export completed successfully"),
+        status: String::from("success"),
+        records_exported: None,
+        dry_run_data: None,
+        summary: None,
+    }))
 }
 
 fn export_operation(operation: &str) -> Result<ExportOperation, CloudZeroRoutesError> {

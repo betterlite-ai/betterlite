@@ -5,7 +5,7 @@ use self::state::CloudZeroRoutesState;
 
 mod auth;
 pub mod backend;
-mod body;
+pub mod body;
 mod database;
 mod delete_settings;
 mod dry_run_export;
@@ -13,10 +13,9 @@ pub mod error;
 mod export_settings;
 mod get_settings;
 mod init_settings;
-mod prelude;
 mod response;
 pub mod state;
-mod transport;
+pub mod transport;
 mod update_settings;
 
 // The six routes answer 401 without an authenticated AuthContext; the role checks live in the handlers.
@@ -38,6 +37,8 @@ pub fn routes(state: CloudZeroRoutesState) -> Router {
 
 #[path = "cloudzero_routes/tests/auth_tests.rs"]
 mod auth_tests;
+#[path = "cloudzero_routes/tests/corpus_tests.rs"]
+mod corpus_tests;
 #[path = "cloudzero_routes/tests/database_tests.rs"]
 mod database_tests;
 #[path = "cloudzero_routes/tests/decrypt_tests.rs"]

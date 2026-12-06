@@ -6,8 +6,10 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use chrono::{DateTime, Utc};
 
+use super::transport::BillingPostError;
 use crate::finops::cloudzero::schedule::ExportOperation;
 use crate::finops::cloudzero::schedule::dry_run::DryRunExport;
+use crate::finops::cloudzero::schedule::error::{CloudZeroExportError, CloudZeroSettingsError};
 
 // LiteLLM's HTTPException for a missing database, and the decrypt failure _get_cloudzero_settings raises.
 #[derive(Debug, thiserror::Error)]
@@ -24,17 +26,17 @@ pub enum CloudZeroStoreError {
     Database(#[from] DbError),
 }
 
-// The CloudZeroLogger method's failure, without its transport type parameter.
-#[derive(Debug, Clone, thiserror::Error)]
+// The CloudZeroLogger method's failure, keeping each step's own error as the source.
+#[derive(Debug, thiserror::Error)]
 pub enum CloudZeroRunError {
     #[error("{}", CommonProxyErrors::DbNotConnectedError.as_str())]
     DatabaseMissing,
-    #[error(
-        "CloudZero configuration missing. Please set CLOUDZERO_API_KEY and CLOUDZERO_CONNECTION_ID environment variables."
-    )]
-    MissingConfiguration,
-    #[error("{message}")]
-    Failed { message: String },
+    // Boxed: a flat source error would dwarf the other variants, which the workspace's
+    // variant_size_differences lint rejects.
+    #[error(transparent)]
+    Settings(#[from] Box<CloudZeroSettingsError>),
+    #[error(transparent)]
+    Export(#[from] Box<CloudZeroExportError<BillingPostError>>),
 }
 
 #[derive(Debug, Clone, Copy)]

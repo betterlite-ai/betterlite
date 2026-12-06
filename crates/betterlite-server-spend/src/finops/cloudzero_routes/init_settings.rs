@@ -1,4 +1,15 @@
-use super::prelude::*;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Extension, State};
+use betterlite_db::finops::cloudzero_settings::CloudZeroSettingsWrite;
+use betterlite_models::cloudzero_endpoints::{CloudZeroInitRequest, CloudZeroInitResponse};
+use betterlite_server_base::auth_context::AuthContext;
+
+use super::auth::{caller_principal, require_proxy_admin};
+use super::backend::CloudZeroStoreError;
+use super::body::decode_body;
+use super::error::CloudZeroRoutesError;
+use super::state::CloudZeroRoutesState;
 
 pub(crate) async fn init_settings(
     State(state): State<CloudZeroRoutesState>,
@@ -24,6 +35,8 @@ pub(crate) async fn init_settings(
         .write_settings(write)
         .await
         .map_err(|error| CloudZeroRoutesError::failed("initialize CloudZero settings", error))?;
-    let response = init_response("CloudZero settings initialized successfully");
-    Ok(Json(response))
+    Ok(Json(CloudZeroInitResponse {
+        message: String::from("CloudZero settings initialized successfully"),
+        status: String::from("success"),
+    }))
 }

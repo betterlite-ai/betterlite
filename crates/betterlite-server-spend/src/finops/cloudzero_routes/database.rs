@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -16,11 +15,11 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use jiff::tz::TimeZoneDatabase;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::backend::{CloudZeroBackend, CloudZeroRunError, CloudZeroStoreError, ExportRequest};
+use super::transport::BillingPostError;
 use crate::finops::cloudzero::schedule::dry_run::{DryRunExport, dry_run_export_usage_data};
-use crate::finops::cloudzero::schedule::error::CloudZeroExportError;
 use crate::finops::cloudzero::schedule::export::export_usage_data;
 use crate::finops::cloudzero::schedule::{
     CloudZeroLogger, CloudZeroSettings as LoggerSettings, ExportPipeline,
@@ -38,9 +37,7 @@ pub(crate) struct DatabaseCloudZeroBackend<Sender, Time> {
 
 impl<Sender, Time> DatabaseCloudZeroBackend<Sender, Time> {
     fn client(&self) -> Option<PrismaClient<'_>> {
-        if self.store.pool.is_none() {
-            return None;
-        }
+        self.store.pool.as_ref()?;
         Some(PrismaClient {
             writer: self.store.as_ref(),
             reader: self.store.as_ref(),
@@ -52,7 +49,7 @@ impl<Sender, Time> DatabaseCloudZeroBackend<Sender, Time> {
 #[async_trait]
 impl<Sender, Time> CloudZeroBackend for DatabaseCloudZeroBackend<Sender, Time>
 where
-    Sender: BillingTransport + Clone + Send + Sync + 'static,
+    Sender: BillingTransport<Error = BillingPostError> + Clone + Send + Sync + 'static,
     Time: Clock + Clone + Send + Sync + 'static,
 {
     async fn read_settings(&self) -> Result<Option<StoredSettings>, CloudZeroStoreError> {
@@ -92,11 +89,11 @@ where
         if self.store.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
-        let settings = logger_settings(None, self.environment.as_ref())?;
-        let logger = self.logger(settings);
+        let resolved = logger_settings(None, self.environment.as_ref())?;
+        let logger = self.logger(resolved);
         dry_run_export_usage_data(&logger, limit)
             .await
-            .map_err(run_error)
+            .map_err(|error| CloudZeroRunError::Export(Box::new(error)))
     }
 
     async fn export(
@@ -107,8 +104,8 @@ where
         if self.store.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
-        let settings = logger_settings(settings.as_ref(), self.environment.as_ref())?;
-        let logger = self.logger(settings);
+        let resolved = logger_settings(settings.as_ref(), self.environment.as_ref())?;
+        let logger = self.logger(resolved);
         export_usage_data(
             &logger,
             request.limit,
@@ -117,7 +114,7 @@ where
             request.end_time_utc,
         )
         .await
-        .map_err(run_error)
+        .map_err(|error| CloudZeroRunError::Export(Box::new(error)))
     }
 }
 
@@ -148,31 +145,21 @@ pub(super) fn logger_settings(
     LoggerSettings::resolve(
         stored
             .and_then(|settings| settings.api_key.as_ref())
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         stored.and_then(|settings| settings.connection_id.as_deref()),
         stored.and_then(|settings| settings.timezone.as_deref()),
         environment,
     )
-    .map_err(|error| CloudZeroRunError::Failed {
-        message: error.to_string(),
-    })
+    .map_err(|error| CloudZeroRunError::Settings(Box::new(error)))
 }
 
 fn store_error(error: SettingsRowError) -> CloudZeroStoreError {
     match error {
         SettingsRowError::Decrypt { .. } => CloudZeroStoreError::DecryptFailed,
-        other => CloudZeroStoreError::Row(other),
-    }
-}
-
-fn run_error<Failure>(error: CloudZeroExportError<Failure>) -> CloudZeroRunError
-where
-    Failure: Error + 'static,
-{
-    if matches!(error, CloudZeroExportError::MissingConfiguration) {
-        return CloudZeroRunError::MissingConfiguration;
-    }
-    CloudZeroRunError::Failed {
-        message: error.to_string(),
+        other @ SettingsRowError::Read { .. }
+        | other @ SettingsRowError::Write { .. }
+        | other @ SettingsRowError::Shape { .. }
+        | other @ SettingsRowError::Field { .. }
+        | other @ SettingsRowError::Encrypt { .. } => CloudZeroStoreError::Row(other),
     }
 }

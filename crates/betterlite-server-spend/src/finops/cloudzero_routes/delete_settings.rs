@@ -1,4 +1,11 @@
-use super::prelude::*;
+use axum::Json;
+use axum::extract::{Extension, State};
+use betterlite_models::cloudzero_endpoints::CloudZeroInitResponse;
+use betterlite_server_base::auth_context::AuthContext;
+
+use super::auth::{caller_principal, require_proxy_admin};
+use super::error::CloudZeroRoutesError;
+use super::state::CloudZeroRoutesState;
 
 pub(crate) async fn delete_settings(
     State(state): State<CloudZeroRoutesState>,
@@ -17,6 +24,8 @@ pub(crate) async fn delete_settings(
     if !deleted {
         return Err(CloudZeroRoutesError::DeleteMissing);
     }
-    let response = init_response("CloudZero settings deleted successfully");
-    Ok(Json(response))
+    Ok(Json(CloudZeroInitResponse {
+        message: String::from("CloudZero settings deleted successfully"),
+        status: String::from("success"),
+    }))
 }
