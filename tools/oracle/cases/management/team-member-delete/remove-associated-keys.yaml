@@ -50,3 +50,9 @@ compare:
       why: the two fixtures seed their own rows at different instants
     - pointer: /updated_at
       why: the removal stamps each gateway's row at its own instant
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's team spend is a float, so the seeded zero prints as 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
