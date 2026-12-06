@@ -93,7 +93,7 @@ fn manage<'handler, R, Call, Fut>(
 ) -> Pin<Box<dyn Future<Output = Result<R, TeamInfoError<Infallible>>> + Send + 'handler>>
 where
     R: Serialize + Send + Sync + 'handler,
-    Call: FnOnce(UserAPIKeyAuth) -> Fut + 'handler,
+    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'handler,
     Fut: Future<Output = Result<R, TeamInfoError<Infallible>>> + Send + 'handler,
 {
     Box::pin(async move {
