@@ -21,7 +21,6 @@ use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::diagnostics::DriverError;
-use betterlite_db::postgres_store::errors::DbError as SessionError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{NaiveDateTime, Utc};
 use opentelemetry::trace::SpanContext;
@@ -123,22 +122,26 @@ async fn combined_view(
     let session = store
         .session()
         .await
-        .map_err(|error| connect_failure(&error))?;
+        .map_err(|error| KeyReadError::Database(fault(ErrorType::Connect, error.to_string())))?;
     let hash = KeyHash::from(hashed_token);
     let found = session
         .query_opt(COMBINED_KEY_SQL, &[&hash])
         .await
-        .map_err(driver_failure)?;
+        .map_err(|driver| {
+            KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+        })?;
     let Some(row) = found else {
         return Ok(None);
     };
-    let text: String = row.try_get(0).map_err(driver_failure)?;
+    let text: String = row.try_get(0).map_err(|driver| {
+        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+    })?;
     view_from_text(&text).map(Some)
 }
 
 fn view_from_text(text: &str) -> Result<CombinedKeyView, KeyReadError> {
     let row: JsonData = serde_json::from_str(text)
-        .map_err(|error| database_failure(ErrorType::Data, error.to_string()))?;
+        .map_err(|error| KeyReadError::Database(fault(ErrorType::Data, error.to_string())))?;
     let JsonData::Object(fields) = row else {
         return Err(KeyReadError::View(ViewError::NotAnObject));
     };
@@ -168,44 +171,38 @@ async fn deprecated_token(
     let session = store
         .session()
         .await
-        .map_err(|error| connect_failure(&error))?;
+        .map_err(|error| KeyReadError::Database(fault(ErrorType::Connect, error.to_string())))?;
     let hash = KeyHash::from(hashed_token);
     let now = Utc::now().naive_utc();
     let found = session
         .query_opt(DEPRECATED_KEY_SQL, &[&hash, &now])
         .await
-        .map_err(driver_failure)?;
+        .map_err(|driver| {
+            KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+        })?;
     let Some(row) = found else {
         return Ok(None);
     };
-    let active_token_id: Option<String> = row.try_get(0).map_err(driver_failure)?;
-    let revoke_at: Option<NaiveDateTime> = row.try_get(1).map_err(driver_failure)?;
+    let active_token_id: Option<String> = row.try_get(0).map_err(|driver| {
+        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+    })?;
+    let revoke_at: Option<NaiveDateTime> = row.try_get(1).map_err(|driver| {
+        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+    })?;
     DeprecatedToken::from_columns(active_token_id, revoke_at)
         .map(Some)
-        .map_err(|error| database_failure(ErrorType::Data, error.to_string()))
+        .map_err(|error| KeyReadError::Database(fault(ErrorType::Data, error.to_string())))
 }
 
-fn connect_failure(error: &SessionError) -> KeyReadError {
-    database_failure(ErrorType::Connect, error.to_string())
-}
-
-fn driver_failure(driver: tokio_postgres::Error) -> KeyReadError {
-    KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-}
-
-const fn database_failure(error_type: ErrorType, message: String) -> KeyReadError {
-    KeyReadError::Database(DatabaseFailure::Reported(fault(error_type, message)))
-}
-
-const fn fault(error_type: ErrorType, message: String) -> DbError {
-    DbError {
+const fn fault(error_type: ErrorType, message: String) -> DatabaseFailure {
+    DatabaseFailure::Reported(DbError {
         error_type,
         message,
         code: None,
         meta_code: None,
         traceback_modules: Vec::new(),
         cause: None,
-    }
+    })
 }
 
 // check_db_only skips the cache read, so a hit and a miss answer the same lookup and no test can tell them apart.

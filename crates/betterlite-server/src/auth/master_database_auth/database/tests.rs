@@ -20,6 +20,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
@@ -306,23 +307,33 @@ async fn seed_rotated_rows(pool: &Pool) -> (String, String, String) {
 #[tokio::test]
 async fn a_rotated_key_reads_its_active_key_within_the_grace_period() {
     let (fixture, pool) = database().await;
-    let (old, expired, empty) = seed_rotated_rows(&pool).await;
+    let (old, _, _) = seed_rotated_rows(&pool).await;
     let resolver = resolver_with(&pool);
     let key = resolver
         .resolve(&old)
         .await
         .expect("the grace key resolves");
     assert_eq!(key_identity(&key).user_id.as_deref(), Some("alice"));
-    for token in [&expired, &empty] {
-        let refused = resolver
-            .resolve(token)
-            .await
-            .expect_err("the grace is over");
-        assert!(matches!(
-            refused,
-            AuthFailure::Proxy { exception, .. } if exception.code == "401"
-        ));
-    }
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[rstest]
+#[case::expired("sk-expired-token")]
+#[case::empty_active_id("sk-empty-token")]
+#[tokio::test]
+async fn a_token_past_its_grace_is_refused(#[case] token: &str) {
+    let (fixture, pool) = database().await;
+    seed_rotated_rows(&pool).await;
+    let resolver = resolver_with(&pool);
+    let refused = resolver
+        .resolve(&hash_token(token))
+        .await
+        .expect_err("the grace is over");
+    assert!(matches!(
+        refused,
+        AuthFailure::Proxy { exception, .. } if exception.code == "401"
+    ));
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
 }
