@@ -34,7 +34,7 @@ use crate::team_list_query::read::access_group_resources;
 
 use super::{TeamInfoStore, TeamInfoStoreError, UserRow};
 
-const TEAM_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table, to_jsonb(o.*) AS object_permission, to_jsonb(org.*) AS litellm_organization_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\" LEFT JOIN \"LiteLLM_ObjectPermissionTable\" o ON t.\"object_permission_id\" = o.\"object_permission_id\" LEFT JOIN \"LiteLLM_OrganizationTable\" org ON t.\"organization_id\" = org.\"organization_id\" WHERE t.\"team_id\" = $1) x";
+const TEAM_SQL: &str = "SELECT (to_jsonb(x) || jsonb_build_object('admins', COALESCE(to_jsonb(x.\"admins\"), '[]'::jsonb), 'members', COALESCE(to_jsonb(x.\"members\"), '[]'::jsonb), 'models', COALESCE(to_jsonb(x.\"models\"), '[]'::jsonb)))::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table, to_jsonb(o.*) AS object_permission, to_jsonb(org.*) AS litellm_organization_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\" LEFT JOIN \"LiteLLM_ObjectPermissionTable\" o ON t.\"object_permission_id\" = o.\"object_permission_id\" LEFT JOIN \"LiteLLM_OrganizationTable\" org ON t.\"organization_id\" = org.\"organization_id\" WHERE t.\"team_id\" = $1) x";
 const USERS_SQL: &str = "SELECT row_to_json(u)::text FROM \"LiteLLM_UserTable\" u WHERE u.\"user_id\" = ANY($1::text[])";
 const BUDGET_SQL: &str =
     "SELECT row_to_json(b)::text FROM \"LiteLLM_BudgetTable\" b WHERE b.\"budget_id\" = $1";
