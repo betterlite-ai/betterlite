@@ -122,11 +122,14 @@ fn usage_entry(current: Decimal) -> Result<JsonData, UsageError> {
     Ok(JsonData::Object(entry))
 }
 
-// the row's model_max_budget_usage, read when the row carries a budget and a token hash
-pub(super) async fn attach_model_max_budget_usage<W>(
+// both usage fields the routes attach: per-model spend needs a real token hash, while the
+// window usage keeps LiteLLM's "None" hash when the stored row carries no token
+pub(super) async fn attach_usage<W>(
     spend: &W,
     info: &mut BTreeMap<String, JsonData>,
     api_key_hash: Option<&str>,
+    limits_hash: Option<&str>,
+    context: &KeyInfoContext<'_>,
 ) -> Result<(), KeyInfoError>
 where
     W: KeySpend,
@@ -140,23 +143,15 @@ where
         let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
         info.insert(String::from("model_max_budget_usage"), usage_json);
     }
-    Ok(())
-}
-
-// the row's budget_limits_usage, one counter read per stored window
-pub(super) async fn attach_budget_limits_usage<W>(
-    spend: &W,
-    info: &mut BTreeMap<String, JsonData>,
-    api_key_hash: &str,
-    context: &KeyInfoContext<'_>,
-) -> Result<(), KeyInfoError>
-where
-    W: KeySpend,
-{
-    let limits = info.get("budget_limits");
-    if let Some(usage) =
-        build_budget_limits_usage(spend, limits, api_key_hash, context.now, context.durations)
-            .await?
+    if let Some(hash) = limits_hash
+        && let Some(usage) = build_budget_limits_usage(
+            spend,
+            info.get("budget_limits"),
+            hash,
+            context.now,
+            context.durations,
+        )
+        .await?
     {
         info.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
     }

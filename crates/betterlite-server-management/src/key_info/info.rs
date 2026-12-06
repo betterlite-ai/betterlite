@@ -18,10 +18,7 @@ use super::access::can_user_query_key_info;
 use super::deleted::find_deleted_key_info;
 use super::source::{KeyInfoRow, KeyInfoSource, KeyInfoSourceError};
 use super::spend::{KeySpend, KeySpendError};
-use super::usage::{
-    UsageError, attach_budget_limits_usage, attach_model_max_budget_usage,
-    build_budget_limits_usage,
-};
+use super::usage::{UsageError, attach_usage};
 
 // the UserAPIKeyAuth fields these routes read; the auth struct keeps them crate-private
 #[derive(Deserialize)]
@@ -128,11 +125,11 @@ where
     let stored = stored_key(source, selected.as_deref()).await?;
     let mut info = authorized_info(&stored, caller, selected.as_deref(), &fields, context).await?;
     let key_hash = token_hash(&stored);
-    attach_model_max_budget_usage(spend, &mut info, key_hash.as_deref()).await?;
-    attach_budget_limits_usage(
+    attach_usage(
         spend,
         &mut info,
-        key_hash.as_deref().unwrap_or("None"),
+        key_hash.as_deref(),
+        Some(key_hash.as_deref().unwrap_or("None")),
         context,
     )
     .await?;

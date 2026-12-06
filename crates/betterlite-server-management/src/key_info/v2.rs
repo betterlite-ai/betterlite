@@ -13,7 +13,7 @@ use super::access::can_user_query_key_info;
 use super::info::{KeyInfoContext, KeyInfoError, KeyInfoResponse, decode_live};
 use super::source::{KeyInfoRow, KeyInfoSource};
 use super::spend::KeySpend;
-use super::usage::{attach_budget_limits_usage, attach_model_max_budget_usage};
+use super::usage::attach_usage;
 
 pub const MALFORMED_REQUEST: &str = "Malformed request. No keys passed in.";
 
@@ -128,10 +128,14 @@ where
     }
     let mut value = dump_or_row(&token, row);
     let _ = value.remove("token");
-    attach_model_max_budget_usage(spend, &mut value, access_key.as_deref()).await?;
-    if let Some(hash) = access_key.as_deref() {
-        attach_budget_limits_usage(spend, &mut value, hash, context).await?;
-    }
+    attach_usage(
+        spend,
+        &mut value,
+        access_key.as_deref(),
+        access_key.as_deref(),
+        context,
+    )
+    .await?;
     Ok(Some(JsonData::Object(value)))
 }
 
