@@ -27,7 +27,7 @@ pub(crate) struct Op;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     scenarios: Vec<Scenario>,
 }
 
