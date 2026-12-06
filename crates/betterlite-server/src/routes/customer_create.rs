@@ -2,7 +2,6 @@ mod error;
 mod http;
 mod state;
 
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

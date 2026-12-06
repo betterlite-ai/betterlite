@@ -9,7 +9,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::management_guards::error::ManagementGuardError;
-use betterlite_server_management::customer_create::error::{BlockError, CustomerCreateError};
+use betterlite_server_management::customer_create::error::CustomerCreateError;
 use serde::Serialize;
 
 use crate::api::proxy_endpoint_support::{
@@ -73,16 +73,6 @@ pub(crate) fn validation_error(kind: &'static str, message: String) -> Response 
         }),
     )
         .into_response()
-}
-
-// FastAPI's validation handler answers type, loc and msg; the pydantic message follows "Value error, ".
-pub(crate) fn contract_error(message: String) -> Response {
-    validation_error("value_error", format!("Value error, {message}"))
-}
-
-// The block endpoint catches every failure into HTTPException 500 detail.error=str(e).
-pub(crate) fn block_error(error: &BlockError) -> Response {
-    detail_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
 }
 
 // new_end_user: HTTPExceptions keep their status, everything else is the 500 internal-server-error shape.

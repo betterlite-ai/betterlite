@@ -6,5 +6,4 @@ pub mod rows;
 pub mod service;
 pub mod store;
 
-#[cfg(test)]
 mod tests;

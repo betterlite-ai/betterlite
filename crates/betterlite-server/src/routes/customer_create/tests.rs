@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the route tests read response bodies as untyped JSON to assert the wire contract"
+)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,6 +34,7 @@ use betterlite_server_management::customer_create::store::CustomerStore;
 use betterlite_server_management::object_permissions::ambiguity::AmbiguityError;
 use betterlite_server_management::object_permissions::error::ObjectPermissionError;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -40,10 +45,6 @@ use crate::auth::auth_identity::AuthContext;
 use super::error::create_error;
 use super::http;
 use super::state::CustomerRouteState;
-
-const CREATE_PATHS: [&str; 2] = ["/customer/new", "/end_user/new"];
-const BLOCK_PATHS: [&str; 2] = ["/customer/block", "/end_user/block"];
-const UNBLOCK_PATHS: [&str; 2] = ["/customer/unblock", "/end_user/unblock"];
 
 fn caller() -> AuthContext {
     let principal: Principal = serde_json::from_str(
@@ -181,29 +182,37 @@ impl CustomerStore for StoredCustomer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailingStep {
+    Budget,
+    Customer,
+    Block,
+}
+
 struct FailingResult {
-    budget: bool,
-    customer: bool,
-    block: bool,
+    fails: FailingStep,
+}
+
+impl FailingResult {
+    fn failed(&self, step: FailingStep, message: &str) -> Result<(), StoreError> {
+        if self.fails == step {
+            return Err(StoreError::Unavailable {
+                message: message.to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl CustomerStore for FailingResult {
     async fn upsert_blocked(&self, user_id: &str) -> Result<LiteLLMEndUserTable, StoreError> {
-        if self.block {
-            return Err(StoreError::Unavailable {
-                message: "the block upsert failed".to_owned(),
-            });
-        }
+        self.failed(FailingStep::Block, "the block upsert failed")?;
         Ok(blocked(user_id))
     }
 
     async fn create_budget(&self, _data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
-        if self.budget {
-            return Err(StoreError::Unavailable {
-                message: "the budget insert failed".to_owned(),
-            });
-        }
+        self.failed(FailingStep::Budget, "the budget insert failed")?;
         Ok("budget-route".to_owned())
     }
 
@@ -211,11 +220,7 @@ impl CustomerStore for FailingResult {
         &self,
         _data: BTreeMap<String, JsonData>,
     ) -> Result<CustomerResponse, StoreError> {
-        if self.customer {
-            return Err(StoreError::Unavailable {
-                message: "the customer insert failed".to_owned(),
-            });
-        }
+        self.failed(FailingStep::Customer, "the customer insert failed")?;
         Ok(customer("route-customer"))
     }
 
@@ -227,23 +232,31 @@ impl CustomerStore for FailingResult {
     }
 }
 
+#[rstest]
+#[case("/customer/new")]
+#[case("/end_user/new")]
 #[tokio::test]
-async fn all_six_paths_are_registered() {
+async fn create_paths_are_registered(#[case] path: &str) {
     let store: Arc<dyn CustomerStore> = Arc::new(StoredCustomer {
         response: customer("case-user"),
     });
     let application = app(Some(store), &[]);
-    for path in CREATE_PATHS {
-        let (status, body) = post(
-            application.clone(),
-            path,
-            r#"{"user_id": "case-user"}"#,
-            Some(caller()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body["user_id"], "case-user", "{path}");
-    }
+    let (status, body) = post(
+        application,
+        path,
+        r#"{"user_id": "case-user"}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body["user_id"], "case-user", "{path}");
+}
+
+#[rstest]
+#[case("/customer/block")]
+#[case("/end_user/block")]
+#[tokio::test]
+async fn block_paths_are_registered(#[case] path: &str) {
     let cache = Arc::new(RecordingCache::default());
     let application = http::mount(Arc::new(state(
         Some(Arc::new(StoredCustomer {
@@ -252,75 +265,60 @@ async fn all_six_paths_are_registered() {
         Arc::clone(&cache) as Arc<dyn EndUserCacheEviction>,
         &[],
     )));
-    for path in BLOCK_PATHS {
-        let (status, body) = post(
-            application.clone(),
-            path,
-            r#"{"user_ids": ["a", "b"]}"#,
-            Some(caller()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body["blocked_users"][0]["user_id"], "a", "{path}");
-        assert_eq!(body["blocked_users"][1]["user_id"], "b", "{path}");
-        assert!(
-            body["blocked_users"][0]["blocked"].as_bool().unwrap(),
-            "{path}"
-        );
-    }
+    let (status, body) = post(
+        application,
+        path,
+        r#"{"user_ids": ["a", "b"]}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body["blocked_users"][0]["user_id"], "a", "{path}");
+    assert_eq!(body["blocked_users"][1]["user_id"], "b", "{path}");
+    assert!(
+        body["blocked_users"][0]["blocked"].as_bool().unwrap(),
+        "{path}"
+    );
     assert_eq!(
         cache.take(),
-        vec![
-            vec![
-                "end_user_id:a".to_owned(),
-                "end_user_id:b".to_owned(),
-                "end_user_restricted_registry".to_owned(),
-            ],
-            vec![
-                "end_user_id:a".to_owned(),
-                "end_user_id:b".to_owned(),
-                "end_user_restricted_registry".to_owned(),
-            ],
-        ]
+        vec![vec![
+            "end_user_id:a".to_owned(),
+            "end_user_id:b".to_owned(),
+            "end_user_restricted_registry".to_owned(),
+        ]]
     );
-    for path in UNBLOCK_PATHS {
-        let (status, body) = post(
-            application.clone(),
-            path,
-            r#"{"user_ids": ["a"]}"#,
-            Some(caller()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(body["detail"]["error"], unblock_error_message(), "{path}");
-    }
 }
 
+#[rstest]
+#[case("/customer/unblock")]
+#[case("/end_user/unblock")]
 #[tokio::test]
-async fn missing_caller_falls_back_to_the_shared_internal_error() {
+async fn unblock_paths_are_registered(#[case] path: &str) {
+    let application = app(None, &[]);
+    let (status, body) = post(application, path, r#"{"user_ids": ["a"]}"#, Some(caller())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    assert_eq!(body["detail"]["error"], unblock_error_message(), "{path}");
+}
+
+#[rstest]
+#[case("/customer/new", r#"{"user_id": "case-user"}"#)]
+#[case("/end_user/new", r#"{"user_id": "case-user"}"#)]
+#[case("/customer/block", r#"{"user_ids": ["a"]}"#)]
+#[case("/end_user/block", r#"{"user_ids": ["a"]}"#)]
+#[case("/customer/unblock", r#"{"user_ids": ["a"]}"#)]
+#[case("/end_user/unblock", r#"{"user_ids": ["a"]}"#)]
+#[tokio::test]
+async fn missing_caller_falls_back_to_the_shared_internal_error(
+    #[case] path: &str,
+    #[case] body: &str,
+) {
     // the auth stage rejects a missing bearer before the handler runs, so this is only the wiring fallback
     let store: Arc<dyn CustomerStore> = Arc::new(StoredCustomer {
         response: customer("case-user"),
     });
     let application = app(Some(store), &[]);
-    for path in CREATE_PATHS {
-        let (status, _) = post(
-            application.clone(),
-            path,
-            r#"{"user_id": "case-user"}"#,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-    }
-    for path in BLOCK_PATHS {
-        let (status, _) = post(application.clone(), path, r#"{"user_ids": ["a"]}"#, None).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-    }
-    for path in UNBLOCK_PATHS {
-        let (status, _) = post(application.clone(), path, r#"{"user_ids": ["a"]}"#, None).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-    }
+    let (status, _) = post(application, path, body, None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
 }
 
 #[tokio::test]
@@ -357,9 +355,7 @@ async fn block_without_database_reports_the_block_diagnostic() {
 #[tokio::test]
 async fn block_failure_becomes_a_500_detail_error() {
     let store: Arc<dyn CustomerStore> = Arc::new(FailingResult {
-        budget: false,
-        customer: false,
-        block: true,
+        fails: FailingStep::Block,
     });
     let application = app(Some(store), &[]);
     let (status, body) = post(
@@ -475,9 +471,7 @@ async fn create_unknown_default_model_is_422() {
 #[tokio::test]
 async fn create_budget_failure_is_422() {
     let store: Arc<dyn CustomerStore> = Arc::new(FailingResult {
-        budget: true,
-        customer: false,
-        block: false,
+        fails: FailingStep::Budget,
     });
     let application = app(Some(store), &[]);
     let (status, body) = post(
@@ -495,9 +489,7 @@ async fn create_budget_failure_is_422() {
 #[tokio::test]
 async fn create_store_failure_is_500() {
     let store: Arc<dyn CustomerStore> = Arc::new(FailingResult {
-        budget: false,
-        customer: true,
-        block: false,
+        fails: FailingStep::Customer,
     });
     let application = app(Some(store), &[]);
     let (status, body) = post(

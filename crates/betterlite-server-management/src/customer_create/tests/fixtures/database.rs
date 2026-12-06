@@ -61,8 +61,7 @@ const SELECT_END_USER_SQL: &str =
     r#"SELECT row_to_json(t)::text FROM "LiteLLM_EndUserTable" AS t WHERE t."user_id" = $1"#;
 const SELECT_BUDGET_ACTOR_SQL: &str =
     r#"SELECT "created_by", "updated_by" FROM "LiteLLM_BudgetTable" WHERE "budget_id" = $1"#;
-const COUNT_BUDGETS_SQL: &str = r#"SELECT count(*)::bigint FROM "LiteLLM_BudgetTable""#;
-const COUNT_ORPHAN_BUDGETS_SQL: &str = r#"SELECT count(*)::bigint FROM "LiteLLM_BudgetTable" AS b WHERE NOT EXISTS (SELECT 1 FROM "LiteLLM_EndUserTable" AS e WHERE e."budget_id" = b."budget_id")"#;
+const COUNT_BUDGETS_SQL: &str = r#"SELECT count(*)::bigint, count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM "LiteLLM_EndUserTable" AS e WHERE e."budget_id" = b."budget_id"))::bigint FROM "LiteLLM_BudgetTable" AS b"#;
 const SEED_BUDGET_SQL: &str =
     r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget") VALUES ($1, $2)"#;
 
@@ -131,22 +130,10 @@ impl TestDatabase {
         (row.get(0), row.get(1))
     }
 
-    pub(crate) async fn budget_count(&self) -> i64 {
+    pub(crate) async fn budget_counts(&self) -> (i64, i64) {
         let client = self.pool.get().await.unwrap();
-        client
-            .query_one(COUNT_BUDGETS_SQL, &[])
-            .await
-            .unwrap()
-            .get(0)
-    }
-
-    pub(crate) async fn orphan_budget_count(&self) -> i64 {
-        let client = self.pool.get().await.unwrap();
-        client
-            .query_one(COUNT_ORPHAN_BUDGETS_SQL, &[])
-            .await
-            .unwrap()
-            .get(0)
+        let row = client.query_one(COUNT_BUDGETS_SQL, &[]).await.unwrap();
+        (row.get(0), row.get(1))
     }
 
     pub(crate) async fn close(self) {

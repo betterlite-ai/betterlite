@@ -15,11 +15,8 @@ pub struct CustomerResponse {
     pub blocked: PydanticBool,
     #[serde(default)]
     pub alias: Option<String>,
-    #[serde(
-        default,
-        serialize_with = "rust_decimal::serde::float::serialize",
-        deserialize_with = "decimal_or_zero"
-    )]
+    // The Prisma client rejects a null in this non-nullable column before the response model sees it.
+    #[serde(default, with = "rust_decimal::serde::float")]
     pub spend: Decimal,
     #[serde(default)]
     pub allowed_model_region: Option<Region>,
@@ -33,13 +30,6 @@ pub struct CustomerResponse {
     pub object_permission_id: Option<String>,
     #[serde(default)]
     pub object_permission: Option<LiteLLMObjectPermissionTable>,
-}
-
-impl CustomerResponse {
-    // The include row END_USER_ONE_SQL returns carries the budget's server-managed columns too.
-    pub fn from_include(text: &str) -> Result<Self, StoreError> {
-        serde_json::from_str(text).map_err(StoreError::Row)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,17 +46,6 @@ pub struct UnblockUsersResponse {
 pub struct DeleteCustomersResponse {
     pub deleted_customers: i64,
     pub message: String,
-}
-
-// B720's own row model hides this decoder, and a null spend reads as pydantic's 0.0 default.
-fn decimal_or_zero<'de, D>(deserializer: D) -> Result<Decimal, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    struct ArbitraryDecimal(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal);
-    let value = Option::<ArbitraryDecimal>::deserialize(deserializer)?;
-    Ok(value.map_or(Decimal::ZERO, |wrapper| wrapper.0))
 }
 
 // The block response is the raw table row; the include relations stay null like Prisma's no-include read.

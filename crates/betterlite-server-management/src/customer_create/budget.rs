@@ -12,7 +12,6 @@ use jiff::tz::TimeZoneDatabase;
 use crate::proxy_request_contracts::budget::BudgetNewRequest;
 
 use super::error::CustomerCreateError;
-use super::store::encode;
 
 pub struct BudgetContext<'a> {
     pub settings: &'a BudgetResetSettings,
@@ -92,7 +91,9 @@ fn reset_value(
         .now
         .checked_add_signed(offset)
         .ok_or(CustomerCreateError::ResetOffset)?;
-    encode(&Timestamp::Naive(reset_at.naive_utc()))
+    let timestamp = Timestamp::Naive(reset_at.naive_utc());
+    let encoded = serde_json::to_value(timestamp).map_err(CustomerCreateError::Encoding)?;
+    serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)
 }
 
 pub fn insert_optional<T>(
@@ -106,6 +107,10 @@ where
     let Some(value) = value else {
         return Ok(());
     };
-    data.insert(name.to_owned(), encode(value)?);
+    let encoded = serde_json::to_value(value).map_err(CustomerCreateError::Encoding)?;
+    data.insert(
+        name.to_owned(),
+        serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)?,
+    );
     Ok(())
 }

@@ -27,7 +27,7 @@ use super::budget::new_budget_request;
 use super::cache::end_user_cache_keys;
 use super::error::{BlockError, CustomerCreateError};
 use super::permissions::{
-    DbObjectPermissionUpdates, ObjectPermissionUpdates, handle_customer_object_permission_update,
+    DbObjectPermissionUpdates, ObjectPermissionUpdates, apply_customer_permission,
 };
 use super::rows::{BlockUsersResponse, DeleteCustomersResponse, UnblockUsersResponse};
 use super::service::{block_customers, unblock_error_message};
@@ -240,7 +240,7 @@ async fn postgres_customer_failures() {
     assert!(database.end_user("lost").await.is_none());
     assert!(cache.take().is_empty(), "a failed block never evicts keys");
 
-    let budgets_before = database.budget_count().await;
+    let (budgets_before, _) = database.budget_counts().await;
     create(
         &request(r#"{"user_id": "taken", "max_budget": 3}"#),
         &store,
@@ -262,10 +262,11 @@ async fn postgres_customer_failures() {
     .await
     .unwrap_err();
     assert!(matches!(error, CustomerCreateError::Duplicate { user_id } if user_id == "taken"));
-    assert_eq!(database.budget_count().await, budgets_before + 2);
-    assert!(database.orphan_budget_count().await >= 1);
+    let (budgets_after, orphan_budgets) = database.budget_counts().await;
+    assert_eq!(budgets_after, budgets_before + 2);
+    assert!(orphan_budgets >= 1);
 
-    let budgets_before = database.budget_count().await;
+    let (budgets_before, _) = database.budget_counts().await;
     let failing_budget = FailingStore::new(&store, FailAt::CreateBudget);
     let error = create(
         &request(r#"{"user_id": "budget-fails", "max_budget": 1}"#),
@@ -279,7 +280,8 @@ async fn postgres_customer_failures() {
     .unwrap_err();
     assert!(matches!(error, CustomerCreateError::BudgetCreate(_)));
     assert!(database.end_user("budget-fails").await.is_none());
-    assert_eq!(database.budget_count().await, budgets_before);
+    let (budgets_after, _) = database.budget_counts().await;
+    assert_eq!(budgets_after, budgets_before);
 
     let error = create(
         &request(r#"{"user_id": "cache-fails"}"#),
@@ -376,7 +378,7 @@ async fn permission_result_none() {
     let permissions = FixedPermissions::none();
     let mut values = object(r#"{"object_permission": {"mcp_servers": ["server-1"]}}"#);
     let mut update = object(r#"{"user_id": "kept"}"#);
-    handle_customer_object_permission_update(
+    apply_customer_permission(
         &mut values,
         Some("existing-permission"),
         &mut update,
@@ -401,7 +403,7 @@ async fn permission_result_none() {
     let idle = FixedPermissions::none();
     let mut values = object(r#"{"user_id": "kept"}"#);
     let mut update = BTreeMap::new();
-    handle_customer_object_permission_update(&mut values, None, &mut update, &idle)
+    apply_customer_permission(&mut values, None, &mut update, &idle)
         .await
         .unwrap();
     assert!(!idle.called(), "an absent key never reaches B816");

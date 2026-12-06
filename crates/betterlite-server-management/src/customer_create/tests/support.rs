@@ -98,18 +98,9 @@ pub(crate) fn customer(user_id: &str) -> CustomerResponse {
 }
 
 pub(crate) fn blocked_customer(user_id: &str) -> LiteLLMEndUserTable {
-    LiteLLMEndUserTable {
-        user_id: user_id.to_owned(),
-        blocked: PydanticBool(true),
-        alias: None,
-        spend: Decimal::ZERO,
-        allowed_model_region: None,
-        default_model: None,
-        budget_id: None,
-        litellm_budget_table: None,
-        object_permission_id: None,
-        object_permission: None,
-    }
+    let mut row = serde_json::to_value(customer(user_id)).expect("the customer row encodes");
+    row["blocked"] = serde_json::json!(true);
+    serde_json::from_value(row).expect("the blocked row decodes")
 }
 
 #[derive(Default)]

@@ -131,7 +131,7 @@ impl CustomerStore for PostgresCustomerStore {
             return Err(StoreError::MissingColumn { name: "user_id" });
         };
         let text = include_row(self.store.as_ref(), user_id).await?;
-        CustomerResponse::from_include(&text)
+        serde_json::from_str(&text).map_err(StoreError::Row)
     }
 
     async fn set_object_permission(
@@ -162,17 +162,11 @@ async fn include_row(store: &PostgresStore, user_id: &str) -> Result<String, Sto
 pub fn permission_value(
     permission: &LiteLLMObjectPermissionBase,
 ) -> Result<JsonData, CustomerCreateError> {
-    let mut data = encode(permission)?;
+    let encoded = serde_json::to_value(permission).map_err(CustomerCreateError::Encoding)?;
+    let mut data: JsonData =
+        serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)?;
     if let JsonData::Object(fields) = &mut data {
         fields.retain(|_, value| !matches!(value, JsonData::Null));
     }
     Ok(data)
-}
-
-pub fn encode<T>(value: &T) -> Result<JsonData, CustomerCreateError>
-where
-    T: serde::Serialize,
-{
-    let encoded = serde_json::to_value(value).map_err(CustomerCreateError::Encoding)?;
-    serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)
 }

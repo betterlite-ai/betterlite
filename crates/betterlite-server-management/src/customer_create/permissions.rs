@@ -43,7 +43,7 @@ impl ObjectPermissionUpdates for DbObjectPermissionUpdates<'_> {
 }
 
 // _handle_customer_object_permission_update: only a present key acts, and a null result never clears an id.
-pub async fn handle_customer_object_permission_update(
+pub async fn apply_customer_permission(
     non_default_values: &mut BTreeMap<String, JsonData>,
     existing_object_permission_id: Option<&str>,
     update_end_user_table_data: &mut BTreeMap<String, JsonData>,

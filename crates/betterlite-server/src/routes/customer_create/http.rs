@@ -22,9 +22,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::organization_create::caller::OrgCaller;
 
-use super::error::{
-    INVALID_BODY, block_error, contract_error, create_error, detail_error, validation_error,
-};
+use super::error::{INVALID_BODY, create_error, detail_error, validation_error};
 use super::state::CustomerRouteState;
 
 pub(crate) const CUSTOMER_NEW_PATH: &str = "/customer/new";
@@ -94,15 +92,23 @@ async fn create(
     }
 }
 
+// Both write handlers reject a missing caller and parse the block body before they do anything else.
+fn caller_block_body(
+    caller: Option<Extension<AuthContext>>,
+    body: &[u8],
+) -> Result<BlockUsersRequest, Response> {
+    let Some(Extension(_context)) = caller else {
+        return Err(authentication_error(&AuthenticationFailure::Missing));
+    };
+    decode_block(body)
+}
+
 async fn block(
     State(state): State<Arc<CustomerRouteState>>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(_context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    let request = match decode_block(&body) {
+    let request = match caller_block_body(caller, &body) {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -111,7 +117,7 @@ async fn block(
     };
     match block_customers(&request.user_ids, store, state.cache.as_ref()).await {
         Ok(blocked_users) => Json(BlockUsersResponse { blocked_users }).into_response(),
-        Err(error) => block_error(&error),
+        Err(error) => detail_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 
@@ -120,15 +126,10 @@ async fn unblock(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(_context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
     // FastAPI parses the body before the handler runs, so a malformed one is a 422 even though nothing reads it
-    let request = match decode_block(&body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    drop(request);
+    if let Err(response) = caller_block_body(caller, &body) {
+        return response;
+    }
     detail_error(StatusCode::BAD_REQUEST, &unblock_error_message())
 }
 
@@ -136,7 +137,12 @@ fn decode_customer(body: &[u8]) -> Result<NewCustomerRequest, Response> {
     let Ok(value) = serde_json::from_slice::<JsonValue>(body) else {
         return Err(validation_error("json_invalid", INVALID_BODY.to_owned()));
     };
-    NewCustomerRequest::from_value(&value).map_err(|error| contract_error(contract_message(error)))
+    NewCustomerRequest::from_value(&value).map_err(|error| {
+        validation_error(
+            "value_error",
+            format!("Value error, {}", contract_message(error)),
+        )
+    })
 }
 
 fn decode_block(body: &[u8]) -> Result<BlockUsersRequest, Response> {
