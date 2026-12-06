@@ -1,0 +1,36 @@
+kind: helper
+name: ui-settings-missing-database-and-disabled-storage
+call:
+  b1660:
+    database: false
+    row_present: false
+    stored: null
+    yaml: {}
+    store_model_in_db: true
+    ptu_env: null
+    steps:
+      - action: get
+        body: {}
+        role: proxy_admin
+      - action: patch
+        body:
+          enable_chat_ui: true
+        role: proxy_admin
+calls:
+  - b1660:
+      database: true
+      row_present: false
+      stored: null
+      yaml: {}
+      store_model_in_db: false
+      ptu_env: null
+      steps:
+        - action: get
+          body: {}
+          role: proxy_admin
+        - action: patch
+          body:
+            enable_chat_ui: true
+          role: proxy_admin
+env: {}
+compare: {ignore: []}
