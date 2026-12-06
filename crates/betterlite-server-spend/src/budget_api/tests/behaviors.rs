@@ -72,6 +72,28 @@ async fn create_derives_a_hourly_reset() {
 }
 
 #[tokio::test]
+async fn create_derives_the_reset_for_an_explicit_null() {
+    let store = FakeStore::default().returning(row("b1"));
+    let admin = caller(PROXY_ADMIN_ROLE);
+    let context = BudgetContext {
+        store: Some(&store),
+        caller: &admin,
+    };
+    let clock = TestClock::new();
+    context
+        .create(
+            request(r#"{"budget_id":"b1","budget_duration":"1h","budget_reset_at":null}"#),
+            &clock.clock(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.created()[0].get("budget_reset_at"),
+        Some(&JsonData::String(String::from("2030-01-01T01:00:00Z")))
+    );
+}
+
+#[tokio::test]
 async fn create_derives_the_next_midnight_for_a_day_duration() {
     let store = FakeStore::default().returning(row("b1"));
     let admin = caller(PROXY_ADMIN_ROLE);
