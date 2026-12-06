@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::audit_events::Settings as AuditSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -39,7 +40,7 @@ use crate::team_callback_policy::error::{ErrorDetail, HttpFailure, TeamCallbackE
 use crate::team_callbacks::TeamCallbackDeps;
 use crate::team_callbacks::add::add_team_callback;
 use crate::team_callbacks::cipher::{CallbackVarsCipher, CipherError};
-use crate::team_callbacks::delete::delete_team_callback;
+use crate::team_callbacks::delete::{DeleteOutcome, delete_team_callback};
 use crate::team_callbacks::error::CallbackFailure;
 use crate::team_callbacks::store::{StoreError, TeamCallbackStore};
 use crate::team_fields::rows::TeamObjectCache;
@@ -94,7 +95,7 @@ fn sealed_metadata(metadata: &str) -> String {
 fn add(name: &str, callback_type: Option<CallbackType>, vars: &[(&str, &str)]) -> AddTeamCallback {
     let secrets: BTreeMap<String, String> = vars
         .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
     AddTeamCallback {
         callback_name: name.to_owned(),
@@ -322,7 +323,7 @@ impl RecordedRows {
 }
 
 fn audit(tasks: &Arc<HeldTasks>, rows: &Arc<RecordedRows>) -> TeamCallbackAudit {
-    let settings = betterlite_config::sections::audit_events::Settings {
+    let settings = AuditSettings {
         store_audit_logs: Some(true),
         store_audit_logs_env: None,
         audit_log_callbacks: Vec::new(),
@@ -430,6 +431,34 @@ fn deps<'fixture>(
     }
 }
 
+// a team admin's add against team-1, the setup most add tests share
+fn add_as_team_admin(
+    fixture: &Fixture,
+    request: &AddTeamCallback,
+) -> Result<LiteLLMTeamTable, CallbackFailure> {
+    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
+    let who = identity(Some("team-admin"));
+    runtime().block_on(add_team_callback(
+        &deps(fixture, &team_admin, &who, None),
+        TEAM_ID,
+        request,
+    ))
+}
+
+// the same admin's delete, which most delete tests share
+fn delete_as_team_admin(
+    fixture: &Fixture,
+    callback_name: &str,
+) -> Result<DeleteOutcome, CallbackFailure> {
+    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
+    let who = identity(Some("team-admin"));
+    runtime().block_on(delete_team_callback(
+        &deps(fixture, &team_admin, &who, None),
+        TEAM_ID,
+        callback_name,
+    ))
+}
+
 fn detail_message(failure: &CallbackFailure) -> String {
     match failure {
         CallbackFailure::Http(HttpFailure {
@@ -463,7 +492,7 @@ fn no_database_500_both_routes() {
     let deleted = runtime.block_on(delete_team_callback(&without_store, TEAM_ID, "langfuse"));
     let expected = CallbackFailure::database_not_connected();
     assert_eq!(added.unwrap_err(), expected);
-    assert_eq!(deleted.unwrap_err(), expected.clone());
+    assert_eq!(deleted.unwrap_err(), expected);
     assert_eq!(
         detail_message(&expected),
         "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"
@@ -552,16 +581,8 @@ fn same_team_org_and_team_admin_allowed() {
     assert!(added.fields.base.metadata.is_some());
 
     let team_fixture = fixture(Some(team()));
-    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
-    let team_identity = identity(Some("team-admin"));
-    let added = runtime
-        .block_on(add_team_callback(
-            &deps(&team_fixture, &team_admin, &team_identity, None),
-            TEAM_ID,
-            &request,
-        ))
-        .unwrap();
-    assert!(added.fields.base.metadata.is_some());
+    let stored = add_as_team_admin(&team_fixture, &request).unwrap();
+    assert!(stored.fields.base.metadata.is_some());
 }
 
 #[test]
@@ -611,9 +632,6 @@ fn validation_before_scope_before_family() {
         r#"{"owner":"ops","logging":[{"callback_name":"langfuse_otel","callback_type":"success","callback_vars":{"langfuse_span_scope":"full"}},{"callback_name":"langsmith","callback_type":"success","callback_vars":{"langsmith_project":"proj"}}]}"#,
     );
     let fixture = fixture(Some(team_with_metadata(&metadata)));
-    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
-    let who = identity(Some("team-admin"));
-    let runtime = runtime();
     let invalid = add(
         "newrelic",
         Some(CallbackType::Success),
@@ -623,13 +641,7 @@ fn validation_before_scope_before_family() {
             ("langsmith_project", "other"),
         ],
     );
-    let rejected = runtime
-        .block_on(add_team_callback(
-            &deps(&fixture, &team_admin, &who, None),
-            TEAM_ID,
-            &invalid,
-        ))
-        .unwrap_err();
+    let rejected = add_as_team_admin(&fixture, &invalid).unwrap_err();
     assert_eq!(http_status(&rejected), Some(StatusCode::BAD_REQUEST));
     assert!(
         detail_message(&rejected)
@@ -644,15 +656,9 @@ fn validation_before_scope_before_family() {
             ("langsmith_project", "other"),
         ],
     );
-    let rejected = runtime
-        .block_on(add_team_callback(
-            &deps(&fixture, &team_admin, &who, None),
-            TEAM_ID,
-            &conflicting,
-        ))
-        .unwrap_err();
-    assert_eq!(http_status(&rejected), Some(StatusCode::BAD_REQUEST));
-    assert!(detail_message(&rejected).contains("langfuse_span_scope is already set to 'full'"));
+    let refused = add_as_team_admin(&fixture, &conflicting).unwrap_err();
+    assert_eq!(http_status(&refused), Some(StatusCode::BAD_REQUEST));
+    assert!(detail_message(&refused).contains("langfuse_span_scope is already set to 'full'"));
     assert_eq!(fixture.store.writes.lock().unwrap().len(), 0);
 }
 

@@ -19,6 +19,12 @@ pub struct DeleteOutcome {
     pub failure_callbacks: Vec<String>,
 }
 
+// the metadata before the change and its encrypted replacement, both needed by the audit and the reply
+struct LoggingChange {
+    before: Json,
+    encrypted: Json,
+}
+
 // delete_team_callback after the route's database check, in the order the Python body runs it
 pub async fn delete_team_callback(
     deps: &TeamCallbackDeps<'_>,
@@ -35,9 +41,10 @@ pub async fn delete_team_callback(
     if remaining.len() == entries.len() {
         return Err(not_registered(team_id, callback_name));
     }
-    let (before, encrypted) = removed(deps, metadata, remaining)?;
-    let updated = written_metadata(store, team_id, &encrypted, missing_team(team_id)).await?;
-    completed(deps, team_id, callback_name, updated, before, encrypted).await
+    let change = removed(deps, metadata, remaining)?;
+    let updated =
+        written_metadata(store, team_id, &change.encrypted, missing_team(team_id)).await?;
+    completed(deps, team_id, callback_name, updated, &change).await
 }
 
 // keep the before metadata, write the surviving entries back and encrypt the object
@@ -45,14 +52,14 @@ fn removed(
     deps: &TeamCallbackDeps<'_>,
     mut metadata: Json,
     remaining: Vec<Json>,
-) -> Result<(Json, Json), CallbackFailure> {
+) -> Result<LoggingChange, CallbackFailure> {
     let before = metadata.clone();
     set_logging(&mut metadata, remaining);
     let encrypted = deps
         .cipher
         .encrypt(&metadata)
         .map_err(|error| CallbackFailure::internal(&error))?;
-    Ok((before, encrypted))
+    Ok(LoggingChange { before, encrypted })
 }
 
 // a write that matched no row answers 404 with the Error removing team callback message
@@ -69,8 +76,7 @@ async fn completed(
     team_id: &str,
     callback_name: &str,
     updated: LiteLLMTeamTable,
-    before: Json,
-    encrypted: Json,
+    change: &LoggingChange,
 ) -> Result<DeleteOutcome, CallbackFailure> {
     let mut cached = LiteLLMTeamTableCachedObj {
         team: updated,
@@ -83,15 +89,15 @@ async fn completed(
     deps.audit
         .emit(&TeamCallbackChange {
             team_id,
-            before_metadata: &before,
-            after_metadata: &encrypted,
+            before_metadata: &change.before,
+            after_metadata: &change.encrypted,
             caller: deps.identity,
             litellm_changed_by: deps.litellm_changed_by,
         })
         .map_err(|error| CallbackFailure::from_team_callback(&error))?;
     let surviving = deps
         .cipher
-        .resolve(&encrypted)
+        .resolve(&change.encrypted)
         .map_err(|error| CallbackFailure::from_team_callback(&error))?;
     Ok(DeleteOutcome {
         message: format!("Callback {callback_name} removed for team {team_id}"),

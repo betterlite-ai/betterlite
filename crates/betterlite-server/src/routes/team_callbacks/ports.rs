@@ -74,6 +74,14 @@ impl TeamCallbackStore for PostgresTeamCallbackStore {
     }
 }
 
+// The state's concrete store as the optional trait object the domain deps carry.
+pub(super) fn store_of(
+    store: Option<&PostgresTeamCallbackStore>,
+) -> Option<&dyn TeamCallbackStore> {
+    let store: &dyn TeamCallbackStore = store?;
+    Some(store)
+}
+
 // The B801 cache start is wired with its own task; until then a registered callback waits for the next cache fill.
 pub(crate) struct UnwiredTeamCache;
 
@@ -147,7 +155,7 @@ struct ValidationBody {
 struct ValidationIssue {
     #[serde(rename = "type")]
     issue_type: &'static str,
-    loc: [&'static str; 2],
+    loc: [&'static str; 1],
     msg: String,
 }
 
@@ -190,28 +198,27 @@ fn proxy_response(
 
 // Each failure keeps the body its Python exception carries
 pub(crate) fn failure_response(failure: &CallbackFailure) -> Response {
-    if let CallbackFailure::Http(HttpFailure { status, detail }) = failure {
-        let body = Json(DetailBody {
-            detail: detail.clone(),
-        });
-        return (*status, body).into_response();
-    }
-    let (status, message, error_type, param, code) = match failure {
+    match failure {
+        CallbackFailure::Http(HttpFailure { status, detail }) => {
+            let body = Json(DetailBody {
+                detail: detail.clone(),
+            });
+            (*status, body).into_response()
+        }
         CallbackFailure::Proxy { message } => {
             let (error_type, param) = failure
                 .proxy_fields()
                 .unwrap_or(("bad_request_error", "callback_name"));
-            (StatusCode::BAD_REQUEST, message, error_type, param, "400")
+            proxy_response(StatusCode::BAD_REQUEST, message, error_type, param, "400")
         }
-        CallbackFailure::Internal { message, param } => (
+        CallbackFailure::Internal { message, param } => proxy_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             message,
             "internal_server_error",
-            param.as_str(),
+            param,
             "500",
         ),
-    };
-    proxy_response(status, message, error_type, param, code)
+    }
 }
 
 // The facts B865 logs for a failure span
