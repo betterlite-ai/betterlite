@@ -111,7 +111,7 @@ fn run_step(
     })
 }
 
-fn case_store(step: &Step, team: Option<LiteLLMTeamTable>) -> Option<CaseStore> {
+const fn case_store(step: &Step, team: Option<LiteLLMTeamTable>) -> Option<CaseStore> {
     if !step.database.0 {
         return None;
     }
@@ -142,37 +142,31 @@ fn run_endpoint(
     runtime: &Runtime,
 ) -> Result<(Value, Option<ErrorOut>), Box<HelperError>> {
     match step.function {
-        Function::Disable => {
-            let result = runtime.block_on(disable_team_logging(
-                &DisableDeps {
-                    store: deps.store_ref(),
-                    access: &deps.access,
-                    cache: &deps.cache,
-                    audit: &deps.audit,
-                },
-                &DisableCall {
-                    team_id: &step.team_id,
-                    caller: &deps.caller,
-                    litellm_changed_by: step.changed_by.as_deref(),
-                },
-                cipher,
-            ));
-            outcome_values(result)
-        }
-        Function::Get => {
-            let result = runtime.block_on(get_team_callbacks(
-                &ReadDeps {
-                    store: deps.store_ref(),
-                    access: &deps.access,
-                },
-                &ReadCall {
-                    team_id: &step.team_id,
-                    caller: &deps.caller,
-                },
-                cipher,
-            ));
-            outcome_values(result)
-        }
+        Function::Disable => outcome_values(runtime.block_on(disable_team_logging(
+            &DisableDeps {
+                store: deps.store_ref(),
+                access: &deps.access,
+                cache: &deps.cache,
+                audit: &deps.audit,
+            },
+            &DisableCall {
+                team_id: &step.team_id,
+                caller: &deps.caller,
+                litellm_changed_by: step.changed_by.as_deref(),
+            },
+            cipher,
+        ))),
+        Function::Get => outcome_values(runtime.block_on(get_team_callbacks(
+            &ReadDeps {
+                store: deps.store_ref(),
+                access: &deps.access,
+            },
+            &ReadCall {
+                team_id: &step.team_id,
+                caller: &deps.caller,
+            },
+            cipher,
+        ))),
     }
 }
 
