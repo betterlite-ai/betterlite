@@ -138,7 +138,8 @@ fn fractional_int(text: &str) -> Option<i64> {
         Some(rest) => (true, rest),
         None => (false, whole),
     };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+    // an empty whole fails the parse like any other text that is not a digit run
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let magnitude: i64 = digits.parse().ok()?;

@@ -115,6 +115,15 @@ async fn v2_defaults_and_bounds() {
     assert_eq!(page.total, 2);
     assert_eq!(page.total_pages, 1);
     assert_eq!(enriched_ids(&page), vec!["t2".to_owned(), "t1".to_owned()]);
+    // an exact team_id filter narrows the page
+    let filtered = V2Params {
+        team_id: Some("t1".to_owned()),
+        ..V2Params::default()
+    };
+    assert_eq!(
+        v2_ids(&users, &admin(), &fixture, &filtered).await,
+        vec!["t1".to_owned()]
+    );
     // the second page's offset is (page - 1) * page_size
     let second = V2Params {
         page: 2,
@@ -519,6 +528,17 @@ async fn legacy_explicit_self_scope() {
         .await
         .unwrap_err();
     assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
+    // a plain user without an org admin role may still read their own query
+    let own_plain = LegacyParams {
+        user_id: Some("u3".to_owned()),
+        organization_id: None,
+    };
+    assert!(
+        list_team(&users, &regular("u3"), fixture.client(), &own_plain)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // and without a user filter the ordinary user is refused outright
     let denied = list_team(
         &users,

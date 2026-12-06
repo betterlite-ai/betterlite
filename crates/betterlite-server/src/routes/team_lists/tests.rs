@@ -104,6 +104,17 @@ fn ui_query_reports_its_bounds() {
         body.detail[1].loc,
         vec![String::from("query"), String::from("page_size")]
     );
+    let too_many = decode_ui_query(Some("page_size=101")).unwrap_err();
+    let kinds: Vec<&str> = too_many.detail.iter().map(|issue| issue.kind).collect();
+    assert_eq!(kinds, ["less_than_equal"]);
+    assert_eq!(
+        too_many.detail[0].loc,
+        vec![String::from("query"), String::from("page_size")]
+    );
+    assert_eq!(
+        too_many.detail[0].msg,
+        "Input should be less than or equal to 100"
+    );
 }
 
 #[test]
