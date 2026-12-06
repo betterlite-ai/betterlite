@@ -155,6 +155,8 @@ async fn proxy_handler_failure_logs_a_failure_row() {
     let hooks = logging.log.post_failures();
     assert_eq!(hooks.len(), 1_usize);
     assert_eq!(hooks[0].route, MCP_CALL_TOOL_ROUTE);
+    let keys: Vec<&str> = hooks[0].request_data.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["name", "arguments"]);
 }
 
 #[tokio::test]
@@ -236,6 +238,29 @@ async fn tool_search_dispatches() {
         (record.kind, record.query.as_str(), record.top_k),
         ("tool_search", "slack", 3_i64)
     );
+}
+
+#[tokio::test]
+async fn tool_search_reads_wrong_typed_fields_as_defaults() {
+    let tools = FakeVirtualTools::default();
+    let logging = FakeVirtualLogging::default();
+    let auth = search_auth();
+    let arguments = arguments_fixture(r#"{"query":["slack"],"top_k":["3"]}"#);
+    dispatch_virtual_mcp_tool(
+        &tools,
+        &logging,
+        virtual_call(
+            MCP_TOOL_SEARCH_TOOL_NAME,
+            Some(&arguments),
+            Some(&auth),
+            false,
+        ),
+    )
+    .await
+    .expect("the enabled search runs");
+    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
+    let record = calls.first().expect("the search handler ran");
+    assert_eq!((record.query.as_str(), record.top_k), ("", 5_i64));
 }
 
 #[tokio::test]
