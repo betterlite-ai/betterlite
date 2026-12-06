@@ -29,6 +29,7 @@ use super::auth_identity::{AuthContext, StageFailure};
 use super::auth_key_validation::{self, adapters::Ports};
 use crate::state::ServerState;
 
+mod database;
 mod tests;
 
 // With neither collaborator installed, the existing key lookup continues to answer.
@@ -176,8 +177,10 @@ pub(crate) fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKey
     if let Some(resolver) = state.master_database_auth.resolver() {
         return Some(resolver);
     }
-    let store = state.identity_store.store()?;
-    Some(Arc::new(IdentityResolver { store }))
+    if let Some(store) = state.identity_store.store() {
+        return Some(Arc::new(IdentityResolver { store }));
+    }
+    database::DatabaseResolver::for_state(state)
 }
 
 struct IdentityResolver {

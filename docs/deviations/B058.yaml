@@ -27,4 +27,7 @@ deviations:
       The page and page size are i64, the width this route's pagination contract uses, so a value
       past that range cannot reach the daily activity query without changing type.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L571-L572
+  - what: A virtual key is read from the database on every request instead of through the key cache, so a revoked key stops authenticating at once where LiteLLM may serve a cached copy until it expires.
+    why: The database resolver is a stopgap until B870's identity store and B738's key cache are composed; B058 needs only the seeded virtual-key oracle cases to authenticate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3903-L3909
 kept_bugs: []
