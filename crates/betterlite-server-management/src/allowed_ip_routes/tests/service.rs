@@ -3,12 +3,12 @@ use betterlite_server_base::audit_events::enums::AuditAction;
 use super::support::{audit_block, config_from_str, harness, identity, ip_array};
 use crate::allowed_ip_routes::error::AllowedIpError;
 use crate::allowed_ip_routes::overlay::ConfigOverlayPortError;
-use crate::allowed_ip_routes::service::{add_allowed_ip, delete_allowed_ip};
+use crate::allowed_ip_routes::service::{RuntimeEdit, edit_allowed_ip};
 
 #[tokio::test]
 async fn add_rejects_an_exact_duplicate_without_loading_config() {
     let harness = harness().with_stored_ips(&["10.0.0.1"]);
-    let error = add_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(error, AllowedIpError::Duplicate));
@@ -23,7 +23,7 @@ async fn add_accepts_a_different_string_and_persists_it() {
     let harness = harness()
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#);
-    add_allowed_ip(&harness.state, "10.0.0.10", &identity())
+    edit_allowed_ip(&harness.state, "10.0.0.10", &identity(), RuntimeEdit::Add)
         .await
         .unwrap();
     assert_eq!(harness.runtime(), ip_array(&["10.0.0.1", "10.0.0.10"]));
@@ -46,7 +46,7 @@ async fn add_keeps_an_ip_the_persisted_list_already_holds() {
     let harness = harness()
         .with_stored_ips(&["10.0.0.9"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#);
-    add_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Add)
         .await
         .unwrap();
     assert_eq!(harness.runtime(), ip_array(&["10.0.0.9", "10.0.0.1"]));
@@ -64,7 +64,7 @@ async fn add_keeps_an_ip_the_persisted_list_already_holds() {
 #[tokio::test]
 async fn add_creates_the_missing_general_settings_containers() {
     let harness = harness().with_persisted("{}");
-    add_allowed_ip(&harness.state, "not-an-ip", &identity())
+    edit_allowed_ip(&harness.state, "not-an-ip", &identity(), RuntimeEdit::Add)
         .await
         .unwrap();
     assert_eq!(harness.runtime(), ip_array(&["not-an-ip"]));
@@ -85,7 +85,7 @@ async fn add_mutates_runtime_before_the_storage_guard() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted("{}")
         .without_storage();
-    let error = add_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(error, AllowedIpError::StorageDisabled));
@@ -98,7 +98,7 @@ async fn add_mutates_runtime_before_the_storage_guard() {
 #[tokio::test]
 async fn add_requires_a_database_before_the_duplicate_check() {
     let harness = harness().with_stored_ips(&["10.0.0.1"]).without_database();
-    let error = add_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(error, AllowedIpError::Internal));
@@ -112,7 +112,7 @@ async fn add_config_owned_rejection_precedes_the_persisted_load() {
         .with_yaml(r#"{"allowed_ips":["10.0.0.1"]}"#)
         .with_stored_ips(&["10.0.0.5"])
         .with_persisted("{}");
-    let error = add_allowed_ip(&harness.state, "10.0.0.9", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.9", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     let AllowedIpError::ConfigOwned(owned) = error else {
@@ -131,7 +131,7 @@ async fn reload_database_unavailable_keeps_the_added_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_reload(ConfigOverlayPortError::DatabaseUnavailable);
-    let error = add_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -149,7 +149,7 @@ async fn reload_failure_keeps_the_added_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_reload(ConfigOverlayPortError::Reload);
-    let error = add_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -167,7 +167,7 @@ async fn save_database_unavailable_keeps_the_added_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_save(ConfigOverlayPortError::DatabaseUnavailable);
-    let error = add_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -190,7 +190,7 @@ async fn save_failure_keeps_the_added_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_save(ConfigOverlayPortError::Reload);
-    let error = add_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Add)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -204,7 +204,7 @@ async fn save_failure_keeps_the_added_runtime_value() {
 #[tokio::test]
 async fn delete_answers_not_found_when_the_ip_is_absent() {
     let harness = harness().with_stored_ips(&["10.0.0.1"]);
-    let error = delete_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     assert!(matches!(error, AllowedIpError::NotFound));
@@ -216,7 +216,7 @@ async fn delete_answers_not_found_when_the_ip_is_absent() {
 #[tokio::test]
 async fn delete_answers_not_found_when_no_list_is_stored() {
     let harness = harness();
-    let error = delete_allowed_ip(&harness.state, "10.0.0.2", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.2", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     assert!(matches!(error, AllowedIpError::NotFound));
@@ -231,7 +231,7 @@ async fn delete_removes_every_runtime_occurrence_and_only_the_first_persisted_on
         .with_persisted(&format!(
             r#"{{"general_settings":{{"allowed_ips":{stored}}}}}"#
         ));
-    delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap();
     assert_eq!(harness.runtime(), ip_array(&["10.0.0.2"]));
@@ -258,7 +258,7 @@ async fn delete_ignores_the_storage_guard_and_the_database() {
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .without_storage()
         .without_database();
-    delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap();
     assert_eq!(harness.runtime(), ip_array(&[]));
@@ -273,7 +273,7 @@ async fn delete_ignores_the_storage_guard_and_the_database() {
 #[tokio::test]
 async fn delete_config_owned_rejection_keeps_the_runtime_list() {
     let harness = harness().with_yaml(r#"{"allowed_ips":["10.0.0.1"]}"#);
-    let error = delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     let AllowedIpError::ConfigOwned(owned) = error else {
@@ -290,7 +290,7 @@ async fn reload_database_unavailable_keeps_the_deleted_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_reload(ConfigOverlayPortError::DatabaseUnavailable);
-    let error = delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -308,7 +308,7 @@ async fn reload_failure_keeps_the_deleted_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_reload(ConfigOverlayPortError::Reload);
-    let error = delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -326,7 +326,7 @@ async fn save_failure_keeps_the_deleted_runtime_value() {
         .with_stored_ips(&["10.0.0.1"])
         .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#)
         .failing_save(ConfigOverlayPortError::DatabaseUnavailable);
-    let error = delete_allowed_ip(&harness.state, "10.0.0.1", &identity())
+    let error = edit_allowed_ip(&harness.state, "10.0.0.1", &identity(), RuntimeEdit::Delete)
         .await
         .unwrap_err();
     assert!(matches!(

@@ -66,7 +66,7 @@ class ProxyConfigSource(ABC):
 
     @abstractmethod
     async def save_config(
-        self, new_config: Mapping[str, JsonValue], include_env_vars: bool = False
+        self, new_config: Mapping[str, JsonValue], *, include_env_vars: bool = False
     ) -> None:
         ...
 
@@ -84,7 +84,7 @@ class FakeProxyConfig(ProxyConfigSource):
 
     @override
     async def save_config(
-        self, new_config: Mapping[str, JsonValue], include_env_vars: bool = False
+        self, new_config: Mapping[str, JsonValue], *, include_env_vars: bool = False
     ) -> None:
         del include_env_vars
         self.saved = JSON.validate_python(dict(new_config))

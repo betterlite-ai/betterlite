@@ -55,10 +55,7 @@ pub(super) async fn edit_response(
         Err(error) => return error.into_response(),
     };
     let caller = caller_identity(&context.principal);
-    let outcome = match edit {
-        RuntimeEdit::Add => service::add_allowed_ip(state, &request.ip, &caller).await,
-        RuntimeEdit::Delete => service::delete_allowed_ip(state, &request.ip, &caller).await,
-    };
+    let outcome = service::edit_allowed_ip(state, &request.ip, &caller, edit).await;
     match outcome {
         Ok(()) => success(&request.ip, edit),
         Err(error) => error.into_response(),

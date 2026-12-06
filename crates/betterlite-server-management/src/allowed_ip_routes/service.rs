@@ -19,6 +19,7 @@ pub enum RuntimeEdit {
 }
 
 // proxy_server.py's get_allowed_ips: general_settings.get("allowed_ips"), null when it is unset
+#[must_use]
 pub fn allowed_ips(state: &AllowedIpState) -> JsonValue {
     let store = state
         .general_settings
@@ -27,24 +28,8 @@ pub fn allowed_ips(state: &AllowedIpState) -> JsonValue {
     store.get(ALLOWED_IPS).cloned().unwrap_or(JsonValue::Null)
 }
 
-pub async fn add_allowed_ip(
-    state: &AllowedIpState,
-    ip: &str,
-    caller: &CallerIdentity,
-) -> Result<(), AllowedIpError> {
-    edit_allowed_ip(state, ip, caller, RuntimeEdit::Add).await
-}
-
-pub async fn delete_allowed_ip(
-    state: &AllowedIpState,
-    ip: &str,
-    caller: &CallerIdentity,
-) -> Result<(), AllowedIpError> {
-    edit_allowed_ip(state, ip, caller, RuntimeEdit::Delete).await
-}
-
 // add's guards are the source's: a DB before the duplicate check, and storage after the runtime append; delete has neither
-async fn edit_allowed_ip(
+pub(super) async fn edit_allowed_ip(
     state: &AllowedIpState,
     ip: &str,
     caller: &CallerIdentity,
