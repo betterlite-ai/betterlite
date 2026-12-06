@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::str::FromStr;
+use std::str::FromStr as _;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::route_match::canonical::RequestRouteSource;
-use betterlite_config::sections::Section;
+use betterlite_config::sections::Section as _;
 use betterlite_config::sections::passthrough_websocket::Raw as WebsocketRaw;
+use betterlite_config::sections::passthrough_websocket::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
@@ -20,6 +21,7 @@ use betterlite_server_passthrough::passthrough_openai_routes::testing::{
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 
 pub(crate) struct Op;
 
@@ -67,7 +69,7 @@ impl Helper for Op {
                 api_key,
                 path,
                 extra_headers,
-            } => headers_result(api_key.as_deref(), path, extra_headers.as_ref())?,
+            } => headers_result(api_key.as_deref(), path, extra_headers.as_ref()),
             Input::WsRefusal { value, allowlists } => refusal_result(value.as_ref(), allowlists)?,
             Input::Subprotocol { header } => json!(negotiated_subprotocol(&ScriptedSocket::new(
                 "/",
@@ -88,7 +90,7 @@ fn headers_result(
     api_key: Option<&str>,
     path: &str,
     extra_headers: Option<&BTreeMap<String, String>>,
-) -> Result<Value, Box<HelperError>> {
+) -> Value {
     let source = RequestRouteSource {
         scope: None,
         url_path: path,
@@ -99,7 +101,7 @@ fn headers_result(
             .collect()
     });
     let headers = assemble_openai_headers(api_key, &source, extra.as_ref());
-    Ok(json!(headers))
+    json!(headers)
 }
 
 fn refusal_result(
@@ -109,19 +111,18 @@ fn refusal_result(
     let settings = websocket_settings(value)?;
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).or_value_error()?;
     let port = StaticAllowlists::new(allowlists.to_vec());
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .or_value_error()?;
-    Ok(
-        match runtime.block_on(openai_ws_refusal(&settings, &key, &port)) {
-            Some(refusal) => json!({
+    Ok(runtime
+        .block_on(openai_ws_refusal(&settings, &key, &port))
+        .map_or(Value::Null, |refusal| {
+            json!({
                 "close_reason": refusal.close_reason,
                 "message": refusal.message,
-            }),
-            None => Value::Null,
-        },
-    )
+            })
+        }))
 }
 
 fn ws_target_result(base: &str, endpoint: &str, query: &str) -> Result<Value, Box<HelperError>> {
@@ -130,9 +131,7 @@ fn ws_target_result(base: &str, endpoint: &str, query: &str) -> Result<Value, Bo
     ))
 }
 
-fn websocket_settings(
-    value: Option<&Value>,
-) -> Result<betterlite_config::sections::passthrough_websocket::Settings, Box<HelperError>> {
+fn websocket_settings(value: Option<&Value>) -> Result<Settings, Box<HelperError>> {
     let setting = value.cloned().unwrap_or(Value::Null);
     let raw: WebsocketRaw = serde_json::from_value(
         json!({"general_settings": {"enable_openai_websocket_passthrough": setting}}),
