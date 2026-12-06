@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 
 use std::collections::BTreeMap;
@@ -10,6 +12,8 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
+use rust_decimal::Decimal;
 
 use crate::team_activity::date_range::{
     SpendByUserQuery, aggregated_date_range_error, validate_spend_by_user,
@@ -17,13 +21,13 @@ use crate::team_activity::date_range::{
 use crate::team_activity::error::TeamActivityError;
 use crate::team_activity::reads::find_teams;
 use crate::team_activity::scope::{
-    ApiKeyFilter, TeamDailyActivityScope, TeamScopeRequest, resolve_team_daily_activity_scope,
+    ApiKeyFilter, TeamDailyActivityScope, TeamScopeRequest, resolve_team_activity_scope,
     team_alias_metadata,
 };
 use crate::team_activity::spend::{
-    TeamUserSpendResponse, read_team_user_spend, spend_rows_response, team_alias_or_none,
-    team_user_spend_response,
+    read_team_user_spend, spend_rows_response, team_alias_or_none, team_user_spend_response,
 };
+use crate::team_request_contracts::spend::TeamUserSpendResponse;
 
 use support::{
     Fixture, SpendRow, auth, database, lookup, permission_update, roster_update, spend_insert,
@@ -36,16 +40,16 @@ async fn scope_of(
     caller: &UserAPIKeyAuth,
     team_ids: Option<&str>,
     exclude_team_ids: Option<&str>,
-    api_key: Option<&str>,
+    api_key_hash: Option<&str>,
 ) -> Result<TeamDailyActivityScope, TeamActivityError> {
-    resolve_team_daily_activity_scope(
+    resolve_team_activity_scope(
         users,
         caller,
         Some(fixture.client()),
         TeamScopeRequest {
             team_ids,
             exclude_team_ids,
-            api_key,
+            api_key_hash,
         },
     )
     .await
@@ -583,7 +587,7 @@ async fn spend_timestamp_edges() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].spend, 4.0_f64);
+    assert_eq!(rows[0].spend, Decimal::from(4_i64));
     assert_eq!(rows[0].prompt_tokens, 40);
     assert_eq!(rows[0].completion_tokens, 60);
     assert_eq!(rows[0].total_tokens, 100);
@@ -698,7 +702,7 @@ async fn failure_status_counts() {
     assert_eq!(rows[0].api_requests, 3);
     assert_eq!(rows[0].successful_requests, 2);
     assert_eq!(rows[0].failed_requests, 1);
-    assert_eq!(rows[0].spend, 6.0_f64);
+    assert_eq!(rows[0].spend, Decimal::from(6_i64));
     fixture.close().await;
 }
 
@@ -753,7 +757,7 @@ async fn user_restriction_not_key_filter() {
     .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].user_id, Some("alice".to_owned()));
-    assert_eq!(rows[0].spend, 3.0_f64);
+    assert_eq!(rows[0].spend, Decimal::from(3_i64));
     assert_eq!(rows[0].api_requests, 2);
     fixture.close().await;
 }
@@ -796,27 +800,27 @@ async fn deterministic_spend_order() {
     fixture.close().await;
 }
 
+#[rstest]
+#[case::missing(None)]
+#[case::empty(Some(Vec::new()))]
 #[tokio::test]
-async fn empty_scoped_spend() {
+async fn empty_scoped_spend(#[case] team_ids: Option<Vec<String>>) {
     let store = PostgresStore { pool: None };
-    for team_ids in [None, Some(Vec::new())] {
-        let scope = TeamDailyActivityScope {
-            team_ids,
-            exclude_team_ids: None,
-            team_alias_metadata: team_alias_metadata(&[]),
-            api_key_filter: Some(ApiKeyFilter::Many(Vec::new())),
-        };
-        let response =
-            team_user_spend_response(&store, &scope, "2024-01-01", "2024-01-31", "alice")
-                .await
-                .unwrap();
-        assert_eq!(
-            response,
-            TeamUserSpendResponse {
-                start_date: "2024-01-01".to_owned(),
-                end_date: "2024-01-31".to_owned(),
-                results: Vec::new(),
-            }
-        );
-    }
+    let scope = TeamDailyActivityScope {
+        team_ids,
+        exclude_team_ids: None,
+        team_alias_metadata: team_alias_metadata(&[]),
+        api_key_filter: Some(ApiKeyFilter::Many(Vec::new())),
+    };
+    let response = team_user_spend_response(&store, &scope, "2024-01-01", "2024-01-31", "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        response,
+        TeamUserSpendResponse {
+            start_date: "2024-01-01".to_owned(),
+            end_date: "2024-01-31".to_owned(),
+            results: Vec::new(),
+        }
+    );
 }

@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
+use betterlite_server_base::key_fields::values::Amount;
 use indexmap::IndexMap;
-use serde::Serialize;
+use rust_decimal::Decimal;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use crate::team_activity::error::TeamActivityError;
 use crate::team_activity::scope::TeamDailyActivityScope;
+use crate::team_request_contracts::spend::{TeamUserSpendResponse, TeamUserSpendRow};
 
 // _team_user_spend_sql: dates bind as $1/$2, team ids from $3, and the restricted caller last
 #[must_use]
@@ -53,38 +55,13 @@ pub struct TeamUserSpendDbRow {
     pub user_id: Option<String>,
     pub user_email: Option<String>,
     pub user_alias: Option<String>,
-    pub spend: f64,
+    pub spend: Decimal,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub total_tokens: i64,
     pub api_requests: i64,
     pub successful_requests: i64,
     pub failed_requests: i64,
-}
-
-// TeamUserSpendRow
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TeamUserSpendRow {
-    pub team_id: String,
-    pub team_alias: Option<String>,
-    pub user_id: String,
-    pub user_email: Option<String>,
-    pub user_alias: Option<String>,
-    pub spend: f64,
-    pub prompt_tokens: i64,
-    pub completion_tokens: i64,
-    pub total_tokens: i64,
-    pub api_requests: i64,
-    pub successful_requests: i64,
-    pub failed_requests: i64,
-}
-
-// TeamUserSpendResponse; an empty resolved team list keeps the request's own date strings
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TeamUserSpendResponse {
-    pub start_date: String,
-    pub end_date: String,
-    pub results: Vec<TeamUserSpendRow>,
 }
 
 // _team_alias_or_none: only a metadata value that really is a string becomes the alias
@@ -111,9 +88,11 @@ fn decode_row(row: &Row) -> Result<TeamUserSpendDbRow, TeamActivityError> {
         user_alias: row
             .try_get(3)
             .map_err(|error| TeamActivityError::internal(&error))?,
-        spend: row
-            .try_get(4)
-            .map_err(|error| TeamActivityError::internal(&error))?,
+        spend: Decimal::try_from(
+            row.try_get::<_, f64>(4)
+                .map_err(|error| TeamActivityError::internal(&error))?,
+        )
+        .map_err(|error| TeamActivityError::internal(&error))?,
         prompt_tokens: row
             .try_get(5)
             .map_err(|error| TeamActivityError::internal(&error))?,
@@ -177,7 +156,7 @@ pub fn spend_rows_response(
             user_id: row.user_id.clone().unwrap_or_default(),
             user_email: row.user_email.clone(),
             user_alias: row.user_alias.clone(),
-            spend: row.spend,
+            spend: Amount(row.spend),
             prompt_tokens: row.prompt_tokens,
             completion_tokens: row.completion_tokens,
             total_tokens: row.total_tokens,

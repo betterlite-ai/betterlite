@@ -1,9 +1,11 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use betterlite_analytics::canonical_date::InvalidDateRange;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_server_management::team_activity::error::TeamActivityError;
@@ -22,6 +24,13 @@ use super::{
 fn caller_auth_reads_the_source_key_of_a_caller() {
     assert!(caller_auth(&Some(Extension(master_caller()))).is_some());
     assert!(caller_auth(&None).is_none());
+}
+
+#[test]
+fn daily_activity_query_reads_the_wire_api_key() {
+    let uri: Uri = "/team/daily/activity?api_key=hashed".parse().unwrap();
+    let Query(query) = Query::<DailyActivityQuery>::try_from_uri(&uri).unwrap();
+    assert_eq!(query.api_key_hash.as_deref(), Some("hashed"));
 }
 
 #[tokio::test]
@@ -93,7 +102,7 @@ fn daily_page_request_defaults_and_forwards_the_filters() {
         start_date: Some("2023-01-01".to_owned()),
         end_date: Some("2025-02-04".to_owned()),
         model: Some("gpt-4".to_owned()),
-        api_key: Some("k".to_owned()),
+        api_key_hash: Some("k".to_owned()),
         page: Some(2),
         page_size: Some(25),
         exclude_team_ids: Some("team-blue".to_owned()),

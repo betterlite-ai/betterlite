@@ -163,14 +163,18 @@ pub(super) fn user_insert(user_id: &str, teams: &[&str]) -> String {
     )
 }
 
-pub(super) fn team_insert(team_id: &str, team_alias: &str, roster: &[(&str, &str)]) -> String {
+fn members_json(roster: &[(&str, &str)]) -> String {
     let members: Vec<String> = roster
         .iter()
         .map(|(user_id, role)| format!("{{\"user_id\":\"{user_id}\",\"role\":\"{role}\"}}"))
         .collect();
+    members.join(",")
+}
+
+pub(super) fn team_insert(team_id: &str, team_alias: &str, roster: &[(&str, &str)]) -> String {
     format!(
         "INSERT INTO \"LiteLLM_TeamTable\" (team_id, team_alias, members_with_roles) VALUES ('{team_id}', '{team_alias}', '[{}]'::jsonb);",
-        members.join(",")
+        members_json(roster)
     )
 }
 
@@ -181,13 +185,9 @@ pub(super) fn team_insert_without_alias(team_id: &str) -> String {
 }
 
 pub(super) fn roster_update(team_id: &str, roster: &[(&str, &str)]) -> String {
-    let members: Vec<String> = roster
-        .iter()
-        .map(|(user_id, role)| format!("{{\"user_id\":\"{user_id}\",\"role\":\"{role}\"}}"))
-        .collect();
     format!(
         "UPDATE \"LiteLLM_TeamTable\" SET members_with_roles = '[{}]'::jsonb WHERE team_id = '{team_id}';",
-        members.join(",")
+        members_json(roster)
     )
 }
 

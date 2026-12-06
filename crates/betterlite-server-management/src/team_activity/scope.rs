@@ -39,7 +39,7 @@ pub enum ApiKeyFilter {
 pub struct TeamScopeRequest<'request> {
     pub team_ids: Option<&'request str>,
     pub exclude_team_ids: Option<&'request str>,
-    pub api_key: Option<&'request str>,
+    pub api_key_hash: Option<&'request str>,
 }
 
 // Python's `team_ids.split(",") if team_ids else None`: no trim, no dedup, no dropped empty segment
@@ -111,8 +111,7 @@ async fn user_team_scope(
     Ok(Some(target_teams))
 }
 
-// full view needs the admin roster or the explicit permission on every fetched team; org-admin
-// status is not consulted here, so it adds no scope
+// full view needs the roster admin or the explicit permission on every fetched team, with no org-admin shortcut
 async fn restricted_user_keys(
     auth: &UserAPIKeyAuth,
     client: Option<PrismaClient<'_>>,
@@ -158,8 +157,8 @@ fn scoped_api_key_filter(
     }
 }
 
-// resolve_team_daily_activity_scope: membership, team aliases, the every-team full-view rule and the key filter
-pub async fn resolve_team_daily_activity_scope(
+// resolve_team_activity_scope: membership, team aliases, the every-team full-view rule and the key filter
+pub async fn resolve_team_activity_scope(
     lookup: &UserLookup,
     auth: &UserAPIKeyAuth,
     client: Option<PrismaClient<'_>>,
@@ -170,7 +169,7 @@ pub async fn resolve_team_daily_activity_scope(
     let teams = find_teams(client, team_ids.as_deref()).await?;
     let user_api_keys = restricted_user_keys(auth, client, team_ids.as_deref(), &teams).await?;
     Ok(TeamDailyActivityScope {
-        api_key_filter: scoped_api_key_filter(request.api_key, user_api_keys),
+        api_key_filter: scoped_api_key_filter(request.api_key_hash, user_api_keys),
         team_alias_metadata: team_alias_metadata(&teams),
         team_ids,
         exclude_team_ids,

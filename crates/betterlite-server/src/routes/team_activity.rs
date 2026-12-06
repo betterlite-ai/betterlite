@@ -20,7 +20,7 @@ use betterlite_server_management::team_activity::date_range::{
 };
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use betterlite_server_management::team_activity::scope::{
-    ApiKeyFilter, TeamDailyActivityScope, TeamScopeRequest, resolve_team_daily_activity_scope,
+    ApiKeyFilter, TeamDailyActivityScope, TeamScopeRequest, resolve_team_activity_scope,
 };
 use betterlite_server_management::team_activity::spend::team_user_spend_response;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
@@ -75,7 +75,8 @@ struct DailyActivityQuery {
     start_date: Option<String>,
     end_date: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
+    #[serde(rename = "api_key")]
+    api_key_hash: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
     exclude_team_ids: Option<String>,
@@ -94,20 +95,37 @@ async fn team_daily_activity(
     caller: Caller,
     Query(query): Query<DailyActivityQuery>,
 ) -> Result<Response, TeamActivityError> {
-    let Some(auth) = caller_auth(&caller) else {
+    let Some((auth, store, lookup)) = request_parts(&caller, &state)? else {
         return Ok(unauthenticated());
     };
-    let (store, lookup) = database_and_lookup(&state)?;
-    let scope = daily_scope(store, lookup, auth, &query).await?;
-    let page = daily_page(store, &scope, &query).await?;
+    let page = daily_page(store, lookup, auth, &query).await?;
     Ok(Json(page).into_response())
 }
 
-async fn daily_scope(
+// the caller and the two dependencies, or None when the request carries no caller at all
+fn request_parts<'state>(
+    caller: &'state Caller,
+    state: &'state TeamActivityState,
+) -> Result<
+    Option<(
+        &'state UserAPIKeyAuth,
+        &'state PostgresStore,
+        &'state UserLookup,
+    )>,
+    TeamActivityError,
+> {
+    let Some(auth) = caller_auth(caller) else {
+        return Ok(None);
+    };
+    let (store, lookup) = database_and_lookup(state)?;
+    Ok(Some((auth, store, lookup)))
+}
+
+async fn activity_scope(
     store: &PostgresStore,
     lookup: &UserLookup,
     auth: &UserAPIKeyAuth,
-    query: &DailyActivityQuery,
+    request: TeamScopeRequest<'_>,
 ) -> Result<TeamDailyActivityScope, TeamActivityError> {
     let availability = Availability::default();
     let client = PrismaClient {
@@ -115,24 +133,26 @@ async fn daily_scope(
         reader: store,
         availability: &availability,
     };
-    resolve_team_daily_activity_scope(
-        lookup,
-        auth,
-        Some(client),
-        TeamScopeRequest {
-            team_ids: query.team_ids.as_deref(),
-            exclude_team_ids: query.exclude_team_ids.as_deref(),
-            api_key: query.api_key.as_deref(),
-        },
-    )
-    .await
+    resolve_team_activity_scope(lookup, auth, Some(client), request).await
 }
 
 async fn daily_page(
     store: &PostgresStore,
-    scope: &TeamDailyActivityScope,
+    lookup: &UserLookup,
+    auth: &UserAPIKeyAuth,
     query: &DailyActivityQuery,
 ) -> Result<DailySpendPage, TeamActivityError> {
+    let scope = activity_scope(
+        store,
+        lookup,
+        auth,
+        TeamScopeRequest {
+            team_ids: query.team_ids.as_deref(),
+            exclude_team_ids: query.exclude_team_ids.as_deref(),
+            api_key_hash: query.api_key_hash.as_deref(),
+        },
+    )
+    .await?;
     let session = store
         .session()
         .await
@@ -146,7 +166,7 @@ async fn daily_page(
         store.clone(),
         Arc::new(SpendLogHistory::default()),
     );
-    let request = daily_page_request(scope, query);
+    let request = daily_page_request(&scope, query);
     get_daily_activity(&repository, &request)
         .await
         .map_err(pages_error)
@@ -182,16 +202,25 @@ async fn team_spend_by_user(
     caller: Caller,
     Query(query): Query<SpendByUserParams>,
 ) -> Result<Response, TeamActivityError> {
-    let Some(auth) = caller_auth(&caller) else {
+    let Some((auth, store, lookup)) = request_parts(&caller, &state)? else {
         return Ok(unauthenticated());
     };
-    let (store, lookup) = database_and_lookup(&state)?;
     let validated = validate_spend_by_user(SpendByUserQuery {
         team_ids: query.team_ids.as_deref(),
         start_date: query.start_date.as_deref(),
         end_date: query.end_date.as_deref(),
     })?;
-    let scope = spend_scope(store, lookup, auth, validated.team_ids).await?;
+    let scope = activity_scope(
+        store,
+        lookup,
+        auth,
+        TeamScopeRequest {
+            team_ids: Some(validated.team_ids),
+            exclude_team_ids: None,
+            api_key_hash: None,
+        },
+    )
+    .await?;
     let caller_user_id = key_identity(auth).user_id.unwrap_or_default();
     let response = team_user_spend_response(
         store,
@@ -202,31 +231,6 @@ async fn team_spend_by_user(
     )
     .await?;
     Ok(Json(response).into_response())
-}
-
-async fn spend_scope(
-    store: &PostgresStore,
-    lookup: &UserLookup,
-    auth: &UserAPIKeyAuth,
-    team_ids: &str,
-) -> Result<TeamDailyActivityScope, TeamActivityError> {
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    resolve_team_daily_activity_scope(
-        lookup,
-        auth,
-        Some(client),
-        TeamScopeRequest {
-            team_ids: Some(team_ids),
-            exclude_team_ids: None,
-            api_key: None,
-        },
-    )
-    .await
 }
 
 fn database_and_lookup(
@@ -262,5 +266,4 @@ fn pages_error(error: PagesError) -> TeamActivityError {
     }
 }
 
-#[cfg(test)]
 mod tests;
