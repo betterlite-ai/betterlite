@@ -10,4 +10,16 @@ deviations:
       paths are built and tested against LiteLLM's code, and the difference disappears once B3091
       carries the entity column.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L428-L448
+  - what: >-
+      A page or timezone value whose text is past i64 is clamped to i64::MAX or i64::MIN before
+      the ge=1 bound check and before the page call. LiteLLM parses the same text into an
+      arbitrary-precision Python int, so a positive page or either-signed timezone beyond i64 is
+      accepted and forwarded at its exact value, where betterlite forwards the clamped edge.
+      page_size is unaffected: a value that large fails its ge=1 or le=1000 check in both.
+    why: >-
+      UserActivityQuery carries i64 fields because the page request and the SQL offsets behind it
+      are i64, and Rust has no arbitrary-precision integer on this path. The HTTP outcome matches
+      for every value either side rejects; only the forwarded offset of an accepted page or
+      timezone past i64 differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2920-L2926
 kept_bugs: []

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use form_urlencoded::parse;
 use serde::Serialize;
 
@@ -50,53 +52,26 @@ impl UserActivityQuery {
 }
 
 pub fn decode(raw_query: Option<&str>) -> Result<UserActivityQuery, QueryIssues> {
-    let mut query = UserActivityQuery::new();
+    // Starlette's QueryParams keeps the last value of a repeated parameter, so only that one is validated
+    let values: BTreeMap<String, String> = parse(raw_query.unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect();
     let mut issues = Vec::new();
-    for (key, value) in parse(raw_query.unwrap_or_default().as_bytes()) {
-        let value = value.into_owned();
-        match key.as_ref() {
-            "start_date" => query.start_date = Some(value),
-            "end_date" => query.end_date = Some(value),
-            "model" => query.model = Some(value),
-            "api_key" => query.api_key_hash = Some(value),
-            "user_id" => query.user_id = Some(value),
-            "page" => query.page = integer(&mut issues, "page", &value).unwrap_or(query.page),
-            "page_size" => {
-                query.page_size =
-                    integer(&mut issues, "page_size", &value).unwrap_or(query.page_size);
-            }
-            "timezone" => query.timezone = integer(&mut issues, "timezone", &value),
-            "include_current_utc_day" => match boolean(&value) {
-                Some(flag) => query.include_current_utc_day = flag,
-                None => issues.push(issue(
-                    "bool_parsing",
-                    "include_current_utc_day",
-                    BOOL_MESSAGE,
-                )),
-            },
-            _ => {}
-        }
-    }
-    if query.page < 1 {
-        issues.push(issue(
-            "greater_than_equal",
-            "page",
-            "Input should be greater than or equal to 1",
-        ));
-    }
-    if query.page_size < 1 {
-        issues.push(issue(
-            "greater_than_equal",
-            "page_size",
-            "Input should be greater than or equal to 1",
-        ));
-    } else if query.page_size > PAGE_SIZE_LIMIT {
-        issues.push(issue(
-            "less_than_equal",
-            "page_size",
-            "Input should be less than or equal to 1000",
-        ));
-    }
+    let mut query = UserActivityQuery::new();
+    query.start_date = values.get("start_date").cloned();
+    query.end_date = values.get("end_date").cloned();
+    query.model = values.get("model").cloned();
+    query.api_key_hash = values.get("api_key").cloned();
+    query.user_id = values.get("user_id").cloned();
+    let (page, page_size) = decode_bounds(&values, &mut issues);
+    query.page = page;
+    query.page_size = page_size;
+    query.timezone = integer(
+        &mut issues,
+        "timezone",
+        values.get("timezone").map(String::as_str),
+    );
+    query.include_current_utc_day = flag(&values, &mut issues);
     if issues.is_empty() {
         Ok(query)
     } else {
@@ -104,13 +79,112 @@ pub fn decode(raw_query: Option<&str>) -> Result<UserActivityQuery, QueryIssues>
     }
 }
 
-fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: &str) -> Option<i64> {
-    match value.trim().parse::<i64>() {
-        Ok(parsed) => Some(parsed),
-        Err(_) => {
+fn decode_bounds(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> (i64, i64) {
+    let page = integer(issues, "page", values.get("page").map(String::as_str)).unwrap_or(PAGE);
+    if page < PAGE {
+        issues.push(issue(
+            "greater_than_equal",
+            "page",
+            "Input should be greater than or equal to 1",
+        ));
+    }
+    let page_size = integer(
+        issues,
+        "page_size",
+        values.get("page_size").map(String::as_str),
+    )
+    .unwrap_or(PAGE_SIZE);
+    if page_size < 1 {
+        issues.push(issue(
+            "greater_than_equal",
+            "page_size",
+            "Input should be greater than or equal to 1",
+        ));
+    } else if page_size > PAGE_SIZE_LIMIT {
+        issues.push(issue(
+            "less_than_equal",
+            "page_size",
+            "Input should be less than or equal to 1000",
+        ));
+    }
+    (page, page_size)
+}
+
+fn flag(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> bool {
+    let Some(text) = values.get("include_current_utc_day").map(String::as_str) else {
+        return false;
+    };
+    match boolean(text) {
+        Some(value) => value,
+        None => {
+            issues.push(issue(
+                "bool_parsing",
+                "include_current_utc_day",
+                BOOL_MESSAGE,
+            ));
+            false
+        }
+    }
+}
+
+fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: Option<&str>) -> Option<i64> {
+    let Some(text) = value else {
+        return None;
+    };
+    match parse_int_text(text) {
+        Some(parsed) => Some(parsed),
+        None => {
             issues.push(issue("int_parsing", name, INT_MESSAGE));
             None
         }
+    }
+}
+
+// pydantic reads an int from text: surrounding whitespace, one sign, digits with single underscores between them, and a zero fraction past a dot
+fn parse_int_text(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut characters = unsigned.chars().peekable();
+    let mut magnitude = 0_u128;
+    let mut after_digit = false;
+    let mut fraction = false;
+    let mut fraction_zero = false;
+    while let Some(character) = characters.next() {
+        if fraction {
+            if character != '0' {
+                return None;
+            }
+            fraction_zero = true;
+            continue;
+        }
+        if character == '.' {
+            fraction = true;
+            continue;
+        }
+        if character == '_' && after_digit && characters.peek().is_some_and(char::is_ascii_digit) {
+            continue;
+        }
+        let digit = character.to_digit(10)?;
+        magnitude = magnitude
+            .saturating_mul(10_u128)
+            .saturating_add(u128::from(digit));
+        after_digit = true;
+    }
+    if !after_digit || (fraction && !fraction_zero) {
+        return None;
+    }
+    Some(int_from_magnitude(magnitude, negative))
+}
+
+// pydantic keeps the arbitrary-precision total; the query carries i64, so a value past the range saturates at its sign's edge
+fn int_from_magnitude(magnitude: u128, negative: bool) -> i64 {
+    if negative {
+        i64::try_from(magnitude).map_or(i64::MIN, i64::saturating_neg)
+    } else {
+        i64::try_from(magnitude).unwrap_or(i64::MAX)
     }
 }
 

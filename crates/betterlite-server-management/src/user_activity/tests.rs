@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::future::Future;
 use std::io;
+use std::path::PathBuf;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,6 +21,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
@@ -354,6 +357,144 @@ fn page_bounds() {
     assert_eq!(allowed.page_size, 1000);
     let smallest = query::decode(Some("page_size=1")).unwrap();
     assert_eq!(smallest.page_size, 1);
+}
+
+#[test]
+fn integer_text_grammar() {
+    let underscored = query::decode(Some("page_size=1_000")).unwrap();
+    assert_eq!(underscored.page_size, 1000);
+
+    let fraction = query::decode(Some("page=1.0")).unwrap();
+    assert_eq!(fraction.page, 1);
+
+    let digits = query::decode(Some("page=12")).unwrap();
+    assert_eq!(digits.page, 12);
+
+    let signed = query::decode(Some("page=%2B2&timezone=-90")).unwrap();
+    assert_eq!(signed.page, 2);
+    assert_eq!(signed.timezone, Some(-90));
+
+    let spaced = query::decode(Some("page=%203%20&timezone=-1_000.000")).unwrap();
+    assert_eq!(spaced.page, 3);
+    assert_eq!(spaced.timezone, Some(-1000));
+
+    let negative_page = query::decode(Some("page=-99999999999999999999"))
+        .unwrap_err()
+        .0;
+    assert_eq!(negative_page.len(), 1);
+    assert_eq!(negative_page[0].kind, "greater_than_equal");
+    assert_eq!(negative_page[0].loc, ["query", "page"]);
+}
+
+#[rstest]
+#[case::trailing_dot("1.")]
+#[case::leading_dot(".5")]
+#[case::exponent("1e3")]
+#[case::leading_underscore("_1")]
+#[case::trailing_underscore("1_")]
+#[case::double_underscore("1__0")]
+#[case::underscore_before_fraction("1_.0")]
+#[case::underscore_after_fraction_dot("1._0")]
+#[case::underscore_in_fraction("1.0_0")]
+#[case::empty("")]
+#[case::space_only("%20")]
+#[case::hexadecimal("0x10")]
+#[case::non_ascii_digits("%D9%A4%D9%A2")]
+fn integer_text_rejections(#[case] spelling: &str) {
+    let raw = format!("page={spelling}");
+    let issues = query::decode(Some(&raw)).unwrap_err().0;
+    assert_eq!(
+        issues,
+        vec![QueryIssue {
+            kind: "int_parsing",
+            loc: ["query", "page"],
+            msg: String::from(
+                "Input should be a valid integer, unable to parse string as an integer"
+            ),
+        }],
+        "page={spelling}"
+    );
+}
+
+#[test]
+fn integer_text_clamps_past_i64() {
+    let huge_page = query::decode(Some("page=99999999999999999999")).unwrap();
+    assert_eq!(huge_page.page, i64::MAX);
+
+    let huge_zone = query::decode(Some("timezone=99999999999999999999")).unwrap();
+    assert_eq!(huge_zone.timezone, Some(i64::MAX));
+
+    let low_zone = query::decode(Some("timezone=-99999999999999999999")).unwrap();
+    assert_eq!(low_zone.timezone, Some(i64::MIN));
+
+    let huge_size = query::decode(Some("page_size=99999999999999999999"))
+        .unwrap_err()
+        .0;
+    assert_eq!(huge_size.len(), 1);
+    assert_eq!(huge_size[0].kind, "less_than_equal");
+    assert_eq!(huge_size[0].loc, ["query", "page_size"]);
+
+    let low_size = query::decode(Some("page_size=-99999999999999999999"))
+        .unwrap_err()
+        .0;
+    assert_eq!(low_size.len(), 1);
+    assert_eq!(low_size[0].kind, "greater_than_equal");
+}
+
+#[test]
+fn repeated_parameters_keep_the_last_value() {
+    let last_valid = query::decode(Some("page=abc&page=2")).unwrap();
+    assert_eq!(last_valid.page, 2);
+
+    let last_invalid = query::decode(Some("page=2&page=abc")).unwrap_err().0;
+    assert_eq!(last_invalid.len(), 1);
+    assert_eq!(last_invalid[0].kind, "int_parsing");
+
+    let model = query::decode(Some("model=first&model=second")).unwrap();
+    assert_eq!(model.model.as_deref(), Some("second"));
+
+    let size = query::decode(Some("page_size=1001&page_size=10")).unwrap();
+    assert_eq!(size.page_size, 10);
+
+    let last_size = query::decode(Some("page_size=10&page_size=1001"))
+        .unwrap_err()
+        .0;
+    assert_eq!(last_size.len(), 1);
+    assert_eq!(last_size[0].kind, "less_than_equal");
+}
+
+#[test]
+fn issue_order_follows_the_declared_fields() {
+    let issues = query::decode(Some(
+        "page=abc&page_size=0&timezone=abc&include_current_utc_day=maybe",
+    ))
+    .unwrap_err()
+    .0;
+    let kinds: Vec<&str> = issues.iter().map(|issue| issue.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "int_parsing",
+            "greater_than_equal",
+            "int_parsing",
+            "bool_parsing"
+        ]
+    );
+
+    let bounded_first = query::decode(Some("page=0&page_size=abc")).unwrap_err().0;
+    let kinds: Vec<&str> = bounded_first.iter().map(|issue| issue.kind).collect();
+    assert_eq!(kinds, ["greater_than_equal", "int_parsing"]);
+}
+
+// this corpus replay runs under the gate's replays_the_user_activity_query_corpus filter
+#[rstest]
+fn replays_the_user_activity_query_corpus(
+    #[files("fuzz/corpus/user_activity_query/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).unwrap();
+    if let Ok(text) = str::from_utf8(&bytes) {
+        drop(query::decode(Some(text)));
+    }
 }
 
 #[tokio::test]
