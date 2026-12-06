@@ -12,7 +12,7 @@ fn row(token: &str) -> LiteLLMVerificationToken {
         Some(token),
         "u1",
         UI_TEAM,
-        json!({"login_method": "username_password"}),
+        &json!({"login_method": "username_password"}),
     )
 }
 
@@ -42,7 +42,7 @@ async fn revoke_null_and_kept_tokens() {
                 None,
                 "u1",
                 UI_TEAM,
-                json!({"login_method": "username_password"}),
+                &json!({"login_method": "username_password"}),
             ),
             row(CALLER_TOKEN),
             row("other"),

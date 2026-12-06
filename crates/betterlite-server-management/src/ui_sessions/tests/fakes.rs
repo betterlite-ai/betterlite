@@ -1,15 +1,14 @@
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::ObjectAuditLog;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::password_policy::error::PasswordError;
@@ -19,51 +18,54 @@ use crate::ui_sessions::ports::{
     UiSessionRows, UserPasswords,
 };
 
-pub const UI_TEAM: &str = "litellm-dashboard";
-pub const OTHER_TEAM: &str = "team-other";
-pub const CALLER_TOKEN: &str = "hashed-caller-token";
+pub(super) const UI_TEAM: &str = "litellm-dashboard";
+pub(super) const OTHER_TEAM: &str = "team-other";
+pub(super) const CALLER_TOKEN: &str = "hashed-caller-token";
 
-pub fn caller(team_id: &str, user_id: Option<&str>, token: Option<&str>) -> UserAPIKeyAuth {
-    caller_with_metadata(
-        team_id,
-        user_id,
-        token,
-        json!({"login_method": "username_password"}),
-    )
+pub(super) fn caller(team_id: &str, user_id: Option<&str>, token: Option<&str>) -> UserAPIKeyAuth {
+    caller_with_metadata(team_id, user_id, token, &password_metadata())
 }
 
-pub fn caller_with_metadata(
+fn password_metadata() -> JsonValue {
+    json!({"login_method": "username_password"})
+}
+
+// Both fixtures build one row of Litellm fields and deserialize it; only the target type differs.
+fn from_fields<T: DeserializeOwned>(
+    token: Option<&str>,
+    user_id: Option<&str>,
+    team_id: &str,
+    metadata: &JsonValue,
+) -> T {
+    let fields = json!({
+        "token": token,
+        "user_id": user_id,
+        "team_id": team_id,
+        "metadata": metadata,
+    });
+    serde_json::from_value(fields).unwrap()
+}
+
+pub(super) fn caller_with_metadata(
     team_id: &str,
     user_id: Option<&str>,
     token: Option<&str>,
-    metadata: JsonValue,
+    metadata: &JsonValue,
 ) -> UserAPIKeyAuth {
-    let fields = json!({
-        "user_id": user_id,
-        "team_id": team_id,
-        "token": token,
-        "metadata": metadata,
-    });
-    let dict: BTreeMap<String, JsonData> = serde_json::from_value(fields).unwrap();
+    let dict = from_fields(token, user_id, team_id, metadata);
     UserAPIKeyAuth::construct(AuthInput::Dict(dict)).unwrap()
 }
 
-pub fn session_row(
+pub(super) fn session_row(
     token: Option<&str>,
     user_id: &str,
     team_id: &str,
-    metadata: JsonValue,
+    metadata: &JsonValue,
 ) -> LiteLLMVerificationToken {
-    let value = json!({
-        "token": token,
-        "user_id": user_id,
-        "team_id": team_id,
-        "metadata": metadata,
-    });
-    serde_json::from_value(value).unwrap()
+    from_fields(token, Some(user_id), team_id, metadata)
 }
 
-pub fn token_of(row: &LiteLLMVerificationToken) -> String {
+pub(super) fn token_of(row: &LiteLLMVerificationToken) -> String {
     row.token
         .as_ref()
         .map(|token| token.expose_secret().to_owned())
@@ -71,7 +73,7 @@ pub fn token_of(row: &LiteLLMVerificationToken) -> String {
 }
 
 #[derive(Default)]
-pub struct FakePasswords {
+pub(super) struct FakePasswords {
     pub stored: Option<String>,
     pub reads: Mutex<usize>,
     pub writes: Mutex<Vec<String>>,
@@ -95,7 +97,7 @@ impl UserPasswords for FakePasswords {
 }
 
 #[derive(Default)]
-pub struct FakeRows {
+pub(super) struct FakeRows {
     pub rows: Vec<LiteLLMVerificationToken>,
     pub found: Option<LiteLLMVerificationToken>,
     pub deleted: Mutex<Vec<String>>,
@@ -123,19 +125,17 @@ impl UiSessionRows for FakeRows {
     }
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
-        self.deleted
-            .lock()
-            .unwrap()
-            .extend_from_slice(hashed_tokens);
-        if self.fail_delete {
-            return Err(injected("session delete"));
-        }
-        Ok(())
+        log_tokens(
+            &self.deleted,
+            self.fail_delete,
+            "session delete",
+            hashed_tokens,
+        )
     }
 }
 
 #[derive(Default)]
-pub struct FakeArchive {
+pub(super) struct FakeArchive {
     pub archived: Mutex<Vec<Vec<String>>>,
     pub changed_by: Mutex<Vec<Option<String>>>,
     pub fail: bool,
@@ -163,7 +163,7 @@ impl SessionArchive for FakeArchive {
 }
 
 #[derive(Default)]
-pub struct FakeEviction {
+pub(super) struct FakeEviction {
     pub evicted: Mutex<Vec<String>>,
     pub fail: bool,
 }
@@ -171,18 +171,11 @@ pub struct FakeEviction {
 #[async_trait]
 impl SessionEviction for FakeEviction {
     async fn evict(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
-        self.evicted
-            .lock()
-            .unwrap()
-            .extend_from_slice(hashed_tokens);
-        if self.fail {
-            return Err(injected("cache eviction"));
-        }
-        Ok(())
+        log_tokens(&self.evicted, self.fail, "cache eviction", hashed_tokens)
     }
 }
 
-pub struct FakeHasher {
+pub(super) struct FakeHasher {
     pub verify: bool,
     pub hashed: Mutex<Vec<String>>,
 }
@@ -210,7 +203,7 @@ impl PasswordHashing for FakeHasher {
 }
 
 #[derive(Default)]
-pub struct FakeBreach {
+pub(super) struct FakeBreach {
     pub breached: bool,
     pub checked: Mutex<Vec<String>>,
 }
@@ -230,7 +223,7 @@ impl BreachScreening for FakeBreach {
 }
 
 #[derive(Debug, Clone)]
-pub struct AuditRecord {
+pub(super) struct AuditRecord {
     pub object_id: String,
     pub action: AuditAction,
     pub litellm_changed_by: Option<String>,
@@ -242,7 +235,7 @@ pub struct AuditRecord {
 }
 
 #[derive(Default)]
-pub struct RecordingAudit {
+pub(super) struct RecordingAudit {
     pub entries: Mutex<Vec<AuditRecord>>,
 }
 
@@ -260,6 +253,19 @@ impl UiSessionAudit for RecordingAudit {
             after_value: entry.after_value.map(str::to_owned),
         });
     }
+}
+
+fn log_tokens(
+    target: &Mutex<Vec<String>>,
+    fail: bool,
+    stage: &str,
+    hashed_tokens: &[String],
+) -> Result<(), UiSessionError> {
+    target.lock().unwrap().extend_from_slice(hashed_tokens);
+    if fail {
+        return Err(injected(stage));
+    }
+    Ok(())
 }
 
 fn injected(stage: &str) -> UiSessionError {

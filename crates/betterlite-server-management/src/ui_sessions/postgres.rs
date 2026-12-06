@@ -13,6 +13,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use deadpool_postgres::GenericClient as _;
+use tokio_postgres::types::ToSql;
 
 use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, UiSessionRows, UserPasswords};
@@ -36,18 +37,7 @@ pub struct PostgresUiSessions {
 #[async_trait]
 impl UserPasswords for PostgresUiSessions {
     async fn stored_password(&self, user_id: &str) -> Result<Option<String>, UiSessionError> {
-        let client = self.store.session().await.map_err(store_failure)?;
-        let row = client
-            .query_opt(USER_PASSWORD_SQL, &[&user_id])
-            .await
-            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let password: Option<String> = row
-            .try_get(0)
-            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-        Ok(password)
+        query_optional_text(&self.store, USER_PASSWORD_SQL, &[&user_id]).await
     }
 
     async fn write_password(&self, user_id: &str, hash: &str) -> Result<(), UiSessionError> {
@@ -78,17 +68,10 @@ impl UiSessionRows for PostgresUiSessions {
         &self,
         hashed_token: &str,
     ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
-        let client = self.store.session().await.map_err(store_failure)?;
-        let row = client
-            .query_opt(SESSION_SQL, &[&hashed_token])
-            .await
-            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-        let Some(row) = row else {
+        let Some(text) = query_optional_text(&self.store, SESSION_SQL, &[&hashed_token]).await?
+        else {
             return Ok(None);
         };
-        let text: String = row
-            .try_get(0)
-            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
         decode_token_record(text.as_bytes())
             .map(Some)
             .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))
@@ -132,6 +115,25 @@ impl SessionArchive for PostgresUiSessions {
             .await
             .map_err(|driver| store_failure(backend::<Infallible>(driver)))
     }
+}
+
+// One optional row's text: the read both the stored password and the single session lookup share.
+async fn query_optional_text(
+    store: &PostgresStore,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Option<String>, UiSessionError> {
+    let client = store.session().await.map_err(store_failure)?;
+    let found = client
+        .query_opt(sql, params)
+        .await
+        .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+    let Some(record) = found else {
+        return Ok(None);
+    };
+    record
+        .try_get(0)
+        .map_err(|driver| store_failure(backend::<Infallible>(driver)))
 }
 
 fn decode_rows(

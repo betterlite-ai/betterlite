@@ -88,9 +88,15 @@ async fn run_steps(input: &Input) -> HelperResult {
 async fn run_step(world: &World, step: &Step) -> HelperResult {
     match step.function {
         Function::ChangePassword => change_step(world, step).await,
-        Function::Revoke => revoke_step(world, step).await,
-        Function::Logout => logout_step(world, step).await,
+        Function::Revoke => session_step(world, step, SessionAction::Revoke).await,
+        Function::Logout => session_step(world, step, SessionAction::Logout).await,
     }
+}
+
+#[derive(Clone, Copy)]
+enum SessionAction {
+    Revoke,
+    Logout,
 }
 
 async fn change_step(world: &World, step: &Step) -> HelperResult {
@@ -106,20 +112,13 @@ async fn change_step(world: &World, step: &Step) -> HelperResult {
         current_password: SecretString::from(step.current_password.clone()),
         new_password: SecretString::from(step.new_password.clone()),
     };
-    let passwords: Option<&dyn UserPasswords> = if step.database { Some(world) } else { None };
-    let sessions: Option<&dyn UiSessionRows> = if step.database { Some(world) } else { None };
-    let archive: Option<&dyn SessionArchive> = if step.database { Some(world) } else { None };
-    let eviction: Option<&dyn SessionEviction> = if step.database { Some(world) } else { None };
+    let passwords: Option<&dyn UserPasswords> = step.database.then_some(world);
     let hasher: &dyn PasswordHashing = world;
     let breach: &dyn BreachScreening = world;
     let audit: &dyn UiSessionAudit = world;
     let deps = ChangePasswordDeps {
         passwords,
-        revocation: Revocation {
-            sessions,
-            archive,
-            eviction,
-        },
+        revocation: revocation_for(world, step),
         hasher,
         policy: &settings,
         breach,
@@ -129,48 +128,50 @@ async fn change_step(world: &World, step: &Step) -> HelperResult {
     Ok(change_answer(outcome))
 }
 
-async fn revoke_step(world: &World, step: &Step) -> HelperResult {
-    world.configure(&step.failures, false, false);
-    let caller = caller_auth(&step.caller)?;
-    let user_id = step.caller.user_id.as_deref().unwrap_or_default();
-    let sessions: Option<&dyn UiSessionRows> = if step.database { Some(world) } else { None };
-    let archive: Option<&dyn SessionArchive> = if step.database { Some(world) } else { None };
-    let eviction: Option<&dyn SessionEviction> = if step.database { Some(world) } else { None };
-    let revocation = Revocation {
+fn revocation_for<'a>(world: &'a World, step: &Step) -> Revocation<'a> {
+    let sessions: Option<&dyn UiSessionRows> = step.database.then_some(world);
+    let archive: Option<&dyn SessionArchive> = step.database.then_some(world);
+    let eviction: Option<&dyn SessionEviction> = step.database.then_some(world);
+    Revocation {
         sessions,
         archive,
         eviction,
-    };
-    let revoked = revoke_ui_session_keys(
-        &revocation,
-        &caller,
-        user_id,
-        step.keep_hashed_token.as_deref(),
-        step.changed_by.as_deref(),
-    )
-    .await;
-    Ok(json!({"function": "revoke", "revoked": revoked}))
+    }
 }
 
-async fn logout_step(world: &World, step: &Step) -> HelperResult {
+async fn session_step(world: &World, step: &Step, action: SessionAction) -> HelperResult {
     world.configure(&step.failures, false, false);
     let caller = caller_auth(&step.caller)?;
-    let sessions: Option<&dyn UiSessionRows> = if step.database { Some(world) } else { None };
-    let archive: Option<&dyn SessionArchive> = if step.database { Some(world) } else { None };
-    let eviction: Option<&dyn SessionEviction> = if step.database { Some(world) } else { None };
-    let closing = Logout {
-        sessions,
-        archive,
-        eviction,
-    };
-    match logout(&closing, &caller).await {
-        Ok(outcome) => Ok(json!({
-            "function": "logout",
-            "status": 200,
-            "body": {"message": outcome.message},
-            "set_cookie": CLEAR_SESSION_COOKIE,
-        })),
-        Err(error) => Ok(error_answer("logout", &error)),
+    let revocation = revocation_for(world, step);
+    match action {
+        SessionAction::Revoke => {
+            let user_id = step.caller.user_id.as_deref().unwrap_or_default();
+            let revoked = revoke_ui_session_keys(
+                &revocation,
+                &caller,
+                user_id,
+                step.keep_hashed_token.as_deref(),
+                step.changed_by.as_deref(),
+            )
+            .await;
+            Ok(json!({"function": "revoke", "revoked": revoked}))
+        }
+        SessionAction::Logout => {
+            let closing = Logout {
+                sessions: revocation.sessions,
+                archive: revocation.archive,
+                eviction: revocation.eviction,
+            };
+            match logout(&closing, &caller).await {
+                Ok(outcome) => Ok(json!({
+                    "function": "logout",
+                    "status": 200,
+                    "body": {"message": outcome.message},
+                    "set_cookie": CLEAR_SESSION_COOKIE,
+                })),
+                Err(error) => Ok(error_answer("logout", &error)),
+            }
+        }
     }
 }
 

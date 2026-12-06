@@ -7,7 +7,7 @@ mod password;
 mod postgres_support;
 mod revoke;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -74,10 +74,10 @@ async fn postgres_rows_and_failures() {
     let world = World::open().await;
     check_reads(&world).await;
     revoke_keeps_caller(&world).await;
-    failed_archive(&world).await;
-    failed_delete(&world).await;
-    failed_read(&world).await;
-    failed_cache(&world).await;
+    failed_revocation(&world, FailureStage::Archive).await;
+    failed_revocation(&world, FailureStage::Delete).await;
+    failed_revocation(&world, FailureStage::Read).await;
+    failed_revocation(&world, FailureStage::Cache).await;
     logout_flow(&world).await;
     logout_stage_failures(&world).await;
     logout_cache_failure(&world).await;
@@ -121,34 +121,73 @@ async fn revoke_keeps_caller(world: &World) {
     assert_eq!(*world.eviction.evicted.lock().unwrap(), ["other"]);
 }
 
-async fn failed_archive(world: &World) {
-    world
-        .harness
-        .exec(
-            INSERT_SESSION,
-            &[&"second", &"u1", &UI_TEAM, &SESSION_METADATA],
-        )
-        .await;
-    world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
-    let revocation = world.revocation();
-    assert_eq!(
-        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
-        0
-    );
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 1);
-    assert!(world.harness.text(SELECT_TOKENS).await.contains("second"));
-    world.harness.exec(CLEAR_FAILURES, &[]).await;
+#[derive(Clone, Copy)]
+enum FailureStage {
+    Archive,
+    Delete,
+    Read,
+    Cache,
 }
 
-async fn failed_delete(world: &World) {
-    world.harness.exec(INSERT_FAILURE, &[&"delete"]).await;
-    let revocation = world.revocation();
+// Each failing revocation stage answers zero, leaves the stages before it done and evicts nothing.
+async fn failed_revocation(world: &World, stage: FailureStage) {
+    let failing = FakeEviction {
+        evicted: Mutex::new(Vec::new()),
+        fail: true,
+    };
+    let eviction = if matches!(stage, FailureStage::Cache) {
+        &failing
+    } else {
+        &world.eviction
+    };
+    prepare_stage(world, stage).await;
+    let revocation = Revocation {
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(eviction),
+    };
     assert_eq!(
         revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
         0
     );
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 2);
-    assert!(world.harness.text(SELECT_TOKENS).await.contains("second"));
+    finish_stage(world, stage).await;
+}
+
+async fn prepare_stage(world: &World, stage: FailureStage) {
+    match stage {
+        FailureStage::Archive => {
+            insert_session(&world.harness, "second").await;
+            world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+        }
+        FailureStage::Delete => world.harness.exec(INSERT_FAILURE, &[&"delete"]).await,
+        FailureStage::Read => {
+            world.harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
+            assert!(world.sessions.sessions_for_user("u1").await.is_err());
+        }
+        FailureStage::Cache => {}
+    }
+}
+
+async fn finish_stage(world: &World, stage: FailureStage) {
+    match stage {
+        FailureStage::Read => world.harness.exec(RENAME_SESSIONS_BACK, &[]).await,
+        FailureStage::Archive | FailureStage::Delete => {
+            world.harness.exec(CLEAR_FAILURES, &[]).await
+        }
+        FailureStage::Cache => {}
+    }
+    let archived = match stage {
+        FailureStage::Archive => 1,
+        FailureStage::Delete | FailureStage::Read => 2,
+        FailureStage::Cache => 3,
+    };
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, archived);
+    if !matches!(stage, FailureStage::Read) {
+        assert_eq!(
+            world.harness.text(SELECT_TOKENS).await.contains("second"),
+            !matches!(stage, FailureStage::Cache)
+        );
+    }
     assert!(
         !world
             .eviction
@@ -157,38 +196,15 @@ async fn failed_delete(world: &World) {
             .unwrap()
             .contains(&"second".to_owned())
     );
-    world.harness.exec(CLEAR_FAILURES, &[]).await;
 }
 
-async fn failed_read(world: &World) {
-    world.harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
-    assert!(world.sessions.sessions_for_user("u1").await.is_err());
-    let revocation = world.revocation();
-    assert_eq!(
-        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
-        0
-    );
-    world.harness.exec(RENAME_SESSIONS_BACK, &[]).await;
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 2);
-}
-
-async fn failed_cache(world: &World) {
-    let failing_cache = FakeEviction {
-        fail: true,
-        // ast-grep-ignore: no-default-struct-update - the fixture names only the field this case reads
-        ..FakeEviction::default()
-    };
-    let revocation = Revocation {
-        sessions: Some(&world.sessions),
-        archive: Some(&world.sessions),
-        eviction: Some(&failing_cache),
-    };
-    assert_eq!(
-        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
-        0
-    );
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 3);
-    assert!(!world.harness.text(SELECT_TOKENS).await.contains("second"));
+async fn insert_session(harness: &PostgresHarness, token: &str) {
+    harness
+        .exec(
+            INSERT_SESSION,
+            &[&token, &"u1", &UI_TEAM, &SESSION_METADATA],
+        )
+        .await;
 }
 
 async fn logout_flow(world: &World) {

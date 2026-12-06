@@ -15,6 +15,9 @@ use crate::ui_sessions::change::{
 };
 use crate::ui_sessions::decode::decode_password_change_request;
 use crate::ui_sessions::error::UiSessionError;
+use crate::ui_sessions::ports::{
+    SessionArchive, SessionEviction, UiSessionAudit, UiSessionRows, UserPasswords,
+};
 use crate::ui_sessions::revoke::Revocation;
 use crate::ui_sessions::session_kind::CallerFields;
 
@@ -51,32 +54,30 @@ impl World {
     }
 
     fn deps(&self) -> ChangePasswordDeps<'_> {
-        ChangePasswordDeps {
-            passwords: Some(&self.passwords),
-            revocation: Revocation {
-                sessions: Some(&self.rows),
-                archive: Some(&self.archive),
-                eviction: Some(&self.eviction),
-            },
-            hasher: &self.hasher,
-            policy: &self.policy,
-            breach: &self.breach,
-            audit: Some(&self.audit),
-        }
+        self.deps_with_database(true)
     }
 
     fn deps_without_db(&self) -> ChangePasswordDeps<'_> {
+        self.deps_with_database(false)
+    }
+
+    fn deps_with_database(&self, database: bool) -> ChangePasswordDeps<'_> {
+        let passwords: Option<&dyn UserPasswords> = database.then_some(&self.passwords);
+        let sessions: Option<&dyn UiSessionRows> = database.then_some(&self.rows);
+        let archive: Option<&dyn SessionArchive> = database.then_some(&self.archive);
+        let eviction: Option<&dyn SessionEviction> = database.then_some(&self.eviction);
+        let audit: &dyn UiSessionAudit = &self.audit;
         ChangePasswordDeps {
-            passwords: None,
+            passwords,
             revocation: Revocation {
-                sessions: None,
-                archive: None,
-                eviction: None,
+                sessions,
+                archive,
+                eviction,
             },
             hasher: &self.hasher,
             policy: &self.policy,
             breach: &self.breach,
-            audit: Some(&self.audit),
+            audit: Some(audit),
         }
     }
 }
@@ -196,13 +197,13 @@ async fn change_session_kind() {
         UI_TEAM,
         Some("u1"),
         Some(CALLER_TOKEN),
-        json!({"login_method": "sso"}),
+        &json!({"login_method": "sso"}),
     );
     let error = change_password(&world.deps(), &sso, &request(CURRENT, NEW))
         .await
         .unwrap_err();
     assert!(matches!(error, UiSessionError::NotPasswordSession));
-    let missing = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), json!({}));
+    let missing = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), &json!({}));
     let error = change_password(&world.deps(), &missing, &request(CURRENT, NEW))
         .await
         .unwrap_err();
@@ -325,19 +326,19 @@ async fn change_keep_current_revoke_others() {
             Some(CALLER_TOKEN),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         ),
         session_row(
             Some("other1"),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         ),
         session_row(
             Some("other2"),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         ),
     ];
     change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
@@ -404,7 +405,7 @@ async fn change_write_failure_no_revoke() {
         Some("other"),
         "u1",
         UI_TEAM,
-        json!({"login_method": "username_password"}),
+        &json!({"login_method": "username_password"}),
     )];
     let error = change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await
@@ -427,15 +428,15 @@ async fn change_forced_reset_session_unchanged() {
         "allowed_routes": ["/user/password/change", "/session/logout"],
     });
     world.rows.rows = vec![
-        session_row(Some(CALLER_TOKEN), "u1", UI_TEAM, metadata.clone()),
+        session_row(Some(CALLER_TOKEN), "u1", UI_TEAM, &metadata),
         session_row(
             Some("other"),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         ),
     ];
-    let caller = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), metadata.clone());
+    let caller = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), &metadata);
     change_password(&world.deps(), &caller, &request(CURRENT, NEW))
         .await
         .unwrap();
@@ -463,7 +464,7 @@ async fn change_revocation_failure_still_success() {
         Some("other"),
         "u1",
         UI_TEAM,
-        json!({"login_method": "username_password"}),
+        &json!({"login_method": "username_password"}),
     )];
     let response = change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await

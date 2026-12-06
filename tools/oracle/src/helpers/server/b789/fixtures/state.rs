@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
@@ -92,6 +92,30 @@ impl World {
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&failure)
     }
+
+    fn readable_rows(
+        &self,
+    ) -> Result<MutexGuard<'_, Vec<LiteLLMVerificationToken>>, UiSessionError> {
+        if self.failing(Failure::Read) {
+            return Err(UiSessionError::Store(StoreError::without_source(
+                "session read",
+            )));
+        }
+        Ok(self.rows.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn record_or_fail(
+        &self,
+        failure: Failure,
+        stage: &str,
+        effect: String,
+    ) -> Result<(), UiSessionError> {
+        if self.failing(failure) {
+            return Err(UiSessionError::Store(StoreError::without_source(stage)));
+        }
+        self.record(effect);
+        Ok(())
+    }
 }
 
 fn session_row(seed: &SessionSeed) -> Result<LiteLLMVerificationToken, Box<HelperError>> {
@@ -131,51 +155,38 @@ impl UiSessionRows for World {
         &self,
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
-        if self.failing(Failure::Read) {
-            return Err(UiSessionError::Store(StoreError::without_source(
-                "session read",
-            )));
-        }
-        let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        let selected = rows
+        let rows = self.readable_rows()?;
+        Ok(rows
             .iter()
             .filter(|row| {
                 row.user_id.as_deref() == Some(user_id)
                     && row.team_id.as_deref() == Some(UI_TEAM_ID)
             })
             .cloned()
-            .collect();
-        Ok(selected)
+            .collect())
     }
 
     async fn find_session(
         &self,
         hashed_token: &str,
     ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
-        if self.failing(Failure::Read) {
-            return Err(UiSessionError::Store(StoreError::without_source(
-                "session read",
-            )));
-        }
-        let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = rows
+        let rows = self.readable_rows()?;
+        Ok(rows
             .iter()
             .find(|row| {
                 row.token
                     .as_ref()
                     .is_some_and(|token| token.expose_secret() == hashed_token)
             })
-            .cloned();
-        Ok(found)
+            .cloned())
     }
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
-        if self.failing(Failure::Delete) {
-            return Err(UiSessionError::Store(StoreError::without_source(
-                "session delete",
-            )));
-        }
-        self.record(format!("delete:{}", hashed_tokens.join(",")));
+        self.record_or_fail(
+            Failure::Delete,
+            "session delete",
+            format!("delete:{}", hashed_tokens.join(",")),
+        )?;
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         rows.retain(|row| match row.token.as_ref() {
             Some(token) => !hashed_tokens
@@ -215,13 +226,11 @@ impl SessionArchive for World {
 #[async_trait]
 impl SessionEviction for World {
     async fn evict(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
-        if self.failing(Failure::Cache) {
-            return Err(UiSessionError::Store(StoreError::without_source(
-                "cache eviction",
-            )));
-        }
-        self.record(format!("evict:{}", hashed_tokens.join(",")));
-        Ok(())
+        self.record_or_fail(
+            Failure::Cache,
+            "cache eviction",
+            format!("evict:{}", hashed_tokens.join(",")),
+        )
     }
 }
 

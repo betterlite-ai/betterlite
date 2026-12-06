@@ -5,7 +5,8 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::http::header::{HeaderValue, SET_COOKIE};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
+use betterlite_server_management::proxy_request_contracts::user::ChangePasswordRequest;
 use betterlite_server_management::ui_sessions::change::change_password as apply_password_change;
 use betterlite_server_management::ui_sessions::decode::decode_password_change_request;
 use betterlite_server_management::ui_sessions::error::UiSessionError;
@@ -25,6 +26,52 @@ struct SessionLogoutResponse {
     message: &'static str,
 }
 
+// One place turns a management call's result into the route's answer: the value as HTTP, or the typed envelope for the failure.
+fn respond<T: IntoResponse>(outcome: Result<T, UiSessionError>) -> Response {
+    match outcome {
+        Ok(value) => value.into_response(),
+        Err(failure) => error::response(failure),
+    }
+}
+
+fn logout_response(message: &'static str) -> Response {
+    let mut response = (StatusCode::OK, Json(SessionLogoutResponse { message })).into_response();
+    // A failing stage never reaches this point, so the cookie survives an archive, delete or cache error.
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, HeaderValue::from_static(CLEAR_SESSION_COOKIE));
+    response
+}
+
+enum SessionCall {
+    Change(ChangePasswordRequest),
+    Logout,
+}
+
+// Both endpoints share the caller gate and the answer envelope; only the management call and its success body differ.
+async fn invoke(state: &UiSessionState, context: &AuthContext, call: SessionCall) -> Response {
+    let absent = match &call {
+        SessionCall::Change(_) => UiSessionError::NotPasswordSession,
+        SessionCall::Logout => UiSessionError::NotUiSession,
+    };
+    // Without a key record behind the credential there is neither a password login session nor a revocable UI token.
+    let Some(caller) = context.principal.source_key.0.as_ref() else {
+        return error::response(absent);
+    };
+    match call {
+        SessionCall::Change(request) => respond(
+            apply_password_change(&state.change_deps(), caller, &request)
+                .await
+                .map(|body| (StatusCode::OK, Json(body))),
+        ),
+        SessionCall::Logout => respond(
+            apply_logout(&state.logout_deps(), caller)
+                .await
+                .map(|outcome| logout_response(outcome.message)),
+        ),
+    }
+}
+
 // POST /user/password/change: FastAPI validates the body before the endpoint, so a malformed body 422s ahead of the database and session checks.
 pub(crate) async fn change_password(
     State(state): State<Arc<UiSessionState>>,
@@ -35,14 +82,7 @@ pub(crate) async fn change_password(
         Ok(request) => request,
         Err(decode_error) => return error::response(decode_error),
     };
-    let Some(caller) = context.principal.source_key.0.as_ref() else {
-        // No key record behind the credential: neither a password login session nor a revocable UI token.
-        return error::response(UiSessionError::NotPasswordSession);
-    };
-    match apply_password_change(&state.change_deps(), caller, &request).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(failure) => error::response(failure),
-    }
+    invoke(&state, &context, SessionCall::Change(request)).await
 }
 
 // POST /session/logout: no body or key selector, so the token comes only from the authenticated caller.
@@ -50,24 +90,5 @@ pub(crate) async fn logout(
     State(state): State<Arc<UiSessionState>>,
     Extension(context): Extension<AuthContext>,
 ) -> Response {
-    let Some(caller) = context.principal.source_key.0.as_ref() else {
-        return error::response(UiSessionError::NotUiSession);
-    };
-    match apply_logout(&state.logout_deps(), caller).await {
-        Ok(outcome) => {
-            let mut answer = (
-                StatusCode::OK,
-                Json(SessionLogoutResponse {
-                    message: outcome.message,
-                }),
-            )
-                .into_response();
-            // A failing stage never reaches this point, so the cookie survives an archive, delete or cache error.
-            answer
-                .headers_mut()
-                .insert(SET_COOKIE, HeaderValue::from_static(CLEAR_SESSION_COOKIE));
-            answer
-        }
-        Err(failure) => error::response(failure),
-    }
+    invoke(&state, &context, SessionCall::Logout).await
 }

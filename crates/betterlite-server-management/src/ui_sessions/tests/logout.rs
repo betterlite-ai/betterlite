@@ -13,7 +13,7 @@ fn session() -> FakeRows {
             Some(CALLER_TOKEN),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         )),
         // ast-grep-ignore: no-default-struct-update - the fixture names only the fields this case reads
         ..FakeRows::default()
@@ -34,7 +34,7 @@ async fn logout_sso_session_allowed() {
         UI_TEAM,
         Some("u1"),
         Some(CALLER_TOKEN),
-        json!({"login_method": "sso"}),
+        &json!({"login_method": "sso"}),
     );
     let outcome = logout(&closing, &caller).await.unwrap();
     assert_eq!(outcome.message, "Session revoked.");
@@ -152,7 +152,7 @@ async fn logout_delete_failure() {
             Some(CALLER_TOKEN),
             "u1",
             UI_TEAM,
-            json!({"login_method": "username_password"}),
+            &json!({"login_method": "username_password"}),
         )),
         fail_delete: true,
         // ast-grep-ignore: no-default-struct-update - the fixture names only the fields this case reads
