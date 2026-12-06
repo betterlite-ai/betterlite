@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use self::fixtures::database::TestDatabase;
 use self::support::{
     ContextFixture, FailAt, FailingCache, FailingStore, MemoryStore, REGISTRY_KEY, RecordingCache,
-    capture_warnings, create, customer, request,
+    blocked_customer, capture_warnings, create, customer, request,
 };
 use super::budget::new_budget_request;
 use super::cache::end_user_cache_keys;
@@ -29,6 +29,7 @@ use super::error::{BlockError, CustomerCreateError};
 use super::permissions::{
     DbObjectPermissionUpdates, ObjectPermissionUpdates, handle_customer_object_permission_update,
 };
+use super::rows::{BlockUsersResponse, DeleteCustomersResponse, UnblockUsersResponse};
 use super::service::{block_customers, unblock_error_message};
 use super::store::PostgresCustomerStore;
 use crate::object_permissions::error::ObjectPermissionError;
@@ -437,6 +438,30 @@ fn end_user_cache_keys_keep_every_id_then_the_registry() {
             "end_user_id:b".to_owned(),
             REGISTRY_KEY.to_owned(),
         ]
+    );
+}
+
+#[test]
+fn response_contracts_keep_the_pinned_fields() {
+    let blocked = serde_json::to_value(BlockUsersResponse {
+        blocked_users: vec![blocked_customer("a")],
+    })
+    .unwrap();
+    assert_eq!(blocked["blocked_users"][0]["user_id"], "a");
+    assert_eq!(blocked["blocked_users"][0]["blocked"], true);
+    let unblock = serde_json::to_value(UnblockUsersResponse {
+        blocked_users: vec!["a".to_owned()],
+    })
+    .unwrap();
+    assert_eq!(unblock, serde_json::json!({"blocked_users": ["a"]}));
+    let delete = serde_json::to_value(DeleteCustomersResponse {
+        deleted_customers: 2,
+        message: "removed".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        delete,
+        serde_json::json!({"deleted_customers": 2, "message": "removed"})
     );
 }
 
