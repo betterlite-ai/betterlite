@@ -220,7 +220,7 @@ async fn post_info_v2(
 ) -> Response {
     let request = match request_from_body(&body) {
         Ok(request) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = match default_management_auth(source_key.as_ref()) {
@@ -241,31 +241,37 @@ async fn post_info_v2(
 }
 
 // the v2 body's one validation path: an absent body is the 422 info_key_fn_v2 raises, bad JSON a 422
-fn request_from_body(body: &Bytes) -> Result<KeyRequest, Response> {
+fn request_from_body(body: &Bytes) -> Result<KeyRequest, Box<Response>> {
     let value: JsonData = if body.is_empty() {
         JsonData::Null
     } else {
         match serde_json::from_slice(body) {
             Ok(value) => value,
-            Err(error) => return Err(validation_error(&format!("malformed JSON body: {error}"))),
+            Err(error) => {
+                return Err(Box::new(validation_error(&format!(
+                    "malformed JSON body: {error}"
+                ))));
+            }
         }
     };
     match &value {
-        JsonData::Null => return Err(denial_response(&malformed_request_exception())),
+        JsonData::Null => return Err(Box::new(denial_response(&malformed_request_exception()))),
         JsonData::Object(_) => {}
         JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
-            return Err(validation_error("the request body is not a JSON object"));
+            return Err(Box::new(validation_error(
+                "the request body is not a JSON object",
+            )));
         }
     }
     let plain = match serde_json::to_value(&value) {
         Ok(plain) => plain,
         Err(error) => {
-            return Err(validation_error(&format!(
+            return Err(Box::new(validation_error(&format!(
                 "the request body cannot be read: {error}"
-            )));
+            ))));
         }
     };
-    KeyRequest::from_value(&plain).map_err(|error| validation_error(&error.to_string()))
+    KeyRequest::from_value(&plain).map_err(|error| Box::new(validation_error(&error.to_string())))
 }
 
 // FastAPI's RequestValidationError carries a list under detail; betterlite reports the one message.
