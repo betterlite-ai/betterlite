@@ -14,7 +14,7 @@ use super::super::error::{DATABASE_NOT_CONNECTED, STORAGE_DISABLED};
 use super::super::state::ConfigOverlayPortError;
 use super::fakes::{
     Failure, FakeEnvironmentVariables, FakeOverlay, FakeSso, Harness, StoreDisabled, at, cipher,
-    get, json_text, principal, sealed, send, update, written_settings,
+    get, json_text, keyed_principal, principal, sealed, send, update, written_settings,
 };
 use crate::env_value_codec::decrypt_env;
 
@@ -116,6 +116,17 @@ async fn get_answers_a_transport_failure_as_503() {
 }
 
 #[tokio::test]
+async fn get_answers_a_database_record_error_as_the_internal_error() {
+    let harness = Harness::with_sso(FakeSso::failing_read(Failure::DatabaseRecord));
+
+    let (status, body) = get(&harness).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(at(&body, "/error/message"), json!("Internal server error"));
+    assert_eq!(at(&body, "/error/type"), json!("internal_server_error"));
+}
+
+#[tokio::test]
 async fn update_echoes_secrets_and_stores_them_encrypted() {
     let harness = Harness::new();
 
@@ -214,6 +225,21 @@ async fn update_replaces_the_whole_record_and_clears_omitted_fields() {
     let before = json_text(records[0].before.as_ref().unwrap());
     assert_eq!(at(&before, "/google_client_id"), json!("old-id"));
     assert_eq!(at(&before, "/microsoft_tenant"), json!("old-tenant"));
+}
+
+#[tokio::test]
+async fn update_removes_an_environment_value_for_an_empty_string_field() {
+    let harness = Harness::new();
+    harness.boot("GOOGLE_CLIENT_ID", "env-id");
+
+    let (status, _body) = update(&harness, json!({"google_client_id": ""})).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !harness
+            .environment_values()
+            .contains_key("GOOGLE_CLIENT_ID")
+    );
 }
 
 #[tokio::test]
@@ -548,6 +574,7 @@ async fn update_submits_an_updated_audit_record_with_redacted_before_and_after_i
     let records = harness.audit_records();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].changed_by.as_deref(), Some("admin-user"));
+    assert!(records[0].changed_by_api_key.is_none());
     assert_eq!(records[0].action, AuditAction::Updated);
     assert_eq!(records[0].table, AuditTable::SsoConfig);
     assert_eq!(records[0].object_id, "sso_config");
@@ -590,4 +617,25 @@ async fn update_accepts_an_authenticated_non_admin_caller() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn update_records_the_presented_api_key_of_the_caller() {
+    let harness = Harness::new();
+    let caller = AuthContext {
+        principal: keyed_principal("admin-user", Role::PlatformAdmin),
+    };
+
+    let (status, _body) = send(
+        harness.router(),
+        Method::PATCH,
+        UPDATE_SSO_SETTINGS_PATH,
+        Some(json!({"google_client_id": "id"})),
+        Some(caller),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let records = harness.audit_records();
+    assert!(records[0].changed_by_api_key.is_some());
 }

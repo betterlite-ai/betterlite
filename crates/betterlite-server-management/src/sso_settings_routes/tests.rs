@@ -11,6 +11,7 @@ use super::decode::{StoredSsoSettingsError, decode_mapping_row, decode_stored_ss
 
 mod fakes;
 mod requests;
+mod store;
 
 #[test]
 fn decode_stored_sso_settings_keeps_legacy_text_and_skips_falsey_values() {

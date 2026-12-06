@@ -11,6 +11,7 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -67,12 +68,14 @@ pub(crate) fn sealed(cipher: &DbCipher, text: &str) -> String {
 #[derive(Clone, Copy)]
 pub(crate) enum Failure {
     Unavailable,
+    DatabaseRecord,
     Other,
 }
 
 fn table_error(failure: Failure) -> TableError {
     match failure {
         Failure::Unavailable => TableError::Database(DbError::NoDbConnected),
+        Failure::DatabaseRecord => TableError::Database(DbError::CreateNull),
         Failure::Other => TableError::MissingRow,
     }
 }
@@ -251,6 +254,7 @@ impl StoreModelInDb for StoreDisabled {
 #[derive(Clone, Debug)]
 pub(crate) struct CapturedAudit {
     pub(crate) changed_by: Option<String>,
+    pub(crate) changed_by_api_key: Option<SecretString>,
     pub(crate) action: AuditAction,
     pub(crate) table: AuditTable,
     pub(crate) object_id: String,
@@ -278,6 +282,7 @@ impl ConfigOverrideAudit for FakeAudit {
             .unwrap_or_else(PoisonError::into_inner)
             .push(CapturedAudit {
                 changed_by: record.changed_by,
+                changed_by_api_key: record.changed_by_api_key,
                 action: record.action,
                 table: record.table_name,
                 object_id: record.object_id,
@@ -439,6 +444,18 @@ pub(crate) fn principal(user_id: &str, role: Role) -> Principal {
         network: NetworkContext::default(),
         source_key: SourceKey(None),
     }
+}
+
+pub(crate) fn keyed_principal(user_id: &str, role: Role) -> Principal {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        "api_key".to_owned(),
+        JsonData::String(String::from("sk-b1661")),
+    );
+    let source_key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let mut resolved = principal(user_id, role);
+    resolved.source_key = SourceKey(Some(source_key));
+    resolved
 }
 
 pub(crate) async fn send(
