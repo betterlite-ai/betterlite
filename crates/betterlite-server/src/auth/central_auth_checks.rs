@@ -20,6 +20,7 @@ use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
+pub(crate) mod facts;
 pub mod gate;
 pub mod policy;
 pub mod rule;

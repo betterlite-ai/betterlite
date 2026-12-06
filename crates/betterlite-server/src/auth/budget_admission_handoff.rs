@@ -14,16 +14,15 @@ use betterlite_core::api::request_body::ParsedBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 
-use self::facts::{RequestFacts, ReserveTargets, reserve, skip_checks};
 use super::auth_common_checks::rule::CommonChecksRule;
 use super::auth_identity::StageFailure;
 use super::auth_key_lookup::key_headers::headers_json;
+use super::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve, skip_checks};
 use super::{query_json, resolver_for};
 use crate::auth::request_body_safety::request_object;
 use crate::state::ServerState;
 use crate::state::budget_admission_handoff::Slot;
 
-pub(crate) mod facts;
 mod tests;
 
 // the handoff's owned view of the request: Request<Body> is Send but not Sync, so no borrow of it survives into an await

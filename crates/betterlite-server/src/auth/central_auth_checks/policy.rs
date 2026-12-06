@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_context_sources::budgets::model_names_for_budget_checks;
 use betterlite_auth::auth_context_sources::context::{
@@ -26,12 +27,13 @@ use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use crate::auth::auth_common_checks::prefetch;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
 use crate::auth::auth_tenant_budgets::TenantBudgetRule;
-use crate::auth::budget_admission_handoff::facts::{
-    RequestFacts, ReserveTargets, reserve, skip_checks,
-};
 use crate::auth::current_spend::spend_failure_exception;
+use crate::auth::model_grant_intersection::GrantRule;
+use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
+
+use super::facts::{RequestFacts, ReserveTargets, reserve, skip_checks};
 
 // the checked block the admission's central checks run, over the state's shared ports and this request's stage input
 pub(crate) struct ProductionPolicy {
@@ -57,12 +59,32 @@ impl CentralPolicyChecks for ProductionPolicy {
             end_user: request.end_user.cloned(),
             global_spend: request.global_spend,
             skip_budget_checks: request.skip_budget_checks,
+            catalog: None,
+            view: None,
+            provider: None,
+            global_model_aliases: BTreeMap::new(),
             team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
+            teams: Arc::new(TeamBudgetRule::default()),
             tenant: Arc::new(TenantBudgetRule {
+                auth: None,
+                team: None,
+                project: None,
+                matched_model_access_groups: Vec::new(),
                 organizations: Some(Arc::clone(&self.ports.org)),
-                ..Default::default()
+                cache: None,
+                tags: None,
+                groups: None,
+                reader: None,
+                alerts: None,
+                applied: Mutex::new(None),
             }),
-            ..Default::default()
+            grant: Arc::new(GrantRule::default()),
+            agent_access: None,
+            user_alerts: None,
+            end_user_budget: None,
+            team_org: None,
+            resources: None,
+            registry: Arc::new(AgentRegistry::default()),
         });
         let mut stage = self.stage.clone();
         stage.rule = Some(Arc::clone(&rule));

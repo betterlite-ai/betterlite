@@ -48,32 +48,43 @@ pub(crate) struct ReserveTargets<'request> {
     pub(crate) end_user_id: Option<&'request str>,
 }
 
-// _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
-pub(crate) fn skip_checks(
-    facts: &RequestFacts<'_>,
-    token: &UserAPIKeyAuth,
-) -> Result<bool, Box<ProxyException>> {
-    let path_params = BTreeSet::new();
+type ChecksAnswer<Answer> = Result<Answer, Box<ProxyException>>;
+
+// the empty path-parameter set every non-dispatched request context carries
+static EMPTY_PATH_PARAMS: BTreeSet<String> = BTreeSet::new();
+
+// the request the stage loop left, as the model sources read it: body, route, headers, query, and the token's team
+fn skip_context<'request>(
+    facts: &'request RequestFacts<'request>,
+    token: &'request UserAPIKeyAuth,
+) -> ModelContext<'request> {
     let identity = token_identity(token);
-    let context = ModelContext {
+    ModelContext {
         route: facts.route,
         body: facts.body,
         headers: Some(facts.headers),
         query: Some(facts.query),
         dispatch: DispatchContext {
             endpoint_marker: None,
-            path_params: &path_params,
+            path_params: &EMPTY_PATH_PARAMS,
         },
         team_id: identity.team_id.as_deref(),
-    };
-    let collaborators = Collaborators {
+    }
+}
+
+fn request_collaborators(facts: &RequestFacts<'_>) -> Collaborators<'_> {
+    Collaborators {
         catalog: Some(facts.resolver.catalog.as_ref()),
         decoders: facts.resolver.decoders.as_ref(),
-    };
-    should_skip_budget_checks(&context, &collaborators, facts.catalog).map_err(|error| {
-        let SkipError::Model(cause) = error;
-        Box::new(context_failure(&cause))
-    })
+    }
+}
+
+// _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
+pub(crate) fn skip_checks(facts: &RequestFacts<'_>, token: &UserAPIKeyAuth) -> ChecksAnswer<bool> {
+    let context = skip_context(facts, token);
+    let collaborators = request_collaborators(facts);
+    should_skip_budget_checks(&context, &collaborators, facts.catalog)
+        .map_err(|SkipError::Model(cause)| Box::new(context_failure(&cause)))
 }
 
 // _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
@@ -82,16 +93,18 @@ pub(crate) async fn reserve(
     token: &mut UserAPIKeyAuth,
     skip: bool,
     targets: ReserveTargets<'_>,
-) -> Result<(), Box<ProxyException>> {
+) -> ChecksAnswer<()> {
     let slot = &facts.state.budget_admission_handoff;
     let tag_names = tags_from_request_body(facts.body);
     let release = ReleaseSlot(facts.release);
+    let catalog = Some(facts.resolver.catalog.as_ref());
+    let decoders = facts.resolver.decoders.as_ref();
     let input = ReserveInput {
         token,
         body: facts.body,
         route: facts.route,
-        catalog: Some(facts.resolver.catalog.as_ref()),
-        decoders: facts.resolver.decoders.as_ref(),
+        catalog,
+        decoders,
         team: targets.team,
         user: targets.user,
         end_user_id: targets.end_user_id,

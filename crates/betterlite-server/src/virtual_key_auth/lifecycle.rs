@@ -1,10 +1,14 @@
+use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
+use crate::auth::auth_admission::{prefetched, stage_input};
 use crate::auth::auth_common_checks::rule::CommonChecksRule;
-use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_errors::FailureContext;
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::master_database_auth;
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, Request, Uri, request::Parts};
+use axum::http::{HeaderMap, Request, Uri, header, request::Parts};
+use axum::response::Response;
 use betterlite_auth::agent_policy::caller::{
     AgentCaller, CALLER_TEAM_ID_HEADER, CALLER_USER_ID_HEADER,
 };
@@ -13,8 +17,11 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use secrecy::SecretString;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+
+use super::Denied;
 pub(crate) fn prepare(auth: &mut UserAPIKeyAuth, headers: &HeaderMap) {
     let fields = request_identity(auth);
     *fields.reservation = None;
@@ -131,4 +138,86 @@ pub(crate) fn seal_and_route(
         |routes| routes.normalize_request_route(route),
     );
     *request_identity(token).route = Some(normalized);
+}
+
+// LiteLLM's api_key_header: the raw Authorization text, empty when the caller sent none
+pub(super) fn raw_authorization(request: &Request<Body>) -> SecretString {
+    SecretString::from(
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+// an OAuth2 or JWT caller skips the stage loop, so its admission stage runs here with the rule installed
+pub(super) async fn dispatched_request(
+    state: &Arc<ServerState>,
+    parts: Parts,
+    bytes: Bytes,
+    token: UserAPIKeyAuth,
+    context: AuthContext,
+    master: Option<&SecretString>,
+    failure_response: fn(&StageFailure) -> Response,
+) -> Result<Request<Body>, Denied> {
+    let mut request = Request::from_parts(parts, Body::from(bytes.clone()));
+    request.extensions_mut().insert(Arc::clone(state));
+    request.extensions_mut().insert(context.clone());
+    request.extensions_mut().insert(token.clone());
+    if let Err(failure) = admit(&mut request, &token, &context, &bytes, master).await {
+        return Err(denied_request(&request, &bytes, failure, failure_response).await);
+    }
+    if let Some(applied) = recovered(&request) {
+        request.extensions_mut().insert(applied);
+    } else {
+        request
+            .extensions_mut()
+            .insert(final_token(&request, token));
+    }
+    request.extensions_mut().insert(context);
+    Ok(request)
+}
+
+// the AuthAdmission stage over the rule install_rule left in the extensions
+async fn admit(
+    request: &mut Request<Body>,
+    token: &UserAPIKeyAuth,
+    context: &AuthContext,
+    bytes: &Bytes,
+    master: Option<&SecretString>,
+) -> Result<(), StageFailure> {
+    install_rule(
+        request,
+        AdmissionFacts {
+            token,
+            context,
+            bytes,
+            master,
+            force_virtual_key_checks: false,
+            api_key: raw_authorization(request),
+            cli_model: None,
+        },
+    )
+    .await?;
+    let staged = stage_input(request, Some(context), Some(bytes))?;
+    let StageInput::AuthAdmission(admission) = staged else {
+        return Err(StageFailure::Unhandled);
+    };
+    prefetched(admission).await.map(|_staged| ())
+}
+
+pub(super) async fn denied_request(
+    request: &Request<Body>,
+    bytes: &Bytes,
+    failure: StageFailure,
+    failure_response: fn(&StageFailure) -> Response,
+) -> Denied {
+    let context = FailureContext::of(request, Some(bytes));
+    let response = context.respond(&failure, failure_response).await;
+    Denied {
+        response: Box::new(response),
+        failure: Some(Box::new(failure)),
+    }
 }

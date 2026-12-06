@@ -19,9 +19,7 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use std::sync::Arc;
 
-use self::dispatched::{denied_request, dispatched_request};
-
-mod dispatched;
+use super::lifecycle::{denied_request, dispatched_request};
 
 pub(super) struct Finish {
     pub(super) state: Arc<ServerState>,
@@ -275,7 +273,7 @@ async fn run_stages(
             bytes,
             master,
             force_virtual_key_checks: false,
-            api_key: super::raw_authorization(&prepared),
+            api_key: lifecycle::raw_authorization(&prepared),
             cli_model: None,
         };
         if let Err(failure) =
