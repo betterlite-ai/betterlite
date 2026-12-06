@@ -11,7 +11,7 @@ use betterlite_server_management::model_group_budget::handlers::{
 };
 use betterlite_server_management::model_group_budget::request::decode_access_group_budget;
 use betterlite_server_management::model_group_budget::testing::{
-    Failures, LinkState, RecordingCache, ScriptedDatabase,
+    Failures, LinkState, RecordingCache, ScriptedDatabase, ScriptedState, lock,
 };
 use betterlite_server_management::model_group_data::errors::HttpFailure;
 use betterlite_server_management::model_group_data::types::{BudgetRow, DeploymentRow};
@@ -121,15 +121,17 @@ async fn answers(input: &Input) -> Result<Vec<Value>, Box<HelperError>> {
 
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let database = scripted(call);
-    let cache = RecordingCache::new();
+    let cache = RecordingCache::default();
     let outcome = if call.authenticated {
         run_call(call, &database, &cache).await
     } else {
         unauthenticated_answer().await
     };
     let (status, body) = outcome;
-    let effects = serde_json::to_value(database.effects()).or_value_error()?;
-    let state = serde_json::to_value(database.state()).or_value_error()?;
+    let tables = lock(&database.tables);
+    let effects = serde_json::to_value(&tables.effects).or_value_error()?;
+    let state = serde_json::to_value(ScriptedState::from_tables(&tables.budgets, &tables.links))
+        .or_value_error()?;
     Ok(json!({
         "status": status.as_u16(),
         "body": body,
