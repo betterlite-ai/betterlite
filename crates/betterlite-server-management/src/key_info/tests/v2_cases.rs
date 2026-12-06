@@ -202,7 +202,7 @@ async fn v2_projection_difference() {
     let entries = v2_fields(&v2);
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].contains_key("status"));
-    assert!(!entries[0].contains_key("object_permission"));
+    assert_eq!(entries[0].get("object_permission"), Some(&JsonData::Null));
     assert_eq!(source.attach_count.load(Ordering::SeqCst), 0);
     let get = info(
         &source,
@@ -215,7 +215,10 @@ async fn v2_projection_difference() {
     .unwrap();
     let fields = info_fields(&get);
     assert_eq!(fields.get("status"), Some(&text("active")));
-    assert!(fields.contains_key("object_permission"));
+    assert_eq!(
+        fields.get("object_permission"),
+        Some(&json(r#"{"id":"perm-1"}"#))
+    );
     assert_eq!(source.attach_count.load(Ordering::SeqCst), 1);
 }
 
