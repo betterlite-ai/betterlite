@@ -194,7 +194,8 @@ fn outage_chain<E>(error: &DbError<E>) -> Option<Chain> {
         | DbError::UniqueViolation { .. } => return None,
         DbError::Pool { source } => fault_of(ErrorType::Connect, source.to_string()),
         DbError::Backend { source } | DbError::SqlState { source, .. } => {
-            transport_fault(error, source)?
+            let outage = is_native_transport_error(error) || message_marks_outage(source);
+            outage.then(|| fault_of(ErrorType::Read, error.to_string()))?
         }
     };
     let chain = Chain {
@@ -206,12 +207,6 @@ fn outage_chain<E>(error: &DbError<E>) -> Option<Chain> {
         }],
     };
     chain.find_outage().is_some().then_some(chain)
-}
-
-// A driver failure is an outage when B731 sees a native transport fault or LiteLLM's outage words in the server message.
-fn transport_fault<E>(error: &DbError<E>, source: &DriverError) -> Option<Fault> {
-    let outage = is_native_transport_error(error) || message_marks_outage(source);
-    outage.then(|| fault_of(ErrorType::Read, error.to_string()))
 }
 
 // LiteLLM's is_database_transport_error also reads its outage words out of the server message, and the stale prepared plan is one of them.
