@@ -12,7 +12,7 @@ use super::service::{ClassifierRequest, ClassifierService};
 
 // _classify_heuristic_first and _classify_hybrid: only a signaled, image-free verdict stays local
 #[derive(Debug, Clone, Copy)]
-enum Gate {
+pub(super) enum Gate {
     HeuristicFirst,
     Hybrid,
 }
@@ -27,22 +27,8 @@ impl Gate {
 }
 
 impl ClassifierService {
-    pub(super) async fn heuristic_first(
-        &self,
-        request: &ClassifierRequest<'_>,
-    ) -> Result<ClassifierOutcome, ClassifierError> {
-        self.short_circuit(request, Gate::HeuristicFirst).await
-    }
-
-    pub(super) async fn hybrid(
-        &self,
-        request: &ClassifierRequest<'_>,
-    ) -> Result<ClassifierOutcome, ClassifierError> {
-        self.short_circuit(request, Gate::Hybrid).await
-    }
-
     // the heuristic pass both cheap paths share, then the verdict or the LLM call that replaces it
-    async fn short_circuit(
+    pub(super) async fn short_circuit(
         &self,
         request: &ClassifierRequest<'_>,
         gate: Gate,

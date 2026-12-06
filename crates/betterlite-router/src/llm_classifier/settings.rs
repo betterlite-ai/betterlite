@@ -155,5 +155,6 @@ where
     Declared: Serialize,
     Resolved: DeserializeOwned,
 {
-    Ok(serde_json::from_value(serde_json::to_value(declared)?)?)
+    let value = serde_json::to_value(declared)?;
+    Ok(serde_json::from_value(value)?)
 }

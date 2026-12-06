@@ -19,6 +19,7 @@ use super::circuit::ClassifierCircuit;
 use super::error::ClassifierError;
 use super::outcome::{CIRCUIT_OPEN_SIGNAL, Classification, ClassifierOutcome};
 use super::settings::{LlmSettings, Settings};
+use super::short_circuit::Gate;
 
 // everything one classification reads from the request, after B384's extraction and the config's bounds
 pub struct ClassifierRequest<'request> {
@@ -69,13 +70,13 @@ impl ClassifierService {
                 if request.encrypted_task {
                     return self.with_llm(request, None).await;
                 }
-                self.heuristic_first(request).await
+                self.short_circuit(request, Gate::HeuristicFirst).await
             }
             ClassifierKind::Hybrid if llm_configured => {
                 if request.encrypted_task {
                     return self.with_llm(request, None).await;
                 }
-                self.hybrid(request).await
+                self.short_circuit(request, Gate::Hybrid).await
             }
             ClassifierKind::Llm if llm_configured => self.with_llm(request, None).await,
             ClassifierKind::Heuristic
@@ -135,7 +136,18 @@ impl ClassifierService {
         llm: &LlmSettings,
         scored: Option<Classification>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        match self.attempt(request, llm).await {
+        let attempt = self.attempt(request, llm).await;
+        self.attempted(attempt, request, scored)
+    }
+
+    // the verdict of one attempt, or the fallback outcome that replaces it
+    fn attempted(
+        &self,
+        attempt: Attempt,
+        request: &ClassifierRequest<'_>,
+        scored: Option<Classification>,
+    ) -> Result<ClassifierOutcome, ClassifierError> {
+        match attempt {
             Attempt::Verdict(tier, cost) => Ok(ClassifierOutcome::Classified(Classification::llm(
                 tier, cost,
             ))),
