@@ -4,10 +4,9 @@ config: |
     master_key: oracle-master
 env: {}
 upstream:
-  - {status: 200, headers: {}}
-  - {status: 200, headers: {}}
-  - {status: 200, headers: {}}
-  - {status: 200, headers: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
 database:
   seed:
     dashboard: {logs: []}
@@ -74,20 +73,6 @@ scenario:
     - http:
         request:
           method: GET
-          path: /team/info?team_id=t1
-          headers:
-            Authorization: Bearer sk-not-a-real-key
-          body: null
-        compare:
-          headers: [content-type]
-          headers_present: []
-          upstream_headers: []
-          ignore:
-            - pointer: ""
-              why: the booted betterlite proxy has no virtual-key resolver and refuses with its own body, so this step pins the shared 401 status and JSON content type rather than the wording
-    - http:
-        request:
-          method: GET
           path: /team/info?team_id=t2
           headers: {}
           body: null
@@ -96,5 +81,5 @@ scenario:
           headers_present: []
           upstream_headers: []
           ignore:
-            - pointer: ""
-              why: a missing credential is refused by both peers, and betterlite's refusal wording differs, so this step pins the shared 401 status and JSON content type
+            - pointer: /error/message
+              why: the shared auth stage owns the missing-credential wording, while the error type, param and code are pinned

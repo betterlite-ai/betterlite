@@ -5,8 +5,8 @@ config: |
     team_admin_editable_team_fields: [max_budget, tpm_limit]
 env: {}
 upstream:
-  - {status: 200, headers: {}}
-  - {status: 200, headers: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
 database:
   seed:
     dashboard: {logs: []}
