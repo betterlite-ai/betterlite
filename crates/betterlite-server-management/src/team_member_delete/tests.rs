@@ -1,3 +1,4 @@
+mod audit_adapters;
 mod postgres;
 mod support;
 
@@ -181,22 +182,28 @@ async fn id_or_email_matches() {
     let by_id = support::member(Some("u1"), None);
     let by_email = support::member(None, Some("b@example.com"));
     let neither = support::member(Some("u3"), None);
-    let members = [by_id.clone(), by_email.clone(), neither.clone()];
+    let anonymous = support::member(None, Some("other@example.com"));
+    let members = [
+        by_id.clone(),
+        by_email.clone(),
+        neither.clone(),
+        anonymous.clone(),
+    ];
     let both = support::input(Some("team-1"), Some("u1"), Some("b@example.com")).address();
     let cleanup = cleanup_members_with_roles(&members, &both);
     assert_eq!(cleanup.removed, vec![by_id.clone(), by_email.clone()]);
-    assert_eq!(cleanup.kept, vec![neither.clone()]);
+    assert_eq!(cleanup.kept, vec![neither.clone(), anonymous.clone()]);
     let id_only = support::input(Some("team-1"), Some("u1"), None).address();
     let cleanup = cleanup_members_with_roles(&members, &id_only);
-    assert_eq!(cleanup.removed, vec![by_id]);
-    assert_eq!(cleanup.kept, vec![by_email.clone(), neither.clone()]);
+    assert_eq!(cleanup.removed, vec![by_id.clone()]);
+    assert_eq!(
+        cleanup.kept,
+        vec![by_email.clone(), neither.clone(), anonymous.clone()]
+    );
     let email_only = support::input(Some("team-1"), None, Some("b@example.com")).address();
     let cleanup = cleanup_members_with_roles(&members, &email_only);
-    assert_eq!(cleanup.removed.len(), 1);
-    assert_eq!(
-        cleanup.removed[0].base.user_email.as_deref(),
-        Some("b@example.com")
-    );
+    assert_eq!(cleanup.removed, vec![by_email]);
+    assert_eq!(cleanup.kept, vec![by_id, neither, anonymous]);
 }
 
 #[tokio::test]
@@ -534,6 +541,7 @@ async fn postcommit_effect_order() {
             "mapping:team-1_u1",
             "mapping:team_membership:u1:team-1",
             "metric:team=team-1,team_alias=Alias One:0",
+            "membership-audit:team-1:1->0",
         ],
     );
 }

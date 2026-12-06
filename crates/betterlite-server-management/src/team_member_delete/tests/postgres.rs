@@ -29,6 +29,8 @@ use crate::team_member_delete::service::TeamMemberDeleteResult;
 const ROSTER_U1: &str = r#"[{"user_id":"u1","role":"user"}]"#;
 const ROSTER_U1_U2: &str = r#"[{"user_id":"u1","role":"user"},{"user_id":"u2","role":"user"}]"#;
 const ROSTER_U1_U2_U3: &str = r#"[{"user_id":"u1","role":"user"},{"user_id":"u2","role":"user"},{"user_id":"u3","role":"user"}]"#;
+const ROSTER_EMAIL_U2: &str =
+    r#"[{"user_email":"row@example.com","role":"user"},{"user_id":"u2","role":"user"}]"#;
 
 // the archive table B10129 writes, so the trigger can prove the key row is archived before it is deleted
 const DELETED_TOKENS: &str = r#"CREATE TABLE IF NOT EXISTS "LiteLLM_DeletedVerificationToken" (
@@ -405,6 +407,7 @@ async fn assert_pre_removal_state(harness: &Harness) {
 pub(super) async fn pinned_rows() {
     lock_before_fresh_read().await;
     Box::pin(two_removals_keep_each_others_members()).await;
+    Box::pin(email_removal_commits()).await;
 }
 
 async fn hold_lock(harness: &Harness, team_id: &str) -> Client {
@@ -454,6 +457,23 @@ async fn two_removals_keep_each_others_members() {
     first.unwrap();
     second.unwrap();
     assert_roster(&harness, "team-1", &["u3"]).await;
+    harness.close().await;
+}
+
+async fn email_removal_commits() {
+    let harness = Harness::open().await;
+    harness.seed_team("team-1", ROSTER_EMAIL_U2).await;
+    harness
+        .seed_user("u1", Some("row@example.com"), &["team-1"])
+        .await;
+    harness.seed_membership("team-1", "u1").await;
+    harness.seed_key("k1", "team-1", "u1").await;
+    let fixture = support::fixture();
+    let clock = SystemArchiveClock;
+    let removal = session(&harness, &clock, MEMBER_TX_TIMEOUT);
+    let input = support::input(Some("team-1"), None, Some("row@example.com"));
+    run(&fixture, &removal, &input).await.unwrap();
+    harness.assert_committed().await;
     harness.close().await;
 }
 
