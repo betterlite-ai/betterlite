@@ -128,6 +128,34 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
 }
 
 #[rstest]
+#[case::make_public("/model_group/make_public", "POST", true)]
+#[case::useful_links("/model_hub/update_useful_links", "POST", true)]
+#[case::make_public_any_method("/model_group/make_public", "GET", true)]
+#[case::make_public_extra_segment("/model_group/make_public/extra", "POST", false)]
+#[case::useful_links_extra_segment("/model_hub/update_useful_links_extra", "POST", false)]
+#[case::make_public_prefix_only("/model_group", "POST", false)]
+fn model_public_settings_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[rstest]
+#[case::make_public("/model_group/make_public")]
+#[case::useful_links("/model_hub/update_useful_links")]
+#[tokio::test]
+async fn public_settings_paths_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
 #[case::base("/scim/v2", true)]
 #[case::base_slash("/scim/v2/", true)]
 #[case::resource_types("/scim/v2/ResourceTypes", true)]

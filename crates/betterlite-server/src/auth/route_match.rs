@@ -16,6 +16,7 @@ use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::router_settings::ROUTE_PATHS;
+use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 
 mod tests;
@@ -89,6 +90,8 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || route == MAKE_PUBLIC_PATH
+        || route == USEFUL_LINKS_PATH
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
