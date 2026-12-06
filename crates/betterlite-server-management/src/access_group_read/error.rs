@@ -35,6 +35,15 @@ pub enum AccessGroupReadError {
     MissingResponse,
 }
 
+// LiteLLM_AccessGroupTable stores every list as a required column, so a null one names itself in the error
+pub(crate) fn required_list(
+    list: Option<&[String]>,
+    field: &'static str,
+) -> Result<Vec<String>, AccessGroupReadError> {
+    list.map(<[String]>::to_vec)
+        .ok_or(AccessGroupReadError::InvalidStoredRow { field })
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Detail {
@@ -59,49 +68,53 @@ struct InternalMessage {
     error_type: &'static str,
 }
 
+// The admin-view and database refusals carry LiteLLM's message in the {"error": ...} detail object
+fn error_detail(message: &str) -> Detail {
+    Detail::Object(BTreeMap::from([(
+        "error".to_owned(),
+        DecisionJson::Text(message.to_owned()),
+    )]))
+}
+
+fn detail_response(status: StatusCode, detail: Detail) -> Response {
+    (status, Json(DetailBody { detail })).into_response()
+}
+
+fn internal_response() -> Response {
+    let body = InternalBody {
+        error: InternalMessage {
+            message: "Internal server error",
+            error_type: "internal_server_error",
+        },
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
+
 // An HTTPException answers its detail; any other exception gets the unhandled handler's generic body
 impl IntoResponse for AccessGroupReadError {
     fn into_response(self) -> Response {
         match self {
-            Self::NotAllowed => {
-                let detail = Detail::Object(BTreeMap::from([(
-                    "error".to_owned(),
-                    DecisionJson::Text(CommonProxyErrors::NotAllowedAccess.as_str().to_owned()),
-                )]));
-                (StatusCode::FORBIDDEN, Json(DetailBody { detail })).into_response()
-            }
-            Self::NotFound { access_group_id } => {
-                let detail = Detail::Text(format!("Access group '{access_group_id}' not found"));
-                (StatusCode::NOT_FOUND, Json(DetailBody { detail })).into_response()
-            }
-            Self::DatabaseNotConnected => {
-                let detail = Detail::Object(BTreeMap::from([(
-                    "error".to_owned(),
-                    DecisionJson::Text(CommonProxyErrors::DbNotConnectedError.as_str().to_owned()),
-                )]));
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(DetailBody { detail }),
-                )
-                    .into_response()
-            }
-            Self::UnknownTeams { team_ids } => {
-                let detail = Detail::Text(format!("Unknown team ids: {team_ids}"));
-                (StatusCode::BAD_REQUEST, Json(DetailBody { detail })).into_response()
-            }
+            Self::NotAllowed => detail_response(
+                StatusCode::FORBIDDEN,
+                error_detail(CommonProxyErrors::NotAllowedAccess.as_str()),
+            ),
+            Self::NotFound { access_group_id } => detail_response(
+                StatusCode::NOT_FOUND,
+                Detail::Text(format!("Access group '{access_group_id}' not found")),
+            ),
+            Self::DatabaseNotConnected => detail_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error_detail(CommonProxyErrors::DbNotConnectedError.as_str()),
+            ),
+            Self::UnknownTeams { team_ids } => detail_response(
+                StatusCode::BAD_REQUEST,
+                Detail::Text(format!("Unknown team ids: {team_ids}")),
+            ),
             Self::InvalidStoredRow { .. }
             | Self::Store(_)
             | Self::Names(_)
             | Self::Cache(_)
-            | Self::MissingResponse => {
-                let body = InternalBody {
-                    error: InternalMessage {
-                        message: "Internal server error",
-                        error_type: "internal_server_error",
-                    },
-                };
-                (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
-            }
+            | Self::MissingResponse => internal_response(),
         }
     }
 }

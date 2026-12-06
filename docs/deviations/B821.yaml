@@ -10,4 +10,24 @@ deviations:
       route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
       that own route admission. The access-group read routes cannot be listed there from here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L580-L613
+  - what: >-
+      A group read labels a config-declared agent as null: the production wiring builds an empty
+      AgentRegistry because no shared one exists, where LiteLLM passes global_agent_registry to
+      agent_display_names and so names a config agent from that registry. Database agents still resolve
+      through B1645's display-name store.
+    why: >-
+      ServerState and Shared carry no SharedAgents yet, so crates/betterlite-server/src/routes/access_group_read.rs
+      has no registry to clone; B8610 and B8612 own the shared agent snapshot and the wiring that hands
+      it to these routes. Until they land the production router records the empty registry here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L222-L223
+  - what: >-
+      A group read whose store call or display-name batch fails on a database outage answers 500 with
+      type internal_server_error, where LiteLLM's global handler answers 503 with type no_db_connection
+      and code 503 when the exception chain names a database outage.
+    why: >-
+      These handlers render their own local error bodies and never reach betterlite's unhandled-error
+      projection (crates/betterlite-server/src/error_handlers/unhandled.rs), the only place
+      betterlite_db::database_availability builds the 503 no_db_connection proxy exception. B3160 and
+      B1726 record the same difference for their routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2053-L2057
 kept_bugs: []

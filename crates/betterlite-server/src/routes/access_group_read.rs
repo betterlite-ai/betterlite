@@ -27,8 +27,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 store: database,
                 availability: Availability::default(),
             },
-            // B9997 hands the registry's config servers in once the MCP registry lives in Shared
+            // No shared agent registry exists yet, so no config agent's name resolves; B8610/B8612 add it and docs/deviations/B821.yaml records the gap
             registry: Arc::new(AgentRegistry::default()),
+            // B9997 hands the registry's config servers in once the MCP registry lives in Shared
             config_servers: BTreeMap::new(),
         },
     };

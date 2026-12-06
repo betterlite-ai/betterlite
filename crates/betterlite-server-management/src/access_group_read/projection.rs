@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::error::AccessGroupReadError;
+use super::error::{AccessGroupReadError, required_list};
 use super::protocols::records::{AccessGroupRecord, TeamRecord};
 use super::types::{AccessGroupResource, AccessGroupResponse};
 
@@ -44,49 +44,69 @@ where
         .collect()
 }
 
-#[must_use]
+// The four list columns a response requires; assigned_team_ids comes from the team mirror instead
+pub(super) struct ResponseLists {
+    pub(super) access_model_names: Vec<String>,
+    pub(super) access_mcp_server_ids: Vec<String>,
+    pub(super) access_agent_ids: Vec<String>,
+    pub(super) assigned_key_ids: Vec<String>,
+}
+
+pub(super) fn response_lists(
+    record: &AccessGroupRecord,
+) -> Result<ResponseLists, AccessGroupReadError> {
+    Ok(ResponseLists {
+        access_model_names: required_list(
+            record.access_model_names.as_deref(),
+            "access_model_names",
+        )?,
+        access_mcp_server_ids: required_list(
+            record.access_mcp_server_ids.as_deref(),
+            "access_mcp_server_ids",
+        )?,
+        access_agent_ids: required_list(record.access_agent_ids.as_deref(), "access_agent_ids")?,
+        assigned_key_ids: required_list(record.assigned_key_ids.as_deref(), "assigned_key_ids")?,
+    })
+}
+
+fn response_labels(
+    lists: &ResponseLists,
+    assigned_team_ids: &[String],
+    names: &ResourceNames,
+) -> [Vec<AccessGroupResource>; 4] {
+    [
+        label(&lists.access_mcp_server_ids, |id| {
+            names.mcp_servers.get(id).cloned()
+        }),
+        label(&lists.access_agent_ids, |id| names.agents.get(id).cloned()),
+        label(assigned_team_ids, |id| {
+            names.teams.get(id).cloned().flatten()
+        }),
+        label(&lists.assigned_key_ids, |id| names.keys.get(id).cloned()),
+    ]
+}
+
 pub fn record_to_response(
     record: &AccessGroupRecord,
     assigned_team_ids: &[String],
     names: &ResourceNames,
 ) -> Result<AccessGroupResponse, AccessGroupReadError> {
-    let Some(access_model_names) = record.access_model_names.clone() else {
-        return Err(AccessGroupReadError::InvalidStoredRow {
-            field: "access_model_names",
-        });
-    };
-    let Some(access_mcp_server_ids) = record.access_mcp_server_ids.clone() else {
-        return Err(AccessGroupReadError::InvalidStoredRow {
-            field: "access_mcp_server_ids",
-        });
-    };
-    let Some(access_agent_ids) = record.access_agent_ids.clone() else {
-        return Err(AccessGroupReadError::InvalidStoredRow {
-            field: "access_agent_ids",
-        });
-    };
-    let Some(assigned_key_ids) = record.assigned_key_ids.clone() else {
-        return Err(AccessGroupReadError::InvalidStoredRow {
-            field: "assigned_key_ids",
-        });
-    };
-    let access_mcp_servers = label(&access_mcp_server_ids, |id| {
-        names.mcp_servers.get(id).cloned()
-    });
-    let access_agents = label(&access_agent_ids, |id| names.agents.get(id).cloned());
-    let assigned_teams = label(assigned_team_ids, |id| {
-        names.teams.get(id).cloned().flatten()
-    });
-    let assigned_keys = label(&assigned_key_ids, |id| names.keys.get(id).cloned());
+    let lists = response_lists(record)?;
+    let [
+        access_mcp_servers,
+        access_agents,
+        assigned_teams,
+        assigned_keys,
+    ] = response_labels(&lists, assigned_team_ids, names);
     Ok(AccessGroupResponse {
         access_group_id: record.access_group_id.clone(),
         access_group_name: record.access_group_name.clone(),
         description: record.description.clone(),
-        access_model_names,
-        access_mcp_server_ids,
-        access_agent_ids,
+        access_model_names: lists.access_model_names,
+        access_mcp_server_ids: lists.access_mcp_server_ids,
+        access_agent_ids: lists.access_agent_ids,
         assigned_team_ids: assigned_team_ids.to_vec(),
-        assigned_key_ids,
+        assigned_key_ids: lists.assigned_key_ids,
         access_mcp_servers,
         access_agents,
         assigned_teams,
