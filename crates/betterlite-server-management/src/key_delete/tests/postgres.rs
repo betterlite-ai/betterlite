@@ -74,8 +74,10 @@ const DELETED_TOKENS: &str = r#"CREATE TABLE IF NOT EXISTS "LiteLLM_DeletedVerif
     CONSTRAINT "LiteLLM_DeletedVerificationToken_pkey" PRIMARY KEY ("id")
 )"#;
 
-// a named stage raises inside one ordered write, and every delete must see its key archived first
+// a named stage raises inside one ordered write, and every delete must see its key archived first;
+// the sequence outlives a rolled-back statement, so it counts delete_data's retries
 const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
+CREATE SEQUENCE IF NOT EXISTS test_delete_attempts;
 CREATE OR REPLACE FUNCTION key_delete_fail_insert() RETURNS TRIGGER AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = TG_ARGV[0]) THEN
@@ -86,6 +88,7 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE OR REPLACE FUNCTION key_delete_fail_delete() RETURNS TRIGGER AS $$
 BEGIN
+    PERFORM nextval('test_delete_attempts');
     IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = TG_ARGV[0]) THEN
         RAISE EXCEPTION 'injected failure at %', TG_ARGV[0];
     END IF;
@@ -116,6 +119,7 @@ const ARCHIVED_TOKEN: &str =
 const ARCHIVED_ACTORS: &str = r#"SELECT "deleted_by", "deleted_by_api_key", "litellm_changed_by" FROM "LiteLLM_DeletedVerificationToken" WHERE "token" = $1"#;
 const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
 const CLEAR_FAILURES: &str = "DELETE FROM test_failures";
+const DELETE_ATTEMPTS: &str = "SELECT last_value::BIGINT FROM test_delete_attempts";
 
 #[derive(Parser)]
 struct PostgresEnvironment {
@@ -207,6 +211,11 @@ async fn set_failure(pool: &Pool, stage: Option<&str>) {
     if let Some(selected) = stage {
         client.execute(INSERT_FAILURE, &[&selected]).await.unwrap();
     }
+}
+
+async fn delete_attempts(pool: &Pool) -> i64 {
+    let client = pool.get().await.unwrap();
+    client.query_one(DELETE_ATTEMPTS, &[]).await.unwrap().get(0)
 }
 
 async fn delete_via_postgres(
@@ -343,6 +352,7 @@ async fn assert_delete_refused(pool: &Pool, store: &PostgresStore, token: &str) 
         .await
         .expect_err("the delete statement is refused");
     assert!(matches!(error, KeyDeleteError::Table(_)));
+    assert_eq!(delete_attempts(pool).await, 3);
     assert!(live_exists(pool, token).await);
     assert_eq!(archived_count(pool).await, 1);
 }
