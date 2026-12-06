@@ -14,8 +14,7 @@ pub struct SsoSettingsResponse {
     pub field_schema: SsoFieldSchemaRoot,
 }
 
-// update_sso_settings' answer: the full submitted record, client secrets included on this authorized echo.
-// No Debug: the record's client secrets are only ever written to this one authorized response body.
+// update_sso_settings' answer: the full submitted record with its client secrets, written only to this response body and never through Debug.
 #[derive(Serialize)]
 pub struct SsoUpdateResponse {
     pub message: &'static str,

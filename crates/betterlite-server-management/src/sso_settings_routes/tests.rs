@@ -1,4 +1,12 @@
 #![cfg(test)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        reason = "the fixtures write LiteLLM JSON with json! and compare serde_json values"
+    )
+)]
 
 use std::fs;
 use std::path::PathBuf;

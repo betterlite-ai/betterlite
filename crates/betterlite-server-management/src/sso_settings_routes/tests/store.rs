@@ -1,3 +1,12 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        reason = "the fixtures write LiteLLM JSON with json! and compare serde_json values"
+    )
+)]
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,8 +24,8 @@ use serde_json::json;
 use tokio_postgres::NoTls;
 
 use super::super::state::{
-    ConfigParamInvalidator, EnvironmentInvalidationError, EnvironmentVariablesStore,
-    SsoSettingsWriter,
+    ConfigParamInvalidator, EnvironmentInvalidationError, EnvironmentVariablesStore as _,
+    SsoSettingsWriter as _,
 };
 use super::super::store::{DatabaseEnvironmentVariables, DatabaseSsoSettingsWriter};
 

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::sso_resolution::{resolve_sso_config, sso_field_env_vars};
 use betterlite_auth::sso_types::decode::decode_sso_record;
@@ -78,7 +78,7 @@ pub(crate) async fn update_sso_settings(
 ) -> Response {
     let principal = caller.as_ref().map(|Extension(context)| &context.principal);
     match update(&state, principal, &body).await {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(error) => error.into_response(),
     }
 }
@@ -169,12 +169,12 @@ fn environment_batch(settings: &JsonMap) -> EnvironmentBatch {
 async fn cleanup_environment_variables(
     store: &dyn EnvironmentVariablesStore,
 ) -> Result<(), EnvironmentCleanupError> {
-    let Some(stored) = store.environment_variables().await? else {
+    let Some(row) = store.environment_variables().await? else {
         return Ok(());
     };
-    let mut entries = stored_environment_entries(stored)?;
-    let names = sso_field_env_vars();
-    entries.retain(|name, _| !names.values().any(|env_var| *env_var == name.as_str()));
+    let mut entries = stored_environment_entries(row)?;
+    let sso_vars = sso_field_env_vars();
+    entries.retain(|name, _| !sso_vars.values().any(|env_var| *env_var == name.as_str()));
     store.update_environment_variables(&entries).await?;
     store.invalidate_environment().await?;
     Ok(())
@@ -197,15 +197,10 @@ fn stored_environment_entries(
 fn legacy_environment_entries(
     text: &str,
 ) -> Result<BTreeMap<String, JsonData>, EnvironmentCleanupError> {
-    match serde_json::from_str::<JsonData>(text) {
-        Ok(JsonData::Object(entries)) => Ok(entries),
-        Ok(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::String(_),
-        ) => Err(EnvironmentCleanupError::NotAnObject),
-        Err(_) => Err(EnvironmentCleanupError::InvalidJson),
-    }
+    let parsed =
+        serde_json::from_str::<JsonData>(text).map_err(|_| EnvironmentCleanupError::InvalidJson)?;
+    let JsonData::Object(entries) = parsed else {
+        return Err(EnvironmentCleanupError::NotAnObject);
+    };
+    Ok(entries)
 }

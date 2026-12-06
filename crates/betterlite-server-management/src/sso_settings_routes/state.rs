@@ -136,13 +136,13 @@ struct KeyView {
 
 #[must_use]
 pub fn audit_caller_identity(principal: Option<&Principal>) -> CallerIdentity {
-    let Some(principal) = principal else {
+    let Some(caller) = principal else {
         return CallerIdentity::default();
     };
-    let identity = caller_identity(principal).ok();
+    let identity = caller_identity(caller).ok();
     CallerIdentity {
-        user_id: identity.and_then(|identity| identity.user_id),
-        api_key: presented_api_key(principal),
+        user_id: identity.and_then(|record| record.user_id),
+        api_key: presented_api_key(caller),
         metadata: None,
         team_metadata: None,
     }
@@ -154,6 +154,7 @@ fn presented_api_key(principal: &Principal) -> Option<SecretString> {
     serde_json::from_value::<KeyView>(value).ok()?.api_key
 }
 
+#[derive(Clone, Copy)]
 pub struct SsoAuditEntry<'entry> {
     pub before: Option<&'entry JsonValue>,
     pub after: &'entry JsonValue,
@@ -161,11 +162,7 @@ pub struct SsoAuditEntry<'entry> {
 }
 
 // create_config_audit_log: the SSO row's decrypted before-image against the submitted record.
-#[must_use]
-pub fn submit_sso_audit_log(
-    audit: &dyn ConfigOverrideAudit,
-    entry: SsoAuditEntry<'_>,
-) -> AuditSubmission {
+pub fn submit_sso_audit_log(audit: &dyn ConfigOverrideAudit, entry: SsoAuditEntry<'_>) {
     let before = dump_redacted_config(entry.before, false);
     let after = dump_redacted_config(Some(entry.after), false);
     let record = AuditLogRecord {
@@ -179,9 +176,7 @@ pub fn submit_sso_audit_log(
         before_value: before.map(JsonValue::String),
         updated_values: after.map(JsonValue::String),
     };
-    let submission = audit.submit(record);
-    if matches!(submission, AuditSubmission::Rejected(_)) {
+    if matches!(audit.submit(record), AuditSubmission::Rejected(_)) {
         tracing::warn!("Failed to write the SSO config audit log");
     }
-    submission
 }

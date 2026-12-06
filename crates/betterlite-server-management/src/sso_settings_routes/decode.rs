@@ -16,7 +16,6 @@ pub fn decode_stored_sso_settings(
     bytes: &[u8],
 ) -> Result<Option<BTreeMap<String, JsonValue>>, StoredSsoSettingsError> {
     match serde_json::from_slice::<JsonValue>(bytes)? {
-        JsonValue::Null => Ok(None),
         JsonValue::Object(entries) if entries.is_empty() => Ok(None),
         JsonValue::Object(entries) => Ok(Some(entries.into_iter().collect())),
         JsonValue::String(text) if text.is_empty() => Ok(None),
@@ -29,7 +28,9 @@ pub fn decode_stored_sso_settings(
             | JsonValue::String(_)
             | JsonValue::Array(_) => Ok(None),
         },
-        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => Ok(None),
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
+            Ok(None)
+        }
     }
 }
 

@@ -80,11 +80,18 @@ fn table_error(failure: Failure) -> TableError {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum SsoFailure {
+    #[default]
+    None,
+    Read(Failure),
+    Write(Failure),
+}
+
 #[derive(Default)]
 pub(crate) struct FakeSso {
     row: Mutex<Option<String>>,
-    read_failure: Option<Failure>,
-    write_failure: Option<Failure>,
+    failure: SsoFailure,
     written: Mutex<Vec<String>>,
 }
 
@@ -92,8 +99,7 @@ impl FakeSso {
     pub(crate) fn failing_read(failure: Failure) -> Self {
         Self {
             row: Mutex::new(None),
-            read_failure: Some(failure),
-            write_failure: None,
+            failure: SsoFailure::Read(failure),
             written: Mutex::new(Vec::new()),
         }
     }
@@ -101,8 +107,7 @@ impl FakeSso {
     pub(crate) fn failing_write(failure: Failure) -> Self {
         Self {
             row: Mutex::new(None),
-            read_failure: None,
-            write_failure: Some(failure),
+            failure: SsoFailure::Write(failure),
             written: Mutex::new(Vec::new()),
         }
     }
@@ -111,7 +116,7 @@ impl FakeSso {
 #[async_trait]
 impl SsoSettingsRows for FakeSso {
     async fn stored_sso_settings(&self) -> Result<Option<String>, TableError> {
-        if let Some(failure) = self.read_failure {
+        if let SsoFailure::Read(failure) = self.failure {
             return Err(table_error(failure));
         }
         Ok(self
@@ -125,7 +130,7 @@ impl SsoSettingsRows for FakeSso {
 #[async_trait]
 impl SsoSettingsWriter for FakeSso {
     async fn upsert_sso_settings(&self, sso_settings: &str) -> Result<(), TableError> {
-        if let Some(failure) = self.write_failure {
+        if let SsoFailure::Write(failure) = self.failure {
             return Err(table_error(failure));
         }
         self.written
@@ -138,32 +143,40 @@ impl SsoSettingsWriter for FakeSso {
 }
 
 #[derive(Default)]
+enum EnvironmentFailure {
+    #[default]
+    None,
+    Update(Failure),
+    Invalidation(String),
+}
+
+#[derive(Default)]
+struct Recorded {
+    rows: Vec<BTreeMap<String, JsonData>>,
+    invalidations: Vec<String>,
+}
+
+#[derive(Default)]
 pub(crate) struct FakeEnvironmentVariables {
     row: Mutex<Option<JsonData>>,
-    update_failure: Option<Failure>,
-    invalidation_failure: Option<String>,
-    updated: Mutex<Vec<BTreeMap<String, JsonData>>>,
-    invalidations: Mutex<Vec<String>>,
+    failure: EnvironmentFailure,
+    recorded: Mutex<Recorded>,
 }
 
 impl FakeEnvironmentVariables {
     pub(crate) fn failing_update(failure: Failure) -> Self {
         Self {
             row: Mutex::new(None),
-            update_failure: Some(failure),
-            invalidation_failure: None,
-            updated: Mutex::new(Vec::new()),
-            invalidations: Mutex::new(Vec::new()),
+            failure: EnvironmentFailure::Update(failure),
+            recorded: Mutex::new(Recorded::default()),
         }
     }
 
     pub(crate) fn failing_invalidation(message: &str) -> Self {
         Self {
             row: Mutex::new(None),
-            update_failure: None,
-            invalidation_failure: Some(message.to_owned()),
-            updated: Mutex::new(Vec::new()),
-            invalidations: Mutex::new(Vec::new()),
+            failure: EnvironmentFailure::Invalidation(message.to_owned()),
+            recorded: Mutex::new(Recorded::default()),
         }
     }
 }
@@ -182,25 +195,27 @@ impl EnvironmentVariablesStore for FakeEnvironmentVariables {
         &self,
         entries: &BTreeMap<String, JsonData>,
     ) -> Result<(), ConfigError> {
-        if let Some(failure) = self.update_failure {
-            return Err(ConfigError::Table(table_error(failure)));
+        if let EnvironmentFailure::Update(failure) = &self.failure {
+            return Err(ConfigError::Table(table_error(*failure)));
         }
-        self.updated
+        self.recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .rows
             .push(entries.clone());
         Ok(())
     }
 
     async fn invalidate_environment(&self) -> Result<(), EnvironmentInvalidationError> {
-        if let Some(message) = &self.invalidation_failure {
+        if let EnvironmentFailure::Invalidation(message) = &self.failure {
             return Err(EnvironmentInvalidationError {
                 message: message.clone(),
             });
         }
-        self.invalidations
+        self.recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .invalidations
             .push(String::from("environment_variables"));
         Ok(())
     }
@@ -311,13 +326,13 @@ impl Harness {
     }
 
     fn build(sso: FakeSso, environment_variables: FakeEnvironmentVariables) -> Self {
-        let sso = Arc::new(sso);
-        let environment_variables = Arc::new(environment_variables);
+        let sso_handle = Arc::new(sso);
+        let variables_handle = Arc::new(environment_variables);
         let environment = Arc::new(SharedRuntimeEnvironment::default());
         let audit = Arc::new(FakeAudit::default());
-        let rows = Arc::clone(&sso);
-        let writer = Arc::clone(&sso);
-        let variables = Arc::clone(&environment_variables);
+        let rows = Arc::clone(&sso_handle);
+        let writer = Arc::clone(&sso_handle);
+        let variables = Arc::clone(&variables_handle);
         let shared = Arc::clone(&environment);
         let audit_port = Arc::clone(&audit);
         let state = SsoSettingsState {
@@ -332,8 +347,8 @@ impl Harness {
             store_model_in_db: Arc::new(StoreEnabled),
         };
         Self {
-            sso,
-            environment_variables,
+            sso: sso_handle,
+            environment_variables: variables_handle,
             audit,
             overlay: Arc::new(FakeOverlay::new(Ok(()))),
             state,
@@ -394,17 +409,19 @@ impl Harness {
 
     pub(crate) fn updated_rows(&self) -> Vec<BTreeMap<String, JsonData>> {
         self.environment_variables
-            .updated
+            .recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .rows
             .clone()
     }
 
     pub(crate) fn invalidations(&self) -> Vec<String> {
         self.environment_variables
-            .invalidations
+            .recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .invalidations
             .clone()
     }
 
@@ -460,16 +477,14 @@ pub(crate) async fn send(
     caller: Option<AuthContext>,
 ) -> (StatusCode, JsonValue) {
     let mut builder = Request::builder().method(method).uri(path);
-    let payload = match body {
-        Some(value) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(value.to_string())
-        }
-        None => Body::empty(),
-    };
+    let mut payload = Body::empty();
+    if let Some(value) = body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        payload = Body::from(value.to_string());
+    }
     let mut request = builder.body(payload).unwrap();
-    if let Some(caller) = caller {
-        request.extensions_mut().insert(caller);
+    if let Some(context) = caller {
+        request.extensions_mut().insert(context);
     }
     let response = router.oneshot(request).await.unwrap();
     let status = response.status();
