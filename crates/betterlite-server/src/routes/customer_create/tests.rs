@@ -680,3 +680,26 @@ async fn default_model_accepts_an_alias_and_a_routing_group() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["user_id"], "alias-user");
 }
+
+const SHADOWED_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: shared-name
+    litellm_params: {model: gpt-4o-mini}
+router_settings:
+  routing_groups:
+    - group_name: shared-name
+      models: [gpt-4o-mini]
+      routing_strategy: priority
+      model_priorities: {gpt-4o-mini: 1}
+"#;
+
+// An index that fails leaves no accepted name, so every default_model answers the not-on-proxy 422.
+#[test]
+fn an_unindexable_config_yields_no_model_names() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(SHADOWED_GROUP_CONFIG)
+    .expect("the shadowed-group config loads");
+    assert!(router_model_names(&config).is_empty());
+}
