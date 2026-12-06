@@ -10,6 +10,8 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 
+use super::Failure;
+
 const UNAUTHORIZED: i64 = 401;
 
 // Check 2 of the post-custom sequence: an expiry exactly now still passes, one before it is rejected
@@ -18,18 +20,18 @@ pub fn check_expiry(
     token: Option<&SecretString>,
     minimum_custom_key_length: i64,
     now: DateTime<FixedOffset>,
-) -> Result<(), AuthFailure> {
-    let Some(expires) = expires else {
+) -> Result<(), Failure> {
+    let Some(expiry) = expires else {
         return Ok(());
     };
-    let expiry_time = moment(expires)?;
+    let expiry_time = moment(expiry)?;
     if expiry_time >= now {
         return Ok(());
     }
     let param = token.map_or_else(String::new, |key| {
         abbreviate_api_key(key, minimum_custom_key_length)
     });
-    Err(AuthFailure::Proxy {
+    Err(Box::new(AuthFailure::Proxy {
         exception: ProxyException::new(ProxyExceptionInit {
             message: format!(
                 "Authentication Error - Expired Key. Key Expiry time {} and current time {}",
@@ -44,15 +46,15 @@ pub fn check_expiry(
             provider_specific_fields: BTreeMap::new(),
         }),
         invalid_virtual_key: false,
-    })
+    }))
 }
 
 // datetime.fromisoformat: a naive timestamp assumes UTC, a fractional second keeps its microseconds
-fn moment(expires: &Expiry) -> Result<DateTime<FixedOffset>, AuthFailure> {
+fn moment(expires: &Expiry) -> Result<DateTime<FixedOffset>, Failure> {
     match expires {
         Expiry::DateTime(at) => Ok(*at),
         Expiry::Text(text) => coerce_datetime(Some(&JsonData::String(text.clone())))
-            .ok_or_else(|| invalid_isoformat(text)),
+            .ok_or_else(|| Box::new(invalid_isoformat(text))),
     }
 }
 

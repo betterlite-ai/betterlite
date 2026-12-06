@@ -20,6 +20,7 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
+use super::Failure;
 use super::expiry;
 use super::token::PostToken;
 
@@ -82,12 +83,12 @@ pub async fn run_post_custom_checks(
     route: &str,
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
-) -> Result<UserAPIKeyAuth, AuthFailure> {
+) -> Result<UserAPIKeyAuth, Failure> {
     let mut request = PostRequest {
         data: request_data,
         route,
     };
-    let (prepared, post) = prepare(token, &mut request, checks, ports).await?;
+    let (prepared, post) = Box::pin(prepare(token, &mut request, checks, ports)).await?;
     let (checked, validated, skip, models) =
         apply_budgets(&prepared, post, &mut request, checks, ports).await?;
     finish(&checked, validated, skip, &models, ports).await
@@ -98,7 +99,7 @@ async fn prepare(
     request: &mut PostRequest<'_>,
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
-) -> Result<(UserAPIKeyAuth, PostToken), AuthFailure> {
+) -> Result<(UserAPIKeyAuth, PostToken), Failure> {
     let resolved = if PostToken::new(&token)?.view.end_user_id.is_some() {
         load_end_user(token, request.route, checks, ports).await?
     } else {
@@ -126,15 +127,14 @@ async fn apply_budgets(
     request: &mut PostRequest<'_>,
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
-) -> Result<(UserAPIKeyAuth, PostToken, bool, Vec<String>), AuthFailure> {
-    let team_id = post.view.token.team_id.clone();
-    let (current, mut models) = resolve_models(request, team_id.as_deref(), ports)?;
+) -> Result<(UserAPIKeyAuth, PostToken, bool, Vec<String>), Failure> {
+    let (current, mut models) = resolve_models(request, post.view.token.team_id.as_deref(), ports)?;
     let skip = current
         .as_ref()
         .is_some_and(|model| checks.has_router && ports.zero_cost.is_zero(model));
     if key_budget_enforced(skip, &post, &models) {
         check_key_model_budgets(token, &models, request, ports).await?;
-        models = resolve_models(request, team_id.as_deref(), ports)?.1;
+        models = resolve_models(request, post.view.token.team_id.as_deref(), ports)?.1;
     }
     let user_budget = ports
         .user_budget
@@ -152,7 +152,7 @@ async fn finish(
     skip: bool,
     models: &[String],
     ports: &PostPorts<'_>,
-) -> Result<UserAPIKeyAuth, AuthFailure> {
+) -> Result<UserAPIKeyAuth, Failure> {
     if !skip && !models.is_empty() {
         check_user_model_budget(ports.user_model_budget, token, models)
             .await
@@ -167,9 +167,11 @@ fn resolve_models(
     request: &PostRequest<'_>,
     team_id: Option<&str>,
     ports: &PostPorts<'_>,
-) -> Result<(Option<RequestedModels>, Vec<String>), AuthFailure> {
-    let current = request_models(ports.models, request.data, request.route, team_id)?;
-    let models = model_names(&current);
+) -> Result<(Option<RequestedModels>, Vec<String>), Failure> {
+    let current = ports.models.model(request.data, request.route, team_id)?;
+    let models = current
+        .as_ref()
+        .map_or_else(Vec::new, model_names_for_budget_checks);
     Ok((current, models))
 }
 
@@ -178,7 +180,7 @@ async fn check_key_model_budgets(
     models: &[String],
     request: &mut PostRequest<'_>,
     ports: &PostPorts<'_>,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Failure> {
     for model in models {
         ports
             .key_budget
@@ -193,7 +195,7 @@ async fn load_end_user(
     route: &str,
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
-) -> Result<UserAPIKeyAuth, AuthFailure> {
+) -> Result<UserAPIKeyAuth, Failure> {
     let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: ports.end_users,
@@ -212,23 +214,6 @@ async fn load_end_user(
     Ok(token)
 }
 
-fn request_models(
-    models: &dyn RequestModels,
-    request_data: &JsonObject,
-    route: &str,
-    team_id: Option<&str>,
-) -> Result<Option<RequestedModels>, AuthFailure> {
-    models
-        .model(request_data, route, team_id)
-        .map_err(|failure| *failure)
-}
-
-fn model_names(current: &Option<RequestedModels>) -> Vec<String> {
-    current
-        .as_ref()
-        .map_or_else(Vec::new, model_names_for_budget_checks)
-}
-
 // unlike the ordinary key path there is no database prerequisite: a nonempty map and a nonnull token suffice
 fn key_budget_enforced(skip: bool, post: &PostToken, current_models: &[String]) -> bool {
     !skip
@@ -242,7 +227,7 @@ async fn enforce_end_user_model_budgets(
     post: &PostToken,
     current_models: &[String],
     limiter: &dyn EndUserModelBudgetLimiter,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Failure> {
     let (Some(budget), Some(end_user_id)) = (
         post.end_user_model_max_budget(),
         post.view.end_user_id.as_deref(),
@@ -265,7 +250,7 @@ async fn enforce_end_user_model_budgets(
 async fn refresh_project(
     post: &mut PostToken,
     projects: &dyn ProjectSource,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Failure> {
     let Some(project_id) = post.view.token.project_id.as_deref().map(str::to_owned) else {
         return Ok(());
     };

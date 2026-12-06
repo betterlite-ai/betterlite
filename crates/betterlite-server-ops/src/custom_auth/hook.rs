@@ -9,6 +9,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::python_hooks::deadline::HOOK_DEADLINE;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::Failure;
+
 const TIMEOUT_TYPE: &str = "timeout_error";
 const TIMEOUT_STATUS: i64 = 504;
 const UNAUTHORIZED_STATUS: u16 = 401;
@@ -64,23 +66,23 @@ pub trait HookCaller: Send + Sync {
 pub async fn authenticate(
     caller: &dyn HookCaller,
     request: &HookRequest<'_>,
-) -> Result<JsonData, AuthFailure> {
+) -> Result<JsonData, Failure> {
     let answer = caller
         .call(HOOK_DEADLINE, call_arguments(request)?)
         .await
         .map_err(auth_failure)?;
     let JsonData::Object(fields) = answer else {
-        return Err(AuthFailure::Other {
+        return Err(Box::new(AuthFailure::Other {
             message: NOT_AN_OBJECT.to_owned(),
             param: None,
-        });
+        }));
     };
     Ok(JsonData::Object(fields))
 }
 
-fn call_arguments(request: &HookRequest<'_>) -> Result<HookArguments, AuthFailure> {
-    let encoded = serde_json::to_value(request.body).map_err(encode_failure)?;
-    let body: JsonData = serde_json::from_value(encoded).map_err(encode_failure)?;
+fn call_arguments(request: &HookRequest<'_>) -> Result<HookArguments, Failure> {
+    let encoded = serde_json::to_value(request.body).map_err(|error| encode_failure(&error))?;
+    let body: JsonData = serde_json::from_value(encoded).map_err(|error| encode_failure(&error))?;
     let mut headers: HookArguments = BTreeMap::new();
     for (name, value) in request.headers {
         headers.insert(name.clone(), JsonData::String(value.clone()));
@@ -160,7 +162,7 @@ fn timeout_exception() -> ProxyException {
     })
 }
 
-fn encode_failure(source: serde_json::Error) -> AuthFailure {
+fn encode_failure(source: &serde_json::Error) -> AuthFailure {
     AuthFailure::Other {
         message: source.to_string(),
         param: None,

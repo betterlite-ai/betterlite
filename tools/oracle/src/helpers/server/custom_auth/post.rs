@@ -138,7 +138,7 @@ fn post_checks(script: &PostScript) -> PostChecks<'_> {
 fn settle(
     episode: &Episode,
     token: &UserAPIKeyAuth,
-    outcome: Result<UserAPIKeyAuth, AuthFailure>,
+    outcome: Result<UserAPIKeyAuth, Box<AuthFailure>>,
 ) -> Result<PostAnswer, Box<HelperError>> {
     let calls = episode.calls();
     let answer = match outcome {
@@ -150,7 +150,7 @@ fn settle(
         Err(failure) => PostAnswer {
             calls,
             token: token_view(token)?,
-            raised: Some(raised_view(&failure)),
+            raised: Some(raised_view(failure.as_ref())),
         },
     };
     Ok(answer)

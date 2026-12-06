@@ -39,7 +39,8 @@ impl LogFlags {
 }
 
 // common_checks_warning: the message exists only when custom auth is configured and common checks are off
-pub fn common_checks_warning(common: CommonChecks) -> Option<&'static str> {
+#[must_use]
+pub const fn common_checks_warning(common: CommonChecks) -> Option<&'static str> {
     if !common.custom_auth_configured || common.run_common_checks {
         return None;
     }

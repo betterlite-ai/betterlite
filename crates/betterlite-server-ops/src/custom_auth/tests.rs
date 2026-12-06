@@ -113,7 +113,7 @@ async fn authenticate_failure(failure: HookFailure) -> AuthFailure {
         body: &body,
         api_key: None,
     };
-    hook::authenticate(&caller, &request).await.unwrap_err()
+    *hook::authenticate(&caller, &request).await.unwrap_err()
 }
 
 #[tokio::test]

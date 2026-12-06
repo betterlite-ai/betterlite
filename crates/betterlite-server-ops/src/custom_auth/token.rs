@@ -7,6 +7,8 @@ use betterlite_auth::resolved_key::view::VerificationTokenView;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 
+use super::Failure;
+
 // the post checks read the token through its serde form and write the two fields the auth type keeps private
 pub(crate) struct PostToken {
     fields: BTreeMap<String, JsonData>,
@@ -14,13 +16,14 @@ pub(crate) struct PostToken {
 }
 
 impl PostToken {
-    pub(crate) fn new(token: &UserAPIKeyAuth) -> Result<Self, AuthFailure> {
-        let value = serde_json::to_value(token).map_err(encode_failure)?;
+    pub(crate) fn new(token: &UserAPIKeyAuth) -> Result<Self, Failure> {
+        let value = serde_json::to_value(token).map_err(|error| encode_failure(&error))?;
         let view: VerificationTokenView =
-            serde_json::from_value(value.clone()).map_err(encode_failure)?;
-        let JsonData::Object(fields) = serde_json::from_value(value).map_err(encode_failure)?
+            serde_json::from_value(value.clone()).map_err(|error| encode_failure(&error))?;
+        let JsonData::Object(fields) =
+            serde_json::from_value(value).map_err(|error| encode_failure(&error))?
         else {
-            return Err(not_an_object());
+            return Err(Box::new(not_an_object()));
         };
         Ok(Self { fields, view })
     }
@@ -34,7 +37,7 @@ impl PostToken {
     }
 
     pub(crate) fn set_user_model_max_budget(&mut self, budget: Option<&ModelMaxBudget>) {
-        let encoded = budget.map_or(JsonData::Null, |budget| JsonData::Object(budget.clone()));
+        let encoded = budget.map_or(JsonData::Null, |limits| JsonData::Object(limits.clone()));
         self.fields
             .insert("user_model_max_budget".to_owned(), encoded);
     }
@@ -50,17 +53,17 @@ impl PostToken {
     }
 
     // rebuilding rehashes an already hashed api_key, which is the stable representation
-    pub(crate) fn rebuild(&self) -> Result<UserAPIKeyAuth, AuthFailure> {
+    pub(crate) fn rebuild(&self) -> Result<UserAPIKeyAuth, Failure> {
         UserAPIKeyAuth::construct(AuthInput::Dict(self.fields.clone())).map_err(|error| {
-            AuthFailure::Other {
+            Box::new(AuthFailure::Other {
                 message: error.to_string(),
                 param: None,
-            }
+            })
         })
     }
 }
 
-fn encode_failure(source: serde_json::Error) -> AuthFailure {
+fn encode_failure(source: &serde_json::Error) -> AuthFailure {
     AuthFailure::Other {
         message: source.to_string(),
         param: None,

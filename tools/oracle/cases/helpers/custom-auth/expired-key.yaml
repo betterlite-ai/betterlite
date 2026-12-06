@@ -12,5 +12,5 @@ call:
 env: {}
 compare:
   ignore:
-    - pointer: /raised/message
+    - pointer: /value/raised/message
       why: betterlite renders the two expiry timestamps itself

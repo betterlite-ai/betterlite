@@ -47,7 +47,7 @@ fn budget_failure(status_code: u16) -> AuthFailure {
     }
 }
 
-fn token(fields: &str) -> UserAPIKeyAuth {
+fn principal(fields: &str) -> UserAPIKeyAuth {
     let parsed: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(parsed)).unwrap()
 }
@@ -388,7 +388,7 @@ async fn post_and_common_flags_four_combinations(
 ) {
     let rig = Rig::new();
     let mut data = JsonObject::new();
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
     let outcome = if post_enabled {
         run_post_custom_checks(
             token,
@@ -420,7 +420,7 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
     rig.end_user_budget.failure = Some(budget_failure(422));
     rig.zero.zero = true;
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","expires":"2020-01-01T00:00:00+00:00"}"#,
     );
     let failure = run_post_custom_checks(
@@ -445,7 +445,7 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
 
     let mut budget_lookup = Rig::new();
     budget_lookup.end_users.fault = Some(LookupFault::Budget);
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
     let failure = run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -462,7 +462,7 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
     let mut other_lookup = Rig::new();
     other_lookup.end_users.fault = Some(LookupFault::Other);
     other_lookup.reply(Some("gpt-4"));
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
     run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -482,7 +482,7 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
 #[tokio::test]
 async fn common_flag_controls_access_only() {
     let common = Rig::new();
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
     run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -505,7 +505,7 @@ async fn common_flag_controls_access_only() {
         status_code: 403,
         invalid_virtual_key: false,
     });
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
     run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -528,7 +528,7 @@ async fn common_flag_controls_access_only() {
         status_code: 403,
         invalid_virtual_key: false,
     });
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
     let failure = run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -547,7 +547,7 @@ async fn common_flag_controls_access_only() {
 async fn key_model_budget_without_database() {
     let rig = Rig::new();
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
     run_post_custom_checks(
@@ -568,7 +568,7 @@ async fn key_model_budget_without_database() {
     // construct hashes an api_key into the token field, so only a token with neither stays null
     let without_token = Rig::new();
     without_token.reply(Some("gpt-4"));
-    let token = token(r#"{"user_id":"u1","model_max_budget":{"gpt-4":5.0}}"#);
+    let token = principal(r#"{"user_id":"u1","model_max_budget":{"gpt-4":5.0}}"#);
     run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -591,7 +591,7 @@ async fn fallback_recomputed_for_later_checks() {
     rig.reply(Some("cheap"));
     rig.reply(Some("expensive"));
     rig.user_budget.answer = Some(model_budget(&[("expensive", 3)]));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","model_max_budget":{"cheap":5.0}}"#,
     );
     run_post_custom_checks(
@@ -622,7 +622,7 @@ async fn free_model_still_attaches_user_budget() {
     rig.zero.zero = true;
     rig.reply(Some("free-model"));
     rig.user_budget.answer = Some(model_budget(&[("free-model", 2)]));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","user_model_max_budget":{"free-model":1}}"#,
     );
     let checked = run_post_custom_checks(
@@ -656,7 +656,7 @@ async fn free_model_still_attaches_user_budget() {
 async fn failed_user_lookup_overwrites_custom_budget_null() {
     let rig = Rig::new();
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","user_model_max_budget":{"gpt-4":5}}"#,
     );
     let checked = run_post_custom_checks(
@@ -680,7 +680,7 @@ async fn user_then_end_user_model_checks() {
     let mut rig = Rig::new();
     rig.reply(Some("gpt-4"));
     rig.user_budget.answer = Some(model_budget(&[("gpt-4", 2)]));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
     );
     run_post_custom_checks(
@@ -708,7 +708,7 @@ async fn user_then_end_user_model_checks() {
     failing.reply(Some("gpt-4"));
     failing.end_user_model.failure =
         Some(ErrorClass::BudgetExceeded(Box::new(exceeded_details(422))));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
     );
     let failure = run_post_custom_checks(
@@ -728,7 +728,7 @@ async fn user_then_end_user_model_checks() {
 #[tokio::test]
 async fn project_metadata_refresh_missing_row_unchanged() {
     let rig = Rig::new();
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","project_id":"p1","project_metadata":{"who":"keep"},"project_alias":"old"}"#,
     );
     let checked = run_post_custom_checks(
@@ -757,7 +757,7 @@ async fn project_metadata_refresh_missing_row_unchanged() {
         )]))),
         Some("new".to_owned()),
     ));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","project_id":"p1","project_metadata":{"who":"keep"},"project_alias":"old"}"#,
     );
     let checked = run_post_custom_checks(
@@ -782,7 +782,7 @@ async fn project_metadata_refresh_missing_row_unchanged() {
 async fn no_common_gate_or_reservation_here() {
     let rig = Rig::new();
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
     run_post_custom_checks(
@@ -810,7 +810,7 @@ async fn no_common_gate_or_reservation_here() {
 async fn expired_token_rejected_with_hashed_key_param() {
     let rig = Rig::new();
     // construct replaces the token field with the api_key hash, so the abbreviation is the hash's tail
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","expires":"2020-01-01T00:00:00+00:00"}"#,
     );
     let failure = run_post_custom_checks(
@@ -833,7 +833,7 @@ async fn zero_cost_skips_both_model_budgets() {
     let mut rig = Rig::new();
     rig.zero.zero = true;
     rig.reply(Some("free-model"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","token":"sk-token-value","model_max_budget":{"gpt-4":5.0},"end_user_model_max_budget":{"gpt-4":3}}"#,
     );
     run_post_custom_checks(
@@ -863,7 +863,7 @@ async fn zero_cost_skips_both_model_budgets() {
 async fn empty_end_user_budget_map_skips_end_user_model_check() {
     let rig = Rig::new();
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","end_user_model_max_budget":{}}"#,
     );
     run_post_custom_checks(
@@ -891,7 +891,7 @@ async fn empty_end_user_budget_map_skips_end_user_model_check() {
 #[tokio::test]
 async fn empty_models_skip_key_budget() {
     let rig = Rig::new();
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
     run_post_custom_checks(
@@ -915,7 +915,7 @@ async fn no_router_never_probes_zero_cost() {
     let mut rig = Rig::new();
     rig.zero.zero = true;
     rig.reply(Some("gpt-4"));
-    let token = token(
+    let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
     let mut settings = checks(false);
