@@ -51,6 +51,14 @@ fn token(fields: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(parsed)).unwrap()
 }
 
+fn token_field(checked: &UserAPIKeyAuth, name: &str) -> JsonData {
+    let encoded = serde_json::to_value(checked).unwrap();
+    let JsonData::Object(fields) = serde_json::from_value(encoded).unwrap() else {
+        panic!("a token serializes to an object");
+    };
+    fields.get(name).cloned().unwrap_or(JsonData::Null)
+}
+
 fn checks(run_common_checks: bool) -> PostChecks<'static> {
     PostChecks {
         run_common_checks,
@@ -622,11 +630,13 @@ async fn free_model_still_attaches_user_budget() {
     );
     assert!(!logs.iter().any(|entry| entry.starts_with("user_model:")));
     assert!(logs.iter().any(|entry| entry == "zero_cost"), "{logs:?}");
-    let rebuilt = PostToken::new(&checked).unwrap();
-    let attached = rebuilt.view().user_model_max_budget.as_ref().unwrap();
-    assert_eq!(attached.0.len(), 1);
+    let attached = token_field(&checked, "user_model_max_budget");
+    let JsonData::Object(budget) = attached else {
+        panic!("the looked-up user budget is attached");
+    };
+    assert_eq!(budget.len(), 1);
     assert_eq!(
-        serde_json::to_string(attached.0.get("free-model").unwrap()).unwrap(),
+        serde_json::to_string(budget.get("free-model").unwrap()).unwrap(),
         "2"
     );
 }
@@ -648,8 +658,10 @@ async fn failed_user_lookup_overwrites_custom_budget_null() {
     .await
     .unwrap();
     assert!(seen(&rig.log).iter().any(|entry| entry == "user_budget:u1"));
-    let rebuilt = PostToken::new(&checked).unwrap();
-    assert_eq!(rebuilt.view().user_model_max_budget, None);
+    assert_eq!(
+        token_field(&checked, "user_model_max_budget"),
+        JsonData::Null
+    );
 }
 
 #[tokio::test]

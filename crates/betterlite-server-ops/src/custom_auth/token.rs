@@ -10,13 +10,13 @@ use betterlite_db::identity_rows::key::Expiry;
 use secrecy::SecretString;
 
 // the post checks read the token through its serde form and write the two fields the auth type keeps private
-pub struct PostToken {
+pub(crate) struct PostToken {
     fields: BTreeMap<String, JsonData>,
     view: VerificationTokenView,
 }
 
 impl PostToken {
-    pub fn new(token: &UserAPIKeyAuth) -> Result<Self, AuthFailure> {
+    pub(crate) fn new(token: &UserAPIKeyAuth) -> Result<Self, AuthFailure> {
         let value = serde_json::to_value(token).map_err(encode_failure)?;
         let view: VerificationTokenView =
             serde_json::from_value(value.clone()).map_err(encode_failure)?;
@@ -28,56 +28,56 @@ impl PostToken {
     }
 
     #[must_use]
-    pub const fn view(&self) -> &VerificationTokenView {
+    pub(crate) const fn view(&self) -> &VerificationTokenView {
         &self.view
     }
 
     #[must_use]
-    pub fn expires(&self) -> Option<&Expiry> {
+    pub(crate) fn expires(&self) -> Option<&Expiry> {
         self.view.token.expires.as_ref()
     }
 
     #[must_use]
-    pub fn token(&self) -> Option<&SecretString> {
+    pub(crate) fn token(&self) -> Option<&SecretString> {
         self.view.token.token.as_ref()
     }
 
     #[must_use]
-    pub fn user_id(&self) -> Option<&str> {
+    pub(crate) fn user_id(&self) -> Option<&str> {
         self.view.token.user_id.as_deref()
     }
 
     #[must_use]
-    pub fn end_user_id(&self) -> Option<&str> {
+    pub(crate) fn end_user_id(&self) -> Option<&str> {
         self.view.end_user_id.as_deref()
     }
 
     #[must_use]
-    pub fn project_id(&self) -> Option<&str> {
+    pub(crate) fn project_id(&self) -> Option<&str> {
         self.view.token.project_id.as_deref()
     }
 
     // a token always carries a dict here, and only a nonempty one is enforced
     #[must_use]
-    pub fn key_model_max_budget(&self) -> &BTreeMap<String, JsonData> {
+    pub(crate) fn key_model_max_budget(&self) -> &BTreeMap<String, JsonData> {
         &self.view.token.model_max_budget.0
     }
 
     #[must_use]
-    pub fn end_user_model_max_budget(&self) -> Option<&ModelMaxBudget> {
+    pub(crate) fn end_user_model_max_budget(&self) -> Option<&ModelMaxBudget> {
         self.view
             .end_user_model_max_budget
             .as_ref()
             .map(|budget| &budget.0)
     }
 
-    pub fn set_user_model_max_budget(&mut self, budget: Option<&ModelMaxBudget>) {
+    pub(crate) fn set_user_model_max_budget(&mut self, budget: Option<&ModelMaxBudget>) {
         let encoded = budget.map_or(JsonData::Null, |budget| JsonData::Object(budget.clone()));
         self.fields
             .insert("user_model_max_budget".to_owned(), encoded);
     }
 
-    pub fn set_project(&mut self, metadata: Option<&Payload>, alias: Option<&str>) {
+    pub(crate) fn set_project(&mut self, metadata: Option<&Payload>, alias: Option<&str>) {
         let encoded = metadata.map_or(JsonData::Null, |payload| {
             JsonData::Object(payload.0.clone())
         });
@@ -88,7 +88,7 @@ impl PostToken {
     }
 
     // rebuilding rehashes an already hashed api_key, which is the stable representation
-    pub fn rebuild(&self) -> Result<UserAPIKeyAuth, AuthFailure> {
+    pub(crate) fn rebuild(&self) -> Result<UserAPIKeyAuth, AuthFailure> {
         UserAPIKeyAuth::construct(AuthInput::Dict(self.fields.clone())).map_err(|error| {
             AuthFailure::Other {
                 message: error.to_string(),
