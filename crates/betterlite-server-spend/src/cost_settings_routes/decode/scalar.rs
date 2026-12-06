@@ -40,10 +40,15 @@ fn numeric_text(
     text: &str,
 ) -> Result<Decimal, DecodeError> {
     let trimmed = text.trim();
-    if let Ok(amount) = parse_decimal_lexeme(&normalized_number(trimmed)) {
+    let stripped = strip_digit_separators(trimmed);
+    if let Some(amount) = stripped
+        .as_deref()
+        .map(normalized_number)
+        .and_then(|number| parse_decimal_lexeme(&number).ok())
+    {
         return Ok(amount);
     }
-    if float_lexeme_shaped(trimmed) {
+    if stripped.as_deref().is_some_and(float_lexeme_shaped) {
         return Err(unrepresentable(label, provider));
     }
     Err(DecodeError::Validation(vec![ValidationIssue {
@@ -51,6 +56,24 @@ fn numeric_text(
         loc,
         msg: NUMBER_PARSING_MESSAGE,
     }]))
+}
+
+// Python's float() accepts one underscore between digits, so Pydantic's numeric strings do too.
+fn strip_digit_separators(text: &str) -> Option<String> {
+    let mut stripped = String::with_capacity(text.len());
+    let mut previous_is_digit = false;
+    for (index, character) in text.char_indices() {
+        if character == '_' {
+            let next = text[index + 1..].chars().next();
+            if !previous_is_digit || !next.is_some_and(|next| next.is_ascii_digit()) {
+                return None;
+            }
+            continue;
+        }
+        previous_is_digit = character.is_ascii_digit();
+        stripped.push(character);
+    }
+    Some(stripped)
 }
 
 pub(super) fn bool_scalar(value: &JsonValue) -> Option<bool> {
@@ -71,6 +94,18 @@ pub(super) fn bool_scalar(value: &JsonValue) -> Option<bool> {
         JsonValue::String(text) => pydantic_bool_text(text),
         JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => None,
     }
+}
+
+// Pydantic calls an integer in i64 range or an integral float unparsable, and every other number a type error.
+pub(super) fn bool_number_is_parsing(value: &JsonValue) -> bool {
+    let JsonValue::Number(number) = value else {
+        return false;
+    };
+    let lexeme = number.to_string();
+    if lexeme.contains(['.', 'e', 'E']) {
+        return parse_decimal_lexeme(&lexeme).is_ok_and(|amount| amount.fract().is_zero());
+    }
+    number.as_i64().is_some()
 }
 
 // Pydantic's bool field accepts these twelve spellings, case-insensitively and without trimming.

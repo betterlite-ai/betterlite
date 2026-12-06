@@ -8,6 +8,7 @@ mod margin;
 mod scalar;
 
 use self::margin::margin_amount;
+use self::scalar::bool_number_is_parsing;
 use self::scalar::bool_scalar;
 use self::scalar::scalar_decimal;
 
@@ -68,6 +69,34 @@ pub enum LocPart {
     Index(usize),
 }
 
+pub fn decode_request_body(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    kind: CostManagementKind,
+) -> Result<CostManagementBody, DecodeError> {
+    if bytes.is_empty() || content_type.is_some_and(is_json_content_type) {
+        return decode_cost_management_body(bytes, kind);
+    }
+    Err(non_object_body(kind))
+}
+
+// FastAPI reads a body as JSON only when its content type names JSON, and hands Pydantic the raw bytes otherwise.
+fn is_json_content_type(value: &str) -> bool {
+    let essence = value.split(';').next().unwrap_or_default().trim();
+    let Some((main, subtype)) = essence.split_once('/') else {
+        return false;
+    };
+    main.eq_ignore_ascii_case("application")
+        && (subtype.eq_ignore_ascii_case("json") || subtype.to_ascii_lowercase().ends_with("+json"))
+}
+
+fn non_object_body(kind: CostManagementKind) -> DecodeError {
+    match kind {
+        CostManagementKind::Discount | CostManagementKind::Margin => dict_type(),
+        CostManagementKind::BlockUnpriced => model_attributes_type(),
+    }
+}
+
 pub fn decode_cost_management_body(
     bytes: &[u8],
     kind: CostManagementKind,
@@ -82,9 +111,6 @@ pub fn decode_cost_management_body(
         Ok(value) => value,
         Err(error) => return Err(json_invalid(json_position(text, &error))),
     };
-    if value.is_null() {
-        return Err(missing_body());
-    }
     match kind {
         CostManagementKind::Discount => decode_entries(value).map(CostManagementBody::Discount),
         CostManagementKind::Margin => decode_entries(value).map(CostManagementBody::Margin),
@@ -134,11 +160,7 @@ fn decode_entries<T: EntryAmount>(value: JsonValue) -> Result<BTreeMap<String, T
 
 fn decode_block(value: JsonValue) -> Result<bool, DecodeError> {
     let JsonValue::Object(mut fields) = value else {
-        return Err(DecodeError::Validation(vec![ValidationIssue {
-            kind: "model_attributes_type",
-            loc: field_loc(&[BODY]),
-            msg: MODEL_TYPE_MESSAGE,
-        }]));
+        return Err(model_attributes_type());
     };
     let Some(enabled) = fields.remove(ENABLED) else {
         return Err(DecodeError::Validation(vec![ValidationIssue {
@@ -150,22 +172,33 @@ fn decode_block(value: JsonValue) -> Result<bool, DecodeError> {
     let loc = field_loc(&[BODY, ENABLED]);
     match &enabled {
         JsonValue::Bool(flag) => Ok(*flag),
-        JsonValue::Number(_) | JsonValue::String(_) => match bool_scalar(&enabled) {
+        JsonValue::Number(_) => match bool_scalar(&enabled) {
             Some(flag) => Ok(flag),
-            None => Err(DecodeError::Validation(vec![ValidationIssue {
-                kind: "bool_parsing",
-                loc,
-                msg: BOOL_PARSING_MESSAGE,
-            }])),
+            None if bool_number_is_parsing(&enabled) => Err(bool_parsing_issue(loc)),
+            None => Err(bool_type_issue(loc)),
         },
-        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => {
-            Err(DecodeError::Validation(vec![ValidationIssue {
-                kind: "bool_type",
-                loc,
-                msg: BOOL_TYPE_MESSAGE,
-            }]))
-        }
+        JsonValue::String(_) => match bool_scalar(&enabled) {
+            Some(flag) => Ok(flag),
+            None => Err(bool_parsing_issue(loc)),
+        },
+        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => Err(bool_type_issue(loc)),
     }
+}
+
+fn bool_parsing_issue(loc: Vec<LocPart>) -> DecodeError {
+    DecodeError::Validation(vec![ValidationIssue {
+        kind: "bool_parsing",
+        loc,
+        msg: BOOL_PARSING_MESSAGE,
+    }])
+}
+
+fn bool_type_issue(loc: Vec<LocPart>) -> DecodeError {
+    DecodeError::Validation(vec![ValidationIssue {
+        kind: "bool_type",
+        loc,
+        msg: BOOL_TYPE_MESSAGE,
+    }])
 }
 
 fn json_position(text: &str, error: &serde_json::Error) -> usize {
@@ -199,6 +232,14 @@ fn dict_type() -> DecodeError {
         kind: "dict_type",
         loc: field_loc(&[BODY]),
         msg: DICT_TYPE_MESSAGE,
+    }])
+}
+
+fn model_attributes_type() -> DecodeError {
+    DecodeError::Validation(vec![ValidationIssue {
+        kind: "model_attributes_type",
+        loc: field_loc(&[BODY]),
+        msg: MODEL_TYPE_MESSAGE,
     }])
 }
 

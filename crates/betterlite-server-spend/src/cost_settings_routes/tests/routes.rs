@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 
 use super::support::litellm_settings;
 use super::support::send;
+use super::support::send_raw;
 use super::support::snapshot;
 use crate::cost_settings_routes::port::ConfigOverlayPortError;
 use crate::cost_settings_routes::port::ConfigSnapshot;
@@ -35,6 +36,28 @@ async fn adjustment_get_without_a_database_is_a_500() {
         body["detail"]["error"],
         "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"
     );
+}
+
+#[tokio::test]
+async fn adjustment_get_ignores_a_body_larger_than_the_request_limit() {
+    let port = Arc::new(FakeOverlayPort::new(litellm_settings(serde_json::json!({
+        "cost_discount_config": {"openai": 0.5}
+    }))));
+    let oversized = vec![b'{'; 2 * 1024 * 1024 + 1];
+    let (status, body) = send_raw(
+        &port,
+        Method::GET,
+        DISCOUNT_PATH,
+        &oversized,
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a GET route reads no body, so the body limit never applies, as LiteLLM ignores it"
+    );
+    assert_eq!(body, serde_json::json!({"values": {"openai": 0.5}}));
 }
 
 #[tokio::test]
@@ -310,6 +333,58 @@ async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
         body,
         serde_json::json!({"detail": "Margin for openai must be a finite, representable number"})
     );
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_json_content_types_reach_the_body_decoder() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send_raw(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        br#"{"openai": 0.5}"#,
+        Some("text/plain"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body,
+        serde_json::json!({"detail": [{"type": "dict_type", "loc": ["body"], "msg": "Input should be a valid dictionary"}]})
+    );
+    let (status, body) = send_raw(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        br#"{"openai": 0.5}"#,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["detail"][0]["type"], "dict_type",
+        "FastAPI's strict content type leaves an untyped body to Pydantic as raw bytes"
+    );
+    let (status, body) = send_raw(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        b"null",
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"][0]["type"], "dict_type");
+    let (status, body) = send_raw(
+        &port,
+        Method::PATCH,
+        SWITCH_PATH,
+        b"null",
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"][0]["type"], "model_attributes_type");
     assert!(port.saved.lock().unwrap().is_empty());
 }
 

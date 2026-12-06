@@ -9,6 +9,7 @@ use crate::cost_settings_routes::decode::LocPart;
 use crate::cost_settings_routes::decode::MarginAmount;
 use crate::cost_settings_routes::decode::ValidationIssue;
 use crate::cost_settings_routes::decode::decode_cost_management_body;
+use crate::cost_settings_routes::decode::decode_request_body;
 
 fn decode(value: &JsonValue, kind: CostManagementKind) -> Result<CostManagementBody, DecodeError> {
     decode_cost_management_body(value.to_string().as_bytes(), kind)
@@ -53,7 +54,7 @@ fn assert_dict_type(value: &JsonValue) {
 #[test]
 fn discount_coerces_booleans_numbers_and_numeric_strings() {
     let body = decode(
-        &serde_json::json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 "}),
+        &serde_json::json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 ", "mistral": "1_000"}),
         Discount,
     );
     let Ok(CostManagementBody::Discount(amounts)) = body else {
@@ -63,6 +64,30 @@ fn discount_coerces_booleans_numbers_and_numeric_strings() {
     assert_eq!(amounts.get("anthropic"), Some(&Decimal::ZERO));
     assert_eq!(amounts.get("vertex_ai"), Some(&decimal("0.5")));
     assert_eq!(amounts.get("gemini"), Some(&decimal("0.25")));
+    assert_eq!(amounts.get("mistral"), Some(&decimal("1000")));
+}
+
+#[test]
+fn numeric_strings_follow_python_float_digit_separators() {
+    let body = decode(
+        &serde_json::json!({"openai": "1_000", "anthropic": "1_000.5"}),
+        Discount,
+    );
+    let Ok(CostManagementBody::Discount(amounts)) = body else {
+        panic!("separated digits decode: {body:?}");
+    };
+    assert_eq!(amounts.get("openai"), Some(&decimal("1000")));
+    assert_eq!(amounts.get("anthropic"), Some(&decimal("1000.5")));
+    let broken = decode(&serde_json::json!({"openai": "1__0"}), Discount);
+    assert_eq!(
+        broken,
+        Err(DecodeError::Validation(vec![issue(
+            "float_parsing",
+            &["body", "openai"],
+            "Input should be a valid number, unable to parse string as a number"
+        )])),
+        "an underscore outside two digits stays unparsable, as Python's float() has it"
+    );
 }
 
 #[test]
@@ -130,10 +155,73 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
     assert_eq!(
         null,
         Err(DecodeError::Validation(vec![issue(
+            "dict_type",
+            &["body"],
+            "Input should be a valid dictionary"
+        )])),
+        "an explicit null body reaches Pydantic as None, which a dict field rejects as dict_type"
+    );
+    let null_switch = decode(&JsonValue::Null, BlockUnpriced);
+    assert_eq!(
+        null_switch,
+        Err(DecodeError::Validation(vec![issue(
+            "model_attributes_type",
+            &["body"],
+            "Input should be a valid dictionary or object to extract fields from"
+        )])),
+        "an explicit null body for the switch model rejects as model_attributes_type"
+    );
+}
+
+#[test]
+fn only_a_json_content_type_sends_the_body_through_pydantic_json() {
+    let json = br#"{"openai": 0.2}"#;
+    for content_type in [
+        "application/json",
+        "application/json; charset=utf-8",
+        "Application/JSON",
+        "application/vnd.api+json",
+    ] {
+        assert!(
+            matches!(
+                decode_request_body(json, Some(content_type), Discount),
+                Ok(CostManagementBody::Discount(_))
+            ),
+            "{content_type}"
+        );
+    }
+    for content_type in [
+        None,
+        Some("text/plain"),
+        Some("text/json"),
+        Some("application/xml"),
+    ] {
+        assert_eq!(
+            decode_request_body(json, content_type, Discount),
+            Err(DecodeError::Validation(vec![issue(
+                "dict_type",
+                &["body"],
+                "Input should be a valid dictionary"
+            )])),
+            "{content_type:?}"
+        );
+    }
+    assert_eq!(
+        decode_request_body(br#"{"enabled": true}"#, Some("text/plain"), BlockUnpriced),
+        Err(DecodeError::Validation(vec![issue(
+            "model_attributes_type",
+            &["body"],
+            "Input should be a valid dictionary or object to extract fields from"
+        )]))
+    );
+    assert_eq!(
+        decode_request_body(b"", Some("text/plain"), Discount),
+        Err(DecodeError::Validation(vec![issue(
             "missing",
             &["body"],
             "Field required"
-        )]))
+        )])),
+        "an empty body is missing before the content type is considered"
     );
 }
 
@@ -255,6 +343,50 @@ fn switch_rejects_missing_and_unparsable_values() {
             "model_attributes_type",
             &["body"],
             "Input should be a valid dictionary or object to extract fields from"
+        )]))
+    );
+}
+
+#[test]
+fn switch_reports_pydantic_number_error_kinds() {
+    let integral = decode(&serde_json::json!({"enabled": 2}), BlockUnpriced);
+    assert_eq!(
+        integral,
+        Err(DecodeError::Validation(vec![issue(
+            "bool_parsing",
+            &["body", "enabled"],
+            "Input should be a valid boolean, unable to interpret input"
+        )]))
+    );
+    let fractional = decode(&serde_json::json!({"enabled": 1.5}), BlockUnpriced);
+    assert_eq!(
+        fractional,
+        Err(DecodeError::Validation(vec![issue(
+            "bool_type",
+            &["body", "enabled"],
+            "Input should be a valid boolean"
+        )])),
+        "a fractional number is a type error to Pydantic, not an unparsable boolean"
+    );
+    let huge =
+        decode_cost_management_body(br#"{"enabled": 1000000000000000000000}"#, BlockUnpriced);
+    assert_eq!(
+        huge,
+        Err(DecodeError::Validation(vec![issue(
+            "bool_type",
+            &["body", "enabled"],
+            "Input should be a valid boolean"
+        )])),
+        "an integer beyond i64 never reaches Pydantic's integer branch"
+    );
+    assert_switch(&serde_json::json!({"enabled": 1.0}), true);
+    let integral_float = decode(&serde_json::json!({"enabled": 2.0}), BlockUnpriced);
+    assert_eq!(
+        integral_float,
+        Err(DecodeError::Validation(vec![issue(
+            "bool_parsing",
+            &["body", "enabled"],
+            "Input should be a valid boolean, unable to interpret input"
         )]))
     );
 }

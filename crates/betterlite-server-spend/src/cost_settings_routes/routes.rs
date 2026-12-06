@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use serde::Serialize;
 
 use self::handlers::cost_adjustment;
+use self::handlers::get_cost_adjustment;
 use self::handlers::get_unpriced_switch;
 use self::handlers::update_unpriced_switch;
 use super::decode::ValidationIssue;
@@ -40,11 +41,11 @@ pub fn router(port: Arc<dyn ConfigOverlayPort>) -> Router {
     Router::new()
         .route(
             "/config/cost_discount_config",
-            get(cost_adjustment).patch(cost_adjustment),
+            get(get_cost_adjustment).patch(cost_adjustment),
         )
         .route(
             "/config/cost_margin_config",
-            get(cost_adjustment).patch(cost_adjustment),
+            get(get_cost_adjustment).patch(cost_adjustment),
         )
         .route(
             "/config/block_requests_for_models_without_pricing",

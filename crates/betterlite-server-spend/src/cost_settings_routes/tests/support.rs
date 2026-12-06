@@ -27,17 +27,48 @@ pub(crate) async fn send(
     body: Option<JsonValue>,
     authorized: bool,
 ) -> (StatusCode, JsonValue) {
+    match body {
+        Some(value) => {
+            send_bytes(
+                port,
+                method,
+                path,
+                value.to_string().as_bytes(),
+                Some("application/json"),
+                authorized,
+            )
+            .await
+        }
+        None => send_bytes(port, method, path, b"", None, authorized).await,
+    }
+}
+
+pub(crate) async fn send_raw(
+    port: &Arc<FakeOverlayPort>,
+    method: Method,
+    path: &str,
+    body: &[u8],
+    content_type: Option<&str>,
+) -> (StatusCode, JsonValue) {
+    send_bytes(port, method, path, body, content_type, true).await
+}
+
+async fn send_bytes(
+    port: &Arc<FakeOverlayPort>,
+    method: Method,
+    path: &str,
+    body: &[u8],
+    content_type: Option<&str>,
+    authorized: bool,
+) -> (StatusCode, JsonValue) {
     let mut request = Request::builder().method(method).uri(path);
     if authorized {
         request = request.extension(master_caller());
     }
-    let request = match body {
-        Some(value) => request
-            .header("content-type", "application/json")
-            .body(Body::from(value.to_string())),
-        None => request.body(Body::empty()),
-    };
-    let request = request.unwrap();
+    if let Some(value) = content_type {
+        request = request.header("content-type", value);
+    }
+    let request = request.body(Body::from(body.to_vec())).unwrap();
     let overlay: Arc<dyn ConfigOverlayPort> = Arc::clone(port);
     let response = router(overlay).oneshot(request).await.unwrap();
     let status = response.status();

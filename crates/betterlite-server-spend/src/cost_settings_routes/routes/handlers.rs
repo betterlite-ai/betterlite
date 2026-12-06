@@ -3,8 +3,9 @@ use axum::body::Bytes;
 use axum::extract::Extension;
 use axum::extract::OriginalUri;
 use axum::extract::State;
-use axum::http::Method;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::AuthContext;
@@ -12,7 +13,7 @@ use betterlite_server_base::error_body::unauthenticated;
 
 use super::super::decode::CostManagementBody;
 use super::super::decode::CostManagementKind;
-use super::super::decode::decode_cost_management_body;
+use super::super::decode::decode_request_body;
 use super::super::port::ConfigOverlayPort;
 use super::super::validate::ValidationFailure;
 use super::BLOCK_UNPRICED;
@@ -63,25 +64,37 @@ const MARGIN: Adjustments = Adjustments {
     label: "cost margin",
 };
 
+pub(super) async fn get_cost_adjustment(
+    State(state): State<CostSettingsState>,
+    OriginalUri(uri): OriginalUri,
+    caller: Option<Extension<AuthContext>>,
+) -> Response {
+    let Some(Extension(_caller)) = caller else {
+        return unauthenticated();
+    };
+    let settings = adjustments_for(uri.path());
+    get_adjustment_config(&state, settings.key, settings.label).await
+}
+
 pub(super) async fn cost_adjustment(
     State(state): State<CostSettingsState>,
     OriginalUri(uri): OriginalUri,
-    method: Method,
     caller: Option<Extension<AuthContext>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Some(Extension(_caller)) = caller else {
         return unauthenticated();
     };
-    let settings = if uri.path().ends_with(COST_MARGIN_CONFIG) {
+    let settings = adjustments_for(uri.path());
+    update_adjustment(&state, settings, &headers, &body).await
+}
+
+fn adjustments_for(path: &str) -> Adjustments {
+    if path.ends_with(COST_MARGIN_CONFIG) {
         MARGIN
     } else {
         DISCOUNT
-    };
-    if method == Method::PATCH {
-        update_adjustment(&state, settings, &body).await
-    } else {
-        get_adjustment_config(&state, settings.key, settings.label).await
     }
 }
 
@@ -104,12 +117,17 @@ pub(super) async fn get_unpriced_switch(
 pub(super) async fn update_unpriced_switch(
     State(state): State<CostSettingsState>,
     caller: Option<Extension<AuthContext>>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Some(Extension(_caller)) = caller else {
         return unauthenticated();
     };
-    let enabled = match decode_cost_management_body(&body, CostManagementKind::BlockUnpriced) {
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let enabled = match decode_request_body(&body, content_type, CostManagementKind::BlockUnpriced)
+    {
         Ok(CostManagementBody::BlockUnpriced { enabled }) => enabled,
         Ok(CostManagementBody::Discount(_) | CostManagementBody::Margin(_)) => {
             return configuration_failure(MISMATCH_DETAIL);
@@ -135,9 +153,13 @@ pub(super) async fn update_unpriced_switch(
 async fn update_adjustment(
     state: &CostSettingsState,
     settings: Adjustments,
+    headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
-    let managed = match decode_cost_management_body(body, settings.kind) {
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let managed = match decode_request_body(body, content_type, settings.kind) {
         Ok(managed) => managed,
         Err(error) => return error.into_response(),
     };
