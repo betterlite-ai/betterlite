@@ -1,0 +1,21 @@
+name: organization-activity-missing-dates
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: organization-activity-missing-dates}
+database:
+  seed:
+    dashboard: {logs: []}
+upstream: []
+# the scope resolves first, then the delegated get_daily_activity refuses the empty date range
+request:
+  method: GET
+  path: /organization/daily/activity
+  headers: {Authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []
