@@ -247,7 +247,7 @@ async fn change_malformed_body_schema() {
     let response = change_password(
         State(Arc::new(state())),
         Extension(context(&caller)),
-        axum::body::Bytes::from_static(b"{"),
+        Bytes::from_static(b"{"),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
