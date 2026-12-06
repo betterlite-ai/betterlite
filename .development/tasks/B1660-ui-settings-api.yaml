@@ -43,6 +43,10 @@ scope:
     - tools/oracle/helpers/b1660/**
     - tools/oracle/src/helpers/server/b1660.rs
     - tools/oracle/src/helpers/server/b1660/**
+    - crates/betterlite-server-base/src/caller_identity.rs
+    - crates/betterlite-server/src/config_update/route.rs
+    - crates/betterlite-server/src/config_fields/ports.rs
+    - crates/betterlite-server/src/callback_config/delete.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1961
@@ -87,6 +91,6 @@ pitfalls:
   - PATCH returns stored unknown keys that GET intentionally removes, so sharing one final response sanitizer would change behavior.
   - A configured flag can shadow a successful DB patch; this endpoint does not perform the allowed-IP API's config-owned-write rejection.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0
 review_level: security
