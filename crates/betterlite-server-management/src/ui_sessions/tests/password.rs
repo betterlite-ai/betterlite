@@ -160,7 +160,7 @@ fn bounded_body(length: usize) -> Vec<u8> {
         .saturating_add(suffix.len());
     let fields = length.saturating_sub(fixed);
     let first = fields.checked_div(2).unwrap_or_default();
-    let second = fields.checked_sub(first).unwrap_or_default();
+    let second = fields.saturating_sub(first);
     let mut body = String::with_capacity(length);
     body.push_str(prefix);
     body.push_str(&"a".repeat(first));

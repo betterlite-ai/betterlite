@@ -278,7 +278,7 @@ async fn change_malformed_body_schema() {
 
 #[tokio::test]
 async fn store_failure_internal_envelope() {
-    let response = error::response(UiSessionError::from(StoreError::without_source(
+    let response = error::response(&UiSessionError::from(StoreError::without_source(
         "user read",
     )));
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -299,7 +299,7 @@ async fn unavailable_envelope_keeps_classification() {
     };
     let failure =
         UiSessionError::from(StoreError::without_source("user read").with_unavailable(unavailable));
-    let response = error::response(failure);
+    let response = error::response(&failure);
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         body_text(response).await,

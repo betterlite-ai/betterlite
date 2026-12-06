@@ -115,7 +115,7 @@ pub(super) fn breach_checker(
 ) -> Option<BreachChecker> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
         .inspect_err(|error| {
-            tracing::warn!("HIBP client: the proxy environment is invalid: {error}")
+            tracing::warn!("HIBP client: the proxy environment is invalid: {error}");
         })
         .ok()
         .map(Arc::new)

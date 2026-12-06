@@ -101,6 +101,7 @@ impl UserPasswords for FakePasswords {
     async fn stored_password(&self, _user_id: &str) -> Result<Option<String>, UiSessionError> {
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         *reads = reads.saturating_add(1);
+        drop(reads);
         Ok(self.stored.clone())
     }
 

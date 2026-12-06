@@ -9,7 +9,7 @@ use betterlite_server_management::ui_sessions::error::UiSessionError;
 use serde::Serialize;
 
 // Every explicit condition is the HTTPException(detail={"error": message}) body with no type, param or code; everything else is the outer 500, except B731's 503 and the schema 422.
-pub(crate) fn response(error: UiSessionError) -> Response {
+pub(crate) fn response(error: &UiSessionError) -> Response {
     if let Some(unavailable) = error.unavailable() {
         return unavailable_response(unavailable);
     }
@@ -18,7 +18,7 @@ pub(crate) fn response(error: UiSessionError) -> Response {
             StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         return detail_response(status, detail);
     }
-    match &error {
+    match error {
         UiSessionError::Password(policy) => {
             let status =
                 StatusCode::from_u16(PASSWORD_STATUS).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
