@@ -399,7 +399,7 @@ fn sql_uses_one_array_bind_for_teams_alone() {
             .sql
             .contains("AND (team_id = ANY($3::text[])) ORDER BY")
     );
-    assert!(built.sql.ends_with("LIMIT $4 OFFSET $5"));
+    assert!(built.sql.ends_with("LIMIT $5 OFFSET $6"));
     assert_eq!(
         built.params[2],
         FacetParam::Texts(vec!["team-a".to_owned()])
@@ -473,7 +473,7 @@ fn sql_search_without_a_scope_still_advances_the_scan_index() {
             .sql
             .contains("AND \"user\" ILIKE $3 ESCAPE '\\' ORDER BY")
     );
-    assert!(built.sql.ends_with("LIMIT $4 OFFSET $5"));
+    assert!(built.sql.ends_with("LIMIT $5 OFFSET $6"));
     assert_eq!(built.params[2], FacetParam::Text("%acme%".to_owned()));
 }
 
@@ -714,7 +714,7 @@ async fn unknown_parameters_are_rejected_before_the_database_check() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(content_type(&headers), Some(PROBLEM_CONTENT_TYPE));
     let problem = problem_body(&body);
-    assert_eq!(problem.r#type, "urn:litellm:error:invalid-query-parameter");
+    assert_eq!(problem.r#type, "urn:litellm:error:unknown-query-parameter");
     assert_eq!(problem.detail, "Unrecognized query parameter(s): bogus.");
     assert_eq!(problem.allowed.expect("the allowed names").len(), 5);
 }
