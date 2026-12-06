@@ -104,7 +104,7 @@ pub(super) async fn run_create(
     let cache = NoCache;
     let persistence = persistence_state(effects, &locals, &models, (&membership, &cache));
     let rows = McpTableStore::new(Some(prisma), redis_config_change_publisher(None)).ok();
-    let create = create_effects(effects, &locals, &persistence, rows.as_ref());
+    let create = create_effects(effects, &locals, prisma, &persistence, rows.as_ref());
     let events = create_events(effects);
     let run = CreateRun {
         settings: create_settings(effects.state, &locals.database_tz),
@@ -173,6 +173,7 @@ fn persistence_state<'graph>(
 fn create_effects<'graph>(
     effects: &'graph ProductionEffects<'_>,
     locals: &'graph Locals<'_>,
+    prisma: PrismaClient<'graph>,
     persistence: &'graph KeyPersistenceState<'graph, PostgresKeyMembership<'graph>, NoCache>,
     rows: Option<&'graph McpTableStore<'graph>>,
 ) -> ServerKeyCreateEffects<
@@ -185,11 +186,7 @@ fn create_effects<'graph>(
     McpTableStore<'graph>,
 > {
     ServerKeyCreateEffects {
-        prisma: Some(PrismaClient {
-            writer: locals.store,
-            reader: locals.store,
-            availability: &locals.availability,
-        }),
+        prisma: Some(prisma),
         caller: &locals.caller,
         auth: effects.auth,
         teams: Some(&locals.teams),
@@ -197,7 +194,7 @@ fn create_effects<'graph>(
         cipher: effects.cipher,
         clock: persistence.clock,
         persistence,
-        random: &OsNonces,
+        random: &effects.cipher.nonces,
         reads: &locals.reads,
         orgs: &locals.reads.projects,
         registry: effects.registry,

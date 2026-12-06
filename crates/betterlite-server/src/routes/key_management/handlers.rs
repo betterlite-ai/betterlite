@@ -87,7 +87,7 @@ pub(super) async fn generate(
         } else {
             NORMAL_FUNCTION
         },
-        body(&call, data, changed_by.as_deref(), service),
+        run_flow(&call, data, changed_by.as_deref(), service),
     )
     .await;
     match outcome {
@@ -125,7 +125,7 @@ where
     .await
 }
 
-async fn body(
+async fn run_flow(
     call: &Call<'_>,
     mut data: GenerateKeyRequest,
     changed_by: Option<&str>,
