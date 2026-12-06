@@ -1,5 +1,44 @@
 use super::*;
 
+// LiteLLM reads team.metadata.get and fails on a null row; betterlite starts from {}
+#[tokio::test]
+async fn null_metadata_starts_from_empty_object() {
+    let store = fake_store(Some(team("team-1", "null")));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let cache = RecordingCache::new(Arc::clone(&events));
+    let (audit, _tasks) = audit_with_writer(Arc::new(RecordingWriter::default()));
+    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
+    let cipher = cipher();
+    let response = run_disable(
+        Some(&store),
+        &team_access(false),
+        &cache,
+        &audit,
+        &caller,
+        None,
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, "success");
+    let written = value(&store.written()[0]);
+    assert_eq!(written.pointer("/logging"), Some(&value("[]")));
+    assert_eq!(
+        written.pointer("/callback_settings/success_callback"),
+        Some(&value("[]"))
+    );
+    assert_eq!(
+        written.pointer("/callback_settings/callbacks"),
+        Some(&value("[]"))
+    );
+    assert_eq!(
+        written.pointer("/callback_settings/callback_vars"),
+        Some(&value("{}"))
+    );
+    assert_eq!(cache.teams().len(), 1);
+}
+
 #[tokio::test]
 async fn object_permission_retained() {
     let store = fake_store(Some(team("team-1", METADATA)));

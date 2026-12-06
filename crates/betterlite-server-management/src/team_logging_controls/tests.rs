@@ -401,7 +401,10 @@ async fn run_disable(
     team_id: &str,
     cipher: &DbCipher,
 ) -> Result<DisableResponse, TeamLoggingError> {
-    let store: Option<&dyn TeamLoggingStore> = store.map(|store| store as &dyn TeamLoggingStore);
+    let store: Option<&dyn TeamLoggingStore> = match store {
+        Some(store) => Some(store),
+        None => None,
+    };
     disable_team_logging(
         &DisableDeps {
             store,
@@ -426,7 +429,10 @@ async fn run_read(
     team_id: &str,
     cipher: &DbCipher,
 ) -> Result<CallbackResponse, TeamLoggingError> {
-    let store: Option<&dyn TeamLoggingStore> = store.map(|store| store as &dyn TeamLoggingStore);
+    let store: Option<&dyn TeamLoggingStore> = match store {
+        Some(store) => Some(store),
+        None => None,
+    };
     get_team_callbacks(
         &ReadDeps { store, access },
         &ReadCall { team_id, caller },
