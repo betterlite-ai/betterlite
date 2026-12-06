@@ -78,23 +78,20 @@ pub fn decode_spend_facet_query(
     let end = datetime_value(decoded, LTE_PARAM, &mut errors);
     let page = page_value(decoded, &mut errors);
     let page_size = page_size_value(decoded, &mut errors);
-    if !errors.is_empty() {
-        return Err(ManagementProblem(request_validation_problem(&errors)));
+    match (start, end) {
+        (Some(start), Some(end)) if errors.is_empty() => Ok(SpendFacetQuery {
+            window: Window { start, end },
+            pattern: decoded
+                .last_value
+                .get(Q_PARAM)
+                .filter(|value| !value.is_empty())
+                .cloned(),
+            page,
+            page_size,
+        }),
+        // a missing bound or a rejected page value is one 400 that lists every error
+        _ => Err(ManagementProblem(request_validation_problem(&errors))),
     }
-    let (Some(start), Some(end)) = (start, end) else {
-        // every missing bound pushed an error, so the branch is unreachable
-        return Err(ManagementProblem(request_validation_problem(&errors)));
-    };
-    Ok(SpendFacetQuery {
-        window: Window { start, end },
-        pattern: decoded
-            .last_value
-            .get(Q_PARAM)
-            .filter(|value| !value.is_empty())
-            .cloned(),
-        page,
-        page_size,
-    })
 }
 
 fn validation_error(name: &str, kind: &str, message: &str) -> ValidationErrorDetail {
