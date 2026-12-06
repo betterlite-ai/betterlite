@@ -278,6 +278,15 @@ async fn stored_then_carrying_order(
     assert_eq!(got, expected);
 }
 
+#[test]
+fn another_records_team_is_not_attached() {
+    let mut second = group("g2");
+    second.assigned_team_ids = Some(vec!["t2".to_owned()]);
+    let attached = attached_team_ids_by_group(&[group("g1"), second], &[listed("t2")]);
+    assert_eq!(attached.get("g1"), Some(&Vec::<String>::new()));
+    assert_eq!(attached.get("g2"), Some(&vec!["t2".to_owned()]));
+}
+
 #[tokio::test]
 async fn empty_projection_no_io() {
     let counters = Arc::new(Counters::default());
