@@ -66,7 +66,7 @@ async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
     let body = body_text(response).await;
     assert_eq!(
         body,
-        "{\"detail\":[{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\"input\":\"seven\"},{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page_size\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\"input\":\"eight\"}]}"
+        "{\"detail\":[{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\"},{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page_size\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\"}]}"
     );
 }
 

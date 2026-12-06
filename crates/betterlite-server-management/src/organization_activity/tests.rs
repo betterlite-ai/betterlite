@@ -318,14 +318,11 @@ fn pagination_outside_the_64_bit_range_is_refused() {
     let Err(invalid) = decode(Some("page=9223372036854775808")) else {
         panic!("a page above the signed 64-bit range is refused");
     };
-    assert_eq!(invalid.issues.len(), 1);
-    assert_eq!(invalid.issues[0].parameter, "page");
-    assert_eq!(invalid.issues[0].input, "9223372036854775808");
+    assert_eq!(invalid.parameters, vec!["page"]);
     let Err(invalid) = decode(Some("page_size=-9223372036854775809")) else {
         panic!("a page size below the signed 64-bit range is refused");
     };
-    assert_eq!(invalid.issues.len(), 1);
-    assert_eq!(invalid.issues[0].parameter, "page_size");
+    assert_eq!(invalid.parameters, vec!["page_size"]);
 }
 
 #[test]
@@ -333,14 +330,7 @@ fn invalid_pagination_parameters_are_reported_together_in_signature_order() {
     let Err(invalid) = decode(Some("page_size=eight&page=seven")) else {
         panic!("both invalid pagination parameters are refused together");
     };
-    let names: Vec<&str> = invalid.issues.iter().map(|issue| issue.parameter).collect();
-    assert_eq!(names, vec!["page", "page_size"]);
-    let inputs: Vec<&str> = invalid
-        .issues
-        .iter()
-        .map(|issue| issue.input.as_str())
-        .collect();
-    assert_eq!(inputs, vec!["seven", "eight"]);
+    assert_eq!(invalid.parameters, vec!["page", "page_size"]);
 }
 
 #[test]

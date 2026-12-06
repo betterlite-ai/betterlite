@@ -6,14 +6,7 @@ use crate::list_api::plan::query::decode_list_query;
 // FastAPI validates the route's own pagination parameters in their declared order and keeps every error
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidPagination {
-    pub issues: Vec<InvalidPaginationParameter>,
-}
-
-// one refused pagination value: the parameter's name and the text FastAPI echoes as the issue's input
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidPaginationParameter {
-    pub parameter: &'static str,
-    pub input: String,
+    pub parameters: Vec<&'static str>,
 }
 
 pub fn decode(raw_query: Option<&str>) -> Result<OrganizationActivityQuery, InvalidPagination> {
@@ -22,7 +15,9 @@ pub fn decode(raw_query: Option<&str>) -> Result<OrganizationActivityQuery, Inva
     let page = pagination(&values, "page", 1_i64, &mut invalid);
     let page_size = pagination(&values, "page_size", 10_i64, &mut invalid);
     if !invalid.is_empty() {
-        return Err(InvalidPagination { issues: invalid });
+        return Err(InvalidPagination {
+            parameters: invalid,
+        });
     }
     Ok(OrganizationActivityQuery {
         organization_ids: values.get("organization_ids").cloned(),
@@ -40,16 +35,13 @@ fn pagination(
     values: &BTreeMap<String, String>,
     parameter: &'static str,
     default: i64,
-    invalid: &mut Vec<InvalidPaginationParameter>,
+    invalid: &mut Vec<&'static str>,
 ) -> i64 {
     let Some(text) = values.get(parameter) else {
         return default;
     };
     let Some(value) = parse_integer(text) else {
-        invalid.push(InvalidPaginationParameter {
-            parameter,
-            input: text.clone(),
-        });
+        invalid.push(parameter);
         return default;
     };
     value
