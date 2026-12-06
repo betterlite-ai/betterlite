@@ -24,9 +24,7 @@ use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::key_archive::clock::SystemArchiveClock;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::TeamMemberDeleteRequest;
-use betterlite_server_management::team_member_delete::audit::{
-    DeletedKeyAudit, KeyEventDeletedAudit,
-};
+use betterlite_server_management::team_member_delete::audit::DeletedKeyAudit;
 use betterlite_server_management::team_member_delete::error::{
     MemberDeleteError, MemberDeleteRejection,
 };
@@ -45,7 +43,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::state::ServerState;
 
-use self::engine::Engine;
+use self::engine::{AuditStack, Engine};
 use self::respond::{facts, internal_error, rejection_response, respond_error, unprocessable};
 
 const TEAM_MEMBER_DELETE_PATH: &str = "/team/member_delete";
@@ -72,6 +70,7 @@ struct Wiring<'engine> {
     access: &'engine TeamAccess,
     jwt: &'engine dyn JwtMappingSource,
     invalidation: &'engine AuthInvalidation,
+    audit: &'engine AuditStack,
 }
 
 async fn delete_member(
@@ -137,11 +136,16 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
     let Some(jwt) = engine.jwt.as_deref() else {
         return Err(rejection_response(&MemberDeleteRejection::NoDatabase));
     };
+    let Some(audit) = engine.audit.as_ref() else {
+        tracing::error!("the team member delete route has no audit stack to record with");
+        return Err(internal_error());
+    };
     Ok(Wiring {
         store,
         access,
         jwt,
         invalidation,
+        audit,
     })
 }
 
@@ -174,6 +178,7 @@ async fn call_service(
             wiring.access,
             wiring.jwt,
             wiring.invalidation,
+            wiring.audit,
         );
         service
             .delete_member(&prepared.input, &prepared.auth)
@@ -192,22 +197,15 @@ fn service_for<'deps>(
     access: &'deps TeamAccess,
     jwt: &'deps dyn JwtMappingSource,
     invalidation: &'deps AuthInvalidation,
+    audit: &'deps AuditStack,
 ) -> TeamMemberDelete<'deps, NoOpMetric> {
-    let deleted_audit = engine.audit.as_ref().map(|audit| KeyEventDeletedAudit {
-        audit: &audit.key_audit,
-    });
-    let audit: Option<&dyn DeletedKeyAudit> = deleted_audit
-        .as_ref()
-        .map(|audit| audit as &dyn DeletedKeyAudit);
-    let membership = engine
-        .audit
-        .as_ref()
-        .map(|audit| &audit.membership as &dyn MembershipAudit);
+    let deleted_audit: &'deps dyn DeletedKeyAudit = &audit.key_audit;
+    let membership: &'deps dyn MembershipAudit = &audit.membership;
     TeamMemberDelete {
         session: Some(session),
         access,
         jwt,
-        audit,
+        audit: deleted_audit,
         membership_audit: membership,
         invalidation,
         inflight: &engine.inflight,

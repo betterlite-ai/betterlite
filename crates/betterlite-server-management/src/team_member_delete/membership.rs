@@ -3,7 +3,6 @@ use std::sync::Arc;
 use betterlite_logging::private_json::error::PrivateJsonError;
 use betterlite_server_base::audit_events::callbacks::{AuditCallbackFuture, AuditTaskSpawner};
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
-use betterlite_server_base::audit_events::settings::AuditSettings as _;
 use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 
 use crate::team_membership_effects::audit::{TeamMembershipAudit, members_audit_value};

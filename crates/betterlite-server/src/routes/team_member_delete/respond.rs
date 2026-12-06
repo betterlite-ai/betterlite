@@ -88,6 +88,7 @@ pub(super) fn facts(error: &MemberDeleteError) -> ExceptionFacts {
         | MemberDeleteError::Audit(_)
         | MemberDeleteError::Membership(_)
         | MemberDeleteError::Encode(_)
+        | MemberDeleteError::Invalidation(_)
         | MemberDeleteError::MissingRow
         | MemberDeleteError::Timeout { .. } => ("InternalServerError", 500),
     };

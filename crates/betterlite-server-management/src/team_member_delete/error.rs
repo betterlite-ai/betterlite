@@ -1,3 +1,4 @@
+use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
@@ -79,6 +80,8 @@ pub enum MemberDeleteError {
     Membership(#[from] PrivateJsonError),
     #[error("the team member delete row cannot be encoded or read")]
     Encode(#[from] serde_json::Error),
+    #[error("the team member cache invalidation failed")]
+    Invalidation(#[from] InvalidationError),
     #[error("the stored row selected by the team member delete is missing")]
     MissingRow,
     #[error("the team member delete transaction did not finish within {seconds} seconds")]

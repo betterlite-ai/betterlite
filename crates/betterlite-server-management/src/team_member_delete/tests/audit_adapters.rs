@@ -19,7 +19,7 @@ use secrecy::SecretString;
 use super::support;
 use crate::key_events::audit::{KeyAuditScheduler, KeyEventAudit};
 use crate::key_events::types::KeyEventCaller;
-use crate::team_member_delete::audit::{DeletedKeyAudit as _, KeyEventDeletedAudit};
+use crate::team_member_delete::audit::DeletedKeyAudit as _;
 use crate::team_member_delete::membership::{MembershipAudit as _, SinkMembershipAudit};
 use crate::team_membership_effects::audit::TeamMembershipAudit;
 
@@ -141,13 +141,17 @@ fn audit_sink(
 ) {
     let repository = Arc::new(RecordingRepository::default());
     let spawner = Arc::new(CollectingSpawner::default());
+    let cloned_spawner = Arc::clone(&spawner);
+    let task_spawner: Arc<dyn AuditTaskSpawner> = cloned_spawner;
+    let cloned_repository = Arc::clone(&repository);
+    let log_repository: Arc<dyn AuditLogRepository> = cloned_repository;
     let sink = AuditEventSink {
         settings: Arc::new(TestSettings { enabled }),
         callbacks: Arc::new(AuditCallbackDispatcher::new(
             Arc::new(NoRegistry),
-            Arc::clone(&spawner),
+            task_spawner,
         )),
-        repository: Arc::clone(&repository),
+        repository: log_repository,
         clock: Arc::new(SystemAuditClock),
         new_id: Arc::new(|| "audit-1".to_owned()),
     };
@@ -158,11 +162,8 @@ fn audit_sink(
 fn deleted_key_audit_schedules_one_deleted_key_record() {
     let scheduler = Arc::new(RecordingScheduler::default());
     let audit = key_event_audit(Arc::clone(&scheduler));
-    let adapter = KeyEventDeletedAudit { audit: &audit };
     let keys = [support::key("k1", "team-1", "u1")];
-    adapter
-        .schedule_deleted(&keys, &key_event_caller())
-        .unwrap();
+    audit.schedule_deleted(&keys, &key_event_caller()).unwrap();
     let records = scheduler.records();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].object_id, "k1");
@@ -173,9 +174,11 @@ fn deleted_key_audit_schedules_one_deleted_key_record() {
 #[tokio::test]
 async fn sink_membership_audit_writes_the_updated_object() {
     let (sink, repository, spawner) = audit_sink(true);
+    let cloned_spawner = Arc::clone(&spawner);
+    let task_spawner: Arc<dyn AuditTaskSpawner> = cloned_spawner;
     let adapter = SinkMembershipAudit {
         sink,
-        spawner: Arc::clone(&spawner),
+        spawner: task_spawner,
     };
     let before = [support::admin("u1")];
     let after: [Member; 0] = [];
@@ -200,9 +203,11 @@ async fn sink_membership_audit_writes_the_updated_object() {
 #[tokio::test]
 async fn sink_membership_audit_skips_equal_rosters() {
     let (sink, repository, spawner) = audit_sink(true);
+    let cloned_spawner = Arc::clone(&spawner);
+    let task_spawner: Arc<dyn AuditTaskSpawner> = cloned_spawner;
     let adapter = SinkMembershipAudit {
         sink,
-        spawner: Arc::clone(&spawner),
+        spawner: task_spawner,
     };
     let before = [support::admin("u1")];
     let after = [support::admin("u1")];

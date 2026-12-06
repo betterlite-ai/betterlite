@@ -23,18 +23,14 @@ impl From<DeletedAuditError> for MemberDeleteError {
 }
 
 // the caller and litellm_changed_by None go to B784's create_key_deleted_audit_logs
-pub struct KeyEventDeletedAudit<'deps> {
-    pub audit: &'deps KeyEventAudit,
-}
-
-impl DeletedKeyAudit for KeyEventDeletedAudit<'_> {
+impl DeletedKeyAudit for KeyEventAudit {
     fn schedule_deleted(
         &self,
         keys: &[LiteLLMVerificationToken],
         caller: &KeyEventCaller,
     ) -> Result<(), MemberDeleteError> {
         create_key_deleted_audit_logs(
-            self.audit,
+            self,
             keys.iter()
                 .cloned()
                 .map(Ok::<LiteLLMVerificationToken, serde_json::Error>),

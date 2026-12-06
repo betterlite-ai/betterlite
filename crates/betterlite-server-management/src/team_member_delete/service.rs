@@ -25,8 +25,8 @@ pub struct TeamMemberDelete<'deps, Gauge: Collector> {
     pub session: Option<&'deps dyn MemberDeleteSession>,
     pub access: &'deps TeamAccess,
     pub jwt: &'deps dyn JwtMappingSource,
-    pub audit: Option<&'deps dyn DeletedKeyAudit>,
-    pub membership_audit: Option<&'deps dyn MembershipAudit>,
+    pub audit: &'deps dyn DeletedKeyAudit,
+    pub membership_audit: &'deps dyn MembershipAudit,
     pub invalidation: &'deps AuthInvalidation,
     pub inflight: &'deps MembershipInflight<()>,
     pub gauge: Option<&'deps GaugeField<Gauge>>,
@@ -59,17 +59,15 @@ impl<Gauge: Collector + Send + Sync> TeamMemberDelete<'_, Gauge> {
         team.fields.base.members_with_roles = outcome.after_members.clone();
         self.apply_post_commit(team_id, &team, &outcome, &caller)
             .await?;
-        if let Some(membership_audit) = self.membership_audit {
-            let identity = caller.identity();
-            membership_audit.schedule(&TeamMembershipAudit {
-                team_id: &team.fields.base.team_id,
-                team_alias: team.fields.base.team_alias.as_deref(),
-                before_members: &outcome.before_members,
-                after_members: &outcome.after_members,
-                caller: &identity,
-                litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
-            })?;
-        }
+        let identity = caller.identity();
+        self.membership_audit.schedule(&TeamMembershipAudit {
+            team_id: &team.fields.base.team_id,
+            team_alias: team.fields.base.team_alias.as_deref(),
+            before_members: &outcome.before_members,
+            after_members: &outcome.after_members,
+            caller: &identity,
+            litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
+        })?;
         Ok(TeamMemberDeleteResult {
             team,
             before_members: outcome.before_members,
@@ -146,13 +144,11 @@ impl<Gauge: Collector + Send + Sync> TeamMemberDelete<'_, Gauge> {
         outcome: &DeletionOutcome,
         caller: &RemovalCaller,
     ) -> Result<(), MemberDeleteError> {
-        let Some(audit) = self.audit else {
-            return Ok(());
-        };
         if outcome.deleted_keys.is_empty() {
             return Ok(());
         }
-        audit.schedule_deleted(&outcome.deleted_keys, &caller.key_event_caller())
+        self.audit
+            .schedule_deleted(&outcome.deleted_keys, &caller.key_event_caller())
     }
 }
 
