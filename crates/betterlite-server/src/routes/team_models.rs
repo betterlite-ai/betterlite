@@ -72,11 +72,8 @@ async fn team_model_handler(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    if uri.path() == ADD_PATH {
-        serve(state, caller, body, Operation::Add).await
-    } else {
-        serve(state, caller, body, Operation::Delete).await
-    }
+    let operation = Operation::from_path(uri.path());
+    serve(state, caller, body, operation).await
 }
 
 async fn serve(
@@ -163,6 +160,15 @@ async fn run(
 enum Operation {
     Add,
     Delete,
+}
+
+impl Operation {
+    fn from_path(path: &str) -> Self {
+        if path == ADD_PATH {
+            return Self::Add;
+        }
+        Self::Delete
+    }
 }
 
 // The auth cache object the refresh writes; until B734 wires the shared cache this write is a no-op.

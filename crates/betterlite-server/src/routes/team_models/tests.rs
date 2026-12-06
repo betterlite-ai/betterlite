@@ -39,6 +39,15 @@ fn request(models: &[&str]) -> TeamModelsRequest {
     }
 }
 
+#[test]
+fn paths_select_their_operation() {
+    assert!(matches!(Operation::from_path(ADD_PATH), Operation::Add));
+    assert!(matches!(
+        Operation::from_path(DELETE_PATH),
+        Operation::Delete
+    ));
+}
+
 #[tokio::test]
 async fn handlers_require_auth() {
     let add = team_model_handler(
