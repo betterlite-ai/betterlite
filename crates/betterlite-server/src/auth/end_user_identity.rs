@@ -154,10 +154,9 @@ pub(crate) async fn resolve_id(
     }
 }
 
-// the resolver this stage validates with: what the proxy wired, or else the one the state builds on first use
+// ast-grep-ignore: no-one-line-functions - auth/end_user_identity/tests.rs calls this fixed name for the resolver the state builds
 async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<EndUserIdResolver>> {
-    let call = resolve_call(stage);
-    installed_for(&call).await
+    installed_for(&resolve_call(stage)).await
 }
 
 // the production resolver the central end-user port reads too, which has no stage to build a ResolveCall from
