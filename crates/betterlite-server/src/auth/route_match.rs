@@ -47,6 +47,9 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
     "/active/callbacks",
 ];
 
+// /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
+const DEBUG_REPORT_PATH: &str = "/debug/report";
+
 #[derive(Debug, thiserror::Error)]
 pub enum RouteMatchError {
     #[error("route not recognized")]
@@ -75,6 +78,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || check_route_access(route, &management_routes::management_routes())
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
+        || route == DEBUG_REPORT_PATH
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || ROUTE_PATHS.contains(&route)
