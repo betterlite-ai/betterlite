@@ -153,20 +153,31 @@ pub(super) fn raw_authorization(request: &Request<Body>) -> SecretString {
 }
 
 // an OAuth2 or JWT caller skips the stage loop, so its admission stage runs here with the rule installed
-pub(super) async fn dispatched_request(
-    state: &Arc<ServerState>,
-    parts: Parts,
-    bytes: Bytes,
-    token: UserAPIKeyAuth,
-    context: AuthContext,
-    master: Option<&SecretString>,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Result<Request<Body>, Denied> {
+pub(super) struct DispatchedCall {
+    pub(super) state: Arc<ServerState>,
+    pub(super) parts: Parts,
+    pub(super) bytes: Bytes,
+    pub(super) token: UserAPIKeyAuth,
+    pub(super) context: AuthContext,
+    pub(super) master: Option<SecretString>,
+    pub(super) failure_response: fn(&StageFailure) -> Response,
+}
+
+pub(super) async fn dispatched_request(call: DispatchedCall) -> Result<Request<Body>, Denied> {
+    let DispatchedCall {
+        state,
+        parts,
+        bytes,
+        token,
+        context,
+        master,
+        failure_response,
+    } = call;
     let mut request = Request::from_parts(parts, Body::from(bytes.clone()));
-    request.extensions_mut().insert(Arc::clone(state));
+    request.extensions_mut().insert(Arc::clone(&state));
     request.extensions_mut().insert(context.clone());
     request.extensions_mut().insert(token.clone());
-    if let Err(failure) = admit(&mut request, &token, &context, &bytes, master).await {
+    if let Err(failure) = admit(&mut request, &token, &context, &bytes, master.as_ref()).await {
         return Err(denied_request(request, &bytes, failure, failure_response).await);
     }
     if let Some(applied) = recovered(&request) {
@@ -195,6 +206,7 @@ async fn admit(
             bytes,
             master,
             force_virtual_key_checks: false,
+            stage_loop: false,
             api_key: raw_authorization(request),
             cli_model: None,
         },

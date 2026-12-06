@@ -1,4 +1,5 @@
 use super::{Denied, intake::Received, lifecycle};
+use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -17,9 +18,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
+use std::mem;
 use std::sync::Arc;
 
-use super::lifecycle::{denied_request, dispatched_request};
+use super::lifecycle::{DispatchedCall, denied_request, dispatched_request};
 
 pub(super) struct Finish {
     pub(super) state: Arc<ServerState>,
@@ -66,15 +68,15 @@ pub(super) async fn finish(
         .await);
     }
     if let Some(context) = answer.context.take() {
-        return Box::pin(dispatched_request(
-            &answer.state,
-            answer.parts,
-            answer.bytes,
-            answer.token,
+        return Box::pin(dispatched_request(DispatchedCall {
+            state: answer.state,
+            parts: answer.parts,
+            bytes: answer.bytes,
+            token: answer.token,
             context,
-            answer.master.as_ref(),
-            answer.failure_response,
-        ))
+            master: answer.master,
+            failure_response: answer.failure_response,
+        }))
         .await;
     }
     Box::pin(finish_stages(answer, scope)).await
@@ -128,12 +130,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
     .await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
-        staged.extensions_mut().insert(applied);
-        if let Some(identity) = authenticated {
-            staged.extensions_mut().insert(identity);
-        }
-        lifecycle::restore(&mut staged, rewritten);
-        return Ok(staged);
+        return Ok(recovered_staged(staged, applied, authenticated, rewritten));
     }
     drop(scope);
     let output = FinalizedStages {
@@ -147,6 +144,21 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         received,
     };
     Box::pin(finalize_stages(&state, output, failure_response)).await
+}
+
+// B757's recovery: the token it answered with, the identity it recovered and the body rewrite all reach the handler
+fn recovered_staged(
+    mut staged: Request<Body>,
+    applied: UserAPIKeyAuth,
+    authenticated: Option<AuthContext>,
+    rewritten: Option<Bytes>,
+) -> Request<Body> {
+    staged.extensions_mut().insert(applied);
+    if let Some(identity) = authenticated {
+        staged.extensions_mut().insert(identity);
+    }
+    lifecycle::restore(&mut staged, rewritten);
+    staged
 }
 
 fn staged_request(
@@ -262,26 +274,7 @@ async fn run_stages(
         }
     };
     // the admission rule goes in after prepare so the Markers it reads exist; the stage loop then runs it
-    if let Some(context) = prepared
-        .extensions()
-        .get::<PreAuthenticated>()
-        .map(|authenticated| authenticated.0.clone())
-    {
-        let facts = crate::auth::auth_admission::install::AdmissionFacts {
-            token,
-            context: &context,
-            bytes,
-            master,
-            force_virtual_key_checks: false,
-            api_key: lifecycle::raw_authorization(&prepared),
-            cli_model: None,
-        };
-        if let Err(failure) =
-            crate::auth::auth_admission::install::install_rule(&mut prepared, facts).await
-        {
-            return Err(denied_request(prepared, bytes, failure, failure_response).await);
-        }
-    }
+    install_admission(&mut prepared, master, token, bytes, failure_response).await?;
     match Box::pin(auth_stage_loop::run_stages(
         prepared,
         secret,
@@ -295,4 +288,36 @@ async fn run_stages(
             failure: None,
         }),
     }
+}
+
+// only a caller resolution that left a PreAuthenticated context gets the rule, which the dispatched branch installs itself
+async fn install_admission(
+    request: &mut Request<Body>,
+    master: Option<&SecretString>,
+    token: &UserAPIKeyAuth,
+    bytes: &Bytes,
+    failure_response: fn(&StageFailure) -> Response,
+) -> Result<(), Denied> {
+    let Some(context) = request
+        .extensions()
+        .get::<PreAuthenticated>()
+        .map(|authenticated| authenticated.0.clone())
+    else {
+        return Ok(());
+    };
+    let facts = AdmissionFacts {
+        token,
+        context: &context,
+        bytes,
+        master,
+        force_virtual_key_checks: false,
+        stage_loop: true,
+        api_key: lifecycle::raw_authorization(request),
+        cli_model: None,
+    };
+    if let Err(failure) = install_rule(request, facts).await {
+        let owned = mem::replace(request, Request::new(Body::empty()));
+        return Err(denied_request(owned, bytes, failure, failure_response).await);
+    }
+    Ok(())
 }

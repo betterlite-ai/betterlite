@@ -1,4 +1,6 @@
+use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
+use crate::auth::auth_admission::{prefetched, stage_input};
 use crate::auth::auth_identity::{StageFailure, StageInput};
 use crate::auth::master_database_auth;
 use crate::auth::route_match::decoded_route_path;
@@ -161,39 +163,7 @@ impl InternalAdmission for ProductionAdmission {
         route: &str,
         request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
-        let bytes = Bytes::new();
-        let mut request = Request::new(Body::empty());
-        *request.method_mut() = Method::POST;
-        *request.uri_mut() = route.parse().unwrap_or_else(|_error| Uri::from_static("/"));
-        request.extensions_mut().insert(Arc::clone(state));
-        let (parts, body) = request.into_parts();
-        let context = super::lifecycle::context(state, &parts, auth);
-        let mut request = Request::from_parts(parts, body);
-        crate::auth::auth_admission::install::install_rule(
-            &mut request,
-            crate::auth::auth_admission::install::AdmissionFacts {
-                token: auth,
-                context: &context,
-                bytes: &bytes,
-                master: state.config.general_settings.master_key.as_ref(),
-                force_virtual_key_checks: true,
-                api_key: key_hash(auth),
-                cli_model: None,
-            },
-        )
-        .await?;
-        let staged =
-            crate::auth::auth_admission::stage_input(&request, Some(&context), Some(&bytes))?;
-        let StageInput::AuthAdmission(mut stage) = staged else {
-            return Err(StageFailure::Unhandled);
-        };
-        stage.body = request_data.clone();
-        crate::auth::auth_admission::prefetched(stage).await?;
-        let rule = request
-            .extensions()
-            .get::<Arc<AuthAdmissionRule>>()
-            .cloned()
-            .ok_or(StageFailure::Unhandled)?;
+        let rule = admit_job(state, auth, route, request_data).await?;
         let Some(applied) = rule
             .applied
             .lock()
@@ -209,6 +179,48 @@ impl InternalAdmission for ProductionAdmission {
         *auth = applied;
         Ok(None)
     }
+}
+
+// the job's admission rule and prefetched stage, with force_virtual_key_checks and api_key the stored key hash
+async fn admit_job(
+    state: &Arc<ServerState>,
+    auth: &mut UserAPIKeyAuth,
+    route: &str,
+    request_data: &JsonObject,
+) -> Result<Arc<AuthAdmissionRule>, StageFailure> {
+    let bytes = Bytes::new();
+    let mut request = Request::new(Body::empty());
+    *request.method_mut() = Method::POST;
+    *request.uri_mut() = route.parse().unwrap_or_else(|_error| Uri::from_static("/"));
+    request.extensions_mut().insert(Arc::clone(state));
+    let (parts, body) = request.into_parts();
+    let context = super::lifecycle::context(state, &parts, auth);
+    let mut staged_request = Request::from_parts(parts, body);
+    install_rule(
+        &mut staged_request,
+        AdmissionFacts {
+            token: auth,
+            context: &context,
+            bytes: &bytes,
+            master: state.config.general_settings.master_key.as_ref(),
+            force_virtual_key_checks: true,
+            stage_loop: false,
+            api_key: key_hash(auth),
+            cli_model: None,
+        },
+    )
+    .await?;
+    let input = stage_input(&staged_request, Some(&context), Some(&bytes))?;
+    let StageInput::AuthAdmission(mut admission) = input else {
+        return Err(StageFailure::Unhandled);
+    };
+    admission.body = request_data.clone();
+    prefetched(admission).await?;
+    staged_request
+        .extensions()
+        .get::<Arc<AuthAdmissionRule>>()
+        .cloned()
+        .ok_or(StageFailure::Unhandled)
 }
 
 // LiteLLM passes the stored key hash as api_key; the internal token carries it
