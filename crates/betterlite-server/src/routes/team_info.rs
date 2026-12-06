@@ -14,6 +14,9 @@ use crate::state::ServerState;
 mod handler;
 mod query;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) use query::TeamInfoQuery;
 
 // The /team/info state: the shared CLI-writer database, its replica flags, and B801's setting view.

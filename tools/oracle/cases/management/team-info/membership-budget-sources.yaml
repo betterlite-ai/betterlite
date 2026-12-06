@@ -1,0 +1,100 @@
+name: team-info-membership-budget-sources
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /team/info?team_id=t4
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u_alice, user_email: alice@example.com}
+      - {user_id: u_bob, user_email: bob@example.com}
+      - {user_id: u_carol, user_email: carol@example.com}
+    keys:
+      - {token: sk-alice-team, user_id: u_alice, team_id: t1}
+      - {token: sk-alice-team-two, user_id: u_alice, team_id: t1}
+      - {token: sk-bob-team, user_id: u_bob, team_id: t2}
+      - {token: sk-bob, user_id: u_bob}
+      - {token: sk-carol, user_id: u_carol}
+    teams:
+      - {team_id: t1, team_alias: Team One}
+      - {team_id: t2, team_alias: Team Two}
+      - {team_id: t3, team_alias: Team Three}
+      - {team_id: t4, team_alias: Team Four}
+      - {team_id: t5, team_alias: Team Five}
+    memberships:
+      - {user_id: u_alice, team_id: t1}
+      - {user_id: u_bob, team_id: t1}
+      - {user_id: u_carol, team_id: t4}
+    budgets:
+      - {budget_id: b1, user_id: u_alice}
+    scim:
+      users:
+        - {user_id: u_bob, user_alias: Bobby}
+        - {user_id: u_carol, user_alias: Carol C}
+      teams:
+        - team_id: t1
+          members_with_roles:
+            - {user_id: u_alice, role: admin}
+            - {user_id: u_bob, role: user}
+            - {user_email: nobody@example.com, role: user}
+        - team_id: t3
+          members_with_roles: []
+          metadata: {access_group_ids: [ghost, ag-two]}
+        - team_id: t4
+          members_with_roles: []
+          metadata: {team_member_budget_id: b1}
+        - team_id: t5
+          members_with_roles: []
+          metadata: {team_member_budget_id: b-missing}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /team_info/access_group_ids
+      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
+    - pointer: /team_info/team_member_permissions
+      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
+    - pointer: /team_info/policies
+      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
+    - pointer: /team_info/default_team_member_models
+      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
+    - pointer: /team_info/router_settings
+      why: the fixture schema lacks this column for betterlite's database, while LiteLLM pushes its own schema and reads the column default
+    - pointer: /team_info/created_at
+      why: each peer stamps the seeded team row with its own clock
+    - pointer: /team_info/updated_at
+      why: each peer stamps the seeded team row with its own clock
+    - pointer: /keys
+      why: the dedicated key-collection-projection case compares key rows, whose timestamps each peer stamps with its own clock
+    - {pointer: /team_info/team_member_budget_table/soft_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/max_parallel_requests, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/tpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/rpm_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/tpd_limit, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/model_max_budget, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/budget_duration, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/allowed_models, why: "the fixture schema lacks this column for betterlite's database, while LiteLLM reads its schema default"}
+    - {pointer: /team_info/team_member_budget_table/temp_budget_increase, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/temp_budget_expiry, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/budget_reset_at, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/created_at, why: "each peer stamps the seeded budget row with its own clock"}
+    - {pointer: /team_info/team_member_budget_table/created_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/updated_at, why: "each peer stamps the seeded budget row with its own clock"}
+    - {pointer: /team_info/team_member_budget_table/updated_by, why: "LiteLLM attaches the raw Prisma budget row, whose unseeded columns carry its schema defaults and a per-peer clock"}
+    - {pointer: /team_info/team_member_budget_table/organization, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/projects, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/keys, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/end_users, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/tags, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/model_access_groups, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/team_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}
+    - {pointer: /team_info/team_member_budget_table/organization_membership, why: "Prisma serializes an unloaded relation as null or an empty list, which betterlite's budget row does not carry"}

@@ -40,6 +40,21 @@ INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id) VALUES ('u1', 't1');
 INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id) VALUES ('u2', 't2', 'b2');
 "#;
 
+const KEY_TEAM_SEED: &str = r#"
+INSERT INTO "LiteLLM_VerificationToken" (token, team_id, key_alias, spend, expires) VALUES
+    ('tok-zz', 't1', 'later', 2, NULL),
+    ('tok-aa', 't1', 'first', 1, NULL),
+    ('tok-expired', 't1', 'expired', 0, TIMESTAMP '2000-01-01 00:00:00'),
+    ('tok-other', 't2', 'other', 3, NULL);
+"#;
+
+const ACCESS_GROUP_SEED: &str = r#"
+INSERT INTO "LiteLLM_AccessGroupTable"
+    (access_group_id, access_group_name, access_model_names, access_mcp_server_ids, access_agent_ids) VALUES
+    ('ag-two', 'Group Two', ARRAY['gpt-4']::text[], ARRAY['mcp-1']::text[], ARRAY['agent-1']::text[]),
+    ('ag-unused', 'Group Unused', ARRAY['gpt-5']::text[], ARRAY[]::text[], ARRAY[]::text[]);
+"#;
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -261,6 +276,59 @@ async fn default_budget_missing_row_keeps_the_team() {
         found.team_memberships[0].budget_source,
         MemberBudgetSource::TeamDefault
     );
+    drop(store);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn team_keys_keep_the_stored_rows_and_the_limit() {
+    let fixture = Fixture::start(KEY_TEAM_SEED).await;
+    let store = PostgresTeamInfoStore {
+        store: &fixture.store,
+        availability: &fixture.availability,
+    };
+    let limited = store
+        .keys("t1", Some(1))
+        .await
+        .expect("the seeded keys read");
+    assert_eq!(limited.len(), 1);
+    let all = store.keys("t1", None).await.expect("the seeded keys read");
+    let mut tokens: Vec<&str> = all
+        .iter()
+        .filter_map(|key| key.token.as_ref())
+        .map(|token| token.expose_secret())
+        .collect();
+    tokens.sort_unstable();
+    assert_eq!(tokens, ["tok-aa", "tok-expired", "tok-zz"]);
+    assert!(all.iter().all(|key| key.team_id.as_deref() == Some("t1")));
+    drop(store);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn access_groups_resolve_only_the_requested_ids() {
+    let fixture = Fixture::start(ACCESS_GROUP_SEED).await;
+    let store = PostgresTeamInfoStore {
+        store: &fixture.store,
+        availability: &fixture.availability,
+    };
+    let requested = [
+        String::from("ag-two"),
+        String::from("ghost"),
+        String::from("ag-two"),
+    ];
+    let groups = store
+        .access_groups(&requested)
+        .await
+        .expect("the seeded access groups read");
+    assert_eq!(groups.len(), 1);
+    let group = groups
+        .get("ag-two")
+        .expect("the requested access group resolves");
+    assert_eq!(group.access_group_name, "Group Two");
+    assert_eq!(group.access_model_names, ["gpt-4"]);
+    assert_eq!(group.access_mcp_server_ids, ["mcp-1"]);
+    assert_eq!(group.access_agent_ids, ["agent-1"]);
     drop(store);
     fixture.close().await;
 }

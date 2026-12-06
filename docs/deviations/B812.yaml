@@ -1,0 +1,15 @@
+task: B812
+deviations:
+  - what: "model_max_budget_usage is always {}: a team that configures model_max_budget reports no current window spend, while LiteLLM reads the limiter's dual_cache and returns one entry per configured model."
+    why: betterlite-server has no model budget limiter global to hand the route, so the handler calls B3005's builder with no cache; the builder already returns {} for a missing cache.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4961
+  - what: "Each keys entry is the shared token row, so an organization is named org_id and the Prisma relation fields (litellm_organization_table, litellm_project_table, jwt_key_mappings) are absent, while LiteLLM returns the raw Prisma model whose dump names organization_id and carries those relations as null."
+    why: B8397's key read decodes into the shared LiteLLMVerificationToken type, which follows LiteLLM's domain model litellm/models/verification_token.py; the raw Prisma columns it does not declare are outside this route's ownership. The seeded fixture has no organization and no relation rows, so the compared values are null on both sides and the HTTP case ignores only the naming gap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4901
+kept_bugs:
+  - what: The keys array keeps each key's hashed token, because the token pop runs on a temporary model_dump inside the loop and never replaces the returned list.
+    why: A working setup may read token off /team/info today, so dropping it would break that reader.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4920
+  - what: Expired keys are included, because the team_id branch of get_data ignores the expires argument the endpoint passes.
+    why: A team dashboard that already shows an expired key keeps showing it, and filtering would hide a row that setup displays.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4925

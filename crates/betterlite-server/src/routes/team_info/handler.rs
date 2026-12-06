@@ -40,6 +40,9 @@ use crate::management_effects::wrapper::{
 
 use super::{TeamInfoQuery, TeamInfoState, query};
 
+#[cfg(test)]
+mod tests;
+
 // Team membership is the only scope read here, so a missing lookup denies instead of reaching an org.
 struct NoOrgRoles;
 

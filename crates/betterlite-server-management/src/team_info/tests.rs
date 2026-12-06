@@ -786,7 +786,8 @@ async fn unknown_group_omitted() {
         {"user_id":"u1","role":"user"},
         {"user_id":"u2","role":"admin"},
         {"user_email":"roster@example.com","role":"user"},
-        {"user_id":"u3","user_email":"kept@example.com","role":"user"}
+        {"user_id":"u3","user_email":"kept@example.com","role":"user"},
+        {"user_id":"u1","user_email":"","role":"user"}
     ]}"#,
     &[
         ("u1", "one@example.com", "One"),
@@ -800,6 +801,7 @@ async fn unknown_group_omitted() {
         (Some("u2"), Some("two@example.com"), Some("Two")),
         (None, Some("roster@example.com"), None),
         (Some("u3"), Some("kept@example.com"), Some("Three")),
+        (Some("u1"), Some("one@example.com"), Some("One")),
     ][..]
 )]
 #[case::email_only(
@@ -1034,9 +1036,27 @@ async fn own_exception_mapping() {
     ];
     for (name, error, status, message, error_type, param) in cases {
         assert_eq!(error.status(), status, "{name}");
+        let proxy_message = error.proxy_message();
         let facts = error.facts();
         assert_eq!(facts.class_name, "ProxyException", "{name}");
+        assert_eq!(
+            facts.message.as_deref(),
+            Some(proxy_message.as_str()),
+            "{name}"
+        );
         assert_eq!(facts.status_code, Some(status), "{name}");
+        assert_eq!(facts.response_status_code, Some(status), "{name}");
+        let traceback = error.traceback();
+        assert!(
+            traceback.starts_with(&error.to_string()),
+            "the traceback starts with the mapped error: {name}"
+        );
+        if name == "store failure" {
+            assert!(
+                traceback.lines().count() > 1,
+                "a source keeps its own traceback line: {name}"
+            );
+        }
         let exception = error.into_proxy_exception();
         if let Some(message) = message {
             assert_eq!(exception.message, message, "{name}");

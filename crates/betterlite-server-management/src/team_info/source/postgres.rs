@@ -236,3 +236,6 @@ impl ConfigParamInvalidator for NoInvalidator {
         Box::pin(async {})
     }
 }
+
+#[cfg(test)]
+mod tests;
