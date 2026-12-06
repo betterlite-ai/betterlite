@@ -97,11 +97,11 @@ async fn v2_metadata_replaces() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.field("metadata"), json(r#"{"b":2}"#));
     assert_eq!(stored_metadata(db, "org-1").await, json(r#"{"b":2}"#));
-    let reply = app
+    let cleared = app
         .patch(Some(caller("editor")), "org-1", r#"{"metadata":null}"#)
         .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.field("metadata"), json("{}"));
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.field("metadata"), json("{}"));
     assert_eq!(stored_metadata(db, "org-1").await, json("{}"));
     app.close().await;
 }
@@ -110,14 +110,18 @@ async fn stored_metadata(db: &TestDatabase, organization_id: &str) -> JsonData {
     let stored = db.organization_row(organization_id).await.unwrap();
     match &stored["metadata"] {
         JsonData::String(text) => serde_json::from_str(text).unwrap(),
-        other => other.clone(),
+        other @ JsonData::Null
+        | other @ JsonData::Bool(_)
+        | other @ JsonData::Number(_)
+        | other @ JsonData::Array(_)
+        | other @ JsonData::Object(_) => other.clone(),
     }
 }
 
 #[tokio::test]
 async fn v2_permission_prepare_before_tx() {
     let writes = InspectingWrites::new();
-    let app = TestApp::start_with(Calls::allowing("editor"), writes.clone()).await;
+    let app = TestApp::start_with(Calls::allowing("editor"), std::sync::Arc::clone(&writes)).await;
     let db = app.db();
     db.seed_budget("budget-1", 5.0).await;
     db.seed_organization("org-1", "existing", Some("perm-1"))

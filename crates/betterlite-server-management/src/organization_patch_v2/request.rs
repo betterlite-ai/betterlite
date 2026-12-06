@@ -56,8 +56,8 @@ pub fn validate(
 }
 
 // a Decimal is always finite; only a value below zero is rejected, and zero keeps its sign
-fn validate_budget(field: &'static str, value: Option<Decimal>) -> Result<(), PatchError> {
-    let Some(value) = value else {
+fn validate_budget(field: &'static str, amount: Option<Decimal>) -> Result<(), PatchError> {
+    let Some(value) = amount else {
         return Ok(());
     };
     if value < Decimal::ZERO {

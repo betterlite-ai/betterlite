@@ -429,7 +429,7 @@ async fn stored_servers(store: &PostgresStore, permission_id: &str) -> Vec<Strin
         )
         .await
         .unwrap();
-    row.map_or_else(Vec::new, |row| row.get(0))
+    row.map_or_else(Vec::new, |stored| stored.get(0))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -577,7 +577,13 @@ impl Reply {
     pub(crate) fn text(&self, name: &str) -> String {
         match self.field(name) {
             JsonData::String(text) => text,
-            other => panic!("the response field {name} is not text: {other:?}"),
+            other @ JsonData::Null
+            | other @ JsonData::Bool(_)
+            | other @ JsonData::Number(_)
+            | other @ JsonData::Array(_)
+            | other @ JsonData::Object(_) => {
+                panic!("the response field {name} is not text: {other:?}")
+            }
         }
     }
 
@@ -589,7 +595,10 @@ impl Reply {
                 Some(JsonData::String(text)) => text.clone(),
                 other => panic!("the error detail names no error: {other:?}"),
             },
-            other => panic!("the error detail is not text: {other:?}"),
+            other @ JsonData::Null
+            | other @ JsonData::Bool(_)
+            | other @ JsonData::Number(_)
+            | other @ JsonData::Array(_) => panic!("the error detail is not text: {other:?}"),
         }
     }
 
@@ -611,7 +620,7 @@ pub(crate) fn assert_number(value: &JsonData, expected: f64) {
     let JsonData::Number(number) = value else {
         panic!("the value is not a number: {value:?}");
     };
-    assert_eq!(number.as_f64().unwrap(), expected);
+    assert_eq!(number.as_f64().unwrap().to_bits(), expected.to_bits());
 }
 
 pub(crate) fn assert_refused(reply: &Reply, status: u16, message: &str) {

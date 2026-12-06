@@ -116,10 +116,10 @@ fn permission_change(
     if !present.contains(PERMISSION_FIELD) {
         return Ok(PermissionChange::Unchanged);
     }
-    match &request.object_permission {
-        None => Ok(PermissionChange::Cleared),
-        Some(base) => permission_fields(base).map(PermissionChange::Upsert),
-    }
+    let Some(base) = &request.object_permission else {
+        return Ok(PermissionChange::Cleared);
+    };
+    permission_fields(base).map(PermissionChange::Upsert)
 }
 
 // LiteLLM's model_dump(exclude_none=True): a field sent as null never reaches the permission record
@@ -132,11 +132,11 @@ pub(crate) fn permission_fields(
         return Err(PatchError::PermissionShape);
     };
     let mut kept = BTreeMap::new();
-    for (name, value) in fields {
-        if matches!(value, Json::Null) {
+    for (name, field) in fields {
+        if matches!(field, Json::Null) {
             continue;
         }
-        kept.insert(name, to_json_data(&value)?);
+        kept.insert(name, to_json_data(&field)?);
     }
     Ok(kept)
 }

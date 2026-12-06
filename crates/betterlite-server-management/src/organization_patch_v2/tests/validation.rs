@@ -25,7 +25,7 @@ const EMPTY_PERMISSION: &str = "object_permission cannot be an empty object; sen
 #[tokio::test]
 async fn v2_schema_unknown_fields(#[case] body: &str, #[case] message: &str) {
     let access = Calls::denying("editor");
-    let app = TestApp::with_unwired_store(access.clone());
+    let app = TestApp::with_unwired_store(Arc::clone(&access));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.validation_detail(), message);
@@ -42,20 +42,24 @@ async fn v2_schema_all_known_fields_decode() {
 
 #[tokio::test]
 async fn v2_database_and_actor_order() {
-    let reply = TestApp::without_database(Calls::without_actor())
+    let missing_database = TestApp::without_database(Calls::without_actor())
         .patch(Some(caller("editor")), "org-1", "{}")
         .await;
-    assert_refused(&reply, 500, CommonProxyErrors::DbNotConnectedError.as_str());
+    assert_refused(
+        &missing_database,
+        500,
+        CommonProxyErrors::DbNotConnectedError.as_str(),
+    );
 
-    let reply = TestApp::with_unwired_store(Calls::without_actor())
+    let missing_actor = TestApp::with_unwired_store(Calls::without_actor())
         .patch(Some(caller("editor")), "org-1", "{}")
         .await;
-    assert_refused(&reply, 400, ACTOR_MISSING);
+    assert_refused(&missing_actor, 400, ACTOR_MISSING);
 
     let access = Calls::denying("");
-    let app = TestApp::with_unwired_store(access.clone());
-    let reply = app.patch(Some(caller("")), "org-1", "{}").await;
-    assert_refused(&reply, 403, NO_ACCESS_DETAIL);
+    let app = TestApp::with_unwired_store(Arc::clone(&access));
+    let empty_caller = app.patch(Some(caller("")), "org-1", "{}").await;
+    assert_refused(&empty_caller, 403, NO_ACCESS_DETAIL);
     assert_eq!(access.verified(), vec![String::from("org-1")]);
 }
 
@@ -263,33 +267,33 @@ async fn v2_permission_null_fields_are_empty(#[case] body: &str) {
 #[tokio::test]
 async fn v2_validation_before_scope() {
     let access = Calls::denying("editor");
-    let app = TestApp::with_unwired_store(access.clone());
-    let reply = app
+    let app = TestApp::with_unwired_store(Arc::clone(&access));
+    let refused = app
         .patch(Some(caller("editor")), "org-1", r#"{"max_budget":-1}"#)
         .await;
     assert_refused(
-        &reply,
+        &refused,
         422,
         "max_budget must be a non-negative finite number. Received: -1",
     );
     assert_eq!(access.verified(), Vec::<String>::new());
-    let reply = app.patch(Some(caller("editor")), "org-1", "{}").await;
-    assert_refused(&reply, 403, NO_ACCESS_DETAIL);
+    let scoped = app.patch(Some(caller("editor")), "org-1", "{}").await;
+    assert_refused(&scoped, 403, NO_ACCESS_DETAIL);
     assert_eq!(access.verified(), vec![String::from("org-1")]);
 }
 
 #[tokio::test]
 async fn v2_actor_before_field_validation() {
     let app = TestApp::with_unwired_store(Calls::without_actor());
-    let reply = app
+    let refused = app
         .patch(Some(caller("editor")), "org-1", r#"{"max_budget":-1}"#)
         .await;
-    assert_refused(&reply, 400, ACTOR_MISSING);
+    assert_refused(&refused, 400, ACTOR_MISSING);
     // the typed body is decoded before the handler, so a schema refusal still comes first
-    let reply = app
+    let schema_refusal = app
         .patch(Some(caller("editor")), "org-1", r#"{"nonsense":1}"#)
         .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(schema_refusal.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -318,7 +322,7 @@ async fn v2_permission_prepare_failure_is_internal() {
 #[tokio::test]
 async fn v2_missing_after_scope() {
     let access = Calls::allowing("editor");
-    let app = TestApp::start_with(access.clone(), Arc::new(PostgresPatchWrites)).await;
+    let app = TestApp::start_with(Arc::clone(&access), Arc::new(PostgresPatchWrites)).await;
     let reply = app.patch(Some(caller("editor")), "org-404", "{}").await;
     assert_refused(
         &reply,

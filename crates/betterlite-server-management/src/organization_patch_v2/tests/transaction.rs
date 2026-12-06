@@ -68,17 +68,17 @@ async fn v2_budget_null_and_reset() {
     assert_number(&budget["tpm_limit"], 10.0);
     let included = budget_table(&reply);
     assert_eq!(included["max_budget"], JsonData::Null);
-    let reply = app
+    let cleared = app
         .patch(
             Some(caller("editor")),
             "org-1",
             r#"{"budget_duration":null}"#,
         )
         .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let budget = db.budget_row("budget-1").await.unwrap();
-    assert_eq!(budget["budget_duration"], JsonData::Null);
-    assert_eq!(budget["budget_reset_at"], JsonData::Null);
+    assert_eq!(cleared.status, StatusCode::OK);
+    let cleared_budget = db.budget_row("budget-1").await.unwrap();
+    assert_eq!(cleared_budget["budget_duration"], JsonData::Null);
+    assert_eq!(cleared_budget["budget_reset_at"], JsonData::Null);
     app.close().await;
 }
 
@@ -139,26 +139,26 @@ async fn v2_each_write_failure_rolls_back() {
     let permission_boom =
         r#"{"object_permission":{"mcp_servers":["boom"]},"organization_alias":"moved"}"#;
     assert_failure(
-        app.patch(Some(caller("editor")), "org-1", permission_boom)
+        &app.patch(Some(caller("editor")), "org-1", permission_boom)
             .await,
     );
     assert_untouched(db).await;
     let budget_boom = r#"{"object_permission":{"mcp_servers":["ok"]},"max_budget":500,"organization_alias":"moved"}"#;
     assert_failure(
-        app.patch(Some(caller("editor")), "org-1", budget_boom)
+        &app.patch(Some(caller("editor")), "org-1", budget_boom)
             .await,
     );
     assert_untouched(db).await;
     let organization_boom = r#"{"object_permission":{"mcp_servers":["ok"]},"max_budget":7,"organization_alias":"boom"}"#;
     assert_failure(
-        app.patch(Some(caller("editor")), "org-1", organization_boom)
+        &app.patch(Some(caller("editor")), "org-1", organization_boom)
             .await,
     );
     assert_untouched(db).await;
     app.close().await;
 }
 
-fn assert_failure(reply: Reply) {
+fn assert_failure(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 

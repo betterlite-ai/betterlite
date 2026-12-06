@@ -62,13 +62,13 @@ pub async fn update_organization_v2(
         &projection.permission,
         prepared
             .as_ref()
-            .map(|prepared| prepared.object_permission_id.clone()),
+            .map(|upsert| upsert.object_permission_id.clone()),
         user_id,
     );
     let budget_write = budget_write(state, &projection.budget_updates, user_id)?;
     let write = PatchWrite {
         organization_id: organization_id.to_owned(),
-        permission_record: prepared.map(|prepared| prepared.record),
+        permission_record: prepared.map(|upsert| upsert.record),
         budget_id: existing.budget_id,
         budget_write,
         organization_write,

@@ -50,10 +50,10 @@ pub async fn find_organization(
         .query_opt(ORGANIZATION_BY_ID_SQL, &[&organization_id])
         .await
         .map_err(backend)?;
-    let Some(row) = row else {
+    let Some(stored) = row else {
         return Ok(None);
     };
-    let text: String = row.try_get(0).map_err(backend)?;
+    let text: String = stored.try_get(0).map_err(backend)?;
     Ok(Some(serde_json::from_str(&text)?))
 }
 

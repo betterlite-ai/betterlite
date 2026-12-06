@@ -191,11 +191,11 @@ fn access_response(error: &PatchAccessError) -> Response {
 }
 
 fn permission_response(error: &ObjectPermissionError, message: &str) -> Response {
-    match error.status_code() {
-        Some(status) => detail_error(status, message.to_owned()),
-        None => {
+    error.status_code().map_or_else(
+        || {
             tracing::error!(error = %error, "the object permission preparation failed");
             internal_error()
-        }
-    }
+        },
+        |status| detail_error(status, message.to_owned()),
+    )
 }
