@@ -78,9 +78,9 @@ async fn a_managed_index_part_is_reached_with_a_router_present() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
-    let routes = fakes.handler.routes();
-    assert_eq!(routes[0].endpoint, "indexes/idx1/query");
-    assert_eq!(routes[0].provider.as_deref(), Some("azure_ai"));
+    let forwarded = fakes.handler.routes();
+    assert_eq!(forwarded[0].endpoint, "indexes/idx1/query");
+    assert_eq!(forwarded[0].provider.as_deref(), Some("azure_ai"));
     assert!(router.relays().is_empty());
 }
 

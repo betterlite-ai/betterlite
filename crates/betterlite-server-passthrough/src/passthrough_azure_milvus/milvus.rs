@@ -5,7 +5,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as DecisionJson;
 
 use super::{AzureMilvusDeps, DetailBody, VectorProvider, body_error_response, store_params};
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
@@ -149,7 +149,8 @@ async fn milvus_target(
             "Vector store index not found for {collection}"
         ))));
     };
-    let renamed = serde_json::to_value(Json::Text(index.vector_store_index)).unwrap_or_default();
+    let renamed =
+        serde_json::to_value(DecisionJson::Text(index.vector_store_index)).unwrap_or_default();
     body.insert("collectionName".to_owned(), renamed);
     deps.body.set_parsed_body(request, body);
     let Some(store) = deps.registry.store_by_name(&index.vector_store_name) else {

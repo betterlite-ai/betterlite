@@ -570,11 +570,16 @@ impl Fakes {
     }
 
     pub(crate) fn deps(&self) -> AzureMilvusDeps {
-        let handler: Arc<dyn PassThroughRoutePort> = Arc::clone(&self.handler);
-        let registry: Arc<dyn VectorRegistryPort> = Arc::clone(&self.registry);
-        let access: Arc<dyn VectorAccessPort> = Arc::clone(&self.access);
-        let provider: Arc<dyn VectorProviderPort> = Arc::clone(&self.provider);
-        let body: Arc<dyn RequestBodyPort> = Arc::clone(&self.body);
+        let handler_handle = Arc::clone(&self.handler);
+        let handler: Arc<dyn PassThroughRoutePort> = handler_handle;
+        let registry_handle = Arc::clone(&self.registry);
+        let registry: Arc<dyn VectorRegistryPort> = registry_handle;
+        let access_handle = Arc::clone(&self.access);
+        let access: Arc<dyn VectorAccessPort> = access_handle;
+        let provider_handle = Arc::clone(&self.provider);
+        let provider: Arc<dyn VectorProviderPort> = provider_handle;
+        let body_handle = Arc::clone(&self.body);
+        let body: Arc<dyn RequestBodyPort> = body_handle;
         AzureMilvusDeps {
             handler,
             router: router_port(self.router.as_ref()),
@@ -596,6 +601,7 @@ impl Default for Fakes {
 
 fn router_port(router: Option<&Arc<FakeRouter>>) -> Option<Arc<dyn AzureRouterPort>> {
     let concrete = router?;
-    let port: Arc<dyn AzureRouterPort> = Arc::clone(concrete);
+    let router_handle = Arc::clone(concrete);
+    let port: Arc<dyn AzureRouterPort> = router_handle;
     Some(port)
 }

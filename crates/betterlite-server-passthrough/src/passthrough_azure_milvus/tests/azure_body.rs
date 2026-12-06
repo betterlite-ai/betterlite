@@ -41,9 +41,9 @@ async fn relays_the_body_model_on_an_inference_endpoint() {
 }
 
 #[rstest]
-#[case::json("application/json", true)]
-#[case::json_with_charset("application/json; charset=utf-8", true)]
-#[case::form("application/x-www-form-urlencoded", false)]
+#[case::json(Some("application/json"), true)]
+#[case::json_with_charset(Some("application/json; charset=utf-8"), true)]
+#[case::form(Some("application/x-www-form-urlencoded"), false)]
 #[case::missing(None, false)]
 #[tokio::test]
 async fn relays_only_json_bodies(#[case] content_type: Option<&str>, #[case] relayed: bool) {
@@ -105,7 +105,7 @@ async fn relays_only_on_body_model_inference_endpoints(
 }
 
 #[rstest]
-#[case::missing(r#"{}"#)]
+#[case::missing("{}")]
 #[case::number(r#"{"model":7}"#)]
 #[case::unknown(r#"{"model":"other"}"#)]
 #[tokio::test]

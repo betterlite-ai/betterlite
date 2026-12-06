@@ -75,7 +75,7 @@ async fn a_non_string_collection_name_is_refused(#[case] text: &str, #[case] kin
 }
 
 #[rstest]
-#[case::missing(r#"{}"#)]
+#[case::missing("{}")]
 #[case::null(r#"{"collectionName":null}"#)]
 #[case::empty(r#"{"collectionName":""}"#)]
 #[case::other(r#"{"other":1}"#)]
