@@ -1,0 +1,567 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::embedding::{EmbeddingResponse, EmbeddingVector};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
+use indexmap::IndexMap;
+use rstest::rstest;
+use serde::Deserialize;
+
+use crate::operation::{
+    ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
+    OperationResult,
+};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
+use crate::provider::Adapter;
+use crate::provider::subscription::{Subscription, SubscriptionPrepared};
+use crate::regional_host_dispatch::gateway::RegionalResult;
+
+// 2100-01-01T00:00:00Z, far past any test run
+const EXPIRES_AT: i64 = 4_102_444_800;
+const CHAT: &str = r#"{"messages":[{"role":"system","content":"be nice"},{"role":"user","content":"hi"}],"temperature":0.2}"#;
+const STREAM_CHAT: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const EXTRA_CHAT: &str = r#"{"messages":[{"role":"system","content":"be nice"},{"role":"user","content":"hi"}],"extra_headers":{"x-caller":"caller-value","editor-version":"caller-editor"}}"#;
+const REPLY_BODY: &str = r#"{"id":"chatcmpl-copilot","object":"chat.completion","created":7,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello from copilot"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const NATIVE_BODY: &str = r#"{"role":"assistant","content":"native hello","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}"#;
+const EMBEDDING_REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":2,"total_tokens":2}}"#;
+const EMBEDDING_REQUEST: &str = r#"{"model":"github_copilot/text-embedding-3-small","input":"hello","dimensions":2,"user":"route-user","custom":"dropped"}"#;
+
+#[derive(Deserialize)]
+struct FrameChunk {
+    choices: Vec<FrameChoice>,
+}
+
+#[derive(Deserialize)]
+struct FrameChoice {
+    delta: FrameDelta,
+}
+
+#[derive(Deserialize)]
+struct FrameDelta {
+    tool_calls: Option<Vec<FrameCall>>,
+}
+
+#[derive(Deserialize)]
+struct FrameCall {
+    id: Option<String>,
+}
+
+fn client() -> ProxiedClient {
+    let policy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a proxy policy"),
+    );
+    ProxiedClient::outbound(&policy).expect("a proxied client")
+}
+
+fn config(root: &Path, base: &str, experimental: bool) -> Config {
+    let mut lookup = BTreeMap::from([
+        (
+            String::from("CHATGPT_TOKEN_DIR"),
+            root.join("chatgpt")
+                .to_str()
+                .expect("a UTF-8 path")
+                .to_owned(),
+        ),
+        (
+            String::from("GITHUB_COPILOT_TOKEN_DIR"),
+            root.join("copilot")
+                .to_str()
+                .expect("a UTF-8 path")
+                .to_owned(),
+        ),
+        (String::from("CHATGPT_API_BASE"), base.to_owned()),
+    ]);
+    if experimental {
+        lookup.insert(
+            String::from("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER"),
+            String::from("true"),
+        );
+    }
+    ConfigLoader { lookup }.load("{}").expect("an empty config")
+}
+
+fn runtime(root: &Path, base: &str, experimental: bool) -> Arc<SubscriptionRuntime> {
+    Arc::new(SubscriptionRuntime::new(
+        &config(root, base, experimental),
+        &client(),
+    ))
+}
+
+fn chatgpt_auth(root: &Path, token: &str, account_id: &str) {
+    let directory = root.join("chatgpt");
+    std::fs::create_dir_all(&directory).expect("the ChatGPT token dir");
+    let auth = format!(
+        "{{\"access_token\":\"{token}\",\"refresh_token\":\"refresh\",\"expires_at\":{EXPIRES_AT},\"account_id\":\"{account_id}\"}}"
+    );
+    std::fs::write(directory.join("auth.json"), auth).expect("the auth file");
+}
+
+fn copilot_key(root: &Path, token: &str, api_base: &str) {
+    let directory = root.join("copilot");
+    std::fs::create_dir_all(&directory).expect("the Copilot token dir");
+    let key = format!(
+        "{{\"token\":\"{token}\",\"expires_at\":{EXPIRES_AT},\"endpoints\":{{\"api\":\"{api_base}\"}}}}"
+    );
+    std::fs::write(directory.join("api-key.json"), key).expect("the key file");
+}
+
+fn deployment(subscription: Option<Arc<SubscriptionRuntime>>, api_base: &str) -> Deployment {
+    let params = IndexMap::from([
+        (
+            String::from("model"),
+            JsonValue::Text(String::from("forwarded-model")),
+        ),
+        (
+            String::from("api_base"),
+            JsonValue::Text(String::from("https://deployment.example/v1")),
+        ),
+        (
+            String::from("api_key"),
+            JsonValue::Text(String::from("forwarded-key")),
+        ),
+    ]);
+    let mut built = Deployment::from_params(params).expect("a deployment");
+    // the model_list entry's own base, empty when it names none
+    built.api_base = api_base.to_owned();
+    built.subscription = subscription;
+    built
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn chat_operation(model: &str, body: &str, stream: bool) -> OperationRequest {
+    let request: ChatRequest = serde_json::from_str(body).expect("a chat request");
+    let operation = ChatOperation {
+        model: model.to_owned(),
+        request,
+        control: ControlOptions::default(),
+    };
+    if stream {
+        OperationRequest::Stream(Box::new(operation))
+    } else {
+        OperationRequest::Chat(Box::new(operation))
+    }
+}
+
+fn embedding_operation(model: &str, body: &str) -> OperationRequest {
+    let request = serde_json::from_str(body).expect("an embedding request");
+    OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: model.to_owned(),
+        request,
+    }))
+}
+
+fn subscription_prepared(prepared: &PreparedRequest) -> &SubscriptionPrepared {
+    let PreparedRequest::Subscription(inner) = prepared else {
+        panic!("the adapter answered a different prepared shape");
+    };
+    inner
+}
+
+fn body_text(prepared: &SubscriptionPrepared) -> String {
+    String::from_utf8(prepared.body.clone()).expect("a UTF-8 prepared body")
+}
+
+fn fixture(answer: &str) -> (Serving, String) {
+    let serving = serve(reply("200 OK", &[], answer), Duration::ZERO).expect("a fixture server");
+    let address = serving.address;
+    (serving, format!("http://{address}"))
+}
+
+async fn execute(
+    subscription: Subscription,
+    prepared: &PreparedRequest,
+    deployment: &Deployment,
+) -> Result<Upstream, OperationError> {
+    subscription.execute(&client(), prepared, deployment).await
+}
+
+fn decoded_chat(
+    subscription: Subscription,
+    prepared: &PreparedRequest,
+    upstream: Upstream,
+) -> ChatResponse {
+    let decoded = subscription
+        .decode(prepared, upstream)
+        .expect("a decoded chat reply");
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = decoded else {
+        panic!("the adapter answered a different operation");
+    };
+    *reply
+}
+
+fn decoded_embedding(prepared: &PreparedRequest, upstream: Upstream) -> EmbeddingResponse {
+    let decoded = Subscription::GithubCopilot
+        .decode(prepared, upstream)
+        .expect("a decoded embedding reply");
+    let OperationResult::Embedding(reply) = decoded else {
+        panic!("the adapter answered a different operation");
+    };
+    *reply
+}
+
+fn decoded_stream(
+    prepared: &PreparedRequest,
+    upstream: Upstream,
+) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+    let decoded = Subscription::Chatgpt
+        .decode(prepared, upstream)
+        .expect("a decoded ChatGPT stream");
+    let OperationResult::Regional(regional) = decoded else {
+        panic!("the adapter answered a buffered operation");
+    };
+    let RegionalResult::Stream(frames) = regional else {
+        panic!("the adapter answered a buffered regional result");
+    };
+    frames
+}
+
+#[test]
+fn slugs_resolve_only_the_two_subscription_members() {
+    assert_eq!(
+        Subscription::from_slug("chatgpt"),
+        Some(Subscription::Chatgpt)
+    );
+    assert_eq!(
+        Subscription::from_slug("github_copilot"),
+        Some(Subscription::GithubCopilot)
+    );
+    assert_eq!(Subscription::from_slug("openai"), None);
+    assert_eq!(Subscription::from_slug("chatgpt_extra"), None);
+    assert_eq!(Subscription::NAME, "subscription");
+    assert_eq!(Subscription::Chatgpt.slug(), "chatgpt");
+    assert_eq!(Subscription::GithubCopilot.slug(), "github_copilot");
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[test]
+fn no_runtime_answers_unavailable(#[case] stream: bool) {
+    let built = deployment(None, "https://unused.example/v1");
+    let chat = chat_operation("gpt-4o", CHAT, stream);
+    let error = Subscription::Chatgpt
+        .prepare(&chat, &built, &catalog())
+        .expect_err("a deployment without the runtime");
+    assert!(matches!(
+        error,
+        OperationError::UnavailableAdapter { provider } if provider == "subscription"
+    ));
+    let embedding =
+        embedding_operation("github_copilot/text-embedding-3-small", r#"{"input":"hi"}"#);
+    let error = Subscription::GithubCopilot
+        .prepare(&embedding, &built, &catalog())
+        .expect_err("a deployment without the runtime");
+    assert!(matches!(
+        error,
+        OperationError::UnavailableAdapter { provider } if provider == "subscription"
+    ));
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental: bool) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    copilot_key(root.path(), "copilot-key", &base);
+    let built = deployment(
+        Some(runtime(
+            root.path(),
+            "https://chatgpt.example",
+            experimental,
+        )),
+        "",
+    );
+    let operation = chat_operation("gpt-4o", EXTRA_CHAT, false);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let body = body_text(subscription_prepared(&prepared));
+    // the system message becomes an assistant one, and the caller headers leave the body
+    assert!(body.contains(r#""role":"assistant""#), "{body}");
+    assert!(!body.contains("extra_headers"), "{body}");
+    let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect("a copilot answer");
+    let request = serving.finish().expect("the request");
+    assert_eq!(request.line, "POST /chat/completions HTTP/1.1");
+    assert!(
+        request.head.contains("authorization: Bearer copilot-key"),
+        "{}",
+        request.head
+    );
+    assert!(
+        request.head.contains("copilot-integration-id: vscode-chat"),
+        "{}",
+        request.head
+    );
+    assert!(
+        request.head.contains("editor-version: caller-editor"),
+        "{}",
+        request.head
+    );
+    assert!(
+        request.head.contains("x-caller: caller-value"),
+        "{}",
+        request.head
+    );
+    // only the experimental handler validates the environment, and it reads the roles before the body transform
+    if experimental {
+        assert!(
+            request.head.contains("x-initiator: user"),
+            "{}",
+            request.head
+        );
+    } else {
+        assert!(!request.head.contains("x-initiator"), "{}", request.head);
+    }
+    assert!(!request.head.contains("forwarded-key"), "{}", request.head);
+    let answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
+    assert_eq!(
+        answer.choices[0].message.content.as_deref(),
+        Some("hello from copilot")
+    );
+}
+
+#[tokio::test]
+async fn copilot_chat_repairs_a_native_reply() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(NATIVE_BODY);
+    copilot_key(root.path(), "copilot-key", &base);
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let operation = chat_operation("gpt-4o", CHAT, false);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect("a copilot answer");
+    serving.finish().expect("the request");
+    let answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
+    assert_eq!(
+        answer.choices[0].message.content.as_deref(),
+        Some("native hello")
+    );
+    assert_eq!(answer.choices[0].finish_reason.as_deref(), Some("stop"));
+    assert_eq!(answer.usage.prompt_tokens, 3_u64);
+    assert_eq!(answer.usage.completion_tokens, 2_u64);
+    assert_eq!(answer.usage.total_tokens, 5_u64);
+}
+
+#[tokio::test]
+async fn chatgpt_chat_uses_the_logins_base_token_and_account_id() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    chatgpt_auth(root.path(), "chatgpt-token", "account-1");
+    // the ChatGPT defaults ride the experimental handler, the only LiteLLM path that validates the environment
+    let built = deployment(
+        Some(runtime(root.path(), &base, true)),
+        "https://deployment.example/v1",
+    );
+    let operation = chat_operation("gpt-4o", CHAT, false);
+    let prepared = Subscription::Chatgpt
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared chatgpt chat");
+    // map_openai_params sets stream to false when the request leaves it out
+    let body = body_text(subscription_prepared(&prepared));
+    assert!(body.contains(r#""stream":false"#), "{body}");
+    let upstream = execute(Subscription::Chatgpt, &prepared, &built)
+        .await
+        .expect("a chatgpt answer");
+    let request = serving.finish().expect("the request");
+    assert_eq!(request.line, "POST /chat/completions HTTP/1.1");
+    assert!(
+        request.head.contains("authorization: Bearer chatgpt-token"),
+        "{}",
+        request.head
+    );
+    assert!(
+        request.head.contains("chatgpt-account-id: account-1"),
+        "{}",
+        request.head
+    );
+    assert!(request.head.contains("session_id: "), "{}", request.head);
+    assert!(
+        request.head.contains("originator: codex_cli_rs"),
+        "{}",
+        request.head
+    );
+    let answer = decoded_chat(Subscription::Chatgpt, &prepared, upstream);
+    assert_eq!(
+        answer.choices[0].message.content.as_deref(),
+        Some("hello from copilot")
+    );
+}
+
+async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let serving = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], answer),
+        Duration::ZERO,
+    )
+    .expect("a fixture server");
+    let address = serving.address;
+    let base = format!("http://{address}");
+    chatgpt_auth(root.path(), "chatgpt-token", "account-1");
+    let built = deployment(Some(runtime(root.path(), &base, true)), "");
+    let operation = chat_operation("gpt-5", STREAM_CHAT, true);
+    let prepared = Subscription::Chatgpt
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared chatgpt stream");
+    let upstream = execute(Subscription::Chatgpt, &prepared, &built)
+        .await
+        .expect("a chatgpt stream");
+    serving.finish().expect("the request");
+    let mut frames = decoded_stream(&prepared, upstream);
+    let mut ids = Vec::new();
+    while let Some(frame) = frames.next().await {
+        let bytes = frame.expect("a shaped frame");
+        let text = String::from_utf8(bytes).expect("a UTF-8 frame");
+        let Some(json) = text.strip_prefix("data: ") else {
+            continue;
+        };
+        let chunk: FrameChunk = serde_json::from_str(json.trim()).expect("a JSON chunk");
+        for choice in chunk.choices {
+            for call in choice.delta.tool_calls.unwrap_or_default() {
+                if let Some(id) = call.id {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+#[tokio::test]
+async fn chatgpt_chat_normalizes_repeated_tool_ids_per_stream() {
+    let stream = concat!(
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    // the second stream sees call_1 afresh, so no tool-call map outlives its call
+    assert_eq!(
+        tool_ids_from_stream(stream).await,
+        vec![String::from("call_1")]
+    );
+    assert_eq!(
+        tool_ids_from_stream(stream).await,
+        vec![String::from("call_1")]
+    );
+}
+
+#[tokio::test]
+async fn copilot_embedding_drops_the_prefix_and_uses_the_stored_key() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(EMBEDDING_REPLY);
+    copilot_key(root.path(), "copilot-key", &base);
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let operation = embedding_operation("github_copilot/text-embedding-3-small", EMBEDDING_REQUEST);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot embedding");
+    let body = body_text(subscription_prepared(&prepared));
+    assert!(
+        body.contains(r#""model":"text-embedding-3-small""#),
+        "{body}"
+    );
+    assert!(!body.contains("github_copilot/"), "{body}");
+    assert!(body.contains(r#""dimensions":2"#), "{body}");
+    assert!(!body.contains("custom"), "{body}");
+    let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect("a copilot embedding answer");
+    let request = serving.finish().expect("the request");
+    assert_eq!(request.line, "POST /embeddings HTTP/1.1");
+    assert!(
+        request.head.contains("authorization: Bearer copilot-key"),
+        "{}",
+        request.head
+    );
+    assert!(!request.head.contains("forwarded-key"), "{}", request.head);
+    let answer = decoded_embedding(&prepared, upstream);
+    let EmbeddingVector::Floats(values) = &answer.data[0].embedding else {
+        panic!("the embedding is not a float vector");
+    };
+    assert_eq!(values[0].as_f64(), Some(0.25));
+}
+
+#[tokio::test]
+async fn copilot_embedding_answers_401_for_an_empty_stored_key() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    // no listener: a request that tried the network would fail as a transport error, not a 401
+    copilot_key(root.path(), "", "http://127.0.0.1:9");
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let operation = embedding_operation(
+        "github_copilot/text-embedding-3-small",
+        r#"{"input":"hello"}"#,
+    );
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot embedding");
+    let error = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect_err("an empty stored key");
+    let OperationError::Provider { response } = error else {
+        panic!("the empty key did not answer as a provider error");
+    };
+    assert_eq!(response.status, 401_u16);
+    let body = String::from_utf8(response.body.clone()).expect("the error text");
+    assert!(
+        body.contains("GitHub Copilot API key is required"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn chatgpt_chat_does_not_serve_embeddings() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let operation = embedding_operation("text-embedding-3-small", r#"{"input":"hello"}"#);
+    let error = Subscription::Chatgpt
+        .prepare(&operation, &built, &catalog())
+        .expect_err("a chatgpt embedding");
+    assert!(matches!(
+        error,
+        OperationError::UnsupportedOperation { provider, operation }
+            if provider == "chatgpt" && operation == "embedding"
+    ));
+}
