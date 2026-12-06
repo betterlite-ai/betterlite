@@ -154,8 +154,8 @@ impl PassThroughRoutePort for RecordingRouteHandler {
 }
 
 #[must_use]
-pub(crate) fn credentials(environment: &[(&str, &str)]) -> PassthroughEndpointRouter {
-    let environment: BTreeMap<String, String> = environment
+pub(crate) fn credentials(entries: &[(&str, &str)]) -> PassthroughEndpointRouter {
+    let environment: BTreeMap<String, String> = entries
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();

@@ -40,11 +40,11 @@ pub async fn openai_websocket_route(
     deps: OpenAiWebSocketDeps<'_>,
 ) -> Response {
     let subprotocol = negotiated_subprotocol(socket.as_ref());
-    let Some(key) = key else {
+    let Some(auth) = key else {
         close_socket(socket.as_ref(), 1011, MISSING_OPENAI_KEY).await;
         return Response::new(Body::empty());
     };
-    if let Some(refusal) = openai_ws_refusal(deps.settings, &key, deps.allowlists).await {
+    if let Some(refusal) = openai_ws_refusal(deps.settings, &auth, deps.allowlists).await {
         return refuse_openai_socket(socket.as_ref(), subprotocol.as_deref(), refusal).await;
     }
     let base_url = openai_base_target_url(deps.credentials);
@@ -65,7 +65,7 @@ pub async fn openai_websocket_route(
         return Response::new(Body::empty());
     }
     let authorization = format!("Bearer {}", api_key.expose_secret());
-    relay_authorized_socket(socket.as_ref(), &key, deps.relay, authorization, target).await;
+    relay_authorized_socket(socket.as_ref(), &auth, deps.relay, authorization, target).await;
     Response::new(Body::empty())
 }
 
