@@ -4,12 +4,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
 use axum::http::StatusCode;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use tower::ServiceExt as _;
 
 use super::{DeepgramDeps, ModelAuth, ModelSocketAuth, deepgram_listen_route, deepgram_router};
-use crate::passthrough_openai_routes::socket::{RouteSocket, SocketServePort};
+use crate::passthrough_openai_routes::socket::{RouteSocket, SocketServePort, WebSocketRelayPort};
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
 use crate::passthrough_openai_routes::tests::testing::{
     RecordingRelay, RecordingServe, credentials, user_key,
@@ -23,12 +26,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 struct StaticModelAuth {
-    key: Option<betterlite_auth::resolved_key::auth::UserAPIKeyAuth>,
+    key: Option<UserAPIKeyAuth>,
     models: Mutex<Vec<String>>,
 }
 
 impl StaticModelAuth {
-    fn new(key: Option<betterlite_auth::resolved_key::auth::UserAPIKeyAuth>) -> Self {
+    fn new(key: Option<UserAPIKeyAuth>) -> Self {
         Self {
             key,
             models: Mutex::new(Vec::new()),
@@ -44,10 +47,9 @@ impl StaticModelAuth {
 impl ModelSocketAuth for StaticModelAuth {
     async fn authenticate(&self, _socket: &dyn RouteSocket, model: &str) -> ModelAuth {
         lock(&self.models).push(model.to_owned());
-        match &self.key {
-            Some(key) => ModelAuth::Key(Box::new(key.clone())),
-            None => ModelAuth::Closed,
-        }
+        self.key.as_ref().map_or(ModelAuth::Closed, |key| {
+            ModelAuth::Key(Box::new(key.clone()))
+        })
     }
 }
 
@@ -76,7 +78,7 @@ fn deps(
     sockets: Arc<dyn SocketServePort>,
 ) -> DeepgramDeps {
     let auth_port: Arc<dyn ModelSocketAuth> = auth;
-    let relay_port: Arc<dyn crate::passthrough_openai_routes::socket::WebSocketRelayPort> = relay;
+    let relay_port: Arc<dyn WebSocketRelayPort> = relay;
     DeepgramDeps {
         sockets,
         auth: auth_port,
@@ -350,10 +352,10 @@ async fn deepgram_router_serves_both_paths_with_route_auth() {
     let router: Router = deepgram_router(Arc::new(deps));
     let response = router
         .oneshot(
-            axum::extract::Request::builder()
+            Request::builder()
                 .method("GET")
                 .uri("/deepgram/v1/listen?model=nova-3")
-                .body(axum::body::Body::empty())
+                .body(Body::empty())
                 .expect("the test request builds"),
         )
         .await

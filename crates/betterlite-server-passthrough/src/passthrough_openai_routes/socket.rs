@@ -52,7 +52,7 @@ pub struct WebSocketArgs {
 }
 
 pub enum SocketAuth {
-    Key(UserAPIKeyAuth),
+    Key(Box<UserAPIKeyAuth>),
     Route,
 }
 

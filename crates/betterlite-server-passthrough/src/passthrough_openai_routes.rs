@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use url::Url;
 
 pub mod helpers;
-pub(crate) mod ports;
+pub mod ports;
 pub mod router;
 pub mod socket;
 #[cfg(any(test, feature = "testing"))]
@@ -207,13 +207,14 @@ pub fn openai_websocket_target(
     query: &str,
 ) -> Result<String, url::ParseError> {
     let target = join_url_paths(base_url, &endpoint_path(endpoint), ProviderId::Openai)?;
-    let websocket = if let Some(rest) = target.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = target.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        target
-    };
+    let websocket = target.strip_prefix("https://").map_or_else(
+        || {
+            target
+                .strip_prefix("http://")
+                .map_or_else(|| target.clone(), |rest| format!("ws://{rest}"))
+        },
+        |rest| format!("wss://{rest}"),
+    );
     if query.is_empty() {
         return Ok(websocket);
     }

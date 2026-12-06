@@ -12,8 +12,7 @@ use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_openai_routes::ports::{PassThroughRoutePort, RouteCall, RouteParams};
 use crate::passthrough_openai_routes::socket::{
-    ClientSocket, RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs,
-    WebSocketRelayPort,
+    ClientSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs, WebSocketRelayPort,
 };
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
 
@@ -51,15 +50,15 @@ impl RecordingServe {
 impl SocketServePort for RecordingServe {
     async fn serve(&self, request: Request, auth: SocketAuth, route: SocketRoute) -> Response {
         let (authenticated, key) = match auth {
-            SocketAuth::Key(key) => (true, Some(key)),
+            SocketAuth::Key(key) => (true, Some(*key)),
             SocketAuth::Route => (false, None),
         };
         lock(&self.seen).push(ServedRequest {
             uri: request.uri().to_string(),
             authenticated,
         });
-        let socket: Arc<dyn RouteSocket> = self.socket.clone();
-        route(socket, key).await
+        let socket_handle = Arc::clone(&self.socket);
+        route(socket_handle, key).await
     }
 }
 

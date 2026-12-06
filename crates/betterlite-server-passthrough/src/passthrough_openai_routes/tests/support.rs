@@ -1,4 +1,4 @@
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::HeaderValue;
 use axum::response::Response;
@@ -7,14 +7,14 @@ use serde::de::DeserializeOwned;
 
 use super::testing::user_key;
 
-pub fn source(path: &str) -> RequestRouteSource<'_> {
+pub(crate) fn source(path: &str) -> RequestRouteSource<'_> {
     RequestRouteSource {
         scope: None,
         url_path: path,
     }
 }
 
-pub fn request(method: &str, uri: &str) -> Request {
+pub(crate) fn request(method: &str, uri: &str) -> Request {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -22,7 +22,7 @@ pub fn request(method: &str, uri: &str) -> Request {
         .expect("the test request builds")
 }
 
-pub fn authenticated(method: &str, uri: &str) -> Request {
+pub(crate) fn authenticated(method: &str, uri: &str) -> Request {
     let mut request = request(method, uri);
     request
         .extensions_mut()
@@ -30,13 +30,13 @@ pub fn authenticated(method: &str, uri: &str) -> Request {
     request
 }
 
-pub fn upgrade(method: &str, uri: &str) -> Request {
+pub(crate) fn upgrade(method: &str, uri: &str) -> Request {
     let mut request = authenticated(method, uri);
     upgrade_headers(&mut request);
     request
 }
 
-pub fn upgrade_anonymous(method: &str, uri: &str) -> Request {
+pub(crate) fn upgrade_anonymous(method: &str, uri: &str) -> Request {
     let mut request = request(method, uri);
     upgrade_headers(&mut request);
     request
@@ -51,11 +51,11 @@ fn upgrade_headers(request: &mut Request) {
         .insert("upgrade", HeaderValue::from_static("websocket"));
 }
 
-pub async fn body_json<T>(response: Response) -> T
+pub(crate) async fn body_json<T>(response: Response) -> T
 where
     T: DeserializeOwned,
 {
-    let bytes = axum::body::to_bytes(response.into_body(), 0x0010_0000)
+    let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the response body reads");
     serde_json::from_slice(&bytes).expect("the response body parses")

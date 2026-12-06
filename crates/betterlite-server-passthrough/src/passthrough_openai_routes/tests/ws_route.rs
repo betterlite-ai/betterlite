@@ -71,7 +71,7 @@ async fn ws_route_refusal_frame_and_1008_close_when_disabled() {
     let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
     let disable = settings(false);
     let socket_handle = Arc::clone(&socket);
-    let response = openai_websocket_route(
+    let response = Box::pin(openai_websocket_route(
         socket_handle,
         Some(user_key().expect("the test key builds")),
         "v1/realtime",
@@ -81,7 +81,7 @@ async fn ws_route_refusal_frame_and_1008_close_when_disabled() {
             settings: &disable,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_refusal(
@@ -102,7 +102,7 @@ async fn ws_route_restricted_key_is_refused() {
     let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
-    openai_websocket_route(
+    Box::pin(openai_websocket_route(
         socket_handle,
         Some(user_key().expect("the test key builds")),
         "v1/realtime",
@@ -112,7 +112,7 @@ async fn ws_route_restricted_key_is_refused() {
             settings: &enabled,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     let events = socket.events();
     assert_refusal(
@@ -132,7 +132,7 @@ async fn ws_route_missing_key_closes_1011_without_accept() {
     let endpoint_credentials = credentials(&[]);
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
-    openai_websocket_route(
+    Box::pin(openai_websocket_route(
         socket_handle,
         Some(user_key().expect("the test key builds")),
         "v1/realtime",
@@ -142,7 +142,7 @@ async fn ws_route_missing_key_closes_1011_without_accept() {
             settings: &enabled,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     assert_eq!(
         socket.events(),
@@ -162,7 +162,7 @@ async fn ws_route_relays_with_bearer_and_wss_target() {
     let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
-    openai_websocket_route(
+    Box::pin(openai_websocket_route(
         socket_handle,
         Some(user_key().expect("the test key builds")),
         "v1/realtime",
@@ -172,7 +172,7 @@ async fn ws_route_relays_with_bearer_and_wss_target() {
             settings: &enabled,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     assert_eq!(socket.events(), vec![SocketEvent::Accepted(None)]);
     let calls = relay.calls();
@@ -202,7 +202,7 @@ async fn ws_route_invalid_base_closes_1011() {
     ]);
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
-    openai_websocket_route(
+    Box::pin(openai_websocket_route(
         socket_handle,
         Some(user_key().expect("the test key builds")),
         "v1/realtime",
@@ -212,7 +212,7 @@ async fn ws_route_invalid_base_closes_1011() {
             settings: &enabled,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     assert_eq!(
         socket.events(),
@@ -232,7 +232,7 @@ async fn ws_route_without_a_key_closes_1011() {
     let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
-    openai_websocket_route(
+    Box::pin(openai_websocket_route(
         socket_handle,
         None,
         "v1/realtime",
@@ -242,7 +242,7 @@ async fn ws_route_without_a_key_closes_1011() {
             settings: &enabled,
             allowlists: &allowlists,
         },
-    )
+    ))
     .await;
     assert_eq!(
         socket.events(),

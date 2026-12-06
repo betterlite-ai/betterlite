@@ -72,7 +72,7 @@ async fn openai_socket(
     let sockets = Arc::clone(&deps.sockets);
     let route: SocketRoute = Box::new(move |socket, served_key| {
         Box::pin(async move {
-            openai_websocket_route(
+            Box::pin(openai_websocket_route(
                 socket,
                 served_key,
                 &endpoint,
@@ -82,9 +82,11 @@ async fn openai_socket(
                     settings: &deps.settings,
                     allowlists: deps.allowlists.as_ref(),
                 },
-            )
+            ))
             .await
         })
     });
-    sockets.serve(request, SocketAuth::Key(key), route).await
+    sockets
+        .serve(request, SocketAuth::Key(Box::new(key)), route)
+        .await
 }

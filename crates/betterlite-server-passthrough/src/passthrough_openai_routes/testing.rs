@@ -120,7 +120,7 @@ pub struct StaticAllowlists {
 
 impl StaticAllowlists {
     #[must_use]
-    pub fn new(lists: Vec<Vec<String>>) -> Self {
+    pub const fn new(lists: Vec<Vec<String>>) -> Self {
         Self {
             lists,
             calls: Mutex::new(0),
@@ -141,6 +141,7 @@ impl ModelAllowlistPort for StaticAllowlists {
     async fn model_allowlists(&self, _auth: &UserAPIKeyAuth) -> Vec<Vec<String>> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         *calls = calls.saturating_add(1);
+        drop(calls);
         self.lists.clone()
     }
 }
