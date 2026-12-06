@@ -36,8 +36,6 @@ request:
       - role: user
         content: Use the lookup tool twice.
     stream: true
-    stream_options:
-      include_usage: false
 compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: []
