@@ -19,7 +19,7 @@ const NO_SOURCE_MANIFEST: &str = r#"{"name":"plugin-gamma"}"#;
 
 const PUBLIC_CATALOG: &str = r#"{"name":"litellm","owner":{"name":"LiteLLM","email":"support@litellm.ai"},"plugins":[{"name":"plugin-alpha","source":{"source":"github","repo":"org/alpha"},"version":"2.1.0","description":"First plugin","author":{"name":"Ada"},"homepage":"https://example.com/alpha","keywords":["one","two"],"category":"dev"},{"name":"plugin-null","source":null,"author":null,"homepage":7,"keywords":[],"category":{"nested":true}}]}"#;
 const ADMIN_CATALOG: &str = r#"{"name":"litellm","owner":{"name":"LiteLLM","email":"support@litellm.ai"},"plugins":[{"name":"plugin-alpha","source":{"source":"github","repo":"org/alpha"},"version":"2.1.0","description":"First plugin","author":{"name":"Ada"},"homepage":"https://example.com/alpha","keywords":["one","two"],"category":"dev"},{"name":"plugin-beta","source":{"source":"url","url":"https://example.com/beta.git"},"version":"1.0.0"},{"name":"plugin-null","source":null,"author":null,"homepage":7,"keywords":[],"category":{"nested":true}}]}"#;
-const GRANTED_CATALOG: &str = r#"{"name":"litellm","owner":{"name":"LiteLLM","email":"support@litellm.ai"},"plugins":[{"name":"plugin-alpha","source":{"source":"github","repo":"org/alpha"},"version":"2.1.0","description":"First plugin","author":{"name":"Ada"},"homepage":"https://example.com/alpha","keywords":["one","two"],"category":"dev"},{"name":"plugin-beta","source":{"source":"url","url":"https://example.com/beta.git"},"version":"1.0.0"}]}"#;
+const GRANTED_CATALOG: &str = r#"{"name":"litellm","owner":{"name":"LiteLLM","email":"support@litellm.ai"},"plugins":[{"name":"plugin-alpha","source":{"source":"github","repo":"org/alpha"},"version":"2.1.0","description":"First plugin","author":{"name":"Ada"},"homepage":"https://example.com/alpha","keywords":["one","two"],"category":"dev"},{"name":"plugin-beta","source":{"source":"url","url":"https://example.com/beta.git"},"version":"1.0.0"},{"name":"plugin-null","source":null,"author":null,"homepage":7,"keywords":[],"category":{"nested":true}}]}"#;
 
 fn manifest(source: &str) -> PluginManifestFields {
     let decoded: Json = serde_json::from_str(source).expect("the test manifest");
@@ -129,7 +129,7 @@ fn granted_key_sees_its_disabled_plugin() {
             .iter()
             .map(|plugin| plugin.name.as_str())
             .collect::<Vec<&str>>(),
-        vec!["plugin-alpha", "plugin-beta"]
+        vec!["plugin-alpha", "plugin-beta", "plugin-null"]
     );
 }
 
