@@ -39,7 +39,7 @@ pub trait SecretPort: Send + Sync {
 }
 
 // validate_url's refusal, typed so a caller can match it instead of reading text
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum UrlGuardError {
     #[error("{message}")]
     Refused { message: String },

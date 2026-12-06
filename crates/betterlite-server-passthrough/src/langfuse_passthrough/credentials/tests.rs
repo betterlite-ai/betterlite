@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
