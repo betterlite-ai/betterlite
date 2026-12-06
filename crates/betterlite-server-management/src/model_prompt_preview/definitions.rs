@@ -56,10 +56,11 @@ pub fn normalize_definition(
     Ok(definition)
 }
 
-// a second name satisfies the two-tier minimum the config parser enforces; it never collides with the caller's
+// a second name satisfies the two-tier minimum the config parser enforces; it never collides with the caller's.
+// One trailing underscore is enough: the caller's name can only equal the companion's own name here.
 fn companion_name(name: &str) -> String {
     let mut companion = COMPANION_NAME.to_owned();
-    while companion.to_lowercase() == name.to_lowercase() {
+    if companion.to_lowercase() == name.to_lowercase() {
         companion.push('_');
     }
     companion
