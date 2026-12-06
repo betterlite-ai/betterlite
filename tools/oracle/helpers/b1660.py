@@ -4,7 +4,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
+from typing import Final, Literal, Protocol, TypeAlias, TypedDict, TypeVar, overload
 
 import httpx
 from fastapi import FastAPI, Request
@@ -70,7 +70,13 @@ class FakePrisma:
         self.writer_db = self.db
 
 
-class FakeCache:
+class CacheApi(Protocol):
+    async def async_set_cache(
+        self, value: dict[str, JsonValue], ttl: int, **_kwargs: JsonValue
+    ) -> None: ...
+
+
+class FakeCache(CacheApi):
     def __init__(self) -> None:
         self.calls: list[JsonValue] = []
 
@@ -213,8 +219,8 @@ async def scenario(input_value: Input) -> list[JsonValue]:
 
 def run(input_value: Input) -> JsonValue:
     declared = input_value["ptu_env"]
-    if declared is None:
-        _ = os.environ.pop(PTU_ENV, None)
-    else:
+    if declared is not None:
         os.environ[PTU_ENV] = declared
+    elif PTU_ENV in os.environ:
+        del os.environ[PTU_ENV]
     return asyncio.run(scenario(input_value))
