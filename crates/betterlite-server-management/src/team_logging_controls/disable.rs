@@ -52,7 +52,10 @@ where
     D: SecretDiagnostics + Send + Sync,
 {
     let store = connected_store(deps.store)?;
-    let team = existing_team(store, call.team_id).await?;
+    // the existence check comes before authorization: disable must not hide a missing team from any caller
+    let Some(team) = store.find_team(call.team_id).await? else {
+        return Err(missing_team(call.team_id, None));
+    };
     ensure_team_admin(deps.access, call.caller, &team).await?;
     let before = stored_metadata(team.fields.base.metadata.as_ref())?;
     let after = disable_callbacks(&before, cipher)?;
@@ -80,18 +83,15 @@ fn connected_store(
     Ok(connected)
 }
 
-// the existence check comes before authorization here: disable must not hide a missing team from any caller
-async fn existing_team(
-    store: &dyn TeamLoggingStore,
-    team_id: &str,
-) -> Result<LiteLLMTeamTable, TeamLoggingError> {
-    let Some(team) = store.find_team(team_id).await? else {
-        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
-            status: StatusCode::NOT_FOUND,
-            message: format!("Team id = {team_id} does not exist."),
-        }));
-    };
-    Ok(team)
+fn missing_team(team_id: &str, detail: Option<&str>) -> TeamLoggingError {
+    let message = detail.map_or_else(
+        || format!("Team id = {team_id} does not exist."),
+        |note| format!("Team id = {team_id} does not exist. {note}"),
+    );
+    TeamLoggingError::from(TeamCallbackError::Callback {
+        status: StatusCode::NOT_FOUND,
+        message,
+    })
 }
 
 async fn ensure_team_admin(
@@ -116,10 +116,7 @@ async fn write_disabled_metadata(
     let encoded =
         serde_json::to_string(metadata).map_err(|source| TeamLoggingError::Metadata { source })?;
     let Some(updated) = store.update_metadata(team_id, &encoded).await? else {
-        return Err(TeamLoggingError::from(TeamCallbackError::Callback {
-            status: StatusCode::NOT_FOUND,
-            message: format!("Team id = {team_id} does not exist. Error updating team logging"),
-        }));
+        return Err(missing_team(team_id, Some("Error updating team logging")));
     };
     Ok(updated)
 }

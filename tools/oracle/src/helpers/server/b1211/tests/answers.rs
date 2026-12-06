@@ -84,7 +84,20 @@ fn run_step(
     cipher: &DbCipher,
     runtime: &Runtime,
 ) -> Result<StepResult, Box<HelperError>> {
-    let deps = case_deps(step, cipher)?;
+    let team = step
+        .team
+        .as_ref()
+        .map(|case| case_team(case, step.stored_encrypted.0, cipher))
+        .transpose()?;
+    let deps = CaseDeps {
+        store: case_store(step, team),
+        access: TeamAccess {
+            org_roles: Arc::new(CaseOrgRoles(step.org_admin.0)),
+        },
+        cache: CaseCache::default(),
+        audit: case_audit(),
+        caller: case_caller(step),
+    };
     let (value, error) = run_endpoint(step, &deps, cipher, runtime)?;
     let raw = deps.store.as_ref().and_then(CaseStore::first_written);
     let (written, written_encrypted) = written_view(raw.as_deref(), cipher)?;
@@ -96,29 +109,6 @@ fn run_step(
         wrote: deps.store.as_ref().is_some_and(CaseStore::wrote),
         refreshed: deps.cache.refreshed(),
     })
-}
-
-fn case_deps(step: &Step, cipher: &DbCipher) -> Result<CaseDeps, Box<HelperError>> {
-    let team = case_team_for(step, cipher)?;
-    Ok(CaseDeps {
-        store: case_store(step, team),
-        access: TeamAccess {
-            org_roles: Arc::new(CaseOrgRoles(step.org_admin.0)),
-        },
-        cache: CaseCache::default(),
-        audit: case_audit(),
-        caller: case_caller(step),
-    })
-}
-
-fn case_team_for(
-    step: &Step,
-    cipher: &DbCipher,
-) -> Result<Option<LiteLLMTeamTable>, Box<HelperError>> {
-    step.team
-        .as_ref()
-        .map(|case| case_team(case, step.stored_encrypted.0, cipher))
-        .transpose()
 }
 
 fn case_store(step: &Step, team: Option<LiteLLMTeamTable>) -> Option<CaseStore> {
