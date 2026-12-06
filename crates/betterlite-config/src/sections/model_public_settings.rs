@@ -33,11 +33,11 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        // LiteLLM resolves os.environ/ only in mapping values, so a list entry stays the literal text
+        // the proxy global starts from this variable; unset or empty leaves it off
         let env_text = lookup.lookup(STORE_MODEL_IN_DB_ENV).unwrap_or_default();
         Ok(Settings {
+            // LiteLLM resolves os.environ/ only in mapping values, so a list entry stays the literal text
             public_model_groups: self.litellm_settings.public_model_groups,
-            // the proxy global starts from this variable; unset or empty leaves it off
             store_model_in_db: betterlite_env::flag(STORE_MODEL_IN_DB_ENV, &env_text)?
                 .unwrap_or(false),
         })
