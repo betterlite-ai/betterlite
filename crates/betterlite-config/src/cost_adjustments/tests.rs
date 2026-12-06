@@ -271,6 +271,20 @@ fn loads_cost_management_switches() {
     .unwrap();
     assert!(!disabled.sections.cost_adjustments.store_model_in_db);
 
+    let named_reference = BTreeMap::from([("ENABLE_CONFIG_STORAGE".to_owned(), "true".to_owned())]);
+    let from_named_reference = ConfigLoader {
+        lookup: named_reference,
+    }
+    .load("general_settings:\n  store_model_in_db: os.environ/ENABLE_CONFIG_STORAGE\n")
+    .unwrap();
+    assert!(
+        from_named_reference
+            .sections
+            .cost_adjustments
+            .store_model_in_db,
+        "a reference turns storage on from the variable it names, with STORE_MODEL_IN_DB unset"
+    );
+
     let nulled = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
