@@ -132,16 +132,6 @@ impl AdaptiveFeedback {
     }
 
     #[must_use]
-    pub fn session_states(&self) -> Vec<&SessionState> {
-        self.sessions.values().map(|entry| &entry.state).collect()
-    }
-
-    #[must_use]
-    pub fn feedback_context(&self, session_id: &str) -> Option<&FeedbackContext> {
-        self.feedback_contexts.get(session_id)
-    }
-
-    #[must_use]
     pub fn feedback_contexts(&self) -> Vec<(&str, &FeedbackContext)> {
         let mut contexts = Vec::with_capacity(self.feedback_contexts.len());
         for (session_id, context) in &self.feedback_contexts {

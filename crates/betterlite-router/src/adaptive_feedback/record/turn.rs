@@ -15,7 +15,7 @@ use super::{TurnRequest, TurnState};
 
 impl AdaptiveFeedback {
     pub(super) fn begin_turn(&mut self, request: &TurnRequest<'_>) -> TurnState {
-        self.sweep_expired_feedback_contexts(request.now_millis);
+        self.sweep_expired_contexts(request.now_millis);
         let previous = self.feedback_contexts.shift_remove(request.session_id);
         let effective_request_type = match (&previous, request.request_type) {
             (Some(previous), RequestType::General) => previous.request_type,

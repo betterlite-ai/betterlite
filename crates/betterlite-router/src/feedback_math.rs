@@ -54,16 +54,15 @@ pub enum FeedbackMathError {
 
 // the v0 mapping is pinned: satisfaction moves alpha, every other negative signal moves beta, and exhaustion stays out of the posterior
 pub fn compute_bandit_delta(delta: &SignalDelta) -> Result<BanditDeltaValues, FeedbackMathError> {
-    let alpha = count_to_f64(delta.satisfaction);
+    let alpha = Decimal::from(delta.satisfaction)
+        .to_f64()
+        .unwrap_or(f64::NAN);
     let failures = delta
         .misalignment
         .saturating_add(delta.stagnation)
         .saturating_add(delta.disengagement)
         .saturating_add(delta.failure);
-    let beta = count_to_f64(failures) + LOOP_WEIGHT * count_to_f64(delta.r#loop);
+    let beta = Decimal::from(failures).to_f64().unwrap_or(f64::NAN)
+        + LOOP_WEIGHT * Decimal::from(delta.r#loop).to_f64().unwrap_or(f64::NAN);
     BanditDeltaValues::new(alpha, beta)
-}
-
-fn count_to_f64(count: i64) -> f64 {
-    Decimal::from(count).to_f64().unwrap_or(f64::NAN)
 }

@@ -5,7 +5,8 @@ use betterlite_openai::chat::ToolCall;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_feedback::AdaptiveFeedback;
 use betterlite_router::adaptive_feedback::observation::{
-    AssistantObservation, CallObservation, ObservedMessage, response_headers,
+    AssistantObservation, CallObservation, ObservedMessage, SUCCESS_STATUS, failure_status,
+    response_headers,
 };
 use betterlite_router::adaptive_feedback::record::RecordedCall;
 use betterlite_router::adaptive_feedback::snapshot::PersistableSessionSnapshot;
@@ -140,38 +141,35 @@ pub(crate) fn run(
 
 fn run_step(service: &mut AdaptiveFeedback, input: &Input, step: &Step) -> StepOutput {
     match step {
-        Step::Success(step) => run_success(service, input, step),
-        Step::Failure(step) => run_failure(service, input, step),
+        Step::Success(step) => {
+            let observation = call_observation(
+                step.litellm_params.clone(),
+                &step.messages,
+                step.response.clone(),
+                None,
+                None,
+            );
+            let recorded = service.record(&observation, SUCCESS_STATUS, step.at_millis);
+            record_output(recorded.as_ref(), input)
+        }
+        Step::Failure(step) => {
+            let observation = call_observation(
+                step.litellm_params.clone(),
+                &step.messages,
+                step.response.clone(),
+                step.response_status,
+                step.exception_status,
+            );
+            let status = failure_status(step.response_status, step.exception_status);
+            let recorded = service.record(&observation, status, step.at_millis);
+            record_output(recorded.as_ref(), input)
+        }
         Step::Headers(step) => run_headers(step),
         Step::Bulk(step) => {
             run_bulk(service, step);
             StepOutput::Bulk
         }
     }
-}
-
-fn run_success(service: &mut AdaptiveFeedback, input: &Input, step: &SuccessStep) -> StepOutput {
-    let observation = call_observation(
-        step.litellm_params.clone(),
-        &step.messages,
-        step.response.clone(),
-        None,
-        None,
-    );
-    let recorded = service.record_success(&observation, step.at_millis);
-    record_output(recorded.as_ref(), input)
-}
-
-fn run_failure(service: &mut AdaptiveFeedback, input: &Input, step: &FailureStep) -> StepOutput {
-    let observation = call_observation(
-        step.litellm_params.clone(),
-        &step.messages,
-        step.response.clone(),
-        step.response_status,
-        step.exception_status,
-    );
-    let recorded = service.record_failure(&observation, step.at_millis);
-    record_output(recorded.as_ref(), input)
 }
 
 fn run_headers(step: &HeadersStep) -> StepOutput {

@@ -7,8 +7,8 @@ use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 
 use super::observation::{
-    AssistantObservation, CallObservation, ObservedMessage, chosen_model, failure_status,
-    last_user_content, recent_tool_results, resolve_session_key, response_headers,
+    AssistantObservation, CallObservation, ObservedMessage, SUCCESS_STATUS, chosen_model,
+    failure_status, last_user_content, recent_tool_results, resolve_session_key, response_headers,
 };
 use super::record::RecordedCall;
 use super::{
@@ -27,7 +27,6 @@ struct CallInput<'a> {
     user: &'a str,
     assistant: &'a str,
     now_millis: u64,
-    failure_status: Option<i64>,
 }
 
 fn call<'a>(
@@ -43,7 +42,6 @@ fn call<'a>(
         user,
         assistant,
         now_millis,
-        failure_status: None,
     }
 }
 
@@ -114,18 +112,16 @@ fn record_success(service: &mut AdaptiveFeedback, input: &CallInput<'_>) -> Opti
         Some(input.assistant),
         Vec::new(),
     );
-    service.record_success(&observation, input.now_millis)
+    service.record(&observation, SUCCESS_STATUS, input.now_millis)
 }
 
-fn record_failure(service: &mut AdaptiveFeedback, input: &CallInput<'_>) -> Option<RecordedCall> {
-    let observation = CallObservation {
-        litellm_params: Some(params(input.chosen, Some(input.session), &[])),
-        messages: vec![message("user", text(input.user))],
-        response: None,
-        response_status: input.failure_status,
-        exception_status: input.failure_status,
-    };
-    service.record_failure(&observation, input.now_millis)
+fn record_turn_with(
+    service: &mut AdaptiveFeedback,
+    user: &str,
+    assistant: &str,
+    now_millis: u64,
+) -> RecordedCall {
+    record_success(service, &call("fast", "s", user, assistant, now_millis)).unwrap()
 }
 
 fn read_file_call() -> ToolCall {
@@ -216,7 +212,7 @@ fn derives_the_session_key_from_the_first_four_messages() {
     let expected = hex::encode(Sha256::digest(format!(":::|{anchor}").as_bytes()));
     assert_eq!(key, expected);
     let mut service = feedback();
-    let recorded = service.record_success(&observation, T0).unwrap();
+    let recorded = service.record(&observation, SUCCESS_STATUS, T0).unwrap();
     assert_eq!(recorded.session_key, expected);
     assert_eq!(recorded.request_type, RequestType::CodeGeneration);
     assert!(service.session_state(&expected, "fast").is_some());
@@ -247,8 +243,8 @@ fn skips_recording_without_a_chosen_model() {
         Vec::new(),
     );
     let mut service = feedback();
-    assert!(service.record_success(&observation, T0).is_none());
-    assert!(service.session_states().is_empty());
+    assert!(service.record(&observation, SUCCESS_STATUS, T0).is_none());
+    assert!(service.sessions.is_empty());
     assert!(service.feedback_contexts().is_empty());
 }
 
@@ -344,7 +340,7 @@ fn keeps_the_original_type_on_a_general_turn() {
             T0.saturating_add(2),
         ),
     ));
-    let context = service.feedback_context("s1").unwrap();
+    let context = service.feedback_contexts.get("s1").unwrap();
     assert_eq!(context.request_type, RequestType::Writing);
     let fast_state = service.session_state("s1", "fast").unwrap();
     assert_eq!(fast_state.classified_type, RequestType::CodeGeneration);
@@ -362,7 +358,7 @@ fn honors_explicit_session_ids() {
         Some("hello"),
         Vec::new(),
     );
-    let recorded = service.record_success(&observation, T0).unwrap();
+    let recorded = service.record(&observation, SUCCESS_STATUS, T0).unwrap();
     assert_eq!(recorded.session_key, "top");
     let mut metadata_fields = IndexMap::new();
     metadata_fields.insert(CHOSEN_MODEL_KEY.to_owned(), text("fast"));
@@ -376,7 +372,7 @@ fn honors_explicit_session_ids() {
         Vec::new(),
     );
     let recorded = service
-        .record_success(&observation, T0.saturating_add(1))
+        .record(&observation, SUCCESS_STATUS, T0.saturating_add(1))
         .unwrap();
     assert_eq!(recorded.session_key, "meta");
     let observation = call_observation(
@@ -386,7 +382,7 @@ fn honors_explicit_session_ids() {
         Vec::new(),
     );
     let recorded = service
-        .record_success(&observation, T0.saturating_add(2))
+        .record(&observation, SUCCESS_STATUS, T0.saturating_add(2))
         .unwrap();
     assert_eq!(recorded.session_key, "explicit");
 }
@@ -425,9 +421,15 @@ fn derived_key_for(identity: &[(&str, &str)]) -> String {
 
 fn records_failures_with_their_status() {
     let mut service = feedback();
-    let mut failed = call("fast", "s1", "alpha beta", "", T0);
-    failed.failure_status = Some(429);
-    let recorded = record_failure(&mut service, &failed).unwrap();
+    let rejected = CallObservation {
+        litellm_params: Some(params("fast", Some("s1"), &[])),
+        messages: vec![message("user", text("alpha beta"))],
+        response: None,
+        response_status: Some(429),
+        exception_status: Some(429),
+    };
+    let rejected_status = failure_status(rejected.response_status, rejected.exception_status);
+    let recorded = service.record(&rejected, rejected_status, T0).unwrap();
     assert_eq!(recorded.response_status, 429);
     let state = service.session_state("s1", "fast").unwrap();
     assert_eq!(state.terminal_status, Some(429));
@@ -446,13 +448,15 @@ fn records_failures_with_their_status() {
         response_status: Some(502),
         exception_status: Some(429),
     };
+    let mapped_status = failure_status(observation.response_status, observation.exception_status);
     let recorded = service
-        .record_failure(&observation, T0.saturating_add(2))
+        .record(&observation, mapped_status, T0.saturating_add(2))
         .unwrap();
     assert_eq!(recorded.response_status, 502);
     observation.response_status = None;
+    let fallback_status = failure_status(observation.response_status, observation.exception_status);
     let recorded = service
-        .record_failure(&observation, T0.saturating_add(3))
+        .record(&observation, fallback_status, T0.saturating_add(3))
         .unwrap();
     assert_eq!(recorded.response_status, 429);
 }
@@ -460,7 +464,7 @@ fn records_failures_with_their_status() {
 fn snapshots_leave_transcript_fields_out() {
     let mut service = feedback();
     let recorded = service
-        .record_success(&transcript_observation(), T0)
+        .record(&transcript_observation(), SUCCESS_STATUS, T0)
         .unwrap();
     let serialized = serde_json::to_string(&recorded.turn.snapshots[0]).unwrap();
     for sensitive in [
@@ -509,7 +513,7 @@ fn records_an_initial_failure_from_tool_results() {
         response_status: None,
         exception_status: None,
     };
-    let recorded = service.record_success(&observation, T0).unwrap();
+    let recorded = service.record(&observation, SUCCESS_STATUS, T0).unwrap();
     let failure_delta = recorded
         .turn
         .bandit_deltas
@@ -614,14 +618,14 @@ fn expires_contexts_at_the_ttl_boundary() {
         service.live_feedback_context_count(boundary.saturating_add(1)),
         0
     );
-    assert!(service.feedback_context("a").is_some());
+    assert!(service.feedback_contexts.get("a").is_some());
     drop(record_success(
         &mut service,
         &call("fast", "b", "gamma delta", "three four", boundary),
     ));
     assert_eq!(service.feedback_contexts().len(), 1);
-    assert!(service.feedback_context("a").is_none());
-    assert!(service.feedback_context("b").is_some());
+    assert!(service.feedback_contexts.get("a").is_none());
+    assert!(service.feedback_contexts.get("b").is_some());
 }
 
 fn expires_session_states_at_the_ttl_boundary() {
@@ -639,13 +643,10 @@ fn sweeps_expired_states_at_the_sweep_threshold() {
     for index in 0..SESSION_STATE_SWEEP_THRESHOLD {
         service.get_or_create_session_state(&format!("s{index}"), "fast", RequestType::General, T0);
     }
-    assert_eq!(
-        service.session_states().len(),
-        SESSION_STATE_SWEEP_THRESHOLD
-    );
+    assert_eq!(service.sessions.len(), SESSION_STATE_SWEEP_THRESHOLD);
     let boundary = T0.saturating_add(TTL);
     service.get_or_create_session_state("fresh", "fast", RequestType::General, boundary);
-    assert_eq!(service.session_states().len(), 1);
+    assert_eq!(service.sessions.len(), 1);
     assert!(service.session_state("fresh", "fast").is_some());
     assert!(service.session_state("s0", "fast").is_none());
 }
@@ -662,7 +663,7 @@ fn caps_session_records_with_lru_eviction() {
         RequestType::General,
         T0.saturating_add(2),
     );
-    assert_eq!(service.session_states().len(), SESSION_STATE_MAX_RECORDS);
+    assert_eq!(service.sessions.len(), SESSION_STATE_MAX_RECORDS);
     assert!(service.session_state("s0", "fast").is_some());
     assert!(service.session_state("s1", "fast").is_none());
     assert!(service.session_state("extra", "fast").is_some());
@@ -688,27 +689,19 @@ fn caps_feedback_contexts() {
         service.feedback_contexts().len(),
         FEEDBACK_CONTEXT_MAX_ENTRIES
     );
-    assert!(service.feedback_context("c0").is_none());
-    assert!(service.feedback_context("overflow").is_some());
+    assert!(service.feedback_contexts.get("c0").is_none());
+    assert!(service.feedback_contexts.get("overflow").is_some());
 }
 
 fn gates_satisfaction_before_three_turns() {
     let mut service = feedback();
-    drop(record_success(
+    drop(record_turn_with(&mut service, "alpha beta", "one two", T0));
+    let second = record_turn_with(
         &mut service,
-        &call("fast", "s", "alpha beta", "one two", T0),
-    ));
-    let second = record_success(
-        &mut service,
-        &call(
-            "fast",
-            "s",
-            "thanks, that worked",
-            "three four",
-            T0.saturating_add(1),
-        ),
-    )
-    .unwrap();
+        "thanks, that worked",
+        "three four",
+        T0.saturating_add(1),
+    );
     assert_eq!(second.combined_delta.satisfaction, 0);
     assert_eq!(
         service
@@ -721,31 +714,19 @@ fn gates_satisfaction_before_three_turns() {
 
 fn awards_satisfaction_at_three_turns() {
     let mut service = feedback();
-    drop(record_success(
+    drop(record_turn_with(&mut service, "alpha beta", "one two", T0));
+    drop(record_turn_with(
         &mut service,
-        &call("fast", "s", "alpha beta", "one two", T0),
+        "gamma delta",
+        "three four",
+        T0.saturating_add(1),
     ));
-    drop(record_success(
+    let third = record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s",
-            "gamma delta",
-            "three four",
-            T0.saturating_add(1),
-        ),
-    ));
-    let third = record_success(
-        &mut service,
-        &call(
-            "fast",
-            "s",
-            "thanks, that worked",
-            "five six",
-            T0.saturating_add(2),
-        ),
-    )
-    .unwrap();
+        "thanks, that worked",
+        "five six",
+        T0.saturating_add(2),
+    );
     assert_eq!(third.combined_delta.satisfaction, 1);
     assert_eq!(
         service

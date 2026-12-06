@@ -8,8 +8,7 @@ use crate::feedback_signals::turn::Turn;
 use super::AdaptiveFeedback;
 use super::error::FeedbackError;
 use super::observation::{
-    CallObservation, SUCCESS_STATUS, chosen_model, failure_status, last_user_content,
-    recent_tool_results, resolve_session_key,
+    CallObservation, chosen_model, last_user_content, recent_tool_results, resolve_session_key,
 };
 use super::snapshot::PersistableSessionSnapshot;
 
@@ -59,23 +58,6 @@ struct TurnState {
 }
 
 impl AdaptiveFeedback {
-    pub fn record_success(
-        &mut self,
-        observation: &CallObservation,
-        now_millis: u64,
-    ) -> Option<RecordedCall> {
-        self.record(observation, SUCCESS_STATUS, now_millis)
-    }
-
-    pub fn record_failure(
-        &mut self,
-        observation: &CallObservation,
-        now_millis: u64,
-    ) -> Option<RecordedCall> {
-        let status = failure_status(observation.response_status, observation.exception_status);
-        self.record(observation, status, now_millis)
-    }
-
     pub fn record_turn(&mut self, request: TurnRequest<'_>) -> Result<RecordedTurn, FeedbackError> {
         let mut state = self.begin_turn(&request);
         self.apply_feedback(&request, &mut state);
@@ -90,7 +72,7 @@ impl AdaptiveFeedback {
         })
     }
 
-    fn record(
+    pub fn record(
         &mut self,
         observation: &CallObservation,
         response_status: i64,
@@ -155,7 +137,7 @@ impl AdaptiveFeedback {
         snapshots
     }
 
-    fn sweep_expired_feedback_contexts(&mut self, now_millis: u64) {
+    fn sweep_expired_contexts(&mut self, now_millis: u64) {
         loop {
             let expired = self
                 .feedback_contexts

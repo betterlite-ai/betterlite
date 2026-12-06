@@ -72,7 +72,9 @@ pub fn resolve_session_key(observation: &CallObservation) -> Option<String> {
     let anchor = observation.messages.get(..SIGNAL_GATE_MIN_MESSAGES)?;
     let mut payload = identity_text(metadata);
     payload.push('|');
-    payload.push_str(&python_sorted_dumps(&anchor_json(anchor)));
+    let mut sorted = anchor_json(anchor);
+    sort_keys_in_place(&mut sorted);
+    payload.push_str(&python_json::dumps(&sorted));
     Some(hex::encode(Sha256::digest(payload.as_bytes())))
 }
 
@@ -104,7 +106,7 @@ pub fn recent_tool_results(messages: &[ObservedMessage]) -> Vec<ToolResult> {
             break;
         }
         results.push(ToolResult {
-            content: tool_content(message.content.as_ref()),
+            content: message.content.as_ref().and_then(text).map(str::to_owned),
             is_error: message.is_error,
         });
     }
@@ -174,16 +176,6 @@ fn first_text_part(parts: &[Json]) -> Option<String> {
     None
 }
 
-fn tool_content(content: Option<&Json>) -> Option<String> {
-    let Some(content) = content else {
-        return None;
-    };
-    let Json::Text(text) = content else {
-        return None;
-    };
-    Some(text.clone())
-}
-
 fn identity_text(metadata: Option<&Json>) -> String {
     let fields = object(metadata);
     let mut identity = String::new();
@@ -219,34 +211,16 @@ fn anchor_json(anchor: &[ObservedMessage]) -> Json {
     Json::List(entries)
 }
 
-fn python_sorted_dumps(value: &Json) -> String {
-    match value {
-        Json::List(items) => {
-            let mut out = String::from("[");
-            for (position, item) in items.iter().enumerate() {
-                if position != 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&python_sorted_dumps(item));
+fn sort_keys_in_place(root: &mut Json) {
+    let mut pending = vec![root];
+    while let Some(value) = pending.pop() {
+        match value {
+            Json::Object(fields) => {
+                fields.sort_keys();
+                pending.extend(fields.values_mut());
             }
-            out.push(']');
-            out
+            Json::List(items) => pending.extend(items),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {}
         }
-        Json::Object(fields) => {
-            let mut entries: Vec<(&String, &Json)> = fields.iter().collect();
-            entries.sort_unstable_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-            let mut out = String::from("{");
-            for (position, (name, item)) in entries.into_iter().enumerate() {
-                if position != 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&python_json::dumps(&Json::Text(name.clone())));
-                out.push_str(": ");
-                out.push_str(&python_sorted_dumps(item));
-            }
-            out.push('}');
-            out
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => python_json::dumps(value),
     }
 }
