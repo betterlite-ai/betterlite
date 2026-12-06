@@ -31,7 +31,7 @@ use betterlite_server_management::ui_sessions::ports::{
 use chrono::Utc;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
-use serde_json::json;
+use serde::Serialize;
 use tower::ServiceExt as _;
 
 use super::error;
@@ -94,11 +94,11 @@ struct TrivialHasher;
 
 #[async_trait]
 impl PasswordHashing for TrivialHasher {
-    async fn hash(&self, _password: &SecretString) -> Result<String, UiSessionError> {
+    async fn hash_password(&self, _password: &SecretString) -> Result<String, UiSessionError> {
         Ok("scrypt:test".to_owned())
     }
 
-    async fn verify(&self, _password: &SecretString, _stored: &str) -> bool {
+    async fn verify_password(&self, _password: &SecretString, _stored: &str) -> bool {
         true
     }
 }
@@ -107,7 +107,10 @@ struct PassBreach;
 
 #[async_trait]
 impl BreachScreening for PassBreach {
-    async fn validate_not_breached(&self, _password: &SecretString) -> Result<(), PasswordError> {
+    async fn validate_password_not_breached(
+        &self,
+        _password: &SecretString,
+    ) -> Result<(), PasswordError> {
         Ok(())
     }
 }
@@ -119,14 +122,30 @@ impl UiSessionAudit for IgnoringAudit {
     async fn create_object_audit_log(&self, _entry: ObjectAuditLog<'_>) {}
 }
 
+#[derive(Serialize)]
+struct AuthFields<'fields> {
+    user_id: Option<&'fields str>,
+    team_id: &'fields str,
+    token: Option<&'fields str>,
+    metadata: AuthMetadata,
+}
+
+#[derive(Serialize)]
+struct AuthMetadata {
+    login_method: &'static str,
+}
+
 fn caller(team_id: &str, user_id: Option<&str>, token: Option<&str>) -> UserAPIKeyAuth {
-    let fields = json!({
-        "user_id": user_id,
-        "team_id": team_id,
-        "token": token,
-        "metadata": {"login_method": "username_password"},
-    });
-    let dict: BTreeMap<String, JsonData> = serde_json::from_value(fields).unwrap();
+    let fields = AuthFields {
+        user_id,
+        team_id,
+        token,
+        metadata: AuthMetadata {
+            login_method: "username_password",
+        },
+    };
+    let value = serde_json::to_value(fields).unwrap();
+    let dict: BTreeMap<String, JsonData> = serde_json::from_value(value).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(dict)).unwrap()
 }
 
@@ -259,7 +278,7 @@ async fn change_malformed_body_schema() {
 
 #[tokio::test]
 async fn store_failure_internal_envelope() {
-    let response = error::response(UiSessionError::Store(StoreError::without_source(
+    let response = error::response(UiSessionError::from(StoreError::without_source(
         "user read",
     )));
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -278,9 +297,8 @@ async fn unavailable_envelope_keeps_classification() {
         code: "503",
         message: "database unavailable".to_owned(),
     };
-    let failure = UiSessionError::Store(
-        StoreError::without_source("user read").with_unavailable(unavailable),
-    );
+    let failure =
+        UiSessionError::from(StoreError::without_source("user read").with_unavailable(unavailable));
     let response = error::response(failure);
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(

@@ -106,7 +106,7 @@ impl World {
         &self,
     ) -> Result<MutexGuard<'_, Vec<LiteLLMVerificationToken>>, UiSessionError> {
         if self.failing(Failure::Read) {
-            return Err(UiSessionError::Store(StoreError::without_source(
+            return Err(UiSessionError::from(StoreError::without_source(
                 "session read",
             )));
         }
@@ -120,7 +120,7 @@ impl World {
         effect: String,
     ) -> Result<(), UiSessionError> {
         if self.failing(failure) {
-            return Err(UiSessionError::Store(StoreError::without_source(stage)));
+            return Err(UiSessionError::from(StoreError::without_source(stage)));
         }
         self.record(effect);
         Ok(())
@@ -146,7 +146,7 @@ impl UserPasswords for World {
 
     async fn write_password(&self, user_id: &str, hash: &str) -> Result<(), UiSessionError> {
         if self.failing(Failure::Write) {
-            return Err(UiSessionError::Store(StoreError::without_source(
+            return Err(UiSessionError::from(StoreError::without_source(
                 "user write",
             )));
         }
@@ -216,7 +216,7 @@ impl SessionArchive for World {
         litellm_changed_by: Option<&str>,
     ) -> Result<(), UiSessionError> {
         if self.failing(Failure::Archive) {
-            return Err(UiSessionError::Store(StoreError::without_source("archive")));
+            return Err(UiSessionError::from(StoreError::without_source("archive")));
         }
         let tokens: Vec<String> = rows
             .iter()
@@ -245,18 +245,21 @@ impl SessionEviction for World {
 
 #[async_trait]
 impl PasswordHashing for World {
-    async fn hash(&self, password: &SecretString) -> Result<String, UiSessionError> {
+    async fn hash_password(&self, password: &SecretString) -> Result<String, UiSessionError> {
         Ok(format!("scrypt:test:{}", password.expose_secret()))
     }
 
-    async fn verify(&self, password: &SecretString, stored: &str) -> bool {
+    async fn verify_password(&self, password: &SecretString, stored: &str) -> bool {
         stored == format!("scrypt:test:{}", password.expose_secret())
     }
 }
 
 #[async_trait]
 impl BreachScreening for World {
-    async fn validate_not_breached(&self, _password: &SecretString) -> Result<(), PasswordError> {
+    async fn validate_password_not_breached(
+        &self,
+        _password: &SecretString,
+    ) -> Result<(), PasswordError> {
         if self.breached.load(Ordering::Relaxed) && self.breach_enabled.load(Ordering::Relaxed) {
             return Err(PasswordError::Breached);
         }
