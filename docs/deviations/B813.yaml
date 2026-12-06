@@ -17,7 +17,7 @@ deviations:
       cannot reach a query either way. LiteLLM's Prisma call rejects the out-of-range integer and
       the request answers the generic 500, while betterlite keeps the query and echoes the largest
       representable page. The route's own bounds (page >= 1, 1 <= page_size <= 100) are unaffected.
-    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5666-L5667'
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5684'
 kept_bugs:
   - what: >-
       The legacy /team/list embeds every stored key row for a team, including the hashed token,
@@ -26,7 +26,7 @@ kept_bugs:
       The endpoint has always returned the team's key rows this way, and a caller that reads team
       budgets or key metadata from this response depends on it. The task explicitly asks for the
       same behavior, and the Rust Postgres test pins one key per team and the unchanged fields.
-    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5893-L5899'
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5905-L5906'
   - what: >-
       GET /team/filter/ui has no role check even though its docstring calls it proxy-admin only,
       so any authenticated caller the middleware admits can list every team.
@@ -35,4 +35,4 @@ kept_bugs:
       use the middleware policy rather than the docstring. A deployment whose internal users use
       this filter would break if betterlite added a check LiteLLM never had, so the oracle case
       and the domain test keep the open behavior.
-    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5977-L5981'
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5982-L5985'
