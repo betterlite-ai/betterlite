@@ -24,6 +24,22 @@ async fn malformed_update_body_is_a_validation_error() {
 }
 
 #[tokio::test]
+async fn malformed_empty_body_is_a_missing_body() {
+    let fake = FakeCloudZero::with_settings(stored_settings());
+    let reply = call(
+        &fake.state(),
+        put_request("/cloudzero/settings", Some(admin()), ""),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issues = reply.issues();
+    assert_eq!(issues[0].kind, "missing");
+    assert_eq!(issues[0].loc, vec![String::from("body")]);
+    assert_eq!(issues[0].msg, "Field required");
+    assert!(fake.written().is_none());
+}
+
+#[tokio::test]
 async fn malformed_body_with_trailing_bytes_is_an_invalid_json_error() {
     let fake = FakeCloudZero::with_settings(stored_settings());
     let reply = call(
