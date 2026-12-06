@@ -601,3 +601,24 @@ async fn refresh_reports_success_and_failure_with_200(#[case] failure: bool, #[c
     assert_eq!(store.calls(), ["monthly_global_spend_relkind"]);
     assert_eq!(refresh.calls(), ["refresh_monthly_global_spend"]);
 }
+
+#[tokio::test]
+async fn a_missing_refresh_connection_answers_the_failure_body() {
+    let mut store = fake_store();
+    store.relkind = Some("m".to_owned());
+    let store = Arc::new(store);
+    let reply = call(
+        Method::POST,
+        REFRESH_PATH,
+        "",
+        Some(&master_key()),
+        state(Some(&store), None, fixed_now()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.text(),
+        r#"{"message":"Failed to refresh materialized view","status":"failure"}"#
+    );
+    assert_eq!(store.calls(), ["monthly_global_spend_relkind"]);
+}

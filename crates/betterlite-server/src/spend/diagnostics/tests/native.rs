@@ -277,3 +277,38 @@ async fn a_plain_view_is_not_materialized() {
         Some("r".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_tiny_spend_reads_back_through_its_exponent() {
+    let (_fixture, store) = database(
+        r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user)
+           VALUES ('r1', 'k', 0.0000015, '2024-01-01 10:00:00', 'alice')"#,
+    )
+    .await;
+    let text: String = store
+        .store
+        .session()
+        .await
+        .unwrap()
+        .query_one(
+            r#"SELECT SUM(spend)::text AS total_spend FROM "LiteLLM_SpendLogs""#,
+            &[],
+        )
+        .await
+        .unwrap()
+        .get("total_spend");
+    assert!(text.contains('e'), "{text}");
+    let rows = store
+        .end_user_spend(EndUserSpendRequest {
+            start: midnight(2024, 1, 1),
+            end: midnight(2024, 1, 2),
+            api_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].total_spend,
+        Some(Decimal::from_scientific("1.5e-6").unwrap())
+    );
+}
