@@ -147,7 +147,7 @@ async fn missing_pool_surfaces_a_connect_failure() {
 
 #[tokio::test]
 async fn resolves_a_seeded_key_from_the_database() {
-    let (_fixture, pool) = database().await;
+    let (fixture, pool) = database().await;
     let hash = hash_token("sk-alice-token");
     let client = pool.get().await.expect("the test pool connects");
     client
@@ -157,8 +157,11 @@ async fn resolves_a_seeded_key_from_the_database() {
         )
         .await
         .expect("the key row inserts");
+    drop(client);
     let resolver = DatabaseResolver {
-        store: Arc::new(PostgresStore { pool: Some(pool) }),
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
     };
     let key = resolver
         .resolve(&hash)
@@ -177,4 +180,6 @@ async fn resolves_a_seeded_key_from_the_database() {
         AuthFailure::Proxy { exception, .. }
             if exception.code == "401" && exception.param.as_deref() == Some("key")
     ));
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
 }
