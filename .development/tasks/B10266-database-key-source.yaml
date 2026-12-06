@@ -87,6 +87,7 @@ scope:
     - crates/betterlite-auth/src/auth_key_lookup/database.rs
     - crates/betterlite-auth/src/auth_key_lookup/database/**
     - crates/betterlite-server/src/key_list_filters/postgres.rs
+    - crates/betterlite-server/src/key_list_filters/tests/postgres.rs
     - crates/betterlite-server/src/key_limit_policy/reads.rs
     - crates/betterlite-server/src/key_reassignment/existing_key.rs
     - crates/betterlite-server-management/src/management_display_names.rs

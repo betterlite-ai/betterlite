@@ -24,6 +24,13 @@ scope:
   paths:
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
+  - tools/postgres-fixture/src/tests.rs
+  - tools/postgres-fixture/src/dashboard/tests.rs
+  - tools/postgres-fixture/src/dashboard_governance/tests/support.rs
+  - tools/postgres-fixture/src/finops/tests/support.rs
+  - tools/postgres-fixture/src/finops/tests/validation.rs
+  - tools/postgres-fixture/src/daily_usage/tests.rs
+  - tools/oracle/src/http_scenarios/tests/postgres.rs
   - tools/oracle/cases/auth/virtual-key-routes/**
   - tools/oracle/cases/auth/entity-model-access/**
   - tools/oracle/cases/debug/report/non-admin-403.yaml
@@ -78,5 +85,5 @@ pitfalls:
 - A database case needs POSTGRES_TEST_URL when run by hand; nextest starts its own server.
 review_level: standard
 budget:
-  max_changed_lines: 700
+  max_changed_lines: 1000
   max_new_expects: 0
