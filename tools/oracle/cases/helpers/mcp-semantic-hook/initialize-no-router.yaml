@@ -1,0 +1,16 @@
+{
+  "kind": "helper",
+  "name": "mcp-semantic-hook-initialize-no-router",
+  "call": {
+    "b8201": {
+      "operation": "initialize",
+      "config": {"enabled": true},
+      "use_router": false
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
