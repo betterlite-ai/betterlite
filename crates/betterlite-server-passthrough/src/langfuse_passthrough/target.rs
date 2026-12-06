@@ -9,6 +9,7 @@ use thiserror::Error;
 use url::ParseError;
 use url::Url;
 
+use super::UrlGuardError;
 use super::UrlGuardPort;
 
 const NONE_TEXT: &str = "None";
@@ -37,8 +38,11 @@ pub enum TargetError {
         #[source]
         source: ParseError,
     },
-    #[error("Invalid Langfuse host: {detail}")]
-    Rejected { detail: String },
+    #[error("Invalid Langfuse host: {source}")]
+    Rejected {
+        #[source]
+        source: UrlGuardError,
+    },
     #[error("Invalid Langfuse host")]
     InvalidHost,
     #[error("Langfuse host must not include credentials")]
@@ -64,7 +68,7 @@ pub fn build_target(
     let target = if policy.dynamic_host_supplied && policy.user_url_validation {
         let (target, host_header) = guard
             .validate_url(url.as_str())
-            .map_err(|detail| TargetError::Rejected { detail })?;
+            .map_err(|source| TargetError::Rejected { source })?;
         let host = HeaderValue::from_str(&host_header).map_err(TargetError::HostHeader)?;
         headers.insert(HOST, host);
         target

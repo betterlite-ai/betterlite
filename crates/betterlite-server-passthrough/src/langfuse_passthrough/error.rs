@@ -72,12 +72,6 @@ impl IntoResponse for LangfuseError {
     }
 }
 
-// an HTTPException(detail={"error": ...}) answer: FastAPI writes it as {"detail": {"error": ...}}
-fn nested_bad_request(message: &str) -> Response {
-    let detail = ErrorDetail { error: message };
-    (StatusCode::BAD_REQUEST, Json(NestedDetail { detail })).into_response()
-}
-
 // an unhandled exception in LiteLLM reaches Starlette, whose body names the failure no further
 fn internal_failure(error: &dyn Display) -> Response {
     tracing::error!(failure = %error, "the Langfuse request failed");
@@ -92,9 +86,14 @@ fn internal_failure(error: &dyn Display) -> Response {
         .into_response()
 }
 
+// an HTTPException(detail={"error": ...}) answer: FastAPI writes it as {"detail": {"error": ...}}
 fn credentials_response(error: &CredentialsError) -> Response {
     match error {
-        CredentialsError::MissingDynamic => nested_bad_request(&error.to_string()),
+        CredentialsError::MissingDynamic => {
+            let message = error.to_string();
+            let detail = ErrorDetail { error: &message };
+            (StatusCode::BAD_REQUEST, Json(NestedDetail { detail })).into_response()
+        }
         CredentialsError::Secret(source) => internal_failure(source),
     }
 }
@@ -105,7 +104,11 @@ fn target_response(error: &TargetError) -> Response {
         | TargetError::InvalidHost
         | TargetError::Credentials
         | TargetError::Parse { .. }
-        | TargetError::Rejected { .. } => nested_bad_request(&error.to_string()),
+        | TargetError::Rejected { .. } => {
+            let message = error.to_string();
+            let detail = ErrorDetail { error: &message };
+            (StatusCode::BAD_REQUEST, Json(NestedDetail { detail })).into_response()
+        }
         TargetError::HostHeader(_) | TargetError::AuthorizationHeader(_) => internal_failure(error),
     }
 }

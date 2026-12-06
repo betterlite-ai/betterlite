@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret;
 use url::form_urlencoded;
 
 use super::LangfuseDeps;
@@ -125,7 +126,11 @@ fn target_with_headers(
     .map_err(|error| LangfuseError::Target(Box::new(error)))?;
     let authorization = target::authorization_header(
         settings.keys.public_key.as_deref(),
-        settings.keys.secret_key.as_deref(),
+        settings
+            .keys
+            .secret_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
     )
     .map_err(|error| LangfuseError::Target(Box::new(error)))?;
     built.headers.insert(AUTHORIZATION, authorization);

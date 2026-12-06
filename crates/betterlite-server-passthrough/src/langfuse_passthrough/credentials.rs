@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 
 use super::SecretPort;
@@ -19,14 +20,14 @@ const HOST_VAR: &str = "langfuse_host";
 #[derive(Debug, Default)]
 pub struct DynamicSettings {
     pub public_key: Option<String>,
-    pub secret_key: Option<String>,
+    pub secret_key: Option<SecretString>,
     pub host: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct LangfuseCredentials {
     pub public_key: Option<String>,
-    pub secret_key: Option<String>,
+    pub secret_key: Option<SecretString>,
 }
 
 #[derive(Debug, Error)]
@@ -44,7 +45,7 @@ pub fn dynamic_settings(callback_vars: Option<&HashMap<String, String>>) -> Dyna
     };
     DynamicSettings {
         public_key: vars.get(PUBLIC_KEY_VAR).cloned(),
-        secret_key: vars.get(SECRET_KEY_VAR).cloned(),
+        secret_key: vars.get(SECRET_KEY_VAR).cloned().map(SecretString::from),
         host: vars.get(HOST_VAR).cloned(),
     }
 }
@@ -75,17 +76,22 @@ pub fn get_credentials(
             .ok_or(CredentialsError::MissingDynamic)?;
         let secret_key = dynamic
             .secret_key
-            .as_deref()
-            .filter(|key| !key.is_empty())
+            .as_ref()
+            .filter(|key| !key.expose_secret().is_empty())
             .ok_or(CredentialsError::MissingDynamic)?;
         return Ok(LangfuseCredentials {
             public_key: Some(public_key.to_owned()),
-            secret_key: Some(secret_key.to_owned()),
+            secret_key: Some(secret_key.clone()),
         });
     }
     Ok(LangfuseCredentials {
         public_key: secret_or_dynamic(dynamic.public_key.as_deref(), PUBLIC_KEY_SECRET, secrets)?,
-        secret_key: secret_or_dynamic(dynamic.secret_key.as_deref(), SECRET_KEY_SECRET, secrets)?,
+        secret_key: secret_or_dynamic(
+            dynamic.secret_key.as_ref().map(ExposeSecret::expose_secret),
+            SECRET_KEY_SECRET,
+            secrets,
+        )?
+        .map(SecretString::from),
     })
 }
 

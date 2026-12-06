@@ -4,7 +4,7 @@ deviations:
     why: The lazy load is a startup optimisation of Python and shows no difference to a client.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L261-L265
   - what: The base URL is parsed with the url crate. LiteLLM uses httpx.URL, and a parse-error answer carries the url crate's text.
-    why: Both normalise http and https hosts the same way; a host that httpx accepts and url refuses becomes a 400 here, and the text after "Invalid Langfuse host: " is url's.
+    why: Both normalise http and https hosts the same way; a host that httpx accepts and url refuses becomes a 400 here, and the url crate supplies the text after the Invalid Langfuse host prefix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L54-L79
   - what: The Basic value is decoded with the standard alphabet in strict mode. Python's b64decode discards characters outside the alphabet before its padding check.
     why: A value with a stray character is a 500 here and may decode in LiteLLM. The route's contract is a Langfuse SDK Basic header, which is always valid standard base64 with padding.

@@ -15,11 +15,12 @@ use super::authorization_header;
 use super::build_target;
 use super::normalize_base;
 use super::validate_path;
+use crate::langfuse_passthrough::UrlGuardError;
 use crate::langfuse_passthrough::UrlGuardPort;
 
 #[derive(Default)]
 struct Guard {
-    answer: Mutex<Option<Result<(String, String), String>>>,
+    answer: Mutex<Option<Result<(String, String), UrlGuardError>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -35,7 +36,9 @@ impl Guard {
         self.answer
             .lock()
             .expect("the guard answer lock")
-            .replace(Err(detail.to_owned()));
+            .replace(Err(UrlGuardError::Refused {
+                message: detail.to_owned(),
+            }));
     }
 
     fn call_log(&self) -> Vec<String> {
@@ -44,7 +47,7 @@ impl Guard {
 }
 
 impl UrlGuardPort for Guard {
-    fn validate_url(&self, url: &str) -> Result<(String, String), String> {
+    fn validate_url(&self, url: &str) -> Result<(String, String), UrlGuardError> {
         self.calls
             .lock()
             .expect("the guard calls lock")
@@ -53,7 +56,11 @@ impl UrlGuardPort for Guard {
             .lock()
             .expect("the guard answer lock")
             .clone()
-            .unwrap_or_else(|| Err("the guard was not expected".to_owned()))
+            .unwrap_or_else(|| {
+                Err(UrlGuardError::Refused {
+                    message: "the guard was not expected".to_owned(),
+                })
+            })
     }
 }
 

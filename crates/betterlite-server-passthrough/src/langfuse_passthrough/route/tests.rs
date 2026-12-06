@@ -38,6 +38,7 @@ use crate::langfuse_passthrough::LangfuseRelay;
 use crate::langfuse_passthrough::LangfuseRelayCall;
 use crate::langfuse_passthrough::LoggingSettingsPort;
 use crate::langfuse_passthrough::SecretPort;
+use crate::langfuse_passthrough::UrlGuardError;
 use crate::langfuse_passthrough::UrlGuardPort;
 
 #[derive(Deserialize)]
@@ -216,7 +217,7 @@ impl SecretPort for FakeSecrets {
 
 #[derive(Default)]
 struct FakeGuard {
-    answer: Mutex<Option<Result<(String, String), String>>>,
+    answer: Mutex<Option<Result<(String, String), UrlGuardError>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -232,7 +233,9 @@ impl FakeGuard {
         self.answer
             .lock()
             .expect("the guard answer lock")
-            .replace(Err(detail.to_owned()));
+            .replace(Err(UrlGuardError::Refused {
+                message: detail.to_owned(),
+            }));
     }
 
     fn call_log(&self) -> Vec<String> {
@@ -241,7 +244,7 @@ impl FakeGuard {
 }
 
 impl UrlGuardPort for FakeGuard {
-    fn validate_url(&self, url: &str) -> Result<(String, String), String> {
+    fn validate_url(&self, url: &str) -> Result<(String, String), UrlGuardError> {
         self.calls
             .lock()
             .expect("the guard calls lock")
@@ -250,7 +253,11 @@ impl UrlGuardPort for FakeGuard {
             .lock()
             .expect("the guard answer lock")
             .clone()
-            .unwrap_or_else(|| Err("the guard was not expected".to_owned()))
+            .unwrap_or_else(|| {
+                Err(UrlGuardError::Refused {
+                    message: "the guard was not expected".to_owned(),
+                })
+            })
     }
 }
 
@@ -355,21 +362,6 @@ fn dynamic_harness() -> Harness {
         ("langfuse_public_key".to_owned(), "dpk".to_owned()),
         ("langfuse_secret_key".to_owned(), "dsk".to_owned()),
     ]));
-    harness
-}
-
-fn environment_harness() -> Harness {
-    let mut harness = Harness::default();
-    harness.environment = BTreeMap::from([(
-        "LANGFUSE_HOST".to_owned(),
-        "https://cloud.langfuse.com".to_owned(),
-    )]);
-    harness
-        .secrets
-        .set("LANGFUSE_PUBLIC_KEY", Some("pk-lf-oracle"));
-    harness
-        .secrets
-        .set("LANGFUSE_SECRET_KEY", Some("sk-lf-oracle"));
     harness
 }
 
@@ -520,7 +512,17 @@ async fn route_sets_the_dynamic_credentials_and_the_host_header() {
 
 #[tokio::test]
 async fn route_uses_the_environment_host_and_secret_credentials() {
-    let harness = environment_harness();
+    let mut harness = Harness::default();
+    harness.environment = BTreeMap::from([(
+        "LANGFUSE_HOST".to_owned(),
+        "https://cloud.langfuse.com".to_owned(),
+    )]);
+    harness
+        .secrets
+        .set("LANGFUSE_PUBLIC_KEY", Some("pk-lf-oracle"));
+    harness
+        .secrets
+        .set("LANGFUSE_SECRET_KEY", Some("sk-lf-oracle"));
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, _) = call(
         harness.router(),
