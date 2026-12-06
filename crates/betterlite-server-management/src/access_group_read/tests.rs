@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod postgres_read;
 mod postgres_support;
 mod support;
 
@@ -633,6 +634,13 @@ fn request_shape_defaults() {
         named.fields_set,
         BTreeSet::from(["assigned_key_ids".to_owned()])
     );
+
+    let described = AccessGroupUpdateRequest::from_value(&json_text(
+        r#"{"access_group_name": "n", "description": "d"}"#,
+    ))
+    .unwrap();
+    assert_eq!(described.access_group_name, Some("n".to_owned()));
+    assert_eq!(described.description, Some("d".to_owned()));
 }
 
 #[test]

@@ -34,3 +34,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     mount(Arc::new(read_state))
 }
+
+mod tests;
