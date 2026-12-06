@@ -68,8 +68,7 @@ pub(super) const DELETED_TOKENS: &str = r#"CREATE TABLE IF NOT EXISTS "LiteLLM_D
     CONSTRAINT "LiteLLM_DeletedVerificationToken_pkey" PRIMARY KEY ("id")
 )"#;
 
-// A named stage makes the archive insert or the session delete raise, so each failure stops where
-// revoke_ui_session_keys says it does.
+// A named stage makes the archive insert or the session delete raise, so each failure stops where revoke_ui_session_keys says it does.
 pub(super) const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
 CREATE OR REPLACE FUNCTION test_fail() RETURNS TRIGGER AS $$
 BEGIN

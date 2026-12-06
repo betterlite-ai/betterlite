@@ -38,8 +38,7 @@ use crate::state::ServerState;
 // scrypt holds 16 MiB per hash, so the pool bounds both CPU and memory.
 const PASSWORD_HASH_WORKERS: usize = 4;
 
-// The collaborators the two handlers read, resolved once when the router is built. The eviction port
-// stays None until B734's key-object cache is wired; no cache exists in the server state yet.
+// The collaborators the two handlers read, resolved once when the router is built; the eviction port stays None until B734's key-object cache is wired.
 pub(crate) struct UiSessionState {
     pub(crate) passwords: Option<Arc<dyn UserPasswords>>,
     pub(crate) rows: Option<Arc<dyn UiSessionRows>>,
@@ -167,8 +166,7 @@ impl AuditLogRepository for LazyAuditRepository {
     }
 }
 
-// B8872 owns the callback registry startup; until then a named callback resolves to nothing, as an
-// unregistered logger does in LiteLLM.
+// B8872 owns the callback registry startup; until then a named callback resolves to nothing, as an unregistered logger does in LiteLLM.
 struct UnregisteredAuditCallbacks;
 
 impl AuditCallbackRegistry for UnregisteredAuditCallbacks {

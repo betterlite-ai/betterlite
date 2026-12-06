@@ -6,8 +6,7 @@ use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, SessionEviction, UiSessionRows};
 use super::session_kind::CallerFields;
 
-// The three post-commit collaborators revoke_ui_session_keys reaches, each optional so a missing
-// database or an unwired cache is the same silent no-op LiteLLM's globals give it.
+// The three post-commit collaborators revoke_ui_session_keys reaches, each optional so a missing database or an unwired cache is the same silent no-op LiteLLM's globals give it.
 pub struct Revocation<'a> {
     pub sessions: Option<&'a dyn UiSessionRows>,
     pub archive: Option<&'a dyn SessionArchive>,

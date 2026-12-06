@@ -197,8 +197,7 @@ async fn logout_cache_failure() {
     assert_eq!(*rows.deleted.lock().unwrap(), [CALLER_TOKEN.to_owned()]);
 }
 
-// The revoked bearer itself is rejected by B052's auth stage, before either endpoint runs; this
-// module only sees the row-less token and answers already revoked without trusting the credential.
+// The revoked bearer is rejected by B052's auth before either endpoint runs; this module only sees the row-less token and answers already revoked without trusting the credential.
 #[tokio::test]
 async fn logout_revoked_bearer_auth_failure() {
     let rows = FakeRows::default();

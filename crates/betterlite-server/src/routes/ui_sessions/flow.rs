@@ -16,8 +16,7 @@ use super::error;
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
 
-// Starlette's delete_cookie("token") defaults: path /, zero max-age and expiry, SameSite=lax; Python
-// renders a zero expiry as Thu, 01 Jan 1970 00:00:00 GMT, so this header is exactly the framework's.
+// Starlette's delete_cookie("token") defaults: path /, zero max-age and expiry, SameSite=lax; Python renders a zero expiry as Thu, 01 Jan 1970 00:00:00 GMT, so this header is the framework's.
 const CLEAR_SESSION_COOKIE: &str =
     "token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax";
 
@@ -26,8 +25,7 @@ struct SessionLogoutResponse {
     message: &'static str,
 }
 
-// POST /user/password/change: FastAPI validates the body before the endpoint, so a malformed body 422s
-// ahead of the database and session checks.
+// POST /user/password/change: FastAPI validates the body before the endpoint, so a malformed body 422s ahead of the database and session checks.
 pub(crate) async fn change_password(
     State(state): State<Arc<UiSessionState>>,
     Extension(context): Extension<AuthContext>,

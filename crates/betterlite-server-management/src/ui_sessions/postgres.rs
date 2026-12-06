@@ -33,16 +33,10 @@ pub struct PostgresUiSessions {
     pub store: Arc<PostgresStore>,
 }
 
-impl PostgresUiSessions {
-    async fn session(&self) -> Result<deadpool_postgres::Client, UiSessionError> {
-        self.store.session().await.map_err(store_failure)
-    }
-}
-
 #[async_trait]
 impl UserPasswords for PostgresUiSessions {
     async fn stored_password(&self, user_id: &str) -> Result<Option<String>, UiSessionError> {
-        let client = self.session().await?;
+        let client = self.store.session().await.map_err(store_failure)?;
         let row = client
             .query_opt(USER_PASSWORD_SQL, &[&user_id])
             .await
@@ -57,7 +51,7 @@ impl UserPasswords for PostgresUiSessions {
     }
 
     async fn write_password(&self, user_id: &str, hash: &str) -> Result<(), UiSessionError> {
-        let client = self.session().await?;
+        let client = self.store.session().await.map_err(store_failure)?;
         client
             .execute(WRITE_PASSWORD_SQL, &[&user_id, &hash])
             .await
@@ -72,7 +66,7 @@ impl UiSessionRows for PostgresUiSessions {
         &self,
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
-        let client = self.session().await?;
+        let client = self.store.session().await.map_err(store_failure)?;
         let rows = client
             .query(USER_SESSIONS_SQL, &[&user_id, &UI_TEAM_ID])
             .await
@@ -84,7 +78,7 @@ impl UiSessionRows for PostgresUiSessions {
         &self,
         hashed_token: &str,
     ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
-        let client = self.session().await?;
+        let client = self.store.session().await.map_err(store_failure)?;
         let row = client
             .query_opt(SESSION_SQL, &[&hashed_token])
             .await
@@ -101,7 +95,7 @@ impl UiSessionRows for PostgresUiSessions {
     }
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
-        let client = self.session().await?;
+        let client = self.store.session().await.map_err(store_failure)?;
         let tokens = hashed_tokens.to_vec();
         client
             .execute(DELETE_SESSIONS_SQL, &[&tokens])
@@ -119,7 +113,7 @@ impl SessionArchive for PostgresUiSessions {
         caller: &CallerIdentity,
         litellm_changed_by: Option<&str>,
     ) -> Result<(), UiSessionError> {
-        let mut client = self.session().await?;
+        let mut client = self.store.session().await.map_err(store_failure)?;
         let transaction = client
             .transaction()
             .await
@@ -169,8 +163,7 @@ where
     UiSessionError::Store(store)
 }
 
-// B731 classifies a driver failure through the shared availability chain; a pool, a driver backend
-// failure or a transport SQLSTATE is the outage the route answers 503 for.
+// B731 classifies a driver failure through the shared availability chain; a pool, a driver backend failure or a transport SQLSTATE is the outage the route answers 503 for.
 fn outage_chain<E>(error: &DbError<E>) -> Option<Chain> {
     let fault = match error {
         DbError::Pool { source } => Some(fault_of(ErrorType::Connect, source.to_string())),

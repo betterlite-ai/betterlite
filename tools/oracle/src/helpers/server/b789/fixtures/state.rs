@@ -75,8 +75,10 @@ impl World {
     }
 
     pub fn effects(&self) -> Vec<String> {
-        let effects = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
-        effects.clone()
+        self.effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn record(&self, effect: String) {
@@ -100,10 +102,6 @@ fn session_row(seed: &SessionSeed) -> Result<LiteLLMVerificationToken, Box<Helpe
     });
     let row = serde_json::from_value(value)?;
     Ok(row)
-}
-
-fn tokens_text(tokens: &[String]) -> String {
-    tokens.join(",")
 }
 
 #[async_trait]
@@ -177,7 +175,7 @@ impl UiSessionRows for World {
                 "session delete",
             )));
         }
-        self.record(format!("delete:{}", tokens_text(hashed_tokens)));
+        self.record(format!("delete:{}", hashed_tokens.join(",")));
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         rows.retain(|row| match row.token.as_ref() {
             Some(token) => !hashed_tokens
@@ -209,7 +207,7 @@ impl SessionArchive for World {
             })
             .collect();
         let changed = litellm_changed_by.unwrap_or_default();
-        self.record(format!("archive:{}:{changed}", tokens_text(&tokens)));
+        self.record(format!("archive:{}:{changed}", tokens.join(",")));
         Ok(())
     }
 }
@@ -222,7 +220,7 @@ impl SessionEviction for World {
                 "cache eviction",
             )));
         }
-        self.record(format!("evict:{}", tokens_text(hashed_tokens)));
+        self.record(format!("evict:{}", hashed_tokens.join(",")));
         Ok(())
     }
 }

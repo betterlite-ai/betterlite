@@ -25,8 +25,7 @@ pub struct ChangePasswordDeps<'a> {
     pub audit: Option<&'a dyn UiSessionAudit>,
 }
 
-// POST /user/password/change, in LiteLLM's order: database, session kind, identity, stored row,
-// current password, equality, policy, breach, one write, best-effort revocation, audit.
+// POST /user/password/change, in LiteLLM's order: database, session kind, identity, stored row, current password, equality, policy, breach, one write, best-effort revocation, audit.
 pub async fn change_password(
     deps: &ChangePasswordDeps<'_>,
     caller: &UserAPIKeyAuth,

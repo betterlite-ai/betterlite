@@ -70,8 +70,10 @@ pub struct Step {
 }
 
 pub fn execute(input: &Input) -> HelperResult {
-    let runtime = Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(run_steps(input))
+    Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_steps(input))
 }
 
 async fn run_steps(input: &Input) -> HelperResult {

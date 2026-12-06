@@ -24,8 +24,7 @@ pub struct LogoutOutcome {
 const REVOKED: &str = "Session revoked.";
 const ALREADY_REVOKED: &str = "Session already revoked.";
 
-// POST /session/logout: unlike revocation this has no catch, so a failing stage keeps the effects
-// of the stages before it and answers the outer 500 (or B731's 503).
+// POST /session/logout: unlike revocation this has no catch, so a failing stage keeps the effects of the stages before it and answers the outer 500 (or B731's 503).
 pub async fn logout(
     logout: &Logout<'_>,
     caller: &UserAPIKeyAuth,
