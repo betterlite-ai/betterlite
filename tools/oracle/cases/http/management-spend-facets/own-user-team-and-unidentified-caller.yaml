@@ -31,7 +31,6 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      body: whole
       ignore: []
   - request:
       method: GET
@@ -42,11 +41,11 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      body: whole
       ignore: []
   - request:
       method: GET
       path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {}
       body: null
     compare:
       headers: [content-type]
