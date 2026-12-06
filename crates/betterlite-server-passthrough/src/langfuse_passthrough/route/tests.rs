@@ -779,6 +779,22 @@ async fn route_answers_400_for_a_host_that_does_not_parse() {
 }
 
 #[tokio::test]
+async fn route_answers_500_without_an_authorization_header() {
+    let harness = Harness::default();
+    let (status, _, body) = call(
+        harness.router(),
+        request(Method::GET, "/langfuse/api/public/projects", None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        "{\"error\":{\"message\":\"Internal server error\",\"type\":\"internal_server_error\"}}"
+    );
+    assert!(harness.key_auth.bearer_calls().is_empty());
+}
+
+#[tokio::test]
 async fn route_answers_500_for_a_key_that_is_not_base64() {
     let harness = Harness::default();
     let (status, _, body) = call(
