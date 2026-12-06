@@ -24,7 +24,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_group_info::error::GroupInfoError;
-use betterlite_router::model_group_info::group::ModelGroupInfo;
+use betterlite_router::model_group_info::group::{ClientsideAuth, ModelGroupInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
@@ -528,6 +528,35 @@ async fn public_group_marking_not_authorization() {
     assert_eq!(
         other.get("providers"),
         Some(&Json::List(vec![Json::Text(String::from("openai"))]))
+    );
+}
+
+#[tokio::test]
+async fn clientside_auth_params_keep_names_and_objects() {
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("alpha")];
+    let mut info = group("alpha");
+    info.clientside_auth = Some(vec![
+        ClientsideAuth::Name(String::from("temperature")),
+        ClientsideAuth::Item(JsonObject::from([(
+            String::from("api_base"),
+            Json::Text(String::from("https://example.test")),
+        )])),
+    ]);
+    ports.metadata.insert(String::from("alpha"), info);
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    let row = wire(&rows[0]);
+    assert_eq!(
+        row.get("configurable_clientside_auth_params"),
+        Some(&Json::List(vec![
+            Json::Text(String::from("temperature")),
+            Json::Object(JsonObject::from([(
+                String::from("api_base"),
+                Json::Text(String::from("https://example.test")),
+            )])),
+        ]))
     );
 }
 
