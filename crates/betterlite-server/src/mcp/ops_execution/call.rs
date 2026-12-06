@@ -98,7 +98,14 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     pub async fn call_mcp_tool(&self, request: CallToolRequest<'_>) -> ToolResult<Access> {
-        match self.execute_mcp_tool(request.to_call()?).await {
+        let call = match request.to_call() {
+            Ok(call) => call,
+            Err(error) => {
+                self.fire_failure(&request, &error).await;
+                return Err(error);
+            }
+        };
+        match self.execute_mcp_tool(call).await {
             Ok(ToolCallResult::InputRequired(result)) => {
                 self.log.suppress_completed_success();
                 Ok(ToolCallResult::InputRequired(result))

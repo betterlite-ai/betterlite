@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
+use betterlite_core::api::responses_mcp_selection::tools::split_server_prefix_from_name;
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::tool_owner::{ToolOwnerLookups as _, ToolOwners};
 use betterlite_mcp::server_record::MCPServer;
@@ -74,18 +75,6 @@ pub struct Routed {
     pub first_call_target: Option<MCPServer>,
     pub first_call_tool_name: String,
     pub mcp_server: Option<MCPServer>,
-}
-
-// LiteLLM's split_server_prefix_from_name: the first separator splits the pair, which is all routing reads it for
-#[must_use]
-pub fn split_server_prefix_from_name(prefixed_name: &str, separator: &str) -> (String, String) {
-    if separator.is_empty() {
-        return (prefixed_name.to_owned(), String::new());
-    }
-    match prefixed_name.split_once(separator) {
-        Some((prefix, bare)) => (bare.to_owned(), prefix.to_owned()),
-        None => (prefixed_name.to_owned(), String::new()),
-    }
 }
 
 #[must_use]

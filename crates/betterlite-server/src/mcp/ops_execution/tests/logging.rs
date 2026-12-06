@@ -192,7 +192,7 @@ async fn server_unavailable_uses_the_http_exception_type() {
 }
 
 #[tokio::test]
-async fn missing_arguments_is_400_without_logging() {
+async fn missing_arguments_is_400_and_logs_a_failure_row() {
     let harness = Harness::new(vec![srv()]);
     let allowed = [srv()];
     let data = request_data_fixture("{}");
@@ -207,23 +207,41 @@ async fn missing_arguments_is_400_without_logging() {
         response.detail,
         super::support::json_fixture("\"Request arguments are required\"")
     );
-    assert_eq!(harness.log.record_count(), 0_usize);
+    let failures = harness.log.failure_records();
+    assert_eq!(failures.len(), 1_usize);
+    assert_eq!(failures[0].error_type, "HTTPException");
+    assert_eq!(failures[0].message, "Request arguments are required");
+    assert!(harness.log.post_failures().is_empty());
 }
 
 #[tokio::test]
-async fn empty_allowed_servers_is_403_without_logging() {
+async fn empty_allowed_servers_is_403_and_logs_a_failure_row() {
     let harness = Harness::new(vec![srv()]);
     let arguments = arguments_fixture("{}");
     let allowed: [MCPServer; 0] = [];
     let data = request_data_fixture("{}");
+    let auth = auth_fixture(r#"{"user_id":"u1"}"#);
     let engine = harness.operations();
     let error = engine
-        .call_mcp_tool(request("srv-read", Some(&arguments), &allowed, None, &data))
+        .call_mcp_tool(request(
+            "srv-read",
+            Some(&arguments),
+            &allowed,
+            Some(&auth),
+            &data,
+        ))
         .await
         .expect_err("no server is allowed");
     let response = error.http_response().expect("a 403 response");
     assert_eq!(response.status, 403_u16);
-    assert_eq!(harness.log.record_count(), 0_usize);
+    let failures = harness.log.failure_records();
+    assert_eq!(failures.len(), 1_usize);
+    assert_eq!(failures[0].error_type, "HTTPException");
+    assert_eq!(failures[0].message, "User not allowed to call this tool.");
+    let hooks = harness.log.post_failures();
+    assert_eq!(hooks.len(), 1_usize);
+    assert_eq!(hooks[0].error_type, "HTTPException");
+    assert_eq!(hooks[0].route, MCP_CALL_TOOL_ROUTE);
 }
 
 #[tokio::test]
