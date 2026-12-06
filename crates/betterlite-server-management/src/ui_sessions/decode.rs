@@ -7,6 +7,6 @@ use crate::proxy_request_contracts::user::ChangePasswordRequest;
 pub fn decode_password_change_request(
     bytes: &[u8],
 ) -> Result<ChangePasswordRequest, UiSessionError> {
-    let value = safe_json_loads(bytes).map_err(UiSessionError::Body)?;
-    ChangePasswordRequest::from_value(&value).map_err(UiSessionError::Fields)
+    ChangePasswordRequest::from_value(&safe_json_loads(bytes).map_err(UiSessionError::Body)?)
+        .map_err(UiSessionError::Fields)
 }
