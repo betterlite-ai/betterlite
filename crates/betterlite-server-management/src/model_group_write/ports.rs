@@ -40,6 +40,8 @@ impl NameCheck<'_> {
 struct NoModelNames;
 
 impl ModelNameSource for NoModelNames {
+    // validate_models_exist reads an empty or non-matching served list exactly like no router: every requested name missing
+    #[cfg_attr(test, mutants::skip)]
     fn model_names(&self) -> Result<Option<Vec<String>>, GroupDataError> {
         Ok(None)
     }

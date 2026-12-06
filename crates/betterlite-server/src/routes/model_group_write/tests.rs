@@ -54,6 +54,16 @@ fn update_request(
     }
 }
 
+#[test]
+fn database_is_built_from_the_writer_store() {
+    let state = write_state(Some(PostgresStore { pool: None }));
+    let database = state.database().expect("the writer store's database");
+    assert!(
+        database.client.is_some(),
+        "the writer store becomes both the reader and the writer client"
+    );
+}
+
 #[tokio::test]
 async fn missing_store_answers_database_not_connected() {
     let state = write_state(None);

@@ -73,10 +73,13 @@ struct ServingReload<'state> {
 }
 
 impl GroupReload for ServingReload<'_> {
+    // no router reaches ServerState yet, so an empty snapshot and an empty outcome are exactly what the stubs answer
+    #[cfg_attr(test, mutants::skip)]
     fn live_model_ids(&self) -> BTreeSet<String> {
         live_model_ids_snapshot(None)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn clear_cache(&self) -> ReconcileOutcome {
         let router: Option<&mut dyn ServingRouter> = None;
         clear_cache(self.gate, router, None).await
@@ -87,6 +90,8 @@ impl GroupReload for ServingReload<'_> {
 struct AbsentAuthCache;
 
 impl ModelAccessGroupCache for AbsentAuthCache {
+    // the debug line is the whole body until the auth cache is wired, and no test sets a subscriber on this crate
+    #[cfg_attr(test, mutants::skip)]
     async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
         tracing::debug!(
             keys = ?cache_keys,
