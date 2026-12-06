@@ -155,7 +155,7 @@ fn json_data(value: &JsonData) -> Json {
         JsonData::Object(fields) => Json::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), json_data(value)))
+                .map(|(name, nested)| (name.clone(), json_data(nested)))
                 .collect(),
         ),
     }

@@ -113,16 +113,17 @@ impl ModelBlockStore for FakeStore {
         updated_by: &str,
         updated_at: &str,
     ) -> Result<JsonObject, StoreError> {
-        let mut rows = self.rows.lock().unwrap();
-        let Some(found) = rows.get_mut(model_id) else {
-            return Err(StoreError::MissingRow);
+        let updated = {
+            let mut rows = self.rows.lock().unwrap();
+            let Some(found) = rows.get_mut(model_id) else {
+                return Err(StoreError::MissingRow);
+            };
+            found.insert("blocked".to_owned(), Json::Bool(blocked));
+            found.insert("updated_by".to_owned(), Json::Text(updated_by.to_owned()));
+            found.insert("updated_at".to_owned(), Json::Text(updated_at.to_owned()));
+            found.clone()
         };
-        found.insert("blocked".to_owned(), Json::Bool(blocked));
-        found.insert("updated_by".to_owned(), Json::Text(updated_by.to_owned()));
-        found.insert("updated_at".to_owned(), Json::Text(updated_at.to_owned()));
-        let updated = found.clone();
-        let mut writes = self.writes.lock().unwrap();
-        writes.push(Write {
+        self.writes.lock().unwrap().push(Write {
             model_id: model_id.to_owned(),
             blocked,
             updated_by: updated_by.to_owned(),

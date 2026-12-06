@@ -66,6 +66,15 @@ async fn set_blocked(
     dependencies: &Dependencies<'_>,
     reload: &mut dyn WriteReload,
 ) -> Result<JsonObject, BlockFailure> {
+    check_gates(caller, dependencies)?;
+    locate_model(request, dependencies).await?;
+    let row = write_blocked(request, caller, state, dependencies).await?;
+    judge_reload(request, &row, state, dependencies, reload).await?;
+    Ok(row)
+}
+
+// _set_model_blocked_status's first three gates, in LiteLLM's order: the database client, the store flag, the role.
+fn check_gates(caller: &Caller<'_>, dependencies: &Dependencies<'_>) -> Result<(), BlockFailure> {
     if !dependencies.store.connected() {
         return Err(BlockFailure::DatabaseNotConnected);
     }
@@ -85,26 +94,44 @@ async fn set_blocked(
             Some("blocked".to_owned()),
         ));
     }
+    Ok(())
+}
+
+// The row lookup and the two refusals for a model no row holds: a configured deployment, then not_found_error.
+async fn locate_model(
+    request: &BlockModelRequest,
+    dependencies: &Dependencies<'_>,
+) -> Result<(), BlockFailure> {
     let found = dependencies
         .store
         .find_row(&request.model_id)
         .await
         .map_err(|error| update_failure(&error))?;
-    if found.is_none() {
-        if dependencies
-            .config_model_ids
-            .iter()
-            .any(|model_id| model_id == &request.model_id)
-        {
-            return Err(proxy_failure(
-                CONFIG_MODEL.to_owned(),
-                ProxyErrorTypes::ValidationError,
-                400,
-                None,
-            ));
-        }
-        return Err(unknown_model(&request.model_id));
+    if found.is_some() {
+        return Ok(());
     }
+    if dependencies
+        .config_model_ids
+        .iter()
+        .any(|model_id| model_id == &request.model_id)
+    {
+        return Err(proxy_failure(
+            CONFIG_MODEL.to_owned(),
+            ProxyErrorTypes::ValidationError,
+            400,
+            None,
+        ));
+    }
+    Err(unknown_model(&request.model_id))
+}
+
+// _ProxyModelTable.update with the caller's user id and the clock the route resolved.
+async fn write_blocked(
+    request: &BlockModelRequest,
+    caller: &Caller<'_>,
+    state: BlockedState,
+    dependencies: &Dependencies<'_>,
+) -> Result<JsonObject, BlockFailure> {
     let updated_by = caller
         .user_id
         .filter(|user_id| !user_id.is_empty())
@@ -114,7 +141,7 @@ async fn set_blocked(
         .naive_utc()
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();
-    let row = dependencies
+    dependencies
         .store
         .update_blocked(
             &request.model_id,
@@ -123,9 +150,17 @@ async fn set_blocked(
             &updated_at,
         )
         .await
-        .map_err(|error| update_failure(&error))?;
+        .map_err(|error| update_failure(&error))
+}
 
-    // LiteLLM snapshots the live ids, runs its reload, schedules the audit write, then judges the reload.
+// LiteLLM snapshots the live ids, runs its reload, schedules the audit write, then judges the reload.
+async fn judge_reload(
+    request: &BlockModelRequest,
+    row: &JsonObject,
+    state: BlockedState,
+    dependencies: &Dependencies<'_>,
+    reload: &mut dyn WriteReload,
+) -> Result<(), BlockFailure> {
     let live_before_reload = live_model_ids_snapshot(dependencies.catalog);
     let reload_outcome = reload.reload_after_write().await;
     let written = [WrittenModel {
@@ -140,6 +175,5 @@ async fn set_blocked(
         catalog: dependencies.catalog,
         environment: dependencies.environment,
     };
-    raise_if_degraded(&verdict_state, state.action()).map_err(BlockFailure::Proxy)?;
-    Ok(row)
+    raise_if_degraded(&verdict_state, state.action()).map_err(BlockFailure::Proxy)
 }
