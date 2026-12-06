@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::key_query_plan::filters::non_empty;
 use crate::key_query_plan::sql::{RenderedQuery, SqlValue};
 
-use super::error::{authentication_error, scope_exception};
+use super::error::{http_exception, scope_exception};
 use super::query::AliasesParams;
 use super::scope::AliasScope;
 
@@ -46,7 +46,10 @@ pub async fn run_aliases(
     params: AliasesParams,
 ) -> Result<KeyAliasesResponse, ProxyException> {
     let Some(store) = store else {
-        return Err(authentication_error(String::from("Database not connected")));
+        return Err(http_exception(
+            String::from("Authentication Error, Database not connected"),
+            500,
+        ));
     };
     let is_proxy_admin = matches!(
         caller.user_role,
@@ -100,7 +103,10 @@ async fn read_count(
     let sql = format!("SELECT COUNT(*) AS count FROM \"{TOKEN_TABLE}\" WHERE {where_sql}");
     match store.count(&RenderedQuery { sql, params: bound }).await {
         Ok(found) => Ok(found.unwrap_or(0)),
-        Err(error) => Err(authentication_error(error.to_string())),
+        Err(error) => Err(http_exception(
+            format!("Authentication Error, {error}"),
+            500,
+        )),
     }
 }
 
@@ -132,7 +138,10 @@ async fn read_page(
         .await
     {
         Ok(found) => Ok(found),
-        Err(error) => Err(authentication_error(error.to_string())),
+        Err(error) => Err(http_exception(
+            format!("Authentication Error, {error}"),
+            500,
+        )),
     }
 }
 

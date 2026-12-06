@@ -104,7 +104,13 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
         team_service_account: false,
     };
     let filters = ScriptFilters {
-        user: call.user_row.as_ref().map(user_row).transpose()?,
+        user: call
+            .user_row
+            .as_ref()
+            .map(|row| {
+                serde_json::from_value(json!({"user_id": &row.user_id, "teams": &row.teams}))
+            })
+            .transpose()?,
     };
     let store = ScriptAliasStore::new(call.total_count, call.alias_rows.clone());
     let scope = ScriptAliasScope {
@@ -126,11 +132,6 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
         "warnings": [],
         "effects": effect_values,
     }))
-}
-
-fn user_row(row: &UserRow) -> Result<LiteLLMUserTable, CallFailed> {
-    let value = json!({"user_id": &row.user_id, "teams": &row.teams});
-    Ok(serde_json::from_value(value)?)
 }
 
 // the caller's user row is the only read the non-admin alias scope makes

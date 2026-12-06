@@ -33,15 +33,13 @@ pub fn http_exception(message: String, status: u16) -> ProxyException {
     })
 }
 
-// LiteLLM prefixes every exception that is not an HTTPException or ProxyException this way
-pub fn authentication_error(message: String) -> ProxyException {
-    http_exception(format!("Authentication Error, {message}"), 500)
-}
-
 pub fn scope_exception(failure: ScopeFailure) -> ProxyException {
     match failure {
         ScopeFailure::Proxy(exception) => *exception,
         ScopeFailure::Forbidden(message) => http_exception(message, 403),
-        ScopeFailure::Read(message) => authentication_error(message),
+        // LiteLLM prefixes every exception that is not an HTTPException or ProxyException this way
+        ScopeFailure::Read(message) => {
+            http_exception(format!("Authentication Error, {message}"), 500)
+        }
     }
 }

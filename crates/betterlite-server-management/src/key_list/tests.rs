@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 
 use crate::key_list::aliases::run_aliases;

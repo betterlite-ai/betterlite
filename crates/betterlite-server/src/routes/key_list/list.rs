@@ -9,7 +9,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_base::management_admins::adapters::PostgresTeamReads;
-use betterlite_server_management::key_list::error::authentication_error;
+use betterlite_server_management::key_list::error::http_exception;
 use betterlite_server_management::key_list::list::run_list;
 use betterlite_server_management::key_list::query::{KeyListParams, parse_key_list_query};
 use betterlite_server_management::key_query_plan::response::KeyListResponseObject;
@@ -65,8 +65,8 @@ async fn execute_list(
     auth: &UserAPIKeyAuth,
     params: KeyListParams,
 ) -> Result<KeyListResponseObject, ProxyException> {
-    let team_caller =
-        TeamCaller::try_from(auth).map_err(|error| authentication_error(error.to_string()))?;
+    let team_caller = TeamCaller::try_from(auth)
+        .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
     let store = cli_writer_store(state);
     let availability = Availability::default();
     let client = store.as_deref().map(|store| PrismaClient {

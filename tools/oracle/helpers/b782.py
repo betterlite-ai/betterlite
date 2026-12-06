@@ -1,6 +1,7 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Final, TypedDict
+from typing import Final, TypedDict, cast
 
 import litellm
 from litellm.models.user import LiteLLM_UserTable
@@ -41,6 +42,26 @@ class Input(TypedDict):
     calls: list[CallInput]
 
 
+class AliasesAnswer(TypedDict):
+    aliases: list[str]
+    total_count: int
+    current_page: int
+    total_pages: int
+    size: int
+
+
+class RecordedQuery(TypedDict):
+    sql: str
+    params: list[JsonValue]
+
+
+# management_endpoint_wrapper is untyped, so the decorated endpoint needs its shape declared
+KEY_ALIASES: Final[Callable[..., Awaitable[AliasesAnswer]]] = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L755-L763
+    Callable[..., Awaitable[AliasesAnswer]],
+    key_aliases,
+)
+
+
 # the user row the endpoint's non-admin scope reads through the UserRepository
 @dataclass
 class CaseUserTable:
@@ -69,9 +90,9 @@ class CaseDb(PrismaWrapper):
         self.litellm_usertable = user
         self.total_count = total_count
         self.alias_rows = alias_rows
-        self.queries: list[dict[str, object]] = []
+        self.queries: list[RecordedQuery] = []
 
-    async def query_raw(self, sql: str, *params: object) -> list[dict[str, object]]:
+    async def query_raw(self, sql: str, *params: JsonValue) -> list[dict[str, JsonValue]]:
         self.queries.append({"sql": sql, "params": list(params)})
         if sql.startswith("SELECT COUNT(*)"):
             return [{"count": self.total_count}]
@@ -97,7 +118,7 @@ async def _call_outcome(call: CallInput) -> JsonValue:
     )
     client = CasePrisma(database)
     proxy_server.prisma_client = client
-    response = await key_aliases(
+    response = await KEY_ALIASES(
         user_api_key_dict=_caller_record(call["caller"]),
         page=call["page"],
         size=call["size"],

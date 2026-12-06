@@ -11,7 +11,7 @@ use crate::key_query_plan::response::KeyListResponseObject;
 use crate::key_query_plan::sort::SortError;
 use crate::key_query_plan::source::KeyListSource;
 
-use super::error::{authentication_error, http_exception, scope_exception};
+use super::error::{http_exception, scope_exception};
 use super::query::KeyListParams;
 use super::scope::{KeyListScope, ScopeSelectors};
 
@@ -39,7 +39,10 @@ where
 {
     // prisma_client is checked before every filter, so a missing database outranks an invalid status
     let Some(source) = source else {
-        return Err(authentication_error(String::from("Database not connected")));
+        return Err(http_exception(
+            String::from("Authentication Error, Database not connected"),
+            500,
+        ));
     };
     validate_filters(&params)?;
     let selectors = ScopeSelectors {
@@ -184,5 +187,5 @@ fn query_error(error: KeyQueryPlanError) -> ProxyException {
     if let KeyQueryPlanError::Sort(sort) = &error {
         return http_exception(sort.to_string(), SortError::STATUS_CODE);
     }
-    authentication_error(error.to_string())
+    http_exception(format!("Authentication Error, {error}"), 500)
 }

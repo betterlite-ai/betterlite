@@ -10,7 +10,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_management::key_list::aliases::{
     AliasStore, KeyAliasesResponse, run_aliases,
 };
-use betterlite_server_management::key_list::error::authentication_error;
+use betterlite_server_management::key_list::error::http_exception;
 use betterlite_server_management::key_list::query::{AliasesParams, parse_aliases_query};
 
 use crate::app::spend::cli_writer_store;
@@ -64,8 +64,8 @@ async fn execute_aliases(
     auth: &UserAPIKeyAuth,
     params: AliasesParams,
 ) -> Result<KeyAliasesResponse, ProxyException> {
-    let caller =
-        TeamCaller::try_from(auth).map_err(|error| authentication_error(error.to_string()))?;
+    let caller = TeamCaller::try_from(auth)
+        .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
     let store = cli_writer_store(state);
     let availability = Availability::default();
     let alias_store = store.as_deref().map(|store| PostgresAliasStore {

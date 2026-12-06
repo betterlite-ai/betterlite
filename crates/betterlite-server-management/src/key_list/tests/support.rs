@@ -65,37 +65,51 @@ pub(super) fn substring(column: KeyColumn, text: &str) -> Where {
     Where::ContainsInsensitive(column, String::from(text))
 }
 
-pub(super) fn holds(clause: &[Where], needle: &Where) -> bool {
-    clause.iter().any(|entry| match entry {
-        Where::And(children) | Where::Or(children) => {
-            children.iter().any(|child| holds(child, needle))
+// every leaf predicate of a clause tree, with the And/Or nodes that only group them dropped
+fn leaves(clause: &[Where]) -> Vec<&Where> {
+    let mut found: Vec<&Where> = Vec::new();
+    let mut pending: Vec<&Where> = clause.iter().collect();
+    while let Some(entry) = pending.pop() {
+        match entry {
+            Where::And(children) | Where::Or(children) => pending.extend(children),
+            Where::IsNull(_)
+            | Where::IsNotNull(_)
+            | Where::Equals(_, _)
+            | Where::NotEquals(_, _)
+            | Where::Before(_, _)
+            | Where::AtOrAfter(_, _)
+            | Where::ContainsInsensitive(_, _)
+            | Where::In(_, _)
+            | Where::HasSome(_, _) => found.push(entry),
         }
-        Where::IsNull(_)
-        | Where::IsNotNull(_)
-        | Where::Equals(_, _)
-        | Where::NotEquals(_, _)
-        | Where::Before(_, _)
-        | Where::AtOrAfter(_, _)
-        | Where::ContainsInsensitive(_, _)
-        | Where::In(_, _)
-        | Where::HasSome(_, _) => entry == needle,
-    })
+    }
+    found
+}
+
+pub(super) fn holds(clause: &[Where], needle: &Where) -> bool {
+    leaves(clause).into_iter().any(|entry| entry == needle)
 }
 
 pub(super) fn names_column(clause: &[Where], column: KeyColumn) -> bool {
-    clause.iter().any(|entry| match entry {
-        Where::And(children) | Where::Or(children) => {
-            children.iter().any(|child| names_column(child, column))
-        }
-        Where::IsNull(found) | Where::IsNotNull(found) => *found == column,
+    leaves(clause)
+        .into_iter()
+        .filter_map(column_of_leaf)
+        .any(|found| found == column)
+}
+
+// the column a leaf predicate compares, or none for a group node leaves never returns
+fn column_of_leaf(entry: &Where) -> Option<KeyColumn> {
+    match entry {
+        Where::IsNull(found) | Where::IsNotNull(found) => Some(*found),
         Where::Equals(found, _)
         | Where::NotEquals(found, _)
         | Where::Before(found, _)
         | Where::AtOrAfter(found, _)
         | Where::ContainsInsensitive(found, _)
         | Where::In(found, _)
-        | Where::HasSome(found, _) => *found == column,
-    })
+        | Where::HasSome(found, _) => Some(*found),
+        Where::And(_) | Where::Or(_) => None,
+    }
 }
 
 fn denial() -> ProxyException {

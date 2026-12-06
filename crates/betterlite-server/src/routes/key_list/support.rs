@@ -13,7 +13,7 @@ use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, Deploym
 use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::key_list::error::authentication_error;
+use betterlite_server_management::key_list::error::http_exception;
 use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -83,7 +83,7 @@ fn management_auth(
     match default_management_auth(source_key) {
         Ok(auth) => Ok(auth),
         Err(error) => {
-            let exception = authentication_error(error.to_string());
+            let exception = http_exception(format!("Authentication Error, {error}"), 500);
             Err(failure_response(state, request, &exception))
         }
     }
@@ -187,6 +187,9 @@ pub(super) fn team_lookup(
         .map_err(|error| *error)?;
     match rule.teams.clone() {
         Some(teams) => Ok(teams),
-        None => Err(authentication_error(String::from("Database not connected"))),
+        None => Err(http_exception(
+            String::from("Authentication Error, Database not connected"),
+            500,
+        )),
     }
 }
