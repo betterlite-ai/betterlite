@@ -135,7 +135,7 @@ impl AccessLookups for RouteAccess<'_> {
         let key_team = fields
             .team_id
             .as_deref()
-            .or(team.map(|listed| listed.team_id.as_str()));
+            .or_else(|| team.map(|listed| listed.team_id.as_str()));
         let token = fields.token.as_deref();
         let Some(store) = self.state.store.as_deref() else {
             return Vec::new();

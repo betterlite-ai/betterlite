@@ -46,9 +46,8 @@ async fn handler_deprecations(
     let Some(_caller) = caller else {
         return unauthenticated();
     };
-    let window = match warn_within_days(raw_query.as_deref()) {
-        Ok(window) => window,
-        Err(response) => return response,
+    let Ok(window) = warn_within_days(raw_query.as_deref()) else {
+        return validation(INTEGER_MESSAGE);
     };
     let ports = RoutePorts {
         state: state.as_ref(),
@@ -65,10 +64,10 @@ async fn handler_group_info(
     let Some(extension) = caller else {
         return unauthenticated();
     };
-    let model_group = match query_values(raw_query.as_deref()) {
-        Ok(values) => values.get("model_group").cloned(),
-        Err(response) => return response,
+    let Ok(values) = query_values(raw_query.as_deref()) else {
+        return validation(INTEGER_MESSAGE);
     };
+    let model_group = values.get("model_group").cloned();
     let auth = match caller_key(&extension.principal) {
         Ok(auth) => auth,
         Err(error) => return RouteError::Caller(error).into_response(),
@@ -98,21 +97,24 @@ struct DataBody {
     data: Vec<ModelGroupInfoProxy>,
 }
 
+// The query values this route's typed parameters could not accept; the handler answers them as FastAPI's int_parsing 422.
+struct InvalidQuery;
+
 // read_query keeps Starlette's last-value-wins rule and decodes the pair's bytes as form data.
-fn query_values(raw: Option<&str>) -> Result<BTreeMap<String, String>, Response> {
+fn query_values(raw: Option<&str>) -> Result<BTreeMap<String, String>, InvalidQuery> {
     read_query::<0>(raw, [])
         .map(|(values, _flags)| values)
-        .map_err(|_error| validation(INTEGER_MESSAGE))
+        .map_err(|_error| InvalidQuery)
 }
 
 // FastAPI validates warn_within_days: int before the handler; an unparsable value is a 422, and a negative one is allowed.
-fn warn_within_days(raw: Option<&str>) -> Result<Option<i32>, Response> {
+fn warn_within_days(raw: Option<&str>) -> Result<Option<i32>, InvalidQuery> {
     let values = query_values(raw)?;
     let Some(text) = values.get("warn_within_days") else {
         return Ok(None);
     };
     let Ok(number) = text.parse::<i32>() else {
-        return Err(validation(INTEGER_MESSAGE));
+        return Err(InvalidQuery);
     };
     Ok(Some(number))
 }

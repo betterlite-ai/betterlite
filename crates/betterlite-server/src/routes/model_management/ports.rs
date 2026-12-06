@@ -96,10 +96,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
             .map(|router| RouterListing { router });
         let access = RouteAccess { state: self.state };
         let sources = ListingSources {
-            router: match &listing {
-                Some(found) => Some(found),
-                None => None,
-            },
+            router: listing
+                .as_ref()
+                .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
             providers: &NO_PROVIDERS,
             credentials: &self.state.credentials,
@@ -189,7 +188,7 @@ impl DeploymentLookup for RouterListing<'_> {
         let specs = queries
             .lookup
             .get_model_list(Some(model), team_id)
-            .map_err(|_| WildcardError::Lookup)?;
+            .map_err(|_error| WildcardError::Lookup)?;
         let mut rows = Vec::with_capacity(specs.len());
         for spec in &specs {
             rows.push(ModelParameters::parse(&spec.litellm_params)?);
