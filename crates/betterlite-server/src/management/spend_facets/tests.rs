@@ -546,16 +546,17 @@ async fn handler_scopes_a_non_admin_to_own_user_and_permitted_teams() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    {
+    let visibility = {
         let seen = store.seen.lock().expect("the store lock");
-        assert_eq!(
-            seen[0].visibility,
-            Visibility::Restricted {
-                user_id: Some("u1".to_owned()),
-                team_ids: vec!["team-a".to_owned()],
-            }
-        )
+        seen[0].visibility.clone()
     };
+    assert_eq!(
+        visibility,
+        Visibility::Restricted {
+            user_id: Some("u1".to_owned()),
+            team_ids: vec!["team-a".to_owned()],
+        }
+    );
     let seen = scope.seen.lock().expect("the scope lock");
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].as_deref(), Some("u1"));
