@@ -43,7 +43,3 @@ compare:
       why: the two fixtures seed their own rows at different instants
     - pointer: /updated_at
       why: the removal stamps each gateway's row at its own instant
-  numeric:
-    - pointer: /spend
-      absolute_tolerance: 0.0
-      why: the Rust decimal writes 0 where pydantic writes 0.0
