@@ -326,6 +326,10 @@ async fn reset_zero() {
     assert_eq!(response.max_budget, Some(amount("10")));
     assert_eq!(harness.db.spend(), Some(Decimal::ZERO));
     assert_eq!(
+        serde_json::to_string(&response).unwrap(),
+        r#"{"team_id":"t","user_id":"u","spend":0.0,"previous_spend":3.5,"max_budget":10.0}"#
+    );
+    assert_eq!(
         harness.invalidation.calls.lock().unwrap().clone(),
         vec![Some(Decimal::ZERO)]
     );
@@ -345,7 +349,7 @@ async fn reset_response_fields() {
     assert_eq!(response.max_budget, Some(amount("9")));
     assert_eq!(
         serde_json::to_string(&response).unwrap(),
-        r#"{"team_id":"t","user_id":"u","spend":1.5,"previous_spend":2.25,"max_budget":9}"#
+        r#"{"team_id":"t","user_id":"u","spend":1.5,"previous_spend":2.25,"max_budget":9.0}"#
     );
 }
 

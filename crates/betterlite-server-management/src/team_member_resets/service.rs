@@ -17,11 +17,11 @@ use super::value::{ResetTarget, membership_max_budget, validate_reset_spend};
 pub struct SpendResetResponse {
     pub team_id: String,
     pub user_id: String,
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
     pub spend: Decimal,
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
     pub previous_spend: Decimal,
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub max_budget: Option<Decimal>,
 }
 
