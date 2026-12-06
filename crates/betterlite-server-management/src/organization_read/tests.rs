@@ -22,6 +22,8 @@ use super::read::{OrganizationReadStore, info_get_response, info_post_response, 
 use super::request::RequestValidationError;
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 
+mod postgres;
+
 #[derive(Default)]
 struct ScriptedStore {
     memberships: Vec<String>,
