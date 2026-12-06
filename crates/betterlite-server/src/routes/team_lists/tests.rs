@@ -1,9 +1,10 @@
 #![cfg(test)]
 
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_server_management::team_list_query::{TeamListQueryError, TeamListRejection};
 use rstest::rstest;
@@ -218,6 +219,18 @@ async fn ui_list_answers_without_a_database() {
     };
     let response = ui_list(&state, &UiParams::default()).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn ui_database_failure_carries_the_search_error() {
+    let response = ui_failure(&UiError::Database(DbError::NoDbConnected));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert_eq!(
+        text,
+        r#"{"detail":"Error searching teams: No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys"}"#
+    );
 }
 
 #[rstest]
