@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
+use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
@@ -74,43 +74,36 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         timezones: TimeZoneDatabase::from_env(),
     });
     Router::new()
-        .route(BUDGET_PATH, get(get_route).put(set).delete(delete_route))
+        .route(
+            BUDGET_PATH,
+            on(MethodFilter::GET.or(MethodFilter::DELETE), read_or_delete).put(set),
+        )
         .with_state(shared)
 }
 
-// GET checks the key and the database before the group's existence and its joined budget
-async fn get_route(
+// GET and DELETE share one handler: both check the key and the database before the group's row
+async fn read_or_delete(
     State(state): State<Arc<BudgetRouteState>>,
     caller: Option<Extension<AuthContext>>,
     Path(access_group): Path<String>,
+    method: Method,
 ) -> Response {
-    let Some(_caller) = caller else {
+    if caller.is_none() {
         return unauthenticated();
-    };
-    let Some((_, database)) = state.parts() else {
-        return failure(database_missing());
-    };
-    match read_budget(&database, &access_group).await {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => failure(error),
     }
-}
-
-// DELETE runs the same gate and database checks, then clears the group's link row
-async fn delete_route(
-    State(state): State<Arc<BudgetRouteState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(access_group): Path<String>,
-) -> Response {
-    let Some(_caller) = caller else {
-        return unauthenticated();
-    };
     let Some((_, database)) = state.parts() else {
         return failure(database_missing());
     };
-    match clear_budget(&database, &UnwiredModelAccessGroupCache, &access_group).await {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => failure(error),
+    if method == Method::DELETE {
+        match clear_budget(&database, &UnwiredModelAccessGroupCache, &access_group).await {
+            Ok(body) => Json(body).into_response(),
+            Err(error) => failure(error),
+        }
+    } else {
+        match read_budget(&database, &access_group).await {
+            Ok(body) => Json(body).into_response(),
+            Err(error) => failure(error),
+        }
     }
 }
 
