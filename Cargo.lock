@@ -5449,7 +5449,6 @@ dependencies = [
  "betterlite-provider",
  "betterlite-redact",
  "betterlite-router",
- "betterlite-server-base",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "betterlite-transcribe",

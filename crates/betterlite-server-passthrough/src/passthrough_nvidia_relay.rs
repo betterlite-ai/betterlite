@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -12,13 +11,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resource_hints::nvidia::{DeploymentHint, model_group_in_path};
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::request_body::JsonObject;
-use betterlite_server_base::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
-use betterlite_server_base::sse_error_frames::SseFailure;
 use serde::Serialize;
 
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 
-const MEDIA_TYPE: &str = "text/event-stream";
 const REJECTION: &str = "no NVIDIA NIM model group in the path; call /nvidia_nim/{model_group}/v1/infer with a model group from your `model_list` whose deployments all use `nvidia_nim/` models";
 
 #[derive(Clone, Debug)]
@@ -49,12 +45,14 @@ pub struct NvidiaRelayCall {
     pub request: Request,
     pub body: JsonObject,
     pub streaming: bool,
+    pub ping_interval_seconds: Option<PingSetting>,
     pub key: UserAPIKeyAuth,
 }
 
 #[async_trait]
 pub trait NvidiaRelayPort: Send + Sync {
     fn is_streaming(&self, body: &JsonObject) -> bool;
+    // the implementation calls relay_router_model and opens SSE with the call's ping interval
     async fn relay(&self, call: NvidiaRelayCall) -> Response;
 }
 
@@ -109,27 +107,21 @@ pub async fn relay_nvidia_nim_request(
         return rejection();
     };
     let streaming = deps.relay.is_streaming(body);
-    let ping_interval = if streaming {
+    let ping_interval_seconds = if streaming {
         deps.ping_interval_seconds.clone()
     } else {
         None
     };
-    let relay = Arc::clone(&deps.relay);
     let call = NvidiaRelayCall {
         model_group,
         endpoint: endpoint.to_owned(),
         request,
         body: body.clone(),
         streaming,
+        ping_interval_seconds,
         key: key.clone(),
     };
-    let produce = async move {
-        let response = relay.relay(call).await;
-        Ok::<ProducedResponse, SseFailure>(ProducedResponse::Plain(response))
-    };
-    open_sse_before_first_byte(produce, ping_interval, MEDIA_TYPE, None)
-        .await
-        .unwrap_or_else(|_failure| internal_error("the SSE relay could not be opened"))
+    deps.relay.relay(call).await
 }
 
 fn model_group(router: Option<&dyn ModelListPort>, endpoint: &str) -> Option<String> {

@@ -1,13 +1,12 @@
 #![cfg(test)]
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::{StatusCode, header::CONTENT_TYPE};
+use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::request_body::JsonObject;
@@ -91,11 +90,11 @@ struct Recorded {
     endpoint: String,
     streaming: bool,
     body: JsonObject,
+    ping_interval_seconds: Option<PingSetting>,
 }
 
 struct ScriptedRelay {
     streaming: bool,
-    delay: Option<Duration>,
     calls: Mutex<Vec<Recorded>>,
 }
 
@@ -103,15 +102,6 @@ impl ScriptedRelay {
     fn new(streaming: bool) -> Self {
         Self {
             streaming,
-            delay: None,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn slow(streaming: bool) -> Self {
-        Self {
-            streaming,
-            delay: Some(Duration::from_secs(2)),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -128,14 +118,12 @@ impl NvidiaRelayPort for ScriptedRelay {
     }
 
     async fn relay(&self, call: NvidiaRelayCall) -> Response {
-        if let Some(delay) = self.delay {
-            tokio::time::sleep(delay).await;
-        }
         lock(&self.calls).push(Recorded {
             model_group: call.model_group,
             endpoint: call.endpoint,
             streaming: call.streaming,
             body: call.body,
+            ping_interval_seconds: call.ping_interval_seconds,
         });
         Response::builder()
             .status(StatusCode::OK)
@@ -151,7 +139,8 @@ fn deps(
     relay: &Arc<ScriptedRelay>,
     ping: Option<PingSetting>,
 ) -> NvidiaRouteDeps {
-    let relay_port: Arc<dyn NvidiaRelayPort> = Arc::clone(relay);
+    let relay_handle = Arc::clone(relay);
+    let relay_port: Arc<dyn NvidiaRelayPort> = relay_handle;
     NvidiaRouteDeps {
         router,
         body,
@@ -171,7 +160,7 @@ struct RejectionDetail {
 }
 
 async fn rejection_error(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 1_048_576)
+    let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the rejection body reads");
     let envelope: RejectionEnvelope =
@@ -251,11 +240,12 @@ async fn nvidia_relay_keeps_the_endpoint_and_body() {
     assert_eq!(calls[0].endpoint, "nim-group/v1/infer");
     assert!(!calls[0].streaming);
     assert_eq!(calls[0].body, payload);
+    assert_eq!(calls[0].ping_interval_seconds, None);
 }
 
-#[tokio::test(start_paused = true)]
-async fn nvidia_relay_opens_sse_for_a_slow_streaming_call() {
-    let relay = Arc::new(ScriptedRelay::slow(true));
+#[tokio::test]
+async fn nvidia_relay_passes_the_keepalive_interval_for_a_stream() {
+    let relay = Arc::new(ScriptedRelay::new(true));
     let route_deps = deps(
         Some(nim_router()),
         body_port(body("{}")),
@@ -271,14 +261,11 @@ async fn nvidia_relay_opens_sse_for_a_slow_streaming_call() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    assert!(
-        content_type.starts_with("text/event-stream"),
-        "{content_type}"
+    let calls = relay.calls();
+    assert!(calls[0].streaming);
+    assert_eq!(
+        calls[0].ping_interval_seconds,
+        Some(PingSetting::Seconds(1.0))
     );
 }
 
