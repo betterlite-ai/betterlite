@@ -62,7 +62,7 @@ pub fn build_target(
 ) -> Result<Target, TargetError> {
     let path = validate_path(endpoint)?;
     let mut url = normalize_base(base)?;
-    // httpx quotes a '%' that is not a valid escape; decode_to_convergence leaves only invalid ones
+    // a '%' left after decoding is not a valid escape; write it as %25 so the target stays a valid URL
     url.set_path(&path.replace('%', "%25"));
     let mut headers = HeaderMap::new();
     let target = if policy.dynamic_host_supplied && policy.user_url_validation {

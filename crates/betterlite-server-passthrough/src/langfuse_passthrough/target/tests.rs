@@ -170,11 +170,15 @@ fn target_replaces_the_base_path() {
     assert!(guard.call_log().is_empty());
 }
 
-#[test]
-fn target_quotes_a_literal_percent_like_httpx() {
+#[rstest]
+#[case::literal_percent("api/a%zz", "https://langfuse.internal/api/a%25zz")]
+#[case::caret("api/a^b", "https://langfuse.internal/api/a%5Eb")]
+#[case::decoded_question_mark("api/a%3Fb", "https://langfuse.internal/api/a%3Fb")]
+#[case::decoded_hash("api/a%23b", "https://langfuse.internal/api/a%23b")]
+fn target_quotes_the_path(#[case] endpoint: &str, #[case] expected: &str) {
     let guard = Guard::default();
     let target = build_target(
-        "api/a%zz",
+        endpoint,
         "https://langfuse.internal",
         TargetPolicy {
             dynamic_host_supplied: false,
@@ -183,7 +187,7 @@ fn target_quotes_a_literal_percent_like_httpx() {
         &guard,
     )
     .expect("the target builds");
-    assert_eq!(target.url, "https://langfuse.internal/api/a%25zz");
+    assert_eq!(target.url, expected);
 }
 
 #[test]

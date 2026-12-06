@@ -6,6 +6,9 @@ deviations:
   - what: The base URL is parsed with the url crate. LiteLLM uses httpx.URL, and a parse-error answer carries the url crate's text.
     why: Both normalise http and https hosts the same way; a host that httpx accepts and url refuses becomes a 400 here, and the url crate supplies the text after the Invalid Langfuse host prefix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L54-L79
+  - what: "The forwarded path keeps a surviving percent as %25, writes a caret as %5E, and writes a decoded question mark or hash as %3F or %23. httpx leaves the percent and the caret bare and raises InvalidURL for a path that holds a question mark or hash."
+    why: "url's set_path quotes its path set but leaves a bare percent alone, so the route writes the escape itself. The percent and caret forms decode to the same path at Langfuse, and the question-mark and hash forms are forwarded where LiteLLM's unhandled InvalidURL answers 500."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L131-L132
   - what: The Basic value is decoded with the standard alphabet in strict mode. Python's b64decode discards characters outside the alphabet before its padding check.
     why: A value with a stray character is a 500 here and may decode in LiteLLM. The route's contract is a Langfuse SDK Basic header, which is always valid standard base64 with padding.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L172
