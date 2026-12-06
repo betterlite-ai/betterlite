@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::Display;
 
@@ -8,7 +7,6 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_models::decisions::Json as DecisionJson;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -111,15 +109,8 @@ where
 }
 
 #[derive(Serialize)]
-#[serde(untagged)]
-enum Detail {
-    Text(String),
-    Object(BTreeMap<String, DecisionJson>),
-}
-
-#[derive(Serialize)]
 struct DetailBody {
-    detail: Detail,
+    detail: String,
 }
 
 #[derive(Serialize)]
@@ -135,20 +126,6 @@ struct InternalMessage {
 }
 
 fn text_body(status: StatusCode, detail: String) -> Response {
-    (
-        status,
-        Json(DetailBody {
-            detail: Detail::Text(detail),
-        }),
-    )
-        .into_response()
-}
-
-fn object_body(status: StatusCode, message: &str) -> Response {
-    let detail = Detail::Object(BTreeMap::from([(
-        "error".to_owned(),
-        DecisionJson::Text(message.to_owned()),
-    )]));
     (status, Json(DetailBody { detail })).into_response()
 }
 
