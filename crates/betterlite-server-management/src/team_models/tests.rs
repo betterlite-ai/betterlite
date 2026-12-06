@@ -223,6 +223,20 @@ async fn cache_failure_after_write() {
     assert_eq!(store.stored_models(), Some(strings(&["a", "b"])));
     assert_eq!(store.touch_count(), 1_u32);
     assert!(cache.seen().is_none());
+
+    // the delete writes its snapshot before the refresh too, and a failed refresh keeps it
+    let deleted = team_model_delete(
+        Some(&store),
+        Some(&access(None)),
+        &cache,
+        &proxy_admin(),
+        &request(&["a"]),
+        now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(deleted, TeamModelsError::Refresh(_)));
+    assert_eq!(store.stored_models(), Some(strings(&["b"])));
 }
 
 #[tokio::test]
@@ -241,6 +255,9 @@ async fn delete_all_occurrences() {
     .unwrap();
     assert_eq!(team.fields.base.models, strings(&["b", "c"]));
     assert_eq!(store.stored_models(), Some(strings(&["b", "c"])));
+    let seen = cache.seen().unwrap();
+    assert_eq!(seen.team_id, "team-1");
+    assert_eq!(seen.models, strings(&["b", "c"]));
 }
 
 #[tokio::test]
