@@ -183,13 +183,12 @@ impl MemberDeleteTables for MemoryTables {
     ) -> Result<Vec<LiteLLMVerificationToken>, MemberDeleteError> {
         self.exec(format!("tokens:{}", user_ids.join(",")));
         let state = self.state();
-        let mut found = Vec::new();
-        for key in matching_token_keys(&state, team_id, user_ids) {
-            if let Some(token) = state.tokens.get(&key) {
-                found.push(token.clone());
-            }
-        }
-        Ok(found)
+        Ok(state
+            .tokens
+            .values()
+            .filter(|token| token_matches(token, team_id, user_ids))
+            .cloned()
+            .collect())
     }
 
     async fn write_roster(&self, team_id: &str, kept: &[Member]) -> Result<(), MemberDeleteError> {
@@ -242,27 +241,24 @@ impl MemberDeleteTables for MemoryTables {
         user_ids: &[String],
     ) -> Result<(), MemberDeleteError> {
         self.exec(format!("delete-keys:{}", user_ids.join(",")));
-        let doomed: BTreeSet<String> = matching_token_keys(&self.state(), team_id, user_ids)
-            .into_iter()
-            .collect();
-        self.state().tokens.retain(|key, _| !doomed.contains(key));
+        let mut state = self.state();
+        let mut kept = BTreeMap::new();
+        for (key, token) in std::mem::take(&mut state.tokens) {
+            if !token_matches(&token, team_id, user_ids) {
+                kept.insert(key, token);
+            }
+        }
+        state.tokens = kept;
         Ok(())
     }
 }
 
-fn matching_token_keys(state: &MemoryState, team_id: &str, user_ids: &[String]) -> Vec<String> {
-    state
-        .tokens
-        .iter()
-        .filter(|(_, token)| {
-            token.team_id.as_deref() == Some(team_id)
-                && token
-                    .user_id
-                    .as_deref()
-                    .is_some_and(|owner| user_ids.iter().any(|id| id == owner))
-        })
-        .map(|(key, _)| key.clone())
-        .collect()
+fn token_matches(token: &LiteLLMVerificationToken, team_id: &str, user_ids: &[String]) -> bool {
+    token.team_id.as_deref() == Some(team_id)
+        && token
+            .user_id
+            .as_deref()
+            .is_some_and(|owner| user_ids.iter().any(|id| id == owner))
 }
 
 pub(crate) struct OrgAdmins {
