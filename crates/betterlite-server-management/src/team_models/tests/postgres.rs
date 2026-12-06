@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -189,14 +189,36 @@ async fn writer_refresh_relations() {
     close(fixture, pool).await;
 }
 
-struct NoReread<'a> {
+#[derive(Clone, Copy)]
+enum Script {
+    NoReread,
+    RaceAppend,
+}
+
+struct ScriptedStore<'a> {
     inner: &'a PostgresTeamModels<'a>,
+    script: Script,
+    raced: Mutex<bool>,
 }
 
 #[async_trait]
-impl TeamModelStore for NoReread<'_> {
+impl TeamModelStore for ScriptedStore<'_> {
     async fn find_team(&self, team_id: &str) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        self.inner.find_team(team_id).await
+        let row = self.inner.find_team(team_id).await?;
+        if matches!(self.script, Script::RaceAppend) {
+            let first = {
+                let mut raced = self.raced.lock().unwrap_or_else(PoisonError::into_inner);
+                let first = !*raced;
+                *raced = true;
+                first
+            };
+            if first {
+                self.inner
+                    .append_models(team_id, &strings(&["late"]))
+                    .await?;
+            }
+        }
+        Ok(row)
     }
 
     async fn append_models(
@@ -207,21 +229,16 @@ impl TeamModelStore for NoReread<'_> {
         self.inner.append_models(team_id, models).await
     }
 
-    async fn write_updated_at(
-        &self,
-        _team_id: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        Ok(None)
-    }
-
-    async fn write_models(
+    async fn write(
         &self,
         team_id: &str,
-        models: &[String],
+        models: Option<&[String]>,
         now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        self.inner.write_models(team_id, models, now).await
+        match self.script {
+            Script::NoReread => Ok(None),
+            Script::RaceAppend => self.inner.write(team_id, models, now).await,
+        }
     }
 }
 
@@ -233,12 +250,14 @@ async fn append_partial_write() {
     insert_team(&client, "team-1", Some(&["existing"]), None, None).await;
     drop(client);
     let team_models = PostgresTeamModels { store: &pg };
-    let no_reread = NoReread {
+    let scripted = ScriptedStore {
         inner: &team_models,
+        script: Script::NoReread,
+        raced: Mutex::new(false),
     };
     let cache = FakeCache::working();
     let error = team_model_add(
-        Some(&no_reread),
+        Some(&scripted),
         Some(&access(None)),
         &cache,
         &proxy_admin(),
@@ -256,55 +275,6 @@ async fn append_partial_write() {
     close(fixture, pool).await;
 }
 
-struct RacingStore<'a> {
-    inner: &'a PostgresTeamModels<'a>,
-    raced: Mutex<bool>,
-}
-
-#[async_trait]
-impl TeamModelStore for RacingStore<'_> {
-    async fn find_team(&self, team_id: &str) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        let row = self.inner.find_team(team_id).await?;
-        let first = {
-            let mut raced = self.raced.lock().unwrap();
-            let first = !*raced;
-            *raced = true;
-            first
-        };
-        if first {
-            self.inner
-                .append_models(team_id, &strings(&["late"]))
-                .await?;
-        }
-        Ok(row)
-    }
-
-    async fn append_models(
-        &self,
-        team_id: &str,
-        models: &[String],
-    ) -> Result<(), TeamModelStoreError> {
-        self.inner.append_models(team_id, models).await
-    }
-
-    async fn write_updated_at(
-        &self,
-        team_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        self.inner.write_updated_at(team_id, now).await
-    }
-
-    async fn write_models(
-        &self,
-        team_id: &str,
-        models: &[String],
-        now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        self.inner.write_models(team_id, models, now).await
-    }
-}
-
 #[tokio::test]
 async fn delete_snapshot_race() {
     let (fixture, pool) = database().await;
@@ -313,13 +283,14 @@ async fn delete_snapshot_race() {
     insert_team(&client, "team-1", Some(&["a"]), None, None).await;
     drop(client);
     let team_models = PostgresTeamModels { store: &pg };
-    let racing = RacingStore {
+    let scripted = ScriptedStore {
         inner: &team_models,
+        script: Script::RaceAppend,
         raced: Mutex::new(false),
     };
     let cache = FakeCache::working();
     let team = team_model_delete(
-        Some(&racing),
+        Some(&scripted),
         Some(&access(None)),
         &cache,
         &proxy_admin(),

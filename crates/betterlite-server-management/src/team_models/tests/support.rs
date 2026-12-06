@@ -116,26 +116,10 @@ impl TeamModelStore for FakeStore {
         Ok(())
     }
 
-    async fn write_updated_at(
+    async fn write(
         &self,
         team_id: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        if team_id != self.team_id {
-            return Ok(None);
-        }
-        let guard = self.row.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = guard.as_ref().map(|row| {
-            self.touches.fetch_add(1, Ordering::SeqCst);
-            record(&self.team_id, row)
-        });
-        Ok(found)
-    }
-
-    async fn write_models(
-        &self,
-        team_id: &str,
-        models: &[String],
+        models: Option<&[String]>,
         _now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
         if team_id != self.team_id {
@@ -145,7 +129,10 @@ impl TeamModelStore for FakeStore {
         let Some(row) = guard.as_mut() else {
             return Ok(None);
         };
-        row.models = Some(models.to_vec());
+        if let Some(models) = models {
+            row.models = Some(models.to_vec());
+        }
+        self.touches.fetch_add(1, Ordering::SeqCst);
         Ok(Some(record(&self.team_id, row)))
     }
 }

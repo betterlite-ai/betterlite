@@ -395,18 +395,10 @@ impl TeamModelStore for NoWrite<'_> {
         self.inner.append_models(team_id, models).await
     }
 
-    async fn write_updated_at(
-        &self,
-        team_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        self.inner.write_updated_at(team_id, now).await
-    }
-
-    async fn write_models(
+    async fn write(
         &self,
         _team_id: &str,
-        _models: &[String],
+        _models: Option<&[String]>,
         _now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
         Ok(None)
