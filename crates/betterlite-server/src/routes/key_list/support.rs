@@ -183,8 +183,7 @@ pub(super) fn team_lookup(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,
 ) -> Result<Arc<TeamLookup>, Box<ProxyException>> {
-    let rule = production_rule(state, auth, &TaskTracker::new(), None::<&NoCatalog>)
-        .map_err(|error| *error)?;
+    let rule = production_rule(state, auth, &TaskTracker::new(), None::<&NoCatalog>)?;
     match rule.teams.clone() {
         Some(teams) => Ok(teams),
         None => Err(Box::new(http_exception(
