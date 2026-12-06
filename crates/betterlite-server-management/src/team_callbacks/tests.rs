@@ -433,11 +433,7 @@ fn deps<'fixture>(
 fn detail_message(failure: &CallbackFailure) -> String {
     match failure {
         CallbackFailure::Http(HttpFailure {
-            detail: ErrorDetail::Error { error },
-            ..
-        })
-        | CallbackFailure::Http(HttpFailure {
-            detail: ErrorDetail::Text(error),
+            detail: ErrorDetail::Error { error } | ErrorDetail::Text(error),
             ..
         })
         | CallbackFailure::Internal { message: error, .. }

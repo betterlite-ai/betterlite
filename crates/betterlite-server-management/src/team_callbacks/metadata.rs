@@ -16,7 +16,7 @@ pub(crate) fn team_metadata(row: &LiteLLMTeamTable) -> Result<Json, serde_json::
         return Ok(Json::Object(IndexMap::new()));
     };
     let text = serde_json::to_string(metadata)?;
-    Ok(serde_json::from_str(&text)?)
+    serde_json::from_str(&text)
 }
 
 // `team_metadata.get("logging")`, where anything that is not a list counts as absent
@@ -45,17 +45,23 @@ pub(crate) fn stored_entry_vars(entries: &[Json]) -> Vec<CallbackVars> {
         let Json::Object(fields) = entry else {
             continue;
         };
-        let mut vars = CallbackVars::new();
-        if let Some(Json::Object(stored)) = fields.get(CALLBACK_VARS_KEY) {
-            for (name, value) in stored {
-                if let Json::Text(text) = value {
-                    vars.insert(name.clone(), text.clone());
-                }
-            }
-        }
-        all.push(vars);
+        all.push(entry_vars(fields));
     }
     all
+}
+
+// the string variables of one stored entry, or an empty map when it has no callback_vars object
+fn entry_vars(fields: &IndexMap<String, Json>) -> CallbackVars {
+    let mut vars = CallbackVars::new();
+    let Some(Json::Object(stored)) = fields.get(CALLBACK_VARS_KEY) else {
+        return vars;
+    };
+    for (name, value) in stored {
+        if let Json::Text(text) = value {
+            vars.insert(name.clone(), text.clone());
+        }
+    }
+    vars
 }
 
 // the exact (callback_name, callback_type) pair, where an omitted type compares equal to a stored null

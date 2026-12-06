@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
 use axum::http::StatusCode;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_server_base::team_access::error::TeamAccessError;
 
 use crate::team_callback_policy::error::{ErrorDetail, HttpFailure, TeamCallbackError};
 
@@ -26,9 +28,7 @@ impl CallbackFailure {
         Self::Http(HttpFailure {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             detail: ErrorDetail::Error {
-                error: betterlite_error::proxy_error_types::common::CommonProxyErrors::DbNotConnectedError
-                    .as_str()
-                    .to_owned(),
+                error: CommonProxyErrors::DbNotConnectedError.as_str().to_owned(),
             },
         })
     }
@@ -51,18 +51,15 @@ impl CallbackFailure {
     }
 
     #[must_use]
-    pub fn from_team_callback(error: TeamCallbackError) -> Self {
-        match error.failure() {
-            Some(failure) => Self::Http(failure),
-            None => Self::internal(&error),
-        }
+    pub fn from_team_callback(error: &TeamCallbackError) -> Self {
+        error
+            .failure()
+            .map_or_else(|| Self::internal(error), Self::Http)
     }
 
     // an access-role lookup failure reaches the catch-all; a denial answers team_access_denied's 403 text
     #[must_use]
-    pub fn from_access(
-        error: &betterlite_server_base::team_access::error::TeamAccessError,
-    ) -> Self {
+    pub fn from_access(error: &TeamAccessError) -> Self {
         match error.status() {
             Some(403_u16) => Self::Http(HttpFailure {
                 status: StatusCode::FORBIDDEN,
