@@ -39,13 +39,10 @@ impl RouteState {
             .as_ref()
             .map(internal_to_public_names)
             .unwrap_or_default();
-        let aliases = state
-            .config
-            .sections
-            .deployment_catalog
-            .model_group_alias
-            .clone();
-        let filters = ListingFilters::new(Arc::new(CallbackCapabilities::default()), &aliases);
+        let filters = ListingFilters::new(
+            Arc::new(CallbackCapabilities::default()),
+            &state.config.sections.deployment_catalog.model_group_alias,
+        );
         Self {
             router,
             model_list_empty: state.config.model_list.is_empty(),

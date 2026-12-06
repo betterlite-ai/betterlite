@@ -8,8 +8,6 @@ use betterlite_auth::auth_model_lists::wildcard::{
     DeploymentLookup, ExpansionContext, WildcardError,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
