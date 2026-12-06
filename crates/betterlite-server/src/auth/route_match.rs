@@ -49,6 +49,9 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/drain",
 ];
 
+// B813's UI team search is registered by its own router and absent from the shared route tables
+const TEAM_FILTER_UI_PATH: &str = "/team/filter/ui";
+
 // The diagnostics keep the master-key check and only need admitting past the route table
 const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
     "/health/readiness/details",
@@ -84,6 +87,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)

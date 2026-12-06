@@ -5,9 +5,10 @@ use crate::routes::tests::{empty_config, state_for};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use rstest::rstest;
+use secrecy::SecretString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -125,6 +126,33 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
         .await
         .unwrap();
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::ui("/team/filter/ui", true)]
+#[case::trailing_slash("/team/filter/ui/", false)]
+#[case::extra_segment("/team/filter/ui/extra", false)]
+fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[tokio::test]
+async fn team_filter_ui_passes_the_route_match_stage() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
+    let router = routes::router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let request = Request::builder()
+        .uri("/team/filter/ui")
+        .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[rstest]
