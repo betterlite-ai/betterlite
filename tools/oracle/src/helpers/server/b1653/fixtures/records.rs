@@ -9,6 +9,7 @@ use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 
 const AUDIT_ID: &str = "oracle-audit";
+const AUDIT_SECONDS: i64 = 1_767_323_045; // 2026-01-02T03:04:05Z, fixed so the compared row never carries the wall clock
 
 pub(crate) struct RecordingAudit {
     pub(crate) enabled: bool,
@@ -21,7 +22,10 @@ impl CoordinationRedisAudit for RecordingAudit {
     }
 
     fn submit(&self, entry: CoordinationRedisAuditEntry) -> AuditAdmission {
-        let record = pending_record(&entry, DateTime::default(), AUDIT_ID.to_owned());
+        let now = DateTime::from_timestamp(AUDIT_SECONDS, 0)
+            .unwrap_or_default()
+            .fixed_offset();
+        let record = pending_record(&entry, now, AUDIT_ID.to_owned());
         self.records
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
