@@ -3,13 +3,11 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, TimeZone as _, Utc};
+use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
-use serde_json::Number;
 use serde_json::error::Category;
 use serde_path_to_error::Segment;
-use speedate::{Date, DateTime as SpeedateDateTime, DateTimeConfig, TimeConfig, TimestampUnit};
 use thiserror::Error;
 
 const BODY: &str = "body";
@@ -17,8 +15,6 @@ const JSON_DECODE_ERROR: &str = "JSON decode error";
 const MODEL_GROUP_PARAM: &str = "model_group";
 const START_DATE_PARAM: &str = "start_date";
 const END_DATE_PARAM: &str = "end_date";
-const START_TIME_FIELD: &str = "startTime";
-const END_TIME_FIELD: &str = "endTime";
 
 // the two required-for-chart date strings and the required model group, read as plain query strings
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -63,60 +59,27 @@ fn same_api_key(left_key: Option<&SecretString>, right_key: Option<&SecretString
     }
 }
 
+// betterlite_models::finops_datetime is pub(crate), so the shared parser is compiled in from its source
+#[path = "../../../../betterlite-models/src/finops_datetime.rs"]
+mod finops_datetime;
+
 // the body as JSON carries a string, number or null per timestamp, and a string key
 #[derive(Deserialize)]
 struct RawEndUserSpendBody {
     #[serde(default)]
     api_key: Option<SecretString>,
-    #[serde(default, rename = "startTime")]
-    start_time: Option<TimeInput>,
-    #[serde(default, rename = "endTime")]
-    end_time: Option<TimeInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum TimeInput {
-    Text(String),
-    Number(Number),
-}
-
-// pydantic reads a datetime from an ISO string, a date, a numeric epoch or null
-fn optional_time(
-    time: Option<TimeInput>,
-    field: &'static str,
-) -> Result<Option<DateTime<Utc>>, BodyError> {
-    let Some(value) = time else {
-        return Ok(None);
-    };
-    parse_time(value).map(Some).map_err(|source| BodyError {
-        issue_type: "value_error",
-        loc: vec![BODY.to_owned(), field.to_owned()],
-        msg: source.to_string(),
-    })
-}
-
-fn parse_time(input: TimeInput) -> Result<DateTime<Utc>, speedate::ParseError> {
-    let text = match input {
-        TimeInput::Text(text) => text,
-        TimeInput::Number(number) => number.to_string(),
-    };
-    let config = DateTimeConfig {
-        timestamp_unit: TimestampUnit::Infer,
-        time_config: TimeConfig::default(),
-    };
-    let parsed = SpeedateDateTime::parse_str_with_config(&text, &config).or_else(|_source| {
-        let date = Date::parse_str(&text)?;
-        SpeedateDateTime::parse_str_with_config(&format!("{date}T00:00:00"), &config)
-    })?;
-    let nanoseconds = parsed
-        .time
-        .microsecond
-        .checked_mul(1_000)
-        .ok_or(speedate::ParseError::TimeTooLarge)?;
-    Utc.timestamp_opt(parsed.timestamp_tz(), nanoseconds)
-        .single()
-        .ok_or(speedate::ParseError::TimeTooLarge)
+    #[serde(
+        default,
+        rename = "startTime",
+        deserialize_with = "finops_datetime::deserialize_optional_datetime"
+    )]
+    start_time: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        rename = "endTime",
+        deserialize_with = "finops_datetime::deserialize_optional_datetime"
+    )]
+    end_time: Option<DateTime<Utc>>,
 }
 
 // FastAPI's request validation error: one issue with the path into the body that failed
@@ -179,8 +142,8 @@ pub fn decode_end_users_body(bytes: &[u8]) -> Result<EndUserSpendBody, BodyError
     })?;
     Ok(EndUserSpendBody {
         api_key: raw.api_key,
-        start_time: optional_time(raw.start_time, START_TIME_FIELD)?,
-        end_time: optional_time(raw.end_time, END_TIME_FIELD)?,
+        start_time: raw.start_time,
+        end_time: raw.end_time,
     })
 }
 
