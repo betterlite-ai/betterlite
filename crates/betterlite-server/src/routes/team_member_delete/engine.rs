@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
@@ -9,10 +8,10 @@ use betterlite_auth::auth_invalidation::ports::AuthInvalidationCache;
 use betterlite_auth::auth_invalidation::ports::SpendCounterCache;
 use betterlite_auth::auth_invalidation::ports::UsageInvalidationCache;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
+use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
-use betterlite_auth::auth_pubsub::eviction::LocalEviction;
-use betterlite_auth::auth_pubsub::message::Invalidation;
+use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
+use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::settings::JsonValue;
@@ -142,34 +141,13 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
         auth,
         usage: Some(usage),
         spend,
-        transport: Arc::new(LocalOnlyTransport),
+        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
+            tasks: PublishTasks::default(),
+            endpoint: None,
+        }),
         clock: Arc::new(InvalidationClock),
         access_group_ttl: settings.management_object_ttl,
     })
-}
-
-struct LocalOnlyTransport;
-
-#[async_trait]
-impl InvalidationTransport for LocalOnlyTransport {
-    async fn publish(&self, _cache_key: &str, _new_value: Option<f64>, _ttl: Option<f64>) {}
-
-    async fn evict_and_broadcast(&self, cache_keys: &[String], local: &dyn LocalEviction) {
-        for cache_key in cache_keys {
-            let invalidation = Invalidation {
-                cache_key: cache_key.clone(),
-                new_value: None,
-                ttl: None,
-            };
-            if let Err(error) = local.apply(invalidation) {
-                tracing::warn!(
-                    subject = cache_key.as_str(),
-                    error = %error,
-                    "Failed to evict cached entry {cache_key}; a stale object may be served until its TTL expires: {error}"
-                );
-            }
-        }
-    }
 }
 
 struct NoCallbacks;
