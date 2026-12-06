@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
@@ -38,6 +38,8 @@ pub(crate) struct Input {
     #[serde(default)]
     body: String,
     #[serde(default)]
+    content_type: String,
+    #[serde(default)]
     general_settings: ConfigValues,
     database_row: Option<ConfigValues>,
     #[serde(default)]
@@ -57,7 +59,11 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input.operation.as_str() {
-            "decode" => Ok(decode_answer(&input.body)),
+            "decode" => {
+                let content_type =
+                    HeaderValue::try_from(input.content_type.as_str()).map_err(failure)?;
+                Ok(decode_answer(&input.body, &content_type))
+            }
             "routes" => Ok(routes_answer()),
             _ => runtime()?.block_on(observe(input)),
         }
@@ -71,8 +77,8 @@ fn runtime() -> Result<Runtime, Box<HelperError>> {
         .map_err(failure)
 }
 
-fn decode_answer(body: &str) -> JsonValue {
-    match decode_allowed_ip_request(body.as_bytes()) {
+fn decode_answer(body: &str, content_type: &HeaderValue) -> JsonValue {
+    match decode_allowed_ip_request(Some(content_type), body.as_bytes()) {
         Ok(request) => json!({
             "status": 200,
             "body": {"ip": request.ip},
@@ -174,9 +180,9 @@ async fn observe(input: &Input) -> HelperResult {
     });
     let audit = Arc::new(FakeAudit::default());
     let state = AllowedIpState {
-        overlay: overlay.clone(),
+        overlay: Arc::clone(&overlay),
         general_settings: Arc::new(Mutex::new(store_for(input))),
-        audit: audit.clone(),
+        audit: Arc::clone(&audit),
         database_connected: input.database_connected,
         store_model_in_db: input.store_model_in_db,
     };

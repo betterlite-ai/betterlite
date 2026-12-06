@@ -1,8 +1,9 @@
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
@@ -44,18 +45,19 @@ pub(super) fn get_response(
 pub(super) async fn edit_response(
     state: &AllowedIpState,
     caller: Option<Extension<AuthContext>>,
+    headers: &HeaderMap,
     body: Bytes,
     edit: RuntimeEdit,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let request = match decode_allowed_ip_request(&body) {
+    let request = match decode_allowed_ip_request(headers.get(CONTENT_TYPE), &body) {
         Ok(request) => request,
         Err(error) => return error.into_response(),
     };
-    let caller = caller_identity(&context.principal);
-    let outcome = service::edit_allowed_ip(state, &request.ip, &caller, edit).await;
+    let identity = caller_identity(&context.principal);
+    let outcome = service::edit_allowed_ip(state, &request.ip, &identity, edit).await;
     match outcome {
         Ok(()) => success(&request.ip, edit),
         Err(error) => error.into_response(),

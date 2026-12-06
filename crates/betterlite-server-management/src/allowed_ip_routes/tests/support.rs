@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -39,7 +40,8 @@ impl FakeOverlay {
 #[async_trait]
 impl ConfigOverlayPort for FakeOverlay {
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
-        *self.reloads.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut reloads = self.reloads.lock().unwrap_or_else(PoisonError::into_inner);
+        *reloads = reloads.saturating_add(1);
         let reload_error = *self
             .reload_error
             .lock()
@@ -61,10 +63,7 @@ impl ConfigOverlayPort for FakeOverlay {
             .save_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match save_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        save_error.map_or(Ok(()), Err)
     }
 }
 
@@ -125,9 +124,9 @@ pub(super) fn harness() -> Harness {
     let overlay = Arc::new(FakeOverlay::default());
     let audit = Arc::new(FakeAudit::default());
     let state = AllowedIpState {
-        overlay: overlay.clone(),
-        general_settings: store.clone(),
-        audit: audit.clone(),
+        overlay: Arc::clone(&overlay),
+        general_settings: Arc::clone(&store),
+        audit: Arc::clone(&audit),
         database_connected: true,
         store_model_in_db: true,
     };
@@ -271,14 +270,34 @@ pub(super) async fn send(
             principal: principal(),
         });
     }
+    exchange(harness, request).await
+}
+
+pub(super) async fn post_with_content_type(
+    harness: &Harness,
+    path: &str,
+    body: &str,
+    content_type: &str,
+) -> (StatusCode, JsonValue) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(CONTENT_TYPE, content_type)
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    request.extensions_mut().insert(AuthContext {
+        principal: principal(),
+    });
+    exchange(harness, request).await
+}
+
+async fn exchange(harness: &Harness, request: Request<Body>) -> (StatusCode, JsonValue) {
     let response = routes(harness.state.clone())
         .oneshot(request)
         .await
         .unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 

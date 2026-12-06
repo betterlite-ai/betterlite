@@ -2,6 +2,7 @@ use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use betterlite_server_base::auth_context::AuthContext;
 
@@ -76,18 +77,34 @@ pub const ROUTES: [RouteSpec; 3] = [
 ];
 
 pub fn routes(state: AllowedIpState) -> Router {
-    let get_ips = |State(state): State<AllowedIpState>, caller: Option<Extension<AuthContext>>| async move {
-        handlers::get_response(&state, caller)
+    let get_ips = |State(routed): State<AllowedIpState>, caller: Option<Extension<AuthContext>>| async move {
+        handlers::get_response(&routed, caller)
     };
-    let add = |State(state): State<AllowedIpState>,
+    let add = |State(routed): State<AllowedIpState>,
                caller: Option<Extension<AuthContext>>,
+               headers: HeaderMap,
                body: Bytes| async move {
-        handlers::edit_response(&state, caller, body, RuntimeEdit::Add).await
+        Box::pin(handlers::edit_response(
+            &routed,
+            caller,
+            &headers,
+            body,
+            RuntimeEdit::Add,
+        ))
+        .await
     };
-    let delete = |State(state): State<AllowedIpState>,
+    let delete = |State(routed): State<AllowedIpState>,
                   caller: Option<Extension<AuthContext>>,
+                  headers: HeaderMap,
                   body: Bytes| async move {
-        handlers::edit_response(&state, caller, body, RuntimeEdit::Delete).await
+        Box::pin(handlers::edit_response(
+            &routed,
+            caller,
+            &headers,
+            body,
+            RuntimeEdit::Delete,
+        ))
+        .await
     };
     Router::new()
         .route(GET_ALLOWED_IPS_PATH, get(get_ips))

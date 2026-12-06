@@ -1,10 +1,11 @@
 use axum::http::StatusCode;
 use rstest::rstest;
 
-use super::support::{config_from_str, harness, ip_array, send, value};
+use super::support::{config_from_str, harness, ip_array, post_with_content_type, send, value};
 use crate::allowed_ip_routes::overlay::ConfigOverlayPortError;
 use crate::allowed_ip_routes::{
-    ADD_ALLOWED_IP_PATH, DELETE_ALLOWED_IP_PATH, GET_ALLOWED_IPS_PATH, ROUTES, RouteMethod, TAG,
+    ADD_ALLOWED_IP_PATH, DELETE_ALLOWED_IP_PATH, GET_ALLOWED_IPS_PATH, ROUTES, RouteMethod,
+    RouteSpec, TAG,
 };
 
 const INTERNAL_BODY: &str =
@@ -107,6 +108,69 @@ async fn invalid_bodies_answer_422(
     assert_eq!(answer["detail"][0]["type"], issue);
     assert_eq!(answer["detail"][0]["loc"], value(loc));
     assert_eq!(answer["detail"][0]["msg"], message);
+}
+
+#[rstest]
+#[case::json("application/json")]
+#[case::json_subtype("application/vnd.api+json")]
+#[case::empty("")]
+#[tokio::test]
+async fn json_content_types_parse_the_body_as_json(#[case] content_type: &str) {
+    let harness = harness();
+    let (status, answer) = post_with_content_type(
+        &harness,
+        ADD_ALLOWED_IP_PATH,
+        r#"{"ip":"10.0.0.1"}"#,
+        content_type,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        value(r#"{"message":"IP 10.0.0.1 address added successfully","status":"success"}"#)
+    );
+    assert_eq!(harness.runtime(), ip_array(&["10.0.0.1"]));
+}
+
+#[rstest]
+#[case::form("application/x-www-form-urlencoded", "ip=10.0.0.1")]
+#[case::form_json("application/x-www-form-urlencoded", r#"{"ip":"10.0.0.1"}"#)]
+#[case::text("text/plain", r#"{"ip":"10.0.0.1"}"#)]
+#[case::text_json("text/json", r#"{"ip":"10.0.0.1"}"#)]
+#[tokio::test]
+async fn non_json_content_types_are_not_a_dictionary(
+    #[case] content_type: &str,
+    #[case] body: &str,
+) {
+    let harness = harness();
+    let (status, answer) =
+        post_with_content_type(&harness, ADD_ALLOWED_IP_PATH, body, content_type).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["detail"][0]["type"], "model_attributes_type");
+    assert_eq!(answer["detail"][0]["loc"], value(r#"["body"]"#));
+    assert_eq!(
+        answer["detail"][0]["msg"],
+        "Input should be a valid dictionary or object to extract fields from"
+    );
+    assert_eq!(harness.reloads(), 0);
+    assert_eq!(harness.runtime(), value("null"));
+}
+
+#[tokio::test]
+async fn an_empty_form_body_is_a_missing_body() {
+    let harness = harness();
+    let (status, answer) = post_with_content_type(
+        &harness,
+        ADD_ALLOWED_IP_PATH,
+        "",
+        "application/x-www-form-urlencoded",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["detail"][0]["type"], "missing");
+    assert_eq!(answer["detail"][0]["loc"], value(r#"["body"]"#));
+    assert_eq!(answer["detail"][0]["msg"], "Field required");
+    assert_eq!(harness.reloads(), 0);
 }
 
 #[tokio::test]
@@ -374,6 +438,15 @@ async fn delete_reload_failure_answers_the_unhandled_500_envelope() {
     assert_eq!(harness.saved(), None);
 }
 
+fn assert_post_route(route: RouteSpec, path: &str) {
+    assert_eq!(route.path, path);
+    assert_eq!(route.method, RouteMethod::Post);
+    assert_eq!(route.method.as_str(), "POST");
+    assert!(route.documented);
+    assert!(route.authenticated);
+    assert_eq!(route.tag, TAG);
+}
+
 #[test]
 fn get_is_hidden_and_every_route_authenticates() {
     assert_eq!(ROUTES.len(), 3);
@@ -384,18 +457,6 @@ fn get_is_hidden_and_every_route_authenticates() {
     assert!(!get.documented);
     assert!(get.authenticated);
     assert_eq!(get.tag, TAG);
-    let add = ROUTES[1];
-    assert_eq!(add.path, ADD_ALLOWED_IP_PATH);
-    assert_eq!(add.method, RouteMethod::Post);
-    assert_eq!(add.method.as_str(), "POST");
-    assert!(add.documented);
-    assert!(add.authenticated);
-    assert_eq!(add.tag, TAG);
-    let delete = ROUTES[2];
-    assert_eq!(delete.path, DELETE_ALLOWED_IP_PATH);
-    assert_eq!(delete.method, RouteMethod::Post);
-    assert_eq!(delete.method.as_str(), "POST");
-    assert!(delete.documented);
-    assert!(delete.authenticated);
-    assert_eq!(delete.tag, TAG);
+    assert_post_route(ROUTES[1], ADD_ALLOWED_IP_PATH);
+    assert_post_route(ROUTES[2], DELETE_ALLOWED_IP_PATH);
 }

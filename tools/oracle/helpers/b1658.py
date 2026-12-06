@@ -1,11 +1,12 @@
 import asyncio
 import copy
+import email.message
 import json
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from types import ModuleType
-from typing import Final, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
@@ -24,6 +25,7 @@ JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 class Input(TypedDict):
     operation: str
     body: str
+    content_type: NotRequired[str]
     general_settings: dict[str, JsonValue]
     database_row: dict[str, JsonValue] | None
     config: dict[str, JsonValue]
@@ -131,12 +133,29 @@ def empty_answer(status: int, body: JsonValue) -> Answer:
     }
 
 
-def decode_answer(body: str) -> Answer:
+def decode_answer(body: str, content_type: str) -> Answer:
+    encoded = body.encode()
     try:
-        model = proxy_setting_endpoints.IPAddress.model_validate_json(body.encode())
+        model = (
+            proxy_setting_endpoints.IPAddress.model_validate_json(encoded)
+            if reads_as_json(content_type)
+            else proxy_setting_endpoints.IPAddress.model_validate(encoded)
+        )
     except ValidationError:
         return empty_answer(422, {"detail": []})
     return empty_answer(200, {"ip": model.ip})
+
+
+# fastapi/routing.py's body dispatch at the pin, with LiteLLM's strict_content_type=False
+def reads_as_json(content_type: str) -> bool:
+    if not content_type:
+        return True
+    message = email.message.Message()
+    message["content-type"] = content_type
+    if message.get_content_maintype() != "application":
+        return False
+    subtype = message.get_content_subtype()
+    return subtype == "json" or subtype.endswith("+json")
 
 
 def route_views(routes: list[BaseRoute]) -> list[RouteView]:
@@ -229,7 +248,10 @@ def observe(input_value: Input) -> Answer:
 
 def run(input_value: Input) -> Answer:
     if input_value["operation"] == "decode":
-        return decode_answer(input_value["body"])
+        content_type = input_value.get("content_type")
+        if content_type is None:
+            content_type = ""
+        return decode_answer(input_value["body"], content_type)
     if input_value["operation"] == "routes":
         return routes_answer()
     return observe(input_value)
