@@ -71,6 +71,26 @@ pub trait WebSocketRelayPort: Send + Sync {
     async fn relay(&self, args: &WebSocketArgs, client: &dyn ClientSocket, auth: &UserAPIKeyAuth);
 }
 
+pub async fn relay_authorized_socket(
+    socket: &dyn RouteSocket,
+    key: &UserAPIKeyAuth,
+    relay: &dyn WebSocketRelayPort,
+    authorization: String,
+    target: String,
+) {
+    let mut custom_headers = IndexMap::new();
+    custom_headers.insert("Authorization".to_owned(), authorization);
+    let args = WebSocketArgs {
+        target,
+        custom_headers,
+        forward_headers: false,
+        endpoint: Some(socket.path().to_owned()),
+        cost_per_request: None,
+        accept_websocket: false,
+    };
+    relay.relay(&args, socket, key).await;
+}
+
 #[async_trait]
 pub trait ModelAllowlistPort: Send + Sync {
     async fn model_allowlists(&self, auth: &UserAPIKeyAuth) -> Vec<Vec<String>>;

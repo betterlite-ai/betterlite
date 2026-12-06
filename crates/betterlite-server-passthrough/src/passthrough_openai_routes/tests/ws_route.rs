@@ -39,6 +39,25 @@ fn frame(events: &[SocketEvent]) -> Frame {
     serde_json::from_str(text).expect("the refusal frame parses")
 }
 
+fn assert_refusal(events: &[SocketEvent], accepted: Option<&str>, message: &str, reason: &str) {
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[0],
+        SocketEvent::Accepted(accepted.map(str::to_owned))
+    );
+    let parsed = frame(events);
+    assert_eq!(parsed.kind, "error");
+    assert_eq!(parsed.error.kind, "invalid_request_error");
+    assert_eq!(parsed.error.message, message);
+    assert_eq!(
+        events[2],
+        SocketEvent::Closed {
+            code: 1008,
+            reason: reason.to_owned(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn ws_route_refusal_frame_and_1008_close_when_disabled() {
     let socket = Arc::new(ScriptedSocket::new(
@@ -63,22 +82,11 @@ async fn ws_route_refusal_frame_and_1008_close_when_disabled() {
     )
     .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let events = socket.events();
-    assert_eq!(events.len(), 3);
-    assert_eq!(
-        events[0],
-        SocketEvent::Accepted(Some("realtime".to_owned()))
-    );
-    let refusal = frame(&events);
-    assert_eq!(refusal.kind, "error");
-    assert_eq!(refusal.error.kind, "invalid_request_error");
-    assert_eq!(refusal.error.message, DISABLED_WS_MESSAGE);
-    assert_eq!(
-        events[2],
-        SocketEvent::Closed {
-            code: 1008,
-            reason: DISABLED_WS_CLOSE_REASON.to_owned(),
-        }
+    assert_refusal(
+        &socket.events(),
+        Some("realtime"),
+        DISABLED_WS_MESSAGE,
+        DISABLED_WS_CLOSE_REASON,
     );
     assert!(relay.calls().is_empty());
     assert_eq!(allowlists.calls(), 0);
@@ -104,15 +112,11 @@ async fn ws_route_restricted_key_is_refused() {
     )
     .await;
     let events = socket.events();
-    assert_eq!(events[0], SocketEvent::Accepted(None));
-    let refusal = frame(&events);
-    assert_eq!(refusal.error.message, RESTRICTED_WS_MESSAGE);
-    assert_eq!(
-        events[2],
-        SocketEvent::Closed {
-            code: 1008,
-            reason: RESTRICTED_WS_CLOSE_REASON.to_owned(),
-        }
+    assert_refusal(
+        &events,
+        None,
+        RESTRICTED_WS_MESSAGE,
+        RESTRICTED_WS_CLOSE_REASON,
     );
     assert!(relay.calls().is_empty());
 }

@@ -16,13 +16,13 @@ use betterlite_core::api::deepgram::listen_metadata::target::{
     ListenTarget, parse_listen_target, websocket_target,
 };
 use betterlite_models::catalog::ModelCatalog;
-use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_openai_routes::negotiated_subprotocol;
 use crate::passthrough_openai_routes::socket::{
-    RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs, WebSocketRelayPort,
+    RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketRelayPort,
+    relay_authorized_socket,
 };
 
 const MISSING_KEY: &str =
@@ -77,12 +77,7 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
         return Response::new(Body::empty());
     };
     accept_with_subprotocol(socket.as_ref()).await;
-    let callbacks = query.callback_params();
-    if !callbacks.is_empty() {
-        let reason = format!(
-            "Deepgram callback delivery is not supported through the proxy: remove {}",
-            callbacks.join(", ")
-        );
+    if let Some(reason) = query_rejection(&query) {
         close_socket(socket.as_ref(), 1008, &reason).await;
         return Response::new(Body::empty());
     }
@@ -95,29 +90,35 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
             return Response::new(Body::empty());
         }
     };
-    if !is_priced(deps.catalog.as_ref(), &parsed) {
-        let reason = format!(
-            "No streaming price for '{PROVIDER}/{}': add it to the model cost map to enable it",
-            pricing_model(&parsed)
-        );
+    if let Some(reason) = pricing_rejection(deps.catalog.as_ref(), &parsed) {
         close_socket(socket.as_ref(), 1008, &reason).await;
         return Response::new(Body::empty());
     }
-    let mut custom_headers = IndexMap::new();
-    custom_headers.insert(
-        "Authorization".to_owned(),
-        format!("Token {}", api_key.expose_secret()),
-    );
-    let args = WebSocketArgs {
-        target,
-        custom_headers,
-        forward_headers: false,
-        endpoint: Some(socket.path().to_owned()),
-        cost_per_request: None,
-        accept_websocket: false,
-    };
-    deps.relay.relay(&args, socket.as_ref(), &key).await;
+    let relay = deps.relay.as_ref();
+    let authorization = format!("Token {}", api_key.expose_secret());
+    relay_authorized_socket(socket.as_ref(), &key, relay, authorization, target).await;
     Response::new(Body::empty())
+}
+
+fn query_rejection(query: &ListenQuery) -> Option<String> {
+    let callbacks = query.callback_params();
+    if callbacks.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Deepgram callback delivery is not supported through the proxy: remove {}",
+        callbacks.join(", ")
+    ))
+}
+
+fn pricing_rejection(catalog: &ModelCatalog, parsed: &ListenTarget) -> Option<String> {
+    if is_priced(catalog, parsed) {
+        return None;
+    }
+    Some(format!(
+        "No streaming price for '{PROVIDER}/{}': add it to the model cost map to enable it",
+        pricing_model(parsed)
+    ))
 }
 
 fn listen_target(
