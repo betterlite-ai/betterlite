@@ -346,6 +346,23 @@ async fn model_activity_sorts_each_groups_days_and_sums_them() {
 }
 
 #[tokio::test]
+async fn model_activity_keeps_the_group_on_each_daily_entry() {
+    let rows = vec![model_row(Some("gpt"), midnight(1, 10), 2, 20)];
+    let store = store(Some(Vec::new()), Some(rows), Some(Vec::new()));
+    let reply = call(
+        &format!("{MODEL}{DATES}"),
+        Some(&master_key()),
+        state(Some(&store), None),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.text(),
+        r#"[{"model":"gpt","daily_data":[{"model_group":"gpt","date":"Jan 10","api_requests":2,"total_tokens":20}],"sum_api_requests":2,"sum_total_tokens":20}]"#
+    );
+}
+
+#[tokio::test]
 async fn model_activity_no_rows_answers_an_empty_array() {
     let store = all_routes();
     let reply = call(
