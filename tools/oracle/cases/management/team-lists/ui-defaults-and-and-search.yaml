@@ -11,6 +11,11 @@ database:
     teams:
       - {team_id: alpha, team_alias: Alpha Team}
       - {team_id: beta, team_alias: Beta Team}
+    # pinned so the created_at order is not a tie
+    scim:
+      teams:
+        - {team_id: alpha, created_at: "2024-01-01T00:00:00", updated_at: "2024-01-01T00:00:00"}
+        - {team_id: beta, created_at: "2024-01-02T00:00:00", updated_at: "2024-01-02T00:00:00"}
 steps:
   - request:
       method: GET

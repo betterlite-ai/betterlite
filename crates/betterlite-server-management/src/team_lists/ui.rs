@@ -2,7 +2,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError};
-use serde_json::Number;
 use tokio_postgres::types::ToSql;
 
 use crate::key_query_plan::sql::SqlValue;
@@ -11,6 +10,7 @@ use crate::team_list_query::sql::render_where;
 
 use super::UiError;
 use super::params::UiParams;
+use super::{TEAM_FLOAT_FIELDS, normalize_prisma_row};
 
 // the relations the generated Prisma model dumps as null when the query did not include them
 const UI_RELATION_FIELDS: [&str; 4] = [
@@ -19,19 +19,6 @@ const UI_RELATION_FIELDS: [&str; 4] = [
     "object_permission",
     "projects",
 ];
-// Prisma hands Float columns to Python as floats, so the response writes 0.0 where jsonb writes 0
-const UI_FLOAT_FIELDS: [&str; 3] = ["spend", "max_budget", "soft_budget"];
-// the generated Prisma model validates a NULL required list into an empty list
-const UI_REQUIRED_LIST_FIELDS: [&str; 7] = [
-    "admins",
-    "members",
-    "models",
-    "team_member_permissions",
-    "access_group_ids",
-    "policies",
-    "default_team_member_models",
-];
-
 // ui_view_teams returns the stored rows; FastAPI serializes the generated Prisma model with its relations null and Float columns as floats
 pub async fn ui_view_teams(
     client: PrismaClient<'_>,
@@ -66,23 +53,7 @@ fn prisma_team_row(bytes: &[u8]) -> Result<TeamRecord, UiError> {
         .map_err(UiError::Record)?
         .ok_or(TeamRecordError::NotAnObject)
         .map_err(UiError::Record)?;
-    for name in UI_FLOAT_FIELDS {
-        let Some(JsonData::Number(number)) = record.fields.get_mut(name) else {
-            continue;
-        };
-        let Some(float) = number.as_f64().and_then(Number::from_f64) else {
-            continue;
-        };
-        *number = float;
-    }
-    for name in UI_REQUIRED_LIST_FIELDS {
-        let Some(value) = record.fields.get_mut(name) else {
-            continue;
-        };
-        if matches!(value, JsonData::Null) {
-            *value = JsonData::Array(Vec::new());
-        }
-    }
+    normalize_prisma_row(&mut record, &TEAM_FLOAT_FIELDS);
     for name in UI_RELATION_FIELDS {
         record
             .fields

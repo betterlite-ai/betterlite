@@ -12,6 +12,12 @@ database:
       - {team_id: team-a, team_alias: A}
       - {team_id: team-b, team_alias: B}
       - {team_id: team-c, team_alias: C}
+    # pinned so the default created_at order is not a tie
+    scim:
+      teams:
+        - {team_id: team-a, created_at: "2024-01-01T00:00:00", updated_at: "2024-01-01T00:00:00"}
+        - {team_id: team-b, created_at: "2024-01-02T00:00:00", updated_at: "2024-01-02T00:00:00"}
+        - {team_id: team-c, created_at: "2024-01-03T00:00:00", updated_at: "2024-01-03T00:00:00"}
 steps:
   - request:
       method: GET

@@ -274,6 +274,8 @@ async fn no_results_short_circuit() {
         .await;
     let users = user_lookup(&fixture.store);
     let mut params = v2_params();
+    // LiteLLM reads the membership filter for the caller's own id; an unset user_id is a 401 before any query
+    params.user_id = Some("u1".to_owned());
     params.page = 3;
     params.page_size = 7;
     let response = list_team_v2(&users, &regular("u1"), fixture.client(), &params)
@@ -443,6 +445,60 @@ async fn deleted_page_projection() {
     assert!(!text.contains("members_count"));
     assert!(!text.contains("keys_count"));
     assert!(!text.contains("litellm_model_table"));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn null_required_lists_read_as_empty() {
+    // the generated Prisma client validates a NULL required list into [] before either list route decodes the row
+    let fixture = database(&raw_team_insert("raw", "Raw", "[]", "2024-01-01 00:00:00")).await;
+    let users = user_lookup(&fixture.store);
+    let response = list_team_v2(&users, &admin(), fixture.client(), &v2_params())
+        .await
+        .unwrap();
+    let v2_row = item(&response.teams[0]);
+    assert!(v2_row.team.fields.base.admins.is_empty());
+    assert!(v2_row.team.fields.base.members.is_empty());
+    assert!(v2_row.team.fields.base.models.is_empty());
+    let legacy_rows = list_team(&users, &admin(), fixture.client(), &LegacyParams::default())
+        .await
+        .unwrap();
+    let legacy_row = &legacy_rows[0].team.fields.base;
+    assert!(legacy_row.admins.is_empty());
+    assert!(legacy_row.members.is_empty());
+    assert!(legacy_row.models.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn stored_floats_read_as_floats() {
+    // the generated Prisma client hands a Float column to Python as a float, so 0 reaches the body as 0.0
+    let fixture = database(
+        &[
+            team_insert("t1", "One", None, &["u1"], "2024-01-01 00:00:00"),
+            membership_row_insert("u1", "t1"),
+            key_insert("k1", "t1"),
+        ]
+        .concat(),
+    )
+    .await;
+    let users = user_lookup(&fixture.store);
+    let response = list_team_v2(&users, &admin(), fixture.client(), &v2_params())
+        .await
+        .unwrap();
+    let v2_text = serde_json::to_string(&response.teams[0]).unwrap();
+    assert!(v2_text.contains("\"spend\":0.0"));
+    let legacy_rows = list_team(&users, &admin(), fixture.client(), &LegacyParams::default())
+        .await
+        .unwrap();
+    let legacy_text = serde_json::to_string(&legacy_rows[0]).unwrap();
+    assert!(legacy_text.contains("\"total_spend\":0.0"));
+    let JsonData::Object(key) = &legacy_rows[0].keys[0] else {
+        panic!("a stored key row is an object");
+    };
+    assert_eq!(key.get("models"), Some(&JsonData::Array(Vec::new())));
+    let key_text = serde_json::to_string(key).unwrap();
+    assert!(key_text.contains("\"spend\":0.0"));
     fixture.close().await;
 }
 
@@ -619,9 +675,18 @@ async fn legacy_memberships_and_keys() {
     assert_eq!(rows[0].keys.len(), 1);
     assert_eq!(key_team_id(&rows[0].keys[0]), "t2");
     assert_eq!(rows[1].team_memberships.len(), 1);
-    assert_eq!(rows[1].team_memberships[0].user_id, "u1");
-    assert_eq!(rows[1].team_memberships[0].team_id, "t1");
-    assert!(rows[1].team_memberships[0].budget_id.is_none());
+    let JsonData::Object(membership) = &rows[1].team_memberships[0] else {
+        panic!("a stored membership row is an object");
+    };
+    assert_eq!(
+        membership.get("user_id"),
+        Some(&JsonData::String("u1".to_owned()))
+    );
+    assert_eq!(
+        membership.get("team_id"),
+        Some(&JsonData::String("t1".to_owned()))
+    );
+    assert_eq!(membership.get("budget_id"), Some(&JsonData::Null));
     assert_eq!(rows[1].keys.len(), 2);
     assert!(rows[1].keys.iter().all(|key| key_team_id(key) == "t1"));
     fixture.close().await;

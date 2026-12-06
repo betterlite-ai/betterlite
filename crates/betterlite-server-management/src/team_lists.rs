@@ -1,7 +1,9 @@
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError};
 use deadpool_postgres::Client;
+use serde_json::Number;
 
 use crate::team_fields::tables::{raw_team_table, team_table};
 use crate::team_limits::memberships::MembershipError;
@@ -31,8 +33,8 @@ pub enum TeamListError {
     Memberships(#[from] MembershipError),
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("a stored team key row cannot be read")]
-    KeyRow(#[source] serde_json::Error),
+    #[error("a stored team list row cannot be read")]
+    StoredRow(#[source] serde_json::Error),
 }
 
 impl TeamListError {
@@ -53,7 +55,7 @@ impl TeamListError {
             | Self::InvalidStatus
             | Self::Memberships(_)
             | Self::Database(_)
-            | Self::KeyRow(_) => None,
+            | Self::StoredRow(_) => None,
         }
     }
 }
@@ -64,6 +66,43 @@ pub enum UiError {
     Database(#[from] DbError),
     #[error("a stored team row cannot be decoded")]
     Record(#[from] TeamRecordError),
+}
+
+// the generated Prisma client validates a NULL required list into an empty list, for every team and key model this task reads
+const REQUIRED_LIST_FIELDS: [&str; 9] = [
+    "admins",
+    "members",
+    "models",
+    "team_member_permissions",
+    "access_group_ids",
+    "policies",
+    "default_team_member_models",
+    "allowed_cache_controls",
+    "allowed_routes",
+];
+
+// Prisma hands a Float column to Python as a float, so a response writes 0.0 where jsonb writes 0
+pub(super) const TEAM_FLOAT_FIELDS: [&str; 3] = ["spend", "max_budget", "soft_budget"];
+
+// a stored row reaches the response models the way Prisma's generated client reads it
+pub(super) fn normalize_prisma_row(record: &mut TeamRecord, float_fields: &[&str]) {
+    for name in REQUIRED_LIST_FIELDS {
+        let Some(value) = record.fields.get_mut(name) else {
+            continue;
+        };
+        if matches!(value, JsonData::Null) {
+            *value = JsonData::Array(Vec::new());
+        }
+    }
+    for name in float_fields {
+        let Some(JsonData::Number(number)) = record.fields.get_mut(*name) else {
+            continue;
+        };
+        let Some(float) = number.as_f64().and_then(Number::from_f64) else {
+            continue;
+        };
+        *number = float;
+    }
 }
 
 // the team table read opens its session through the same store the rest of the team reads use

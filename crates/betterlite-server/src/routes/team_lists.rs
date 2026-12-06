@@ -223,7 +223,7 @@ fn route_failure(error: &TeamListError) -> Response {
         TeamListError::Query(_)
         | TeamListError::Memberships(_)
         | TeamListError::Database(_)
-        | TeamListError::KeyRow(_) => internal_error(),
+        | TeamListError::StoredRow(_) => internal_error(),
     }
 }
 

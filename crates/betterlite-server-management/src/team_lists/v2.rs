@@ -18,7 +18,7 @@ use crate::team_request_contracts::team_list::{TeamListEntry, TeamListResponse};
 
 use self::access_groups::enrich_access_groups;
 use super::params::V2Params;
-use super::{TeamListError, team_session};
+use super::{TEAM_FLOAT_FIELDS, TeamListError, normalize_prisma_row, team_session};
 
 const LIVE_TABLE: &str = "LiteLLM_TeamTable";
 const DELETED_TABLE: &str = "LiteLLM_DeletedTeamTable";
@@ -228,7 +228,8 @@ fn records_of(rows: &[Row]) -> Result<Vec<TeamRecord>, TeamListQueryError> {
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
         let text: String = row.try_get(0).map_err(backend)?;
-        let record = TeamRecord::parse(text.as_bytes())?.ok_or(TeamRecordError::NotAnObject)?;
+        let mut record = TeamRecord::parse(text.as_bytes())?.ok_or(TeamRecordError::NotAnObject)?;
+        normalize_prisma_row(&mut record, &TEAM_FLOAT_FIELDS);
         records.push(record);
     }
     Ok(records)

@@ -16,7 +16,7 @@ use crate::team_list_query::TeamListRejection;
 use crate::team_list_query::lookup::org_admin_org_ids;
 
 use super::params::LegacyParams;
-use super::{TeamListError, team_session};
+use super::{TEAM_FLOAT_FIELDS, TeamListError, normalize_prisma_row, team_session};
 
 // _raw_team_db(TeamRepository).find_many(include={"litellm_model_table": True})
 const ORG_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_jsonb(m.*) AS litellm_model_table FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON t.\"model_id\" = m.\"id\" WHERE t.\"organization_id\" = ANY($1::text[])) x";
@@ -26,12 +26,16 @@ const TEAM_KEYS_SQL: &str = "SELECT (to_jsonb(t) || jsonb_build_object('litellm_
 
 const DEFAULT_ORGANIZATION: &str = "default_organization";
 
+// Prisma hands the key and membership Float columns to Python as floats, so a response writes 0.0 where jsonb writes 0
+const KEY_FLOAT_FIELDS: [&str; 3] = ["spend", "total_spend", "max_budget"];
+const MEMBERSHIP_FLOAT_FIELDS: [&str; 2] = ["spend", "total_spend"];
+
 // TeamListResponseObject: the team row, its memberships and every stored key row
 #[derive(Debug, Serialize)]
 pub struct TeamListResponseObject {
     #[serde(flatten)]
     pub team: LiteLLMTeamTable,
-    pub team_memberships: Vec<LiteLLMTeamMembership>,
+    pub team_memberships: Vec<JsonData>,
     pub keys: Vec<JsonData>,
 }
 
@@ -87,13 +91,30 @@ async fn response_row(
     let team_memberships = memberships
         .iter()
         .filter(|membership| Some(membership.team_id.as_str()) == id.as_deref())
-        .cloned()
-        .collect();
+        .map(membership_row)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(TeamListResponseObject {
         team,
         team_memberships,
         keys,
     }))
+}
+
+// LiteLLM answers with its own membership model, and LiteLLM reads the stored row into it first
+fn membership_row(membership: &LiteLLMTeamMembership) -> Result<JsonData, TeamListError> {
+    stored_row(
+        &serde_json::to_string(membership).map_err(TeamListError::StoredRow)?,
+        &MEMBERSHIP_FLOAT_FIELDS,
+    )
+}
+
+// a stored row reaches the response models the way Prisma's generated client reads it
+fn stored_row(text: &str, float_fields: &[&str]) -> Result<JsonData, TeamListError> {
+    let mut record = TeamRecord::parse(text.as_bytes())
+        .map_err(TeamListQueryError::from)?
+        .ok_or_else(|| TeamListQueryError::from(TeamRecordError::NotAnObject))?;
+    normalize_prisma_row(&mut record, float_fields);
+    Ok(JsonData::Object(record.fields.into_iter().collect()))
 }
 
 fn filter_organization(
@@ -169,9 +190,10 @@ async fn read_records(
     let mut records = Vec::with_capacity(rows.len());
     for row in &rows {
         let text: String = row.try_get(0).map_err(backend)?;
-        let record = TeamRecord::parse(text.as_bytes())
+        let mut record = TeamRecord::parse(text.as_bytes())
             .map_err(TeamListQueryError::from)?
             .ok_or_else(|| TeamListQueryError::from(TeamRecordError::NotAnObject))?;
+        normalize_prisma_row(&mut record, &TEAM_FLOAT_FIELDS);
         records.push(record);
     }
     Ok(records)
@@ -219,7 +241,7 @@ async fn read_keys(
     let mut keys = Vec::with_capacity(rows.len());
     for row in &rows {
         let text: String = row.try_get(0).map_err(backend)?;
-        keys.push(serde_json::from_str(&text).map_err(TeamListError::KeyRow)?);
+        keys.push(stored_row(&text, &KEY_FLOAT_FIELDS)?);
     }
     Ok(keys)
 }
