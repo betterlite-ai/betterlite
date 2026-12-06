@@ -141,32 +141,32 @@ pub(crate) fn run(
 
 fn run_step(service: &mut AdaptiveFeedback, input: &Input, step: &Step) -> StepOutput {
     match step {
-        Step::Success(step) => {
+        Step::Success(success) => {
             let observation = call_observation(
-                step.litellm_params.clone(),
-                &step.messages,
-                step.response.clone(),
+                success.litellm_params.clone(),
+                &success.messages,
+                success.response.clone(),
                 None,
                 None,
             );
-            let recorded = service.record(&observation, SUCCESS_STATUS, step.at_millis);
+            let recorded = service.record(&observation, SUCCESS_STATUS, success.at_millis);
             record_output(recorded.as_ref(), input)
         }
-        Step::Failure(step) => {
+        Step::Failure(failure) => {
             let observation = call_observation(
-                step.litellm_params.clone(),
-                &step.messages,
-                step.response.clone(),
-                step.response_status,
-                step.exception_status,
+                failure.litellm_params.clone(),
+                &failure.messages,
+                failure.response.clone(),
+                failure.response_status,
+                failure.exception_status,
             );
-            let status = failure_status(step.response_status, step.exception_status);
-            let recorded = service.record(&observation, status, step.at_millis);
+            let status = failure_status(failure.response_status, failure.exception_status);
+            let recorded = service.record(&observation, status, failure.at_millis);
             record_output(recorded.as_ref(), input)
         }
-        Step::Headers(step) => run_headers(step),
-        Step::Bulk(step) => {
-            run_bulk(service, step);
+        Step::Headers(headers) => run_headers(headers),
+        Step::Bulk(bulk) => {
+            run_bulk(service, bulk);
             StepOutput::Bulk
         }
     }
@@ -210,8 +210,8 @@ fn call_observation(
     }
 }
 
-fn record_output(recorded: Option<&RecordedCall>, input: &Input) -> StepOutput {
-    let Some(recorded) = recorded else {
+fn record_output(call: Option<&RecordedCall>, input: &Input) -> StepOutput {
+    let Some(recorded) = call else {
         return StepOutput::Record {
             state_deltas: Vec::new(),
             sessions: Vec::new(),
