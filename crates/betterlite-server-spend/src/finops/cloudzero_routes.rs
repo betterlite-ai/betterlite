@@ -39,6 +39,8 @@ pub fn routes(state: CloudZeroRoutesState) -> Router {
 mod auth_tests;
 #[path = "cloudzero_routes/tests/corpus_tests.rs"]
 mod corpus_tests;
+#[path = "cloudzero_routes/tests/database_backend_tests.rs"]
+mod database_backend_tests;
 #[path = "cloudzero_routes/tests/database_tests.rs"]
 mod database_tests;
 #[path = "cloudzero_routes/tests/decrypt_tests.rs"]
@@ -61,6 +63,8 @@ mod mask_tests;
 mod missing_settings_tests;
 #[path = "cloudzero_routes/tests/support.rs"]
 mod support;
+#[path = "cloudzero_routes/tests/transport_tests.rs"]
+mod transport_tests;
 #[path = "cloudzero_routes/tests/update_no_fields_tests.rs"]
 mod update_no_fields_tests;
 #[path = "cloudzero_routes/tests/update_settings_tests.rs"]
