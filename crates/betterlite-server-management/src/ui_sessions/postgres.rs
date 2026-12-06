@@ -13,7 +13,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use deadpool_postgres::GenericClient as _;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::types::{FromSql, ToSql};
 
 use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, UiSessionRows, UserPasswords};
@@ -37,7 +37,11 @@ pub struct PostgresUiSessions {
 #[async_trait]
 impl UserPasswords for PostgresUiSessions {
     async fn stored_password(&self, user_id: &str) -> Result<Option<String>, UiSessionError> {
-        query_optional_text(&self.store, USER_PASSWORD_SQL, &[&user_id]).await
+        let Some(record) = query_optional_row(&self.store, USER_PASSWORD_SQL, &[&user_id]).await
+        else {
+            return Ok(None);
+        };
+        column(&record, 0)
     }
 
     async fn write_password(&self, user_id: &str, hash: &str) -> Result<(), UiSessionError> {
@@ -68,10 +72,11 @@ impl UiSessionRows for PostgresUiSessions {
         &self,
         hashed_token: &str,
     ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
-        let Some(text) = query_optional_text(&self.store, SESSION_SQL, &[&hashed_token]).await?
+        let Some(record) = query_optional_row(&self.store, SESSION_SQL, &[&hashed_token]).await
         else {
             return Ok(None);
         };
+        let text: String = column(&record, 0)?;
         decode_token_record(text.as_bytes())
             .map(Some)
             .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))
@@ -117,22 +122,25 @@ impl SessionArchive for PostgresUiSessions {
     }
 }
 
-// One optional row's text: the read both the stored password and the single session lookup share.
-async fn query_optional_text(
+// One optional row: the stored-password lookup and the single session lookup share it.
+async fn query_optional_row(
     store: &PostgresStore,
     sql: &str,
     params: &[&(dyn ToSql + Sync)],
-) -> Result<Option<String>, UiSessionError> {
+) -> Result<Option<tokio_postgres::Row>, UiSessionError> {
     let client = store.session().await.map_err(store_failure)?;
-    let found = client
+    client
         .query_opt(sql, params)
         .await
-        .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-    let Some(record) = found else {
-        return Ok(None);
-    };
-    record
-        .try_get(0)
+        .map_err(|driver| store_failure(backend::<Infallible>(driver)))
+}
+
+// A row's first column, typed by the caller: the password column reads NULL as None, so an unset password stays unset instead of a store failure.
+fn column<T>(row: &tokio_postgres::Row, index: usize) -> Result<T, UiSessionError>
+where
+    T: for<'row> FromSql<'row>,
+{
+    row.try_get(index)
         .map_err(|driver| store_failure(backend::<Infallible>(driver)))
 }
 
@@ -141,9 +149,7 @@ fn decode_rows(
 ) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
     let mut sessions = Vec::with_capacity(rows.len());
     for row in rows {
-        let text: String = row
-            .try_get(0)
-            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        let text: String = column(row, 0)?;
         sessions.push(
             decode_token_record(text.as_bytes())
                 .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))?,

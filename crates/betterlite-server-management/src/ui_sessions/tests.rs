@@ -39,6 +39,9 @@ impl World {
         harness
             .exec(INSERT_USER, &[&"u1", &Some("stored-hash")])
             .await;
+        harness
+            .exec(INSERT_USER, &[&"no-password", &None::<&str>])
+            .await;
         for (token, team) in [
             (CALLER_TOKEN, UI_TEAM),
             ("other", UI_TEAM),
@@ -92,6 +95,14 @@ async fn check_reads(world: &World) {
         Some("stored-hash".to_owned())
     );
     assert!(sessions.stored_password("missing").await.unwrap().is_none());
+    assert!(
+        sessions
+            .stored_password("no-password")
+            .await
+            .unwrap()
+            .is_none(),
+        "a row with no password reads as an unset password, not a store failure"
+    );
     sessions.write_password("u1", "fresh-hash").await.unwrap();
     assert_eq!(
         world.harness.row(SELECT_PASSWORD, &[&"u1"]).await,
