@@ -259,7 +259,7 @@ async fn database_required_before_scope() {
 
 #[tokio::test]
 async fn query_defaults_and_passthrough() {
-    let defaults = decode(None).unwrap();
+    let defaults = decode(&BTreeMap::new(), None, None);
     assert_eq!(defaults.organization_ids, None);
     assert_eq!(defaults.exclude_organization_ids, None);
     assert_eq!(defaults.start_date, None);
@@ -269,8 +269,15 @@ async fn query_defaults_and_passthrough() {
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 10);
 
-    let raw = "organization_ids=org-a&exclude_organization_ids=org-b&start_date=2025-01-02&end_date=2025-01-03&model=gpt-4o&api_key=sk-test&page=7&page_size=3";
-    let query = decode(Some(raw)).unwrap();
+    let values = BTreeMap::from([
+        ("api_key".to_owned(), "sk-test".to_owned()),
+        ("end_date".to_owned(), "2025-01-03".to_owned()),
+        ("exclude_organization_ids".to_owned(), "org-b".to_owned()),
+        ("model".to_owned(), "gpt-4o".to_owned()),
+        ("organization_ids".to_owned(), "org-a".to_owned()),
+        ("start_date".to_owned(), "2025-01-02".to_owned()),
+    ]);
+    let query = decode(&values, Some(7), Some(3));
     assert_eq!(query.organization_ids.as_deref(), Some("org-a"));
     assert_eq!(query.exclude_organization_ids.as_deref(), Some("org-b"));
     assert_eq!(query.start_date.as_deref(), Some("2025-01-02"));
@@ -296,48 +303,6 @@ async fn query_defaults_and_passthrough() {
     assert_eq!(request.api_key.as_deref(), Some("sk-test"));
     assert_eq!(request.page, 7);
     assert_eq!(request.page_size, 3);
-}
-
-#[test]
-fn pydantic_integer_forms_are_parsed() {
-    // pydantic ints accept underscores, a sign and a zero fraction; everything else is int_parsing
-    assert_eq!(decode(Some("page=007")).unwrap().page, 7);
-    assert_eq!(decode(Some("page=-7")).unwrap().page, -7);
-    assert_eq!(decode(Some("page=%2B7")).unwrap().page, 7);
-    assert_eq!(decode(Some("page=1_0")).unwrap().page, 10);
-    assert_eq!(decode(Some("page=7.0")).unwrap().page, 7);
-    assert!(decode(Some("page=7.5")).is_err());
-    assert!(decode(Some("page=7.")).is_err());
-    assert!(decode(Some("page=_7")).is_err());
-    assert!(decode(Some("page=7_")).is_err());
-}
-
-#[test]
-fn pagination_outside_the_64_bit_range_is_refused() {
-    // the page and page size travel as i64, narrower than LiteLLM's Python int
-    let Err(invalid) = decode(Some("page=9223372036854775808")) else {
-        panic!("a page above the signed 64-bit range is refused");
-    };
-    assert_eq!(invalid.parameters, vec!["page"]);
-    let Err(invalid) = decode(Some("page_size=-9223372036854775809")) else {
-        panic!("a page size below the signed 64-bit range is refused");
-    };
-    assert_eq!(invalid.parameters, vec!["page_size"]);
-}
-
-#[test]
-fn invalid_pagination_parameters_are_reported_together_in_signature_order() {
-    let Err(invalid) = decode(Some("page_size=eight&page=seven")) else {
-        panic!("both invalid pagination parameters are refused together");
-    };
-    assert_eq!(invalid.parameters, vec!["page", "page_size"]);
-}
-
-#[test]
-fn a_repeated_parameter_keeps_its_last_value() {
-    let query = decode(Some("page=1&page=2&model=first&model=second")).unwrap();
-    assert_eq!(query.page, 2);
-    assert_eq!(query.model.as_deref(), Some("second"));
 }
 
 #[tokio::test]

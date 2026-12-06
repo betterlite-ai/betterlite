@@ -40,7 +40,6 @@ use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Client;
 use indexmap::IndexMap;
-use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -54,6 +53,7 @@ use crate::tracing_routes::router::unauthenticated;
 const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
 
+mod query;
 mod tests;
 
 type SpendRepository<'db> = DailyActivityRepository<
@@ -69,19 +69,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(cli_writer_store(state))
 }
 
-#[derive(Serialize)]
-struct ValidationIssue {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    loc: [&'static str; 2],
-    msg: &'static str,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 async fn daily_activity(
     State(database): State<Option<Arc<PostgresStore>>>,
     caller: Option<Extension<AuthContext>>,
@@ -90,10 +77,11 @@ async fn daily_activity(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let requested = match decode(raw_query.as_deref()) {
-        Ok(requested) => requested,
-        Err(invalid) => return invalid_pagination(&invalid.parameters),
-    };
+    let decoded = query::decode_query(raw_query.as_deref());
+    if !decoded.invalid.is_empty() {
+        return query::invalid_pagination(&decoded.invalid);
+    }
+    let requested = decode(&decoded.values, decoded.page, decoded.page_size);
     let Some(store) = database else {
         return database_missing();
     };
@@ -178,23 +166,6 @@ fn activity_error(error: OrganizationActivityError) -> Response {
             internal_error()
         }
     }
-}
-
-fn invalid_pagination(parameters: &[&'static str]) -> Response {
-    let detail = parameters
-        .iter()
-        .copied()
-        .map(|parameter| ValidationIssue {
-            kind: "int_parsing",
-            loc: ["query", parameter],
-            msg: "Input should be a valid integer, unable to parse string as an integer",
-        })
-        .collect();
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail }),
-    )
-        .into_response()
 }
 
 fn internal_error() -> Response {

@@ -17,11 +17,13 @@ use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
+use rstest::rstest;
 
 use super::activity_error;
 use super::daily_activity;
 use super::organization_metadata;
 use super::pages_failure;
+use super::query;
 use crate::auth_context::testing::master_caller;
 
 async fn body_text(response: Response) -> String {
@@ -68,6 +70,95 @@ async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
         body,
         "{\"detail\":[{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\"},{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page_size\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\"}]}"
     );
+}
+
+#[rstest]
+#[case::leading_zero("page=007")]
+#[case::negative("page=-7")]
+#[case::plus_sign("page=%2B7")]
+#[case::underscore("page=1_0")]
+#[case::zero_fraction("page=7.0")]
+#[case::size_zero_fraction("page_size=7.0")]
+#[tokio::test]
+async fn pydantic_integer_forms_reach_the_pagination_parameters(#[case] raw_query: &str) {
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(Some(raw_query.to_owned())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body_text(response).await;
+    assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
+}
+
+#[rstest]
+#[case::fraction("page=7.5")]
+#[case::empty_fraction("page=7.")]
+#[case::no_whole("page=.0")]
+#[case::leading_underscore("page=_7")]
+#[case::trailing_underscore("page=7_")]
+#[case::double_underscore("page=1__0")]
+#[case::exponent("page=1e3")]
+#[tokio::test]
+async fn forms_pydantic_refuses_answer_int_parsing(#[case] raw_query: &str) {
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(Some(raw_query.to_owned())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_text(response).await;
+    assert!(body.contains("\"loc\":[\"query\",\"page\"]"));
+}
+
+#[rstest]
+#[case::above_page("page=9223372036854775808", "\"loc\":[\"query\",\"page\"]")]
+#[case::below_page("page=-9223372036854775809", "\"loc\":[\"query\",\"page\"]")]
+#[case::below_page_size("page_size=-9223372036854775809", "\"loc\":[\"query\",\"page_size\"]")]
+#[tokio::test]
+async fn pagination_outside_the_64_bit_range_answers_int_parsing(
+    #[case] raw_query: &str,
+    #[case] location: &str,
+) {
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(Some(raw_query.to_owned())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_text(response).await;
+    assert!(body.contains(location));
+}
+
+#[rstest]
+#[case::page_max("page=9223372036854775807")]
+#[case::page_min("page=-9223372036854775808")]
+#[case::page_size_max("page_size=9223372036854775807")]
+#[tokio::test]
+async fn the_signed_64_bit_edges_are_accepted(#[case] raw_query: &str) {
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(Some(raw_query.to_owned())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body_text(response).await;
+    assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
+}
+
+#[test]
+fn a_repeated_parameter_keeps_its_last_value() {
+    let decoded = query::decode_query(Some("page=1&page=2&model=first&model=second"));
+    assert_eq!(decoded.page, Some(2));
+    assert_eq!(
+        decoded.values.get("model").map(String::as_str),
+        Some("second")
+    );
+    assert!(decoded.invalid.is_empty());
 }
 
 #[tokio::test]
