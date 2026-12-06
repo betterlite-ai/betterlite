@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -55,7 +57,8 @@ const RESET_KEY_SPENDS_SQL: &str = r#"UPDATE "LiteLLM_VerificationToken" SET spe
 const RESET_TEAM_SPENDS_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET spend = 0"#;
 
 // is_materialized_global_spend_view reads the catalog row, and an empty result means the relation is missing
-const VIEW_RELKIND_SQL: &str = r#"SELECT relname, relkind::text AS relkind FROM pg_class WHERE relname = 'MonthlyGlobalSpend'"#;
+const VIEW_RELKIND_SQL: &str =
+    "SELECT relname, relkind::text AS relkind FROM pg_class WHERE relname = 'MonthlyGlobalSpend'";
 
 // the chart window and required model group bound as $1, $2 and $3
 #[derive(Clone, Debug)]
@@ -128,7 +131,7 @@ pub trait DiagnosticsStore: Send + Sync {
 }
 
 pub struct PostgresDiagnosticsStore {
-    pub store: PostgresStore,
+    pub store: Arc<PostgresStore>,
 }
 
 impl PostgresDiagnosticsStore {
@@ -152,15 +155,13 @@ impl PostgresDiagnosticsStore {
             .map_err(|source| DiagnosticsStoreError::Database(backend(source)))
     }
 
-    // a chart query answers None when it selected no rows
-    async fn decoded<T: ChartRow, Q: QueryParameters>(
-        &self,
-        query: &Q,
-    ) -> Result<Option<Vec<T>>, DiagnosticsStoreError> {
+    // Prisma's query_raw answers a list, so an empty selection is still Some(empty), never None
+    async fn decoded<T, Q>(&self, query: &Q) -> Result<Option<Vec<T>>, DiagnosticsStoreError>
+    where
+        T: ChartRow,
+        Q: QueryParameters,
+    {
         let rows = self.fetch(T::SQL, &query.parameters()).await?;
-        if rows.is_empty() {
-            return Ok(None);
-        }
         let mut values = Vec::with_capacity(rows.len());
         for row in &rows {
             values.push(T::decode(row)?);

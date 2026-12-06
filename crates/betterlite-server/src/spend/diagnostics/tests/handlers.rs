@@ -183,6 +183,30 @@ async fn a_none_chart_result_is_an_empty_array(#[case] path: &str) {
     assert_eq!(reply.text(), "[]");
 }
 
+#[rstest]
+#[case::deployment(DEPLOYMENT_PATH, "[]")]
+#[case::exceptions(
+    EXCEPTIONS_PATH,
+    r#"{"daily_data":[],"sum_num_rate_limit_exceptions":0}"#
+)]
+#[tokio::test]
+async fn an_empty_chart_result_keeps_the_route_shape(#[case] path: &str, #[case] body: &str) {
+    let mut store = fake_store();
+    store.deployment = Some(Vec::new());
+    store.exceptions = Some(Vec::new());
+    let store = Arc::new(store);
+    let reply = call(
+        Method::GET,
+        &chart_uri(path),
+        "",
+        Some(&master_key()),
+        state(Some(&store), None, fixed_now()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), body);
+}
+
 fn ranked_deployment_rows() -> Vec<DeploymentExceptionRow> {
     let mut rows = vec![
         deployment_row("https://alpha", day(1, 23), 2),
@@ -381,7 +405,7 @@ async fn the_end_user_report_keeps_the_api_key_and_returns_the_ranked_rows() {
 #[case::bad_time(r#"{"startTime":"not a time"}"#, "value_error", &["body", "startTime"])]
 #[case::bad_key(r#"{"api_key":5}"#, "value_error", &["body", "api_key"])]
 #[case::not_json("{nope", "json_invalid", &["body"])]
-#[case::trailing(r#"{} {}"#, "json_invalid", &["body"])]
+#[case::trailing("{} {}", "json_invalid", &["body"])]
 #[tokio::test]
 async fn an_invalid_end_user_body_is_a_422_for_the_field(
     #[case] body: &str,

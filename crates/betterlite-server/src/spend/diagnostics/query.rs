@@ -134,19 +134,13 @@ struct ValidationBody {
     detail: [BodyError; 1],
 }
 
-impl BodyError {
-    fn json() -> Self {
-        Self {
+fn body_issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
+    if matches!(error.inner().classify(), Category::Syntax | Category::Eof) {
+        return BodyError {
             issue_type: "json_invalid",
             loc: vec![BODY.to_owned()],
             msg: JSON_DECODE_ERROR.to_owned(),
-        }
-    }
-}
-
-fn body_issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
-    if matches!(error.inner().classify(), Category::Syntax | Category::Eof) {
-        return BodyError::json();
+        };
     }
     let mut loc = vec![BODY.to_owned()];
     for segment in error.path() {
@@ -178,7 +172,11 @@ pub fn decode_end_users_body(bytes: &[u8]) -> Result<EndUserSpendBody, BodyError
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let raw: RawEndUserSpendBody =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| body_issue(&error))?;
-    deserializer.end().map_err(|_trailing| BodyError::json())?;
+    deserializer.end().map_err(|_trailing| BodyError {
+        issue_type: "json_invalid",
+        loc: vec![BODY.to_owned()],
+        msg: JSON_DECODE_ERROR.to_owned(),
+    })?;
     Ok(EndUserSpendBody {
         api_key: raw.api_key,
         start_time: optional_time(raw.start_time, START_TIME_FIELD)?,

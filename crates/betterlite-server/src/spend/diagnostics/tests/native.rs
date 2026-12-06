@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -105,7 +106,7 @@ async fn database(rows: &str) -> (PostgresFixture, PostgresDiagnosticsStore) {
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     let store = PostgresDiagnosticsStore {
-        store: PostgresStore { pool: Some(pool) },
+        store: Arc::new(PostgresStore { pool: Some(pool) }),
     };
     (fixture, store)
 }
@@ -137,6 +138,28 @@ async fn the_chart_queries_select_only_429_rows_in_the_utc_window() {
     assert_eq!(ungrouped.len(), 2);
     assert_eq!(ungrouped[0].num_rate_limit_exceptions, 2);
     assert_eq!(ungrouped[1].num_rate_limit_exceptions, 2);
+}
+
+#[tokio::test]
+async fn the_chart_queries_answer_an_empty_list_for_a_range_without_rows() {
+    let (_fixture, store) = database(ERROR_ROWS_SQL).await;
+    let request = ChartRequest {
+        start: midnight(2024, 1, 4),
+        end: midnight(2024, 1, 5),
+        model_group: "gpt-4",
+    };
+    let deployments = store
+        .deployment_exceptions(request.clone())
+        .await
+        .unwrap()
+        .expect("a connected query answers a list");
+    assert!(deployments.is_empty());
+    let exceptions = store
+        .exceptions(request)
+        .await
+        .unwrap()
+        .expect("a connected query answers a list");
+    assert!(exceptions.is_empty());
 }
 
 #[tokio::test]
