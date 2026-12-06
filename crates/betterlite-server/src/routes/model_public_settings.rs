@@ -33,10 +33,22 @@ pub(crate) const USEFUL_LINKS_PATH: &str = "/model_hub/update_useful_links";
 const PROXY_ERROR_TYPE: &str = "internal_server_error";
 const PROXY_ERROR_CODE: &str = "500";
 
+#[derive(Clone, Copy)]
+enum Operation {
+    PublicGroups,
+    UsefulLinks,
+}
+
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
-        .route(MAKE_PUBLIC_PATH, post(update_public_model_groups))
-        .route(USEFUL_LINKS_PATH, post(update_useful_links))
+        .route(
+            MAKE_PUBLIC_PATH,
+            post(handle).layer(Extension(Operation::PublicGroups)),
+        )
+        .route(
+            USEFUL_LINKS_PATH,
+            post(handle).layer(Extension(Operation::UsefulLinks)),
+        )
         .with_state(build(state))
 }
 
@@ -61,43 +73,38 @@ fn build(state: &Arc<ServerState>) -> Arc<ModelPublicSettings> {
     ))
 }
 
-async fn update_public_model_groups(
+async fn handle(
     State(settings): State<Arc<ModelPublicSettings>>,
+    Extension(operation): Extension<Operation>,
     caller: Option<Extension<UserAPIKeyAuth>>,
     body: Bytes,
 ) -> Response {
     let Some(caller) = caller else {
         return unauthenticated();
     };
-    let request = match decode_body::<UpdatePublicModelGroupsRequest>(&body) {
-        Ok(request) => request,
-        Err(error) => return error.into_response(),
-    };
-    match settings
-        .update_public_groups(&caller_from(&caller), request.model_groups)
-        .await
-    {
-        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
-        Err(error) => failure(&error),
+    let identity = caller_from(&caller);
+    match operation {
+        Operation::PublicGroups => match decode_body::<UpdatePublicModelGroupsRequest>(&body) {
+            Ok(request) => respond(
+                settings
+                    .update_public_groups(&identity, request.model_groups)
+                    .await,
+            ),
+            Err(error) => error.into_response(),
+        },
+        Operation::UsefulLinks => match decode_body::<UpdateUsefulLinksRequest>(&body) {
+            Ok(request) => respond(
+                settings
+                    .update_useful_links(&identity, request.useful_links)
+                    .await,
+            ),
+            Err(error) => error.into_response(),
+        },
     }
 }
 
-async fn update_useful_links(
-    State(settings): State<Arc<ModelPublicSettings>>,
-    caller: Option<Extension<UserAPIKeyAuth>>,
-    body: Bytes,
-) -> Response {
-    let Some(caller) = caller else {
-        return unauthenticated();
-    };
-    let request = match decode_body::<UpdateUsefulLinksRequest>(&body) {
-        Ok(request) => request,
-        Err(error) => return error.into_response(),
-    };
-    match settings
-        .update_useful_links(&caller_from(&caller), request.useful_links)
-        .await
-    {
+fn respond<T: Serialize>(result: Result<T, UpdateError>) -> Response {
+    match result {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(error) => failure(&error),
     }
