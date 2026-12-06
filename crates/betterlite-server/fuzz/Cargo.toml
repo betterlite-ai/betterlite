@@ -17,6 +17,7 @@ betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
 betterlite-server = { path = "..", features = ["testing"] }
+betterlite-server-base = { path = "../../betterlite-server-base" }
 chrono.workspace = true
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
@@ -257,6 +258,13 @@ bench = false
 [[bin]]
 name = "spend_estimate"
 path = "fuzz_targets/spend_estimate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_tool_body"
+path = "fuzz_targets/search_tool_body.rs"
 test = false
 doc = false
 bench = false

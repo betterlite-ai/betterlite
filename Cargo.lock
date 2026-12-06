@@ -5046,7 +5046,6 @@ dependencies = [
 name = "betterlite-server-base-fuzz"
 version = "0.0.0"
 dependencies = [
- "betterlite-server",
  "betterlite-server-base",
  "libfuzzer-sys",
 ]
@@ -5061,6 +5060,7 @@ dependencies = [
  "betterlite-db",
  "betterlite-models",
  "betterlite-server",
+ "betterlite-server-base",
  "chrono",
  "form_urlencoded",
  "libfuzzer-sys",

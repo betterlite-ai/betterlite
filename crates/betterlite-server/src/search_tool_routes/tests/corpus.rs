@@ -9,9 +9,7 @@ use crate::search_tool_routes::connection::ConnectionBody;
 use crate::search_tool_routes::records::WriteBody;
 
 #[rstest]
-fn replays_the_search_tool_body_corpus(
-    #[files("../betterlite-server-base/fuzz/corpus/search_tool_body/*")] path: PathBuf,
-) {
+fn replays_the_search_tool_body_corpus(#[files("fuzz/corpus/search_tool_body/*")] path: PathBuf) {
     let raw = fs::read(&path).expect("a corpus file");
     let Some(name) = path.file_name().and_then(OsStr::to_str) else {
         return;
