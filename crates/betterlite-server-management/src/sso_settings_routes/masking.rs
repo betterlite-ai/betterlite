@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use betterlite_auth::sso_resolution::sso_secret_fields;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::structured::SensitiveDataMasker;
+use betterlite_redact::structured::redact::mask_sensitive_keys;
 
 use super::error::SsoSettingsError;
 
@@ -10,23 +12,12 @@ pub fn mask_sso_secrets(dump: &JsonValue) -> Result<JsonMap, SsoSettingsError> {
     let JsonValue::Object(object) = dump else {
         return Err(SsoSettingsError::ModelDump);
     };
-    let secrets = sso_secret_fields();
-    let masker = SensitiveDataMasker::default();
-    Ok(object
-        .iter()
-        .map(|(name, value)| {
-            let output = match value {
-                JsonValue::String(text) if secrets.contains(name.as_str()) => {
-                    JsonValue::String(masker.mask_value(text))
-                }
-                JsonValue::String(_)
-                | JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_) => value.clone(),
-            };
-            (name.clone(), output)
-        })
-        .collect())
+    let secrets = sso_secret_fields()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>();
+    let JsonValue::Object(masked) = mask_sensitive_keys(object, &secrets) else {
+        return Err(SsoSettingsError::ModelDump);
+    };
+    Ok(masked)
 }

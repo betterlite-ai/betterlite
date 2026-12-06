@@ -40,4 +40,14 @@ deviations:
       betterlite's record decoders report the first path and message rather than pydantic's field-level errors,
       the same shape as every other management PATCH route.
     link: ""
+  - what: >-
+      GET masks through betterlite-redact's exact-key walker. A value nested past its depth bound, or a
+      document past its work budget, is replaced with REDACTED, and a document over the whole-map budget
+      answers the internal 500, where LiteLLM copies every non-secret value unchanged.
+    why: >-
+      Reusing the shared walker keeps one masking implementation; it matches LiteLLM's top-level exact-key,
+      string-only masking for every SSO record inside the walker's bounds, and the bound fails closed rather
+      than leaking a secret.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/sensitive_data_masker.py#L225-L248
 kept_bugs: []
