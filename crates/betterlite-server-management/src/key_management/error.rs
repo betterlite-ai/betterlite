@@ -69,15 +69,6 @@ impl CaughtFailure {
             Self::Failure { message, .. } => message.clone(),
         }
     }
-
-    #[must_use]
-    pub fn status(&self) -> Option<u16> {
-        match self {
-            Self::Http { status, .. } => Some(*status),
-            Self::Proxy(proxy) => proxy.code.parse::<u16>().ok(),
-            Self::Failure { status, .. } => *status,
-        }
-    }
 }
 
 impl From<OrgAdminKeysError> for CaughtFailure {

@@ -73,6 +73,12 @@ async fn service_id_alias_uuid_null_and_existing_falsey() {
     assert_eq!(random.len(), 36);
     assert_ne!(random.as_str(), "svc");
 
+    let metadata = service_metadata(r#"{"team_id":"team-1","key_alias":""}"#).await;
+    let Some(JsonData::String(random)) = metadata.0.get("service_account_id") else {
+        panic!("an empty alias stamps a uuid string");
+    };
+    assert_eq!(random.len(), 36);
+
     let metadata = service_metadata(
         r#"{"team_id":"team-1","key_alias":"svc","metadata":{"service_account_id":null}}"#,
     )

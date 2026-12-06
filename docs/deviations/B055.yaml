@@ -1,0 +1,12 @@
+task: B055
+deviations:
+  - what: A custom generation hook result whose decision is not a boolean or whose message is not a string fails with an error, where LiteLLM applies Python truthiness to the decision and accepts any message.
+    why: The route reuses B1224's shared HookPolicyError result handling, which requires a boolean decision and a string message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2071-L2074
+  - what: The custom generation hook receives the request's JSON projection instead of the pydantic request object LiteLLM passes, so a hook that reads attributes rather than mapping keys does not port.
+    why: B1224 serializes the request for its hooks the same way and betterlite has no pydantic model at the hook boundary.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2068
+  - what: A NaN or Infinity literal in the request body is rejected while Python's json parser accepts it and LiteLLM's max_budget check answers the 400 detail.
+    why: betterlite parses bodies as standard JSON, so the non-finite branch is reachable only by the budget guard itself, which keeps the exact message and status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2056-L2060
+kept_bugs: []
