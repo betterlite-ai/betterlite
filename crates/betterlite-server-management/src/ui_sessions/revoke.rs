@@ -31,11 +31,9 @@ pub async fn revoke_ui_session_keys(
     };
     match revoke_attempt(revocation, sessions, caller, &attempt).await {
         Ok(revoked) => {
-            if revoked > 0 {
-                tracing::info!(
-                    "Revoked {revoked} UI session key(s) for user_id={user_id} after password change"
-                );
-            }
+            tracing::info!(
+                "Revoked {revoked} UI session key(s) for user_id={user_id} after password change"
+            );
             revoked
         }
         Err(error) => {
