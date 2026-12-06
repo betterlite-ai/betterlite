@@ -24,7 +24,8 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - {pointer: /error/message, why: "betterlite refuses the key at resolution, before LiteLLM's route check, so only the wording differs"}
+        - pointer: /error/message
+          why: betterlite refuses the key at resolution, before LiteLLM's route check, so only the wording differs
   - request:
       method: GET
       path: /credentials/migrate-encryption/check
