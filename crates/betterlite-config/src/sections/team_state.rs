@@ -8,8 +8,7 @@ use crate::sections::Section;
 use crate::sections::auth_user_lookup;
 use crate::sections::team_limits;
 
-// team_endpoints.py's list_available_teams reads litellm_settings.default_internal_user_params.available_teams,
-// which auth_user_lookup already resolves into a typed record; this section keeps only the key its route reads.
+// list_available_teams reads litellm_settings.default_internal_user_params.available_teams, which auth_user_lookup already parses
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(flatten)]

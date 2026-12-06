@@ -64,8 +64,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     Router::new()
         .route("/team/{team_id}/members/me", get(handlers::member_me))
-        .route("/team/block", post(handlers::block))
-        .route("/team/unblock", post(handlers::unblock))
+        .route("/team/block", post(handlers::set_block))
+        .route("/team/unblock", post(handlers::set_block))
         .route("/team/metadata_schema", get(handlers::metadata_schema))
         .route("/team/available", get(handlers::available_teams))
         .with_state(routes)
@@ -84,14 +84,22 @@ where
     Fut: Future<Output = Result<R, TeamStateError>> + Send,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
-    let auth =
-        default_management_auth(source_key.as_ref()).map_err(|_error| TeamStateError::internal())?;
+    let auth = default_management_auth(source_key.as_ref())
+        .map_err(|_error| TeamStateError::internal())?;
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
     let handler = body(auth.clone());
-    wrap(deps, source_key.as_ref(), None, function_name, data, handler).await
+    wrap(
+        deps,
+        source_key.as_ref(),
+        None,
+        function_name,
+        data,
+        handler,
+    )
+    .await
 }
 
 // The wrapper call itself, generic over the transports so a test can inject the recording ones
@@ -119,9 +127,8 @@ where
         http_request: None,
     };
     // the wrapper future is past clippy's size limit, so it lives on the heap here
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
-        handler.await.map_err(failure)
-    });
+    let wrapped =
+        management_endpoint_wrapper(call, deps, async move { handler.await.map_err(failure) });
     Box::pin(wrapped).await
 }
 

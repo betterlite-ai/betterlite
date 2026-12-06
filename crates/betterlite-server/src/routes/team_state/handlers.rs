@@ -4,6 +4,7 @@ use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_management::team_request_contracts::membership::TeamMemberInfoResponse;
@@ -11,7 +12,7 @@ use betterlite_server_management::team_request_contracts::metadata::TeamMetadata
 use betterlite_server_management::team_state::available::{
     AvailableTeamsRequest, list_available_teams,
 };
-use betterlite_server_management::team_state::block::{block_team, unblock_team};
+use betterlite_server_management::team_state::block::set_block as write_block;
 use betterlite_server_management::team_state::caller::Caller;
 use betterlite_server_management::team_state::error::TeamStateError;
 use betterlite_server_management::team_state::member_me::{
@@ -50,35 +51,25 @@ pub(crate) async fn member_me(
     Ok(Json(response))
 }
 
-// POST /team/block: FastAPI validates the body before the wrapper runs
-pub(crate) async fn block(
+// POST /team/block and /team/unblock: the path picks the value LiteLLM writes
+pub(crate) async fn set_block(
     State(routes): State<TeamStateRoutes>,
+    uri: Uri,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<TeamBlockResponse>, HandlerError> {
+    let blocked = !uri.path().ends_with("/unblock");
     let payload = decode_body::<BlockTeamRequest>(&body)?;
     let target = payload.team_id.clone();
     let data = ManagementData::UpdateTeam(&target);
     let live = Arc::clone(&routes.live);
-    let response = manage(caller, "block_team", Some(&data), move |auth| async move {
-        block_team(live.as_ref(), &auth, &payload.team_id).await
-    })
-    .await?;
-    Ok(Json(response))
-}
-
-// POST /team/unblock: the same checks as block, writing blocked=false
-pub(crate) async fn unblock(
-    State(routes): State<TeamStateRoutes>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Result<Json<TeamBlockResponse>, HandlerError> {
-    let payload = decode_body::<BlockTeamRequest>(&body)?;
-    let target = payload.team_id.clone();
-    let data = ManagementData::UpdateTeam(&target);
-    let live = Arc::clone(&routes.live);
-    let response = manage(caller, "unblock_team", Some(&data), move |auth| async move {
-        unblock_team(live.as_ref(), &auth, &payload.team_id).await
+    let function_name = if blocked {
+        "block_team"
+    } else {
+        "unblock_team"
+    };
+    let response = manage(caller, function_name, Some(&data), move |auth| async move {
+        write_block(live.as_ref(), &auth, &payload.team_id, blocked).await
     })
     .await?;
     Ok(Json(response))
@@ -96,22 +87,23 @@ pub(crate) async fn available_teams(
     State(routes): State<TeamStateRoutes>,
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<LiteLLMTeamTable>>, TeamStateError> {
-    let identity = caller_identity(&caller)?;
-    let teams = list_available_teams(
-        routes.live.as_ref(),
-        AvailableTeamsRequest {
-            available_teams: routes.available_teams.as_deref(),
-            caller_user_id: identity.user_id.as_deref(),
-        },
-    )
-    .await?;
+    let user_id = match caller
+        .as_ref()
+        .and_then(|extension| extension.0.principal.source_key.0.as_ref())
+    {
+        Some(key) => Caller::from_auth(key)?.user_id,
+        None => None,
+    };
+    let request = AvailableTeamsRequest {
+        available_teams: routes.available_teams.as_deref(),
+        caller_user_id: user_id.as_deref(),
+    };
+    let teams = list_available_teams(routes.live.as_ref(), request).await?;
     Ok(Json(teams))
 }
 
 // The UserAPIKeyAuth projection these handlers read: the caller's user_id and user_email
-fn caller_identity(
-    caller: &Option<Extension<AuthContext>>,
-) -> Result<Caller, TeamStateError> {
+fn caller_identity(caller: &Option<Extension<AuthContext>>) -> Result<Caller, TeamStateError> {
     match caller
         .as_ref()
         .and_then(|extension| extension.0.principal.source_key.0.as_ref())

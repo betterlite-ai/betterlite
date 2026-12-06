@@ -5,31 +5,8 @@ use crate::team_state::error::{self, TeamStateError};
 use crate::team_state::ports::BlockStore;
 use crate::team_state::response::TeamBlockResponse;
 
-// team_endpoints.py block_team: no database is a plain Exception, then the row, the access check and the write
-pub async fn block_team<Store>(
-    store: &Store,
-    caller: &UserAPIKeyAuth,
-    team_id: &str,
-) -> Result<TeamBlockResponse, TeamStateError>
-where
-    Store: BlockStore + ?Sized,
-{
-    set_block(store, caller, team_id, true).await
-}
-
-// team_endpoints.py unblock_team: the same checks, writing blocked=False
-pub async fn unblock_team<Store>(
-    store: &Store,
-    caller: &UserAPIKeyAuth,
-    team_id: &str,
-) -> Result<TeamBlockResponse, TeamStateError>
-where
-    Store: BlockStore + ?Sized,
-{
-    set_block(store, caller, team_id, false).await
-}
-
-async fn set_block<Store>(
+// team_endpoints.py block_team and unblock_team: no database, the row, the access check, the write
+pub async fn set_block<Store>(
     store: &Store,
     caller: &UserAPIKeyAuth,
     team_id: &str,

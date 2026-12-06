@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::team_fields::validation::TeamMetadataSchemaRegistry;
 use crate::team_request_contracts::metadata::TeamMetadataFieldSchema;
 use crate::team_state::available::{AvailableTeamsRequest, list_available_teams};
-use crate::team_state::block::{block_team, unblock_team};
+use crate::team_state::block::set_block;
 use crate::team_state::caller::Caller;
 use crate::team_state::error::{
     ACCESS_DENIED, DB_NOT_CONNECTED_AVAILABLE, DB_NOT_CONNECTED_MEMBERS_ME, DetailError,
@@ -81,10 +81,11 @@ impl MemberMeReads for Fake {
         user_id: &str,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamMembership>, ()> {
-        self.record_call(format!("membership:{user_id}:{team_id}"));
         if self.membership_failure {
             return Err(());
         }
+        let key = format!("membership:{user_id}:{team_id}");
+        self.record_call(key);
         Ok(self.membership.clone())
     }
 
@@ -117,10 +118,10 @@ impl BlockStore for Fake {
         blocked: bool,
     ) -> Result<Option<LiteLLMTeamTable>, ()> {
         self.record_call(format!("set_blocked:{team_id}:{blocked}"));
-        if self.update_failure {
-            return Err(());
+        match self.update_failure {
+            true => Err(()),
+            false => Ok(self.updated.clone()),
         }
-        Ok(self.updated.clone())
     }
 
     // B800's TeamAccess over a roster: a proxy admin, or an admin listed on this team
@@ -187,9 +188,7 @@ fn user_row(text: &str) -> LiteLLMUserTable {
 
 fn team_json(team_id: &str, alias: Option<&str>, members: &str) -> String {
     let alias = alias.map_or_else(|| "null".to_owned(), |alias| format!("\"{alias}\""));
-    format!(
-        r#"{{"team_id":"{team_id}","team_alias":{alias},"members_with_roles":{members}}}"#
-    )
+    format!(r#"{{"team_id":"{team_id}","team_alias":{alias},"members_with_roles":{members}}}"#)
 }
 
 fn auth(text: &str) -> UserAPIKeyAuth {
@@ -235,9 +234,12 @@ async fn me_no_db_500() {
         StatusCode::INTERNAL_SERVER_ERROR,
         DB_NOT_CONNECTED_MEMBERS_ME,
     );
-    assert_eq!(data(&error.body), parse(&format!(
-        r#"{{"detail":{{"error":"{DB_NOT_CONNECTED_MEMBERS_ME}"}}}}"#
-    )));
+    assert_eq!(
+        data(&error.body),
+        parse(&format!(
+            r#"{{"detail":{{"error":"{DB_NOT_CONNECTED_MEMBERS_ME}"}}}}"#
+        ))
+    );
     assert!(fake.calls().is_empty());
 }
 
@@ -326,9 +328,12 @@ async fn me_by_email() {
     assert_eq!(response.membership.user_id, "alice");
     assert_eq!(response.role.as_deref(), Some("admin"));
     assert_eq!(response.user_email.as_deref(), Some("alice@example.com"));
-    assert_eq!(data(&response), parse(
-        r#"{"user_id":"alice","team_id":"team-a","budget_id":null,"spend":0.0,"total_spend":0.0,"litellm_budget_table":null,"role":"admin","user_email":"alice@example.com","team_alias":null}"#
-    ));
+    assert_eq!(
+        data(&response),
+        parse(
+            r#"{"user_id":"alice","team_id":"team-a","budget_id":null,"spend":0.0,"total_spend":0.0,"litellm_budget_table":null,"role":"admin","user_email":"alice@example.com","team_alias":null}"#
+        )
+    );
 }
 
 #[tokio::test]
@@ -368,12 +373,9 @@ async fn me_no_membership_defaults() {
         user_row: Some(user_row(r#"{"user_id":"alice"}"#)),
         ..Fake::default()
     };
-    let response = member_me(
-        &fake,
-        member_request("team-a", Some("alice"), None),
-    )
-    .await
-    .unwrap();
+    let response = member_me(&fake, member_request("team-a", Some("alice"), None))
+        .await
+        .unwrap();
     assert_eq!(response.membership.budget_id, None);
     assert_eq!(response.membership.litellm_budget_table, None);
     assert_eq!(
@@ -405,7 +407,10 @@ async fn me_membership_budget() {
     let response = member_me(&fake, member_request("team-a", Some("alice"), None))
         .await
         .unwrap();
-    assert_eq!(response.membership.budget_id.as_deref(), Some("member-budget"));
+    assert_eq!(
+        response.membership.budget_id.as_deref(),
+        Some("member-budget")
+    );
     assert_eq!(
         data(&response),
         parse(
@@ -442,13 +447,11 @@ async fn me_missing_user_email() {
 async fn block_no_db_500() {
     let fake = Fake::default();
     let caller = auth(r#"{"user_id":"admin","user_role":"proxy_admin"}"#);
-    let error = block_team(&fake, &caller, "team-a").await.unwrap_err();
+    let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         data(&error.body),
-        parse(
-            r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
-        )
+        parse(r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#)
     );
     assert!(fake.calls().is_empty());
 }
@@ -460,7 +463,7 @@ async fn block_missing_team_404() {
         ..Fake::default()
     };
     let caller = auth(r#"{"user_id":"admin","user_role":"proxy_admin"}"#);
-    let error = block_team(&fake, &caller, "team-a").await.unwrap_err();
+    let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
     assert_detail_error(
         &error,
         StatusCode::NOT_FOUND,
@@ -485,7 +488,7 @@ async fn block_scoped_admin() {
         ..Fake::default()
     };
     let caller = auth(r#"{"user_id":"team-admin","user_role":"internal_user"}"#);
-    let response = block_team(&fake, &caller, "team-a").await.unwrap();
+    let response = set_block(&fake, &caller, "team-a", true).await.unwrap();
     assert_eq!(
         fake.calls(),
         [
@@ -510,7 +513,7 @@ async fn block_denied() {
         ..Fake::default()
     };
     let caller = auth(r#"{"user_id":"member","user_role":"internal_user"}"#);
-    let error = block_team(&fake, &caller, "team-a").await.unwrap_err();
+    let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         error.body,
@@ -543,7 +546,7 @@ async fn unblock_scoped_admin() {
         ..Fake::default()
     };
     let caller = auth(r#"{"user_id":"team-admin","user_role":"internal_user"}"#);
-    let response = unblock_team(&fake, &caller, "team-a").await.unwrap();
+    let response = set_block(&fake, &caller, "team-a", false).await.unwrap();
     assert_eq!(
         fake.calls(),
         [
@@ -568,9 +571,16 @@ async fn unblock_denied() {
         ..Fake::default()
     };
     let caller = auth(r#"{"user_id":"member","user_role":"internal_user"}"#);
-    let error = unblock_team(&fake, &caller, "team-a").await.unwrap_err();
+    let error = set_block(&fake, &caller, "team-a", false)
+        .await
+        .unwrap_err();
     assert_eq!(error.status, StatusCode::FORBIDDEN);
-    assert_eq!(error.body, TeamStateBody::DetailText { detail: ACCESS_DENIED.to_owned() });
+    assert_eq!(
+        error.body,
+        TeamStateBody::DetailText {
+            detail: ACCESS_DENIED.to_owned()
+        }
+    );
     assert_eq!(
         fake.calls(),
         ["record:team-a".to_owned(), "allowed:member".to_owned()]
@@ -598,7 +608,9 @@ fn metadata_declared_fields() {
     ]);
     assert_eq!(
         data(&metadata_schema(&registry)),
-        parse(r#"{"fields":[{"key":"cost_center","label":"Cost center"},{"key":"owner","label":null}]}"#)
+        parse(
+            r#"{"fields":[{"key":"cost_center","label":"Cost center"},{"key":"owner","label":null}]}"#
+        )
     );
 }
 
@@ -662,16 +674,18 @@ async fn available_empty_missing_user_404() {
 async fn available_excludes_memberships() {
     let fake = Fake {
         connected: true,
-        user_row: Some(user_row(
-            r#"{"user_id":"alice","teams":["team-b"]}"#,
-        )),
+        user_row: Some(user_row(r#"{"user_id":"alice","teams":["team-b"]}"#)),
         teams: vec![
             row(&team_json("team-a", None, "[]")),
             row(&team_json("team-c", None, "[]")),
         ],
         ..Fake::default()
     };
-    let configured = ["team-a".to_owned(), "team-b".to_owned(), "team-c".to_owned()];
+    let configured = [
+        "team-a".to_owned(),
+        "team-b".to_owned(),
+        "team-c".to_owned(),
+    ];
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
