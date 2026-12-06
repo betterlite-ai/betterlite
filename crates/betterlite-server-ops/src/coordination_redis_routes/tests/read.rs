@@ -1,0 +1,105 @@
+use std::collections::BTreeMap;
+
+use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
+use serde_json::json;
+
+use super::support::{Harness, HarnessParts, REDACTED, admin, get};
+use crate::coordination_redis_routes::settings::SettingsFailure;
+
+fn with_current(value: JsonValue) -> HarnessParts {
+    let mut parts = HarnessParts::default();
+    parts.settings.current = Ok(Some(value));
+    parts
+}
+
+#[tokio::test]
+async fn the_read_masks_credentials_and_keeps_other_values() {
+    let harness = Harness::start(with_current(json!({
+        "host": "redis-a",
+        "port": 6379,
+        "password": "secret",
+        "sentinel_password": "sentinel-secret",
+        "url": "redis://:secret@redis-a:6379/0",
+        "username": "default",
+        "ssl": true,
+    })));
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["values"]["host"], "redis-a");
+    assert_eq!(body["values"]["port"], 6379);
+    assert_eq!(body["values"]["username"], "default");
+    assert_eq!(body["values"]["ssl"], true);
+    assert_eq!(body["values"]["password"], REDACTED);
+    assert_eq!(body["values"]["sentinel_password"], REDACTED);
+    assert_eq!(body["values"]["url"], REDACTED);
+    assert_eq!(body["source"], "coordination_redis");
+    let text = serde_json::to_string(&body).unwrap();
+    assert!(!text.contains("sentinel-secret"));
+    assert!(!text.contains("redis://:secret@"));
+}
+
+#[tokio::test]
+async fn the_field_catalog_carries_the_masked_value_for_every_setting() {
+    let harness = Harness::start(with_current(json!({
+        "host": "redis-a",
+        "password": "secret",
+    })));
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::OK);
+    let fields = body["fields"].as_array().unwrap();
+    let password = fields
+        .iter()
+        .find(|field| field["field_name"] == "password")
+        .unwrap();
+    assert_eq!(password["field_value"], REDACTED);
+    let host = fields
+        .iter()
+        .find(|field| field["field_name"] == "host")
+        .unwrap();
+    assert_eq!(host["field_value"], "redis-a");
+}
+
+#[tokio::test]
+async fn the_source_falls_back_to_a_redis_cache_backend() {
+    let mut parts = HarnessParts::default();
+    parts.cache_is_redis = true;
+    let harness = Harness::start(parts);
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "cache_backend");
+    assert_eq!(body["values"], json!({}));
+}
+
+#[tokio::test]
+async fn the_source_falls_back_to_the_environment() {
+    let mut parts = HarnessParts::default();
+    parts.environment = BTreeMap::from([("REDIS_HOST".to_owned(), "env-redis".to_owned())]);
+    let harness = Harness::start(parts);
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "environment");
+}
+
+#[tokio::test]
+async fn the_source_is_null_when_no_source_supplies_a_connection() {
+    let harness = Harness::start(HarnessParts::default());
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], JsonValue::Null);
+    assert_eq!(body["values"], json!({}));
+    assert_eq!(body["fields"], json!([]));
+}
+
+#[tokio::test]
+async fn a_failed_settings_read_returns_500() {
+    let mut parts = HarnessParts::default();
+    parts.settings.current = Err(SettingsFailure::Database("the read failed".to_owned()));
+    let harness = Harness::start(parts);
+    let (status, body) = get(&harness, admin()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["detail"],
+        "Error reading coordination Redis settings: the read failed"
+    );
+}

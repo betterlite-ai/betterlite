@@ -1,0 +1,77 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use thiserror::Error;
+
+use crate::coord_redis_boot::build::build_usage_redis;
+use crate::redis_cache_wiring::build::RedisCacheWiring;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{message}")]
+pub struct ProbeFailure {
+    pub message: String,
+}
+
+// The throwaway client a connection test pings and always disconnects.
+#[async_trait]
+pub trait DisposableRedis: Send + Sync {
+    async fn ping(&self) -> Result<(), ProbeFailure>;
+
+    async fn disconnect(&self) -> Result<(), ProbeFailure>;
+}
+
+#[async_trait]
+pub trait DisposableRedisFactory: Send + Sync {
+    async fn build(
+        &self,
+        params: &CoordinationRedisParams,
+    ) -> Result<Arc<dyn DisposableRedis>, ProbeFailure>;
+}
+
+// B8377 builds the client from the validated params; no live coordination cache is swapped.
+pub struct UsageRedisProbe {
+    pub wiring: Arc<RedisCacheWiring>,
+    pub environment: Arc<BTreeMap<String, String>>,
+}
+
+#[async_trait]
+impl DisposableRedisFactory for UsageRedisProbe {
+    async fn build(
+        &self,
+        params: &CoordinationRedisParams,
+    ) -> Result<Arc<dyn DisposableRedis>, ProbeFailure> {
+        let cache = build_usage_redis(params, self.wiring.as_ref(), self.environment.as_ref())
+            .await
+            .map_err(|error| ProbeFailure {
+                message: error.to_string(),
+            })?;
+        Ok(Arc::new(UsageRedisConnection { cache }))
+    }
+}
+
+struct UsageRedisConnection {
+    cache: RedisCache,
+}
+
+#[async_trait]
+impl DisposableRedis for UsageRedisConnection {
+    async fn ping(&self) -> Result<(), ProbeFailure> {
+        // LiteLLM ignores ping's return value: only a raised error makes the verdict unhealthy.
+        self.cache
+            .admin
+            .ping(None)
+            .await
+            .map(|_healthy| ())
+            .map_err(|error| ProbeFailure {
+                message: error.to_string(),
+            })
+    }
+
+    async fn disconnect(&self) -> Result<(), ProbeFailure> {
+        self.cache.admin.disconnect().await;
+        Ok(())
+    }
+}
