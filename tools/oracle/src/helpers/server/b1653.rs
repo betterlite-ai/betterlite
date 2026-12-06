@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use self::fixtures::harness::{World, context};
-use self::fixtures::records::audit_rows;
+use self::fixtures::records::audit_row;
 
 const SETTINGS_PATH: &str = "/coordination_redis/settings";
 const TEST_PATH: &str = "/coordination_redis/settings/test";
@@ -121,12 +121,13 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     };
     let audit = world.audit.records.lock();
     let records = audit.unwrap_or_else(PoisonError::into_inner);
+    let rows: Vec<Value> = records.iter().map(audit_row).collect();
     Ok(json!({
         "status": status.as_u16(),
         "body": body,
         "stored": stored,
         "invalidated": world.invalidation.calls.load(Ordering::Relaxed),
-        "audit": audit_rows(&records),
+        "audit": rows,
         "probe": {
             "built": world.probe.counters.built.load(Ordering::Relaxed),
             "pinged": world.probe.counters.pinged.load(Ordering::Relaxed),

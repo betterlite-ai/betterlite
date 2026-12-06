@@ -34,11 +34,7 @@ impl CoordinationRedisAudit for RecordingAudit {
     }
 }
 
-pub(crate) fn audit_rows(records: &[AuditLogRecord]) -> Value {
-    Value::Array(records.iter().map(audit_row).collect())
-}
-
-fn audit_row(record: &AuditLogRecord) -> Value {
+pub(crate) fn audit_row(record: &AuditLogRecord) -> Value {
     let api_key = record
         .changed_by_api_key
         .as_ref()
