@@ -16,24 +16,13 @@ pub const MAX_PAGE_SIZE: i64 = 100;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyFlag(pub bool);
 
-// one entry of FastAPI's request validation detail, in pydantic's field order
+// one entry of the 422 detail: public_validation_errors keeps only these three fields of a pydantic error
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueryIssue {
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub loc: [&'static str; 2],
     pub msg: String,
-    pub input: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ctx: Option<IssueContext>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IssueContext {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ge: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub le: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

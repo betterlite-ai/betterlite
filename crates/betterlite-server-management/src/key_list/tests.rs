@@ -2,7 +2,9 @@ mod support;
 
 use crate::key_list::aliases::run_aliases;
 use crate::key_list::list::run_list;
-use crate::key_list::query::{AliasesParams, KeyFlag, parse_aliases_query, parse_key_list_query};
+use crate::key_list::query::{
+    AliasesParams, KeyFlag, ValidationBody, parse_aliases_query, parse_key_list_query,
+};
 use crate::key_query_plan::filters::{KeyColumn, KeyScalar, Where};
 use crate::key_query_plan::plan::KeyTable;
 use crate::key_query_plan::sort::{SortBy, SortColumn, SortOrder};
@@ -46,16 +48,27 @@ fn list_pagination_422() {
     assert_eq!(page[0].kind, "greater_than_equal");
     assert_eq!(page[0].loc, ["query", "page"]);
     assert_eq!(page[0].msg, "Input should be greater than or equal to 1");
-    assert_eq!(page[0].input, "0");
-    assert_eq!(page[0].ctx.as_ref().unwrap().ge, Some(1));
+    // public_validation_errors keeps type, loc and msg only, so the wire body has no input or ctx
+    let wire = serde_json::to_value(ValidationBody { detail: page }).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "detail": [{
+                "type": "greater_than_equal",
+                "loc": ["query", "page"],
+                "msg": "Input should be greater than or equal to 1",
+            }],
+        })
+    );
     let size = parse_key_list_query("size=101").unwrap_err();
     assert_eq!(size[0].kind, "less_than_equal");
     assert_eq!(size[0].msg, "Input should be less than or equal to 100");
-    assert_eq!(size[0].ctx.as_ref().unwrap().le, Some(100));
     let text = parse_key_list_query("page=abc").unwrap_err();
     assert_eq!(text[0].kind, "int_parsing");
-    assert_eq!(text[0].input, "abc");
-    assert_eq!(text[0].ctx, None);
+    assert_eq!(
+        text[0].msg,
+        "Input should be a valid integer, unable to parse string as an integer"
+    );
     let both = parse_key_list_query("size=0&page=abc").unwrap_err();
     assert_eq!(both.len(), 2);
     assert_eq!(both[0].loc, ["query", "page"]);
@@ -63,7 +76,10 @@ fn list_pagination_422() {
     let flag = parse_key_list_query("return_full_object=maybe").unwrap_err();
     assert_eq!(flag[0].kind, "bool_parsing");
     assert_eq!(flag[0].loc, ["query", "return_full_object"]);
-    assert_eq!(flag[0].input, "maybe");
+    assert_eq!(
+        flag[0].msg,
+        "Input should be a valid boolean, unable to interpret input"
+    );
     assert_eq!(parse_key_list_query("page=1&page=2").unwrap().page, 2);
     assert_eq!(parse_key_list_query("page=1_0").unwrap().page, 10);
     assert_eq!(parse_key_list_query("page=1.0").unwrap().page, 1);

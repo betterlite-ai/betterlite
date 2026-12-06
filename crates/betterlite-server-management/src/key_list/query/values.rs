@@ -1,6 +1,5 @@
 use super::{
-    ALIASES_DEFAULT_SIZE, IssueContext, KeyFlag, LIST_DEFAULT_PAGE, LIST_DEFAULT_SIZE,
-    MAX_PAGE_SIZE, QueryIssue,
+    ALIASES_DEFAULT_SIZE, KeyFlag, LIST_DEFAULT_PAGE, LIST_DEFAULT_SIZE, MAX_PAGE_SIZE, QueryIssue,
 };
 
 const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
@@ -44,73 +43,30 @@ pub(super) fn integer_param(
         return bounds.default;
     };
     let Some(value) = python_int(text) else {
-        issues.push(parsing_issue("int_parsing", bounds.name, INT_PARSING, text));
+        issues.push(issue("int_parsing", bounds.name, INT_PARSING));
         return bounds.default;
     };
     if value < bounds.minimum {
-        let ctx = IssueContext {
-            ge: Some(bounds.minimum),
-            le: None,
-        };
         let msg = format!(
             "Input should be greater than or equal to {}",
             bounds.minimum
         );
-        issues.push(bounded_issue(
-            "greater_than_equal",
-            bounds.name,
-            &msg,
-            text,
-            ctx,
-        ));
+        issues.push(issue("greater_than_equal", bounds.name, &msg));
         return bounds.default;
     }
     if value > bounds.maximum {
-        let ctx = IssueContext {
-            ge: None,
-            le: Some(bounds.maximum),
-        };
         let msg = format!("Input should be less than or equal to {}", bounds.maximum);
-        issues.push(bounded_issue(
-            "less_than_equal",
-            bounds.name,
-            &msg,
-            text,
-            ctx,
-        ));
+        issues.push(issue("less_than_equal", bounds.name, &msg));
         return bounds.default;
     }
     value
 }
 
-fn parsing_issue(
-    kind: &'static str,
-    name: &'static str,
-    msg: &'static str,
-    input: &str,
-) -> QueryIssue {
+fn issue(kind: &'static str, name: &'static str, msg: &str) -> QueryIssue {
     QueryIssue {
         kind,
         loc: ["query", name],
         msg: String::from(msg),
-        input: String::from(input),
-        ctx: None,
-    }
-}
-
-fn bounded_issue(
-    kind: &'static str,
-    name: &'static str,
-    msg: &str,
-    input: &str,
-    ctx: IssueContext,
-) -> QueryIssue {
-    QueryIssue {
-        kind,
-        loc: ["query", name],
-        msg: String::from(msg),
-        input: String::from(input),
-        ctx: Some(ctx),
     }
 }
 
@@ -125,7 +81,7 @@ pub(super) fn boolean_param(
     match bool_value(text) {
         Some(value) => KeyFlag(value),
         None => {
-            issues.push(parsing_issue("bool_parsing", name, BOOL_PARSING, text));
+            issues.push(issue("bool_parsing", name, BOOL_PARSING));
             KeyFlag(false)
         }
     }
