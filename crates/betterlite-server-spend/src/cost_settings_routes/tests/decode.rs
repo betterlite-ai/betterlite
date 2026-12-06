@@ -134,7 +134,7 @@ fn nonfinite_and_unrepresentable_amounts_are_rejected_before_validation() {
 
 #[test]
 fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
-    let malformed = decode_cost_management_body(br#"{bad"#, Discount);
+    let malformed = decode_cost_management_body(b"{bad", Discount);
     assert_eq!(
         malformed,
         Err(DecodeError::Validation(vec![ValidationIssue {

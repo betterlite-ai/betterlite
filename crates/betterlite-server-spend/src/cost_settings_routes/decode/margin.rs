@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
-use rust_decimal::Decimal;
 
 use super::BODY;
 use super::DICT_FLOAT;

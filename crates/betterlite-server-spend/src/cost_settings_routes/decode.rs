@@ -136,7 +136,10 @@ impl EntryAmount for MarginAmount {
     }
 }
 
-fn decode_entries<T: EntryAmount>(value: JsonValue) -> Result<BTreeMap<String, T>, DecodeError> {
+fn decode_entries<T>(value: JsonValue) -> Result<BTreeMap<String, T>, DecodeError>
+where
+    T: EntryAmount,
+{
     let JsonValue::Object(entries) = value else {
         return Err(dict_type());
     };

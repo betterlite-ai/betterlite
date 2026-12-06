@@ -10,16 +10,6 @@ pub struct ConfigSnapshot {
     pub baseline: Option<BTreeMap<String, JsonValue>>,
 }
 
-impl ConfigSnapshot {
-    #[must_use]
-    pub const fn from_values(values: BTreeMap<String, JsonValue>) -> Self {
-        Self {
-            values,
-            baseline: None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigOverlayPortError {
     #[error("the config database is not reachable")]

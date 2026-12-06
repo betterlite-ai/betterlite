@@ -21,7 +21,7 @@ pub struct FakeOverlayPort {
     pub save_error: Option<ConfigOverlayPortError>,
     pub saved: Mutex<Vec<ConfigSnapshot>>,
     pub published: Mutex<Vec<LitellmSettingUpdate>>,
-    block_unpriced: AtomicBool,
+    pub block_unpriced: AtomicBool,
 }
 
 impl FakeOverlayPort {

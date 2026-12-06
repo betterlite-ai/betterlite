@@ -17,7 +17,10 @@ pub(crate) fn snapshot(values: JsonValue) -> ConfigSnapshot {
     let JsonValue::Object(entries) = values else {
         panic!("a snapshot is a JSON object");
     };
-    ConfigSnapshot::from_values(entries.into_iter().collect())
+    ConfigSnapshot {
+        values: entries.into_iter().collect(),
+        baseline: None,
+    }
 }
 
 pub(crate) async fn send(

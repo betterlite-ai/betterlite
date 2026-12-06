@@ -83,7 +83,10 @@ impl Helper for Op {
 async fn answer(call: &Call) -> HelperResult {
     let key = setting_key(&call.path).map_err(|error| failure(error.to_string()))?;
     let snapshot = match &call.stored {
-        Some(values) => ConfigSnapshot::from_values(values.clone()),
+        Some(values) => ConfigSnapshot {
+            values: values.clone(),
+            baseline: None,
+        },
         None => ConfigSnapshot::default(),
     };
     let mut port = FakeOverlayPort::new(snapshot).with_block_unpriced(call.block_unpriced);
