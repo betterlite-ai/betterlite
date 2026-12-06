@@ -1,5 +1,6 @@
 from typing import Final, Literal, NotRequired, TypedDict
 
+from litellm.proxy._types import UserAPIKeyAuth
 from pydantic import JsonValue, TypeAdapter
 
 ROUTE: Final = "/v1/chat/completions"
@@ -78,3 +79,29 @@ class ValidateAnswer(TypedDict):
 
 
 Answer = LogFlagsAnswer | ValidateAnswer | PostAnswer
+
+
+def build_token(script: PostScript) -> UserAPIKeyAuth:
+    end_user_budget: dict[str, JsonValue] = {"gpt-4": 3.0}
+    fields: dict[str, JsonValue] = {
+        "token": script.get("token"),
+        "user_id": script.get("user_id"),
+        "end_user_id": "eu-1" if script.get("end_user_id") is True else None,
+        "expires": script.get("expiry"),
+        "end_user_model_max_budget": (
+            end_user_budget
+            if script.get("end_user_model_max_budget") is True
+            else None
+        ),
+        "project_id": script.get("project_id"),
+        "project_metadata": None,
+        "project_alias": None,
+    }
+    if script.get("key_model_max_budget") is True:
+        key_budget: dict[str, JsonValue] = {"gpt-4": 5.0}
+        fields["model_max_budget"] = key_budget
+    if script.get("project_id") is not None and script.get("start_metadata") is True:
+        metadata: dict[str, JsonValue] = {"who": "keep"}
+        fields["project_metadata"] = metadata
+        fields["project_alias"] = "old"
+    return UserAPIKeyAuth.model_validate(fields)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356

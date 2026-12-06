@@ -10,10 +10,9 @@ from litellm.proxy.auth import auth_exception_handler, user_api_key_auth
 from litellm.router import Router
 from pydantic import JsonValue
 from starlette.requests import Request
-from starlette.types import Scope
 
 from .results import raised_view
-from .wire import JSON_OBJECT, ROUTE, PostAnswer, PostScript, TokenView
+from .wire import JSON_OBJECT, ROUTE, PostAnswer, PostScript, TokenView, build_token
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 
@@ -196,32 +195,6 @@ def install(episode: Episode, script: PostScript) -> None:
     auth.get_project_object = episode.project  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L6238
 
 
-def build_token(script: PostScript) -> UserAPIKeyAuth:
-    end_user_budget: dict[str, JsonValue] = {"gpt-4": 3.0}
-    fields: dict[str, JsonValue] = {
-        "token": script.get("token"),
-        "user_id": script.get("user_id"),
-        "end_user_id": "eu-1" if script.get("end_user_id") is True else None,
-        "expires": script.get("expiry"),
-        "end_user_model_max_budget": (
-            end_user_budget
-            if script.get("end_user_model_max_budget") is True
-            else None
-        ),
-        "project_id": script.get("project_id"),
-        "project_metadata": None,
-        "project_alias": None,
-    }
-    if script.get("key_model_max_budget") is True:
-        key_budget: dict[str, JsonValue] = {"gpt-4": 5.0}
-        fields["model_max_budget"] = key_budget
-    if script.get("project_id") is not None and script.get("start_metadata") is True:
-        metadata: dict[str, JsonValue] = {"who": "keep"}
-        fields["project_metadata"] = metadata
-        fields["project_alias"] = "old"
-    return UserAPIKeyAuth.model_validate(fields)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
-
-
 def token_view(token: UserAPIKeyAuth) -> TokenView:
     dumped = JSON_OBJECT.validate_json(token.model_dump_json())
     return TokenView(
@@ -238,13 +211,19 @@ async def post_script(script: PostScript | None) -> PostAnswer:
         return PostAnswer(calls=[], token=token_view(token), raised=None)
     episode = Episode(settings, token)
     install(episode, settings)
-    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": []}
+    scope: dict[str, JsonValue] = {
+        "type": "http",
+        "method": "POST",
+        "path": ROUTE,
+        "headers": [],
+    }
     request = Request(scope=scope)
+    request_data: dict[str, JsonValue] = {}
     try:
         result = await user_api_key_auth._run_post_custom_auth_checks(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3769
             valid_token=token,
             request=request,
-            request_data={},
+            request_data=request_data,
             route=ROUTE,
             parent_otel_span=None,
         )

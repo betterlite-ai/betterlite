@@ -3,6 +3,7 @@ import contextlib
 import io
 from typing import Final
 
+import litellm
 from pydantic import JsonValue, TypeAdapter
 
 from .flags import log_flags
@@ -23,6 +24,7 @@ def answer(call: Call) -> Answer:
 
 
 def run(input_value: dict[str, JsonValue]) -> Answer:
+    litellm.suppress_debug_info = True
     parsed = CALL.validate_python(input_value)
     with contextlib.redirect_stdout(io.StringIO()):
         return answer(parsed)

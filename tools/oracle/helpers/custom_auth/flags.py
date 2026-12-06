@@ -38,7 +38,9 @@ def reservation_text(
 
 
 def log_flags(call: Call) -> LogFlagsAnswer:
-    logger = logging.Logger("oracle-custom-auth")
+    logger = logging.getLogger("oracle-custom-auth")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
     handler = CapturingHandler()
     logger.addHandler(handler)
     warnings = call.get("warning_calls")
@@ -52,7 +54,8 @@ def log_flags(call: Call) -> LogFlagsAnswer:
         []
         if reservations is None
         else [
-            reservation_text(logger, handler, disabled) for disabled in reservations
+            reservation_text(logger, handler, disabled=disabled)
+            for disabled in reservations
         ]
     )
     return LogFlagsAnswer(
