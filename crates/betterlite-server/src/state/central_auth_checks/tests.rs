@@ -7,10 +7,12 @@ use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
 use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
@@ -51,6 +53,31 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
     let spend = ports.fetches.global_spend("sk-token").await;
     assert!(matches!(spend, Ok(None)));
     assert!(ports.team_lookup.database.is_none());
+}
+
+// the production end-user port reads the request's id and, without a database, passes it through
+#[tokio::test]
+async fn end_user_port_reads_and_passes_the_request_id() {
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(&state, None, &tasks)
+        .expect("the shared ports build without a database");
+    let body: JsonObject =
+        serde_json::from_str(r#"{"user": "from-body"}"#).expect("a request body");
+    let headers = HeaderMap::new();
+    assert_eq!(
+        ports.end_users.raw_id(&body, &headers).as_deref(),
+        Some("from-body")
+    );
+    let resolved = ports
+        .end_users
+        .resolve(Some("alice"), None)
+        .await
+        .expect("the end-user id resolves");
+    assert_eq!(resolved.as_deref(), Some("alice"));
 }
 
 #[tokio::test]
