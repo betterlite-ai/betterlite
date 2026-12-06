@@ -171,17 +171,17 @@ async fn run_without_body(
     cache: &RecordingCache,
 ) -> (StatusCode, Value) {
     if call.database.is_none() {
-        return failure(database_missing());
+        return database_missing_answer();
     }
     if call.method == Method::Get {
         return match read_budget(database, &call.access_group).await {
             Ok(response) => answered(StatusCode::OK, response),
-            Err(error) => failure(error),
+            Err(error) => answered(error.status(), error.into_body()),
         };
     }
     match clear_budget(database, cache, &call.access_group).await {
         Ok(response) => answered(StatusCode::OK, response),
-        Err(error) => failure(error),
+        Err(error) => answered(error.status(), error.into_body()),
     }
 }
 
@@ -194,10 +194,10 @@ async fn run_put(
     let request =
         match decode_access_group_budget(call.body.as_deref().unwrap_or_default().as_bytes()) {
             Ok(request) => request,
-            Err(error) => return failure(error),
+            Err(error) => return answered(error.status(), error.into_body()),
         };
     if call.database.is_none() {
-        return failure(database_missing());
+        return database_missing_answer();
     }
     let actor = BudgetActor {
         user_id: call.caller.user_id.as_deref(),
@@ -218,7 +218,7 @@ async fn run_put(
     };
     match set_budget(database, deps, &call.access_group, &request, &actor).await {
         Ok(response) => answered(StatusCode::OK, response),
-        Err(error) => failure(error),
+        Err(error) => answered(error.status(), error.into_body()),
     }
 }
 
@@ -232,13 +232,10 @@ where
     }
 }
 
-fn failure(error: BudgetRouteError) -> (StatusCode, Value) {
-    answered(error.status(), error.into_body())
-}
-
-fn database_missing() -> BudgetRouteError {
-    BudgetRouteError::Http(HttpFailure {
+fn database_missing_answer() -> (StatusCode, Value) {
+    let error = BudgetRouteError::Http(HttpFailure {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: "Database not connected.".to_owned(),
-    })
+    });
+    answered(error.status(), error.into_body())
 }
