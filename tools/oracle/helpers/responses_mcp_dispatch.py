@@ -235,9 +235,12 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
     object.__setattr__(vector_stores_main, "asearch", searcher)
     capture = _Diagnostics()
     logger = logging.getLogger(LITELLM_LOGGER)
+    previous_handlers = logger.handlers
     previous_level = logger.level
+    # LiteLLM routes records below WARNING to stdout, so its own handler would mix the debug
+    # lines into dispatch.py's JSON answer; only the recorder stays attached while the call runs
+    logger.handlers = [capture]
     logger.setLevel(logging.DEBUG)
-    logger.addHandler(capture)
     try:
         handled = try_mcp_gateway(**_mcp_args(value))
         path = "handled"
@@ -248,7 +251,7 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
             return _view("direct", [], [], [], {})
         outcome = await handled
     finally:
-        logger.removeHandler(capture)
+        logger.handlers = previous_handlers
         logger.setLevel(previous_level)
     calls: list[dict[str, JsonValue]] = [_call_view(item) for item in provider.calls]
     initial = provider.ids[0] if provider.ids else ""
