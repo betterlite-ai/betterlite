@@ -18,86 +18,35 @@ pub struct BudgetListItem {
     pub tpd_limit: Option<i64>,
     #[serde(default)]
     pub budget_duration: Option<String>,
-    #[serde(default, with = "naive_isoformat::optional")]
+    #[serde(
+        default,
+        with = "serde_with::As::<Option<serde_with::TryFromIntoRef<WireTimestamp>>>"
+    )]
     pub budget_reset_at: Option<NaiveDateTime>,
-    #[serde(with = "naive_isoformat")]
+    #[serde(with = "serde_with::As::<serde_with::TryFromIntoRef<WireTimestamp>>")]
     pub created_at: NaiveDateTime,
-    #[serde(with = "naive_isoformat")]
+    #[serde(with = "serde_with::As::<serde_with::TryFromIntoRef<WireTimestamp>>")]
     pub updated_at: NaiveDateTime,
 }
 
 // Python's datetime.isoformat() prints a naive timestamp without an offset and with six fractional digits only when they are nonzero
-mod naive_isoformat {
-    use chrono::NaiveDateTime;
-    use serde::Deserialize as _;
-    use serde::Deserializer;
-    use serde::Serializer;
-    use serde::de::Error as _;
+#[derive(Deserialize, Serialize)]
+#[serde(transparent)]
+struct WireTimestamp(String);
 
-    const SECONDS: &str = "%Y-%m-%dT%H:%M:%S";
-    const MICROSECONDS: &str = "%Y-%m-%dT%H:%M:%S%.6f";
-    const TRACE: &str = "%Y-%m-%dT%H:%M:%S%.f";
-
-    fn text(value: NaiveDateTime) -> String {
-        let format = if value.and_utc().timestamp_subsec_micros() == 0 {
-            SECONDS
-        } else {
-            MICROSECONDS
-        };
-        value.format(format).to_string()
-    }
-
-    fn parse(raw: &str) -> Option<NaiveDateTime> {
-        NaiveDateTime::parse_from_str(raw, TRACE).ok()
-    }
-
-    pub(super) fn serialize<S>(value: &NaiveDateTime, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&text(*value))
-    }
-
-    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<NaiveDateTime, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        parse(&raw).ok_or_else(|| D::Error::custom(format!("invalid timestamp {raw:?}")))
-    }
-
-    pub(super) mod optional {
-        use chrono::NaiveDateTime;
-        use serde::Deserialize as _;
-        use serde::Deserializer;
-        use serde::Serializer;
-        use serde::de::Error as _;
-
-        pub(in super::super) fn serialize<S>(
-            value: &Option<NaiveDateTime>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error>
-        where
-            S: Serializer,
-        {
-            match value {
-                Some(at) => super::serialize(at, serializer),
-                None => serializer.serialize_none(),
-            }
+impl From<&NaiveDateTime> for WireTimestamp {
+    fn from(value: &NaiveDateTime) -> Self {
+        if value.and_utc().timestamp_subsec_micros() == 0 {
+            return Self(value.format("%Y-%m-%dT%H:%M:%S").to_string());
         }
+        Self(value.format("%Y-%m-%dT%H:%M:%S%.6f").to_string())
+    }
+}
 
-        pub(in super::super) fn deserialize<'de, D>(
-            deserializer: D,
-        ) -> Result<Option<NaiveDateTime>, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            let raw = Option::<String>::deserialize(deserializer)?;
-            raw.map(|text| {
-                super::parse(&text)
-                    .ok_or_else(|| D::Error::custom(format!("invalid timestamp {text:?}")))
-            })
-            .transpose()
-        }
+impl TryFrom<WireTimestamp> for NaiveDateTime {
+    type Error = chrono::ParseError;
+
+    fn try_from(value: WireTimestamp) -> Result<Self, Self::Error> {
+        NaiveDateTime::parse_from_str(&value.0, "%Y-%m-%dT%H:%M:%S%.f")
     }
 }

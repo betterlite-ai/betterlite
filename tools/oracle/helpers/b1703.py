@@ -53,7 +53,7 @@ class Answer(TypedDict):
     body: JsonValue
 
 
-# prisma_client.db.query_raw is all budgets.py reads off the client, so the fake serves the case's count and rows
+# budgets.py only reads prisma_client.db.query_raw, so the fake serves the case's count and rows
 class FakeDatabase:
     def __init__(self, scenario: Input) -> None:
         self.scenario = scenario
@@ -86,12 +86,13 @@ def caller_record(scenario: Input) -> UserAPIKeyAuth:
 
 
 def request_for(scenario: Input) -> Request:
+    headers: list[tuple[bytes, bytes]] = []
     scope: Scope = {
         "type": "http",
         "method": "GET",
         "path": BUDGETS_PATH,
         "query_string": scenario["query"].encode(),
-        "headers": [],
+        "headers": headers,
     }
     return Request(scope=scope)
 

@@ -34,7 +34,6 @@ pub mod store;
 mod execute;
 mod spec;
 
-#[cfg(test)]
 mod tests;
 
 const BUDGETS_PATH: &str = "/management/v1/budgets";
