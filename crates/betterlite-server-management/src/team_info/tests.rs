@@ -634,8 +634,11 @@ async fn unknown_group_omitted() {
     );
 }
 
+#[rstest]
+#[case::absent(SIMPLE_TEAM)]
+#[case::empty_list(r#"{"team_id":"t1","access_group_ids":[]}"#)]
 #[tokio::test]
-async fn no_access_group_ids_leave_fields_untouched() {
+async fn no_access_group_ids_leave_fields_untouched(#[case] team_json: &str) {
     let caller = auth(ADMIN);
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
@@ -645,7 +648,7 @@ async fn no_access_group_ids_leave_fields_untouched() {
         access: &team_access,
         settings: &general_settings,
     };
-    let store = FakeStore::new(Some(data(SIMPLE_TEAM)));
+    let store = FakeStore::new(Some(data(team_json)));
     let response = run(Some(&store), Some("t1"), None, call)
         .await
         .expect("the team reads");
