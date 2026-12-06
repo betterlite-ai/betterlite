@@ -249,6 +249,44 @@ fn rejects_a_boundary_over_the_limit() {
 }
 
 #[test]
+fn accepts_a_boundary_at_the_length_limit() {
+    let boundary = "x".repeat(70);
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"logo.png\"\r\n\r\nbytes\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let upload = decode_logo_upload(Some(&content_type), body.as_bytes()).unwrap();
+    assert_eq!(upload.content, b"bytes");
+}
+
+fn header_body(header_bytes: usize) -> Vec<u8> {
+    let mut headers =
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"logo.png\"\r\nX-Padding: "
+            .to_vec();
+    headers.resize(header_bytes, b'x');
+    let mut body = b"--testboundary\r\n".to_vec();
+    body.extend_from_slice(&headers);
+    body.extend_from_slice(b"\r\n\r\nbytes\r\n--testboundary--\r\n");
+    body
+}
+
+#[test]
+fn accepts_a_header_block_at_the_limit() {
+    let body = header_body(65_536);
+    let upload =
+        decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), &body).unwrap();
+    assert_eq!(upload.content, b"bytes");
+}
+
+#[test]
+fn rejects_a_header_block_over_the_limit() {
+    let body = header_body(65_537);
+    let error =
+        decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), &body).unwrap_err();
+    assert!(matches!(error, ThemeError::Multipart));
+}
+
+#[test]
 fn caps_the_content_at_the_bounded_read() {
     let content = vec![b'x'; MAX_LOGO_BYTES.saturating_add(10)];
     let body = multipart(Some("logo.png"), &content);
