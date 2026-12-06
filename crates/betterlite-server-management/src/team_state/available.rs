@@ -37,5 +37,8 @@ where
         .filter(|team_id| !user.teams.contains(team_id))
         .cloned()
         .collect();
-    reads.teams_by_ids(&remaining).await
+    reads
+        .teams_by_ids(&remaining)
+        .await
+        .map_err(TeamStateError::from)
 }

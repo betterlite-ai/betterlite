@@ -161,7 +161,7 @@ impl BlockStore for Fake {
             return Ok(true);
         }
         Ok(team.members_with_roles.iter().any(|member| {
-            member.role == MemberRole::Admin && member.base.user_id == caller.user_id
+            member.role == MemberRole::Admin && member.base.user_id == projected.user_id
         }))
     }
 }
