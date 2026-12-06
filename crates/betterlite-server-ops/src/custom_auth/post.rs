@@ -153,7 +153,8 @@ async fn finish(
     models: &[String],
     ports: &PostPorts<'_>,
 ) -> Result<UserAPIKeyAuth, Failure> {
-    if !skip && !models.is_empty() {
+    // check_user_model_budget loops over the models, so an empty list already checks nothing
+    if !skip {
         check_user_model_budget(ports.user_model_budget, token, models)
             .await
             .map_err(|error| limiter_failure(&error))?;
