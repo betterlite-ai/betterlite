@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
+use betterlite_auth::auth_key_lookup::cache::{KeyCache as _, KeyCacheWriter as _};
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -278,9 +278,7 @@ async fn resolves_a_seeded_key_from_the_database() {
     fixture.close_async().await.expect("the fixture closes");
 }
 
-#[tokio::test]
-async fn a_rotated_key_reads_its_active_key_within_the_grace_period() {
-    let (fixture, pool) = database().await;
+async fn seed_rotated_rows(pool: &Pool) -> (String, String, String) {
     let active = hash_token("sk-alice-token");
     let old = hash_token("sk-old-token");
     let expired = hash_token("sk-expired-token");
@@ -302,7 +300,13 @@ async fn a_rotated_key_reads_its_active_key_within_the_grace_period() {
         .execute(INSERT_EMPTY_DEPRECATED, &[&empty])
         .await
         .expect("the empty grace row inserts");
-    drop(client);
+    (old, expired, empty)
+}
+
+#[tokio::test]
+async fn a_rotated_key_reads_its_active_key_within_the_grace_period() {
+    let (fixture, pool) = database().await;
+    let (old, expired, empty) = seed_rotated_rows(&pool).await;
     let resolver = resolver_with(&pool);
     let key = resolver
         .resolve(&old)
