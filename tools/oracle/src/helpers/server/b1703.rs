@@ -97,31 +97,26 @@ impl BigInt {
     }
 }
 
-fn limit(value: Option<BigInt>) -> Result<Option<i64>, Box<HelperError>> {
-    value.map(BigInt::into_i64).transpose()
-}
-
-fn timestamp(raw: &str) -> Result<NaiveDateTime, Box<HelperError>> {
-    NaiveDateTime::parse_from_str(raw, TIMESTAMP).map_err(|error| failure(format!("{error}")))
-}
-
-fn optional_timestamp(raw: Option<&str>) -> Result<Option<NaiveDateTime>, Box<HelperError>> {
-    raw.map(timestamp).transpose()
-}
-
 impl RowInput {
     fn to_item(&self) -> Result<BudgetListItem, Box<HelperError>> {
         Ok(BudgetListItem {
             budget_id: self.budget_id.clone(),
             max_budget: self.max_budget,
             soft_budget: self.soft_budget,
-            tpm_limit: limit(self.tpm_limit.clone())?,
-            rpm_limit: limit(self.rpm_limit.clone())?,
-            tpd_limit: limit(self.tpd_limit.clone())?,
+            tpm_limit: self.tpm_limit.clone().map(BigInt::into_i64).transpose()?,
+            rpm_limit: self.rpm_limit.clone().map(BigInt::into_i64).transpose()?,
+            tpd_limit: self.tpd_limit.clone().map(BigInt::into_i64).transpose()?,
             budget_duration: self.budget_duration.clone(),
-            budget_reset_at: optional_timestamp(self.budget_reset_at.as_deref())?,
-            created_at: timestamp(&self.created_at)?,
-            updated_at: timestamp(&self.updated_at)?,
+            budget_reset_at: self
+                .budget_reset_at
+                .as_deref()
+                .map(|raw| NaiveDateTime::parse_from_str(raw, TIMESTAMP))
+                .transpose()
+                .map_err(|error| failure(format!("{error}")))?,
+            created_at: NaiveDateTime::parse_from_str(&self.created_at, TIMESTAMP)
+                .map_err(|error| failure(format!("{error}")))?,
+            updated_at: NaiveDateTime::parse_from_str(&self.updated_at, TIMESTAMP)
+                .map_err(|error| failure(format!("{error}")))?,
         })
     }
 }
