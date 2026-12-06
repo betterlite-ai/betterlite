@@ -75,6 +75,7 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/upstream_client/resolution.rs"
     - crates/betterlite-server/src/mcp/tool_call.rs
     - crates/betterlite-server/src/mcp/tool_call/**
     - crates/betterlite-server/Cargo.toml

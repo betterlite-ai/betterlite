@@ -1,7 +1,7 @@
 use rstest::rstest;
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_key_validation::validate_with_state;
 use crate::auth_request_models::RequestedModels;
 
 use super::support::{DepsOptions, Harness, dec, key, payload, validation_request};
@@ -29,7 +29,7 @@ async fn temp_increase_before_blocked_key(
     let token = key(&format!(
         r#"{{"token":"sk-temp","blocked":{blocked},"max_budget":10,"metadata":{{"temp_budget_increase":5,"temp_budget_expiry":"{expiry}"}}}}"#
     ));
-    let result = Box::pin(validate_resolved_virtual_key(
+    let result = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -55,7 +55,7 @@ async fn access_granted_order() {
     let harness = Harness::new();
     harness.set_user("user-1", "");
     let token = key(r#"{"token":"sk-order","user_id":"user-1"}"#);
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -68,12 +68,12 @@ async fn access_denied_order() {
     let harness = Harness::new();
     harness.access.refuse("access denied");
     let token = key(r#"{"token":"sk-order","user_id":"user-1"}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     assert_eq!(error.to_string(), "access denied");
     assert_eq!(harness.log.events(), vec!["access"]);
@@ -90,7 +90,7 @@ async fn user_lookup_failure_debug_and_no_upsert() {
         .unwrap()
         .insert("find_by_id", "the user database is down".to_owned());
     let token = key(r#"{"token":"sk-user-failure","user_id":"user-1"}"#);
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -111,7 +111,7 @@ async fn live_user_model_budget_refresh() {
     let harness = Harness::new();
     harness.set_user("user-1", r#""model_max_budget":{"gpt-4":10}"#);
     let token = key(r#"{"token":"sk-live","user_id":"user-1","model_max_budget":{"stale":1}}"#);
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -138,7 +138,7 @@ async fn scim_exact_false_only(#[case] metadata: &str, #[case] inactive: bool) {
     let harness = Harness::new();
     harness.set_user("user-1", &format!(r#""metadata":{{{metadata}}}"#));
     let token = key(r#"{"token":"sk-scim","user_id":"user-1"}"#);
-    let result = Box::pin(validate_resolved_virtual_key(
+    let result = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
@@ -178,7 +178,7 @@ async fn zero_cost_skips_budgets(options: DepsOptions) {
     let token = key(
         r#"{"token":"sk-free","spend":10,"max_budget":5,"team_member_spend":1,"user_id":"user-1","team_id":"team-1","expires":"2026-12-01T00:00:00+00:00"}"#,
     );
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(options),
         validation_request(Some(token)),
     ))
@@ -208,12 +208,12 @@ async fn zero_cost_checks_expiry(options: DepsOptions) {
         .models
         .script(Some(RequestedModels::One("free-model".to_owned())));
     let token = key(r#"{"token":"sk-free","expires":"2026-05-01T00:00:00+00:00"}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(options),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("an expired key must be a ProxyException");
@@ -232,7 +232,7 @@ async fn store_failure_keeps_the_lookup_event() {
         .unwrap()
         .insert("find_by_id", "user lookup down".to_owned());
     let token = key(r#"{"token":"sk-log","user_id":"user-1"}"#);
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))

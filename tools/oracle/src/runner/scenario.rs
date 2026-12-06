@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use super::{capture_gateways, config, fixtures, native_feature_eligibility, with_fixture_cleanup};
+use super::{
+    capture_gateways, config, files, fixtures, native_feature_eligibility, with_fixture_cleanup,
+};
 use crate::OracleError;
 use crate::case::{Case, ScenarioCase};
 use crate::cli::Options;
@@ -102,16 +104,19 @@ fn prepare_scenario_config(
 ) -> Result<ScenarioConfig, OracleError> {
     let (group_dir, first_config, second_config) =
         config::prepare_gateway_configs(root, http_case, fixtures, mock_base_url)?;
-    let first_case_env =
-        native_feature_eligibility::child_environment(http_case, true, mock_base_url);
-    let second_case_env =
-        native_feature_eligibility::child_environment(http_case, self_check, mock_base_url);
+    let gateway_files = files::write(&group_dir, http_case, mock_base_url)?;
+    let environments = native_feature_eligibility::gateway_environments(
+        http_case,
+        self_check,
+        mock_base_url,
+        &gateway_files,
+    )?;
     Ok(ScenarioConfig {
         group_dir,
         first_config,
         second_config,
-        first_case_env,
-        second_case_env,
+        first_case_env: environments.litellm,
+        second_case_env: environments.betterlite,
     })
 }
 

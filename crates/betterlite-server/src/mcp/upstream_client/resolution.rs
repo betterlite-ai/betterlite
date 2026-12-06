@@ -10,16 +10,16 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 #[derive(Default, Deserialize)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     #[serde(rename = "user_id")]
-    pub(super) user: Option<String>,
+    pub(crate) user: Option<String>,
     #[serde(rename = "team_id")]
-    pub(super) team: Option<String>,
+    pub(crate) team: Option<String>,
     #[serde(rename = "org_id")]
-    pub(super) org: Option<String>,
+    pub(crate) org: Option<String>,
 }
 
-pub(super) fn identity(auth: Option<&UserAPIKeyAuth>) -> Result<Identity, serde_json::Error> {
+pub(crate) fn identity(auth: Option<&UserAPIKeyAuth>) -> Result<Identity, serde_json::Error> {
     match auth {
         None => Ok(Identity::default()),
         Some(value) => {
@@ -29,7 +29,7 @@ pub(super) fn identity(auth: Option<&UserAPIKeyAuth>) -> Result<Identity, serde_
     }
 }
 
-pub(super) fn subject(
+pub(crate) fn subject(
     caller: &Caller<'_>,
     token: Option<&SecretString>,
 ) -> Result<Subject, ClientError> {

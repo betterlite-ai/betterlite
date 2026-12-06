@@ -1,0 +1,97 @@
+id: B10253
+title: "test: oracle HTTP cases write provider token files that each gateway reads from its own directory"
+description: >-
+  ChatGPT and GitHub Copilot read their tokens from files, and an HTTP case can't give both gateways the same files
+  yet. The token directories come only from the environment: CHATGPT_TOKEN_DIR with CHATGPT_AUTH_FILE (default
+  auth.json) for ChatGPT, and GITHUB_COPILOT_TOKEN_DIR with GITHUB_COPILOT_ACCESS_TOKEN_FILE (default access-token) and
+  GITHUB_COPILOT_API_KEY_FILE (default api-key.json) for Copilot (crates/betterlite-config/src/providers/chatgpt/token_store.rs
+  and providers/copilot/device.rs). A relative directory resolves differently in the two gateways, since LiteLLM runs with
+  its working directory in tools/oracle/litellm and betterlite with the repository root (tools/oracle/src/gateway.rs
+  L75-L82). The only placeholder in a case's env values is {{upstream}} (child_environment in
+  tools/oracle/src/runner/native_feature_eligibility.rs), and config_files writes only .yaml and .yml files
+  (unsafe_reason in tools/oracle/src/config_include_fixtures.rs). B045, B10254 and B10255 need cases with real token
+  files, so this task adds them to the harness. It changes no product code.
+
+
+  The case field. Case in tools/oracle/src/case.rs gains `files: BTreeMap<String, String>` with `#[serde(default)]`,
+  each entry a relative destination and its UTF-8 body. ScenarioCase::as_case in case/group.rs sets it empty. validate
+  rejects a destination that is empty, absolute, holds a backslash, a NUL byte, a drive prefix, a `.` or `..` component
+  or an empty component, has more than 8 components or more than 512 bytes, and rejects more than 16 files, a body over
+  64 KiB, bodies over 256 KiB in all, and one destination nested under another. Those are config_files' rules, so split
+  the path checks out of unsafe_reason into one function that config_files and files both call; only config_files keeps
+  the .yaml or .yml extension rule and the refusal of config.yaml, since token files are auth.json, access-token and
+  api-key.json. A case whose env mentions {{files}} while its files map is empty is invalid, with a message that names
+  the case path.
+
+
+  The runner. A new module tools/oracle/src/runner/files.rs (declared in runner.rs) writes the map twice before the
+  first gateway starts, into group_dir/litellm-files for LiteLLM and group_dir/betterlite-files for betterlite (absolute
+  paths), through config_include_fixtures::write_tree so {{upstream}} is replaced in every body the way config_files
+  bodies get it. A Copilot api-key.json can then name the mock as its endpoints.api. Each gateway gets its own copy so a
+  token refresh or login that LiteLLM writes never reaches betterlite's run. child_environment takes the gateway's files
+  directory and replaces {{files}} in every env value with it, after {{upstream}}. run_group_capture in runner.rs and
+  run_scenario_case in runner/scenario.rs hand each gateway its own directory, and group_key in runner.rs adds the files
+  map so two cases with different token files never share a boot. A case without files keeps every value it has today.
+
+
+  Corpus. decode_case is the parser of case bytes and the http_case fuzz target already feeds it, so add seeds named
+  tools/oracle/fuzz/corpus/http_case/files-*.yaml: a valid ChatGPT and Copilot token tree, a `..` destination, a body
+  over the limit and a {{files}} env without files. replays_the_http_case_corpus in config_include_fixtures/tests.rs
+  replays them.
+
+
+  Tests. runner/files/tests.rs checks that both trees hold every file with {{upstream}} replaced, that each gateway's env
+  names its own directory, that a second case with other files gets another group key, that unsafe destinations and the
+  limits are refused with the field named, that config_files still refuses a non-YAML destination, and that a case
+  without files leaves the env untouched.
+scope:
+  paths:
+    - tools/oracle/src/case.rs
+    - tools/oracle/src/case/group.rs
+    - tools/oracle/src/config_include_fixtures.rs
+    - tools/oracle/src/config_include_fixtures/tests.rs
+    - tools/oracle/src/runner.rs
+    - tools/oracle/src/runner/files.rs
+    - tools/oracle/src/runner/files/**
+    - tools/oracle/src/runner/native_feature_eligibility.rs
+    - tools/oracle/src/runner/scenario.rs
+    - tools/oracle/src/runner/config/tests.rs
+    - tools/oracle/src/http/browser_flow/tests.rs
+    - tools/oracle/src/tests.rs
+    - tools/oracle/fuzz/corpus/http_case/files-*
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2634-L2646
+    why: LiteLLM builds the Copilot Authenticator per call, so it reads the token files on every request and a case can seed them before boot.
+dod:
+  - text: An HTTP case's files map is written into a separate directory for each gateway, with {{upstream}} replaced in the bodies and {{files}} replaced in that gateway's env values.
+    proof: [files]
+  - text: Unsafe or oversized destinations, a {{files}} env without files and a non-YAML config_files destination are refused, and the http_case corpus carries seeds for each.
+    proof: [files, files-corpus]
+  - text: Cases with different files never share a gateway boot, and existing HTTP, include-tree, browser-flow and scenario cases behave as before.
+    proof: [files, oracle-regressions]
+checks:
+  optional: []
+  commands:
+    - id: files
+      why: The files map, its validation, the per-gateway trees, the {{files}} substitution or the group key is missing.
+      run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^runner::files::/)'
+    - id: files-corpus
+      why: decode_case reads the new field from outside bytes, so its corpus needs seeds that replay.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/http_case/files-*')" && grep -l '^files:' tools/oracle/fuzz/corpus/http_case/files-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_http_case_corpus)'
+    - id: oracle-regressions
+      why: The new Case field, the split destination check or the env substitution broke include trees, browser flows or case decoding.
+      run: test -f tools/oracle/src/runner/files.rs && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^config_include_fixtures::/) | test(/^runner::config::/) | test(/^http::browser_flow::/) | test(/^tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - The ChatGPT and Copilot route cases that use the files map are B045's, B10254's and B10255's.
+  - SDK HTTP, websocket and http_scenario cases keep their own formats and get no files map.
+pitfalls:
+  - config_include_fixtures::write_tree opens every file with create_new, so writing both copies into one directory fails on the second write.
+  - Without the files map in group_key, a second case with other token files reuses the first case's boot and compares against the wrong tokens.
+  - Substitute {{files}} in env values only, since the token directories are environment settings and config.yaml is shared by both gateways unless a database or include tree splits it.
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

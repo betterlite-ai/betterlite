@@ -684,9 +684,12 @@ async fn router_settings_routes_inherit_the_shared_missing_key_failure(#[case] p
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(&*bytes, b"Internal Server Error");
+    assert_eq!(
+        &*bytes,
+        br#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
+    );
 }
 
 #[derive(Deserialize)]

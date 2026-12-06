@@ -688,7 +688,7 @@ async fn auth_required() {
         )
         .await
         .expect("response");
-    assert_missing_key_is_internal_server_error(unauthorized).await;
+    assert_missing_key_is_the_authentication_error(unauthorized).await;
     // the authorized call reaches the provider, so its future runs beside the fake provider
     let authorized = application().oneshot(
         Request::post("/v1/completions")
@@ -702,13 +702,13 @@ async fn auth_required() {
     assert!(sent.starts_with("POST /v1/completions "), "{sent}");
 }
 
-// LiteLLM raises a plain exception for a key it never got, and its server answers that with FastAPI's 500 text
-async fn assert_missing_key_is_internal_server_error(response: Response) {
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+// the authentication pipeline wraps a key it never got into LiteLLM's 401 auth_error
+async fn assert_missing_key_is_the_authentication_error(response: Response) {
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
     assert_eq!(
         str::from_utf8(&body).expect("utf8 body"),
-        "Internal Server Error"
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 

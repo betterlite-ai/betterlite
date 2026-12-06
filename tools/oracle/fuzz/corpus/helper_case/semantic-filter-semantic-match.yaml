@@ -1,0 +1,21 @@
+kind: helper
+name: semantic-filter-semantic-match-seed
+call:
+  b4685:
+    operation: filter
+    embedding_model: replay-embedding
+    enabled: true
+    top_k: 10
+    similarity_threshold: 0.3
+    vectors:
+      test: [1.0, 0.0]
+      "get the weather forecast": [1.0, 0.0]
+      "get stock quotes": [0.6, 0.8]
+      "weather today": [1.0, 0.0]
+    query: weather today
+    tools:
+      - {name: weather, description: "get the weather forecast"}
+      - {name: stocks, description: "get stock quotes"}
+    requested_top_k: 2
+env: {}
+compare: {ignore: []}

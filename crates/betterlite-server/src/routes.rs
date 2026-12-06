@@ -278,12 +278,14 @@ pub(crate) fn router(
         routes: state.config.sections.auth_route_patterns.clone(),
     };
     // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
+    let outside_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth_route_patterns::stage,
-        ));
+        ))
+        .layer(Extension(outside_state));
     let application = base_application(shutting_down)
         .merge(model_routes(&state.config.model_list))
         .merge(chat)

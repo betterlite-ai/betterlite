@@ -4,7 +4,7 @@ use rstest::rstest;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::alerts::BudgetAlertKind;
 use crate::auth_key_budgets::spend::SpendReadFailure;
-use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_key_validation::validate_with_state;
 use crate::current_spend::{BUDGET_UNVERIFIABLE_DETAIL, CurrentSpendError};
 
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -40,7 +40,7 @@ async fn member_cache_miss() {
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
     ));
     harness.budgets.spend.script(dec(3));
-    let outcome = Box::pin(validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
@@ -80,7 +80,7 @@ async fn member_cache_hit() {
             r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
         ))));
     harness.budgets.spend.script(dec(3));
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
@@ -121,7 +121,7 @@ async fn member_missing_context_and_nonpositive_budget_skip(
         has_database,
         has_router: false,
     };
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(options),
         validation_request(Some(token)),
     ))
@@ -163,7 +163,7 @@ async fn member_below_effective_budget() {
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
     harness.budgets.spend.script(dec(14));
-    Box::pin(validate_resolved_virtual_key(
+    Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
@@ -185,12 +185,12 @@ async fn member_at_effective_budget() {
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
     harness.budgets.spend.script(dec(15));
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::BudgetExceeded {
         status_code,
@@ -218,12 +218,12 @@ async fn member_counter_equality_alert_then_error() {
     let token = key(
         r#"{"token":"sk-member","user_id":"user-1","team_id":"team-1","team_member_spend":2,"team_metadata":{"team_member_max_budget_alert_emails":{"50":["owner@example.com"]}}}"#,
     );
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::BudgetExceeded {
         status_code,
@@ -282,14 +282,14 @@ async fn member_read_decode_and_cache_errors_propagate(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
     ));
     inject_failure(&harness, source, message);
-    let failure = Box::pin(validate_resolved_virtual_key(
+    let failure = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
     .await
     .unwrap_err();
     if matches!(source, FailureSource::Unverifiable) {
-        let AuthFailure::Proxy { exception, .. } = *failure else {
+        let AuthFailure::Proxy { exception, .. } = *failure.source else {
             panic!("an unverifiable spend keeps the proxy 503");
         };
         assert_eq!(exception.code, "503");

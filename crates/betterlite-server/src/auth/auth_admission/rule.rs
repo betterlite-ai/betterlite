@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_admission::input::{CentralChecksGate, SharedModelResolver};
@@ -30,6 +31,7 @@ pub struct AuthAdmissionRule {
     pub end_users: Arc<dyn EndUserIdResolution>,
     pub state: Arc<ServerState>,
     pub applied: Mutex<Option<UserAPIKeyAuth>>,
+    pub recovered: AtomicBool,
 }
 
 // the token never reaches the debug line, only which collaborators the rule carries
@@ -53,4 +55,5 @@ pub struct AuthAdmissionStageInput {
     pub headers: HeaderMap,
     pub query: JsonObject,
     pub forwarded_for: Option<String>,
+    pub force_virtual_key_checks: bool,
 }
