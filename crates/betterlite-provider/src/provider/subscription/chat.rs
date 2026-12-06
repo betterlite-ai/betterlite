@@ -2,11 +2,13 @@ use betterlite_config::sections::copilot_chat::Settings as CopilotChatSettings;
 use betterlite_core::api::copilot_chat::messages::{
     CopilotMessage, transform_messages as transform_copilot_messages,
 };
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::Method;
 use indexmap::IndexMap;
+use serde_json::Number;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
@@ -29,8 +31,11 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
     let mut body = chat_fields(&operation.request, &operation.model, catalog, deployment)?;
-    // completion() lifts extra_headers out of the optional parameters before the body is sent
-    let extra_headers = take_extra_headers(&mut body)?;
+    // completion() lifts extra_headers out of the optional parameters before the body is sent; the
+    // OpenAI parameter mapping keeps reserved names like it out of the body, so the request's own
+    // passthrough map is where the caller's headers travel
+    let mut passthrough = convert(operation.request.passthrough.clone())?;
+    let extra_headers = take_extra_headers(&mut passthrough)?;
     match member {
         // ChatGPTConfig.map_openai_params sets stream to false when the request leaves it out
         Subscription::Chatgpt => {
@@ -42,6 +47,7 @@ pub(super) fn prepare(
             copilot_messages(&mut body, &runtime.copilot_chat)?;
         }
     }
+    handler_defaults(&mut body, runtime, deployment);
     let prepared = SubscriptionPrepared {
         member,
         operation: SubscriptionOperation::Chat(Box::new(operation.clone())),
@@ -51,6 +57,23 @@ pub(super) fn prepare(
         extra_headers,
     };
     Ok(PreparedRequest::Subscription(prepared))
+}
+
+// Router.default_litellm_params always carries max_retries 0, and the experimental handler writes
+// optional_params into the body; the OpenAI SDK path pops both max_retries and stream instead
+fn handler_defaults(
+    body: &mut IndexMap<String, JsonValue>,
+    runtime: &SubscriptionRuntime,
+    deployment: &Deployment,
+) {
+    if !runtime.experimental_handler {
+        return;
+    }
+    body.entry(String::from("stream"))
+        .or_insert(JsonValue::Bool(false));
+    let retries = u64::from(deployment.max_retries.unwrap_or(0));
+    body.entry(String::from("max_retries"))
+        .or_insert(JsonValue::Number(Number::from(retries)));
 }
 
 // transform_messages reads only the role and keeps every other field of each message as it came

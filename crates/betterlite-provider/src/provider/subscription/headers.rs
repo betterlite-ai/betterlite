@@ -229,9 +229,17 @@ fn authenticated(
         value.set_sensitive(true);
     }
     Ok(Authenticated {
-        url: gpt_complete_url(Some(base)),
+        url: complete_url(runtime, base),
         headers,
     })
+}
+
+// BaseConfig.get_complete_url hands the base back as it came; only the OpenAI SDK path appends the endpoint
+fn complete_url(runtime: &SubscriptionRuntime, base: &str) -> String {
+    if runtime.experimental_handler {
+        return base.to_owned();
+    }
+    gpt_complete_url(Some(base))
 }
 
 fn overlaid(mut base: Headers, extra: Option<&Headers>) -> Headers {

@@ -284,6 +284,22 @@ fn assert_copilot_headers(head: &str) {
         "{head}"
     );
     assert!(!head.contains("forwarded-key"), "{head}");
+    // LiteLLM's aiohttp transport joins the SDK's Content-Type and User-Agent with the lowercase Copilot
+    // defaults into one comma-separated line per name; betterlite sends one value of each
+    assert_eq!(head.matches("content-type:").count(), 1, "{head}");
+    assert!(
+        head.contains("user-agent: GitHubCopilotChat/0.26.7"),
+        "{head}"
+    );
+}
+
+// the experimental base handler posts to the configured base; the OpenAI SDK appends the endpoint
+fn expected_chat_line(experimental: bool) -> &'static str {
+    if experimental {
+        "POST / HTTP/1.1"
+    } else {
+        "POST /chat/completions HTTP/1.1"
+    }
 }
 
 fn assert_caller_headers(head: &str) {
@@ -365,11 +381,14 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
     // the system message becomes an assistant one, and the caller headers leave the body
     assert!(body.contains(r#""role":"assistant""#), "{body}");
     assert!(!body.contains("extra_headers"), "{body}");
+    // the experimental handler writes the router's stream and max_retries defaults into the body
+    assert_eq!(body.contains(r#""stream":false"#), experimental, "{body}");
+    assert_eq!(body.contains(r#""max_retries":0"#), experimental, "{body}");
     let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
         .await
         .expect("a copilot answer");
     let request = serving.finish().expect("the request");
-    assert_eq!(request.line, "POST /chat/completions HTTP/1.1");
+    assert_eq!(request.line, expected_chat_line(experimental));
     assert_copilot_headers(&request.head);
     assert_caller_headers(&request.head);
     // only the experimental handler validates the environment, and it reads the roles before the body transform
@@ -379,6 +398,47 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
         answer.choices[0].message.content.as_deref(),
         Some("hello from copilot")
     );
+}
+
+// the experimental body carries the router's max_retries default, and a deployment's own value replaces it
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[test]
+fn experimental_bodies_carry_the_router_retries(#[case] experimental: bool) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let mut built = deployment(
+        Some(runtime(
+            root.path(),
+            "https://chatgpt.example",
+            experimental,
+        )),
+        "",
+    );
+    let operation = chat_operation(
+        "gpt-4o",
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        false,
+    );
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let body = body_text(subscription_prepared(&prepared));
+    if experimental {
+        assert!(body.contains(r#""max_retries":0"#), "{body}");
+    } else {
+        assert!(!body.contains("max_retries"), "{body}");
+    }
+    built.max_retries = Some(2);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let body = body_text(subscription_prepared(&prepared));
+    if experimental {
+        assert!(body.contains(r#""max_retries":2"#), "{body}");
+    } else {
+        assert!(!body.contains("max_retries"), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -426,11 +486,13 @@ async fn chatgpt_chat_uses_the_logins_base_token_and_account_id() {
     // map_openai_params sets stream to false when the request leaves it out
     let body = body_text(subscription_prepared(&prepared));
     assert!(body.contains(r#""stream":false"#), "{body}");
+    // Router.default_litellm_params carries max_retries 0, and this handler keeps it in the body
+    assert!(body.contains(r#""max_retries":0"#), "{body}");
     let upstream = execute(Subscription::Chatgpt, &prepared, &built)
         .await
         .expect("a chatgpt answer");
     let request = serving.finish().expect("the request");
-    assert_eq!(request.line, "POST /chat/completions HTTP/1.1");
+    assert_eq!(request.line, expected_chat_line(true));
     assert!(
         request.head.contains("authorization: Bearer chatgpt-token"),
         "{}",
