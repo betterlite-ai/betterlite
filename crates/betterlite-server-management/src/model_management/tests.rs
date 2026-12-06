@@ -24,7 +24,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_group_info::error::GroupInfoError;
-use betterlite_router::model_group_info::group::{ClientsideAuth, ModelGroupInfo};
+use betterlite_router::model_group_info::group::{Capability, ClientsideAuth, ModelGroupInfo};
+use rust_decimal::Decimal;
+use serde_json::Number;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
@@ -482,6 +484,67 @@ async fn missing_group_metadata_default_row() {
     );
     assert_fields(&row, &FALSE_DEFAULT_FIELDS, &Json::Bool(false));
     assert_fields(&row, &NULL_DEFAULT_FIELDS, &Json::Null);
+}
+
+#[tokio::test]
+async fn metadata_costs_reach_the_row_as_floats() {
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("priced")];
+    let mut info = group("priced");
+    info.max_input_tokens = Some(Decimal::new(128_000_i64, 0_u32));
+    info.input_cost_per_token = Some(Decimal::new(25_i64, 2_u32));
+    ports.metadata.insert(String::from("priced"), info);
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    let row = wire(&rows[0]);
+    assert_eq!(
+        row.get("max_input_tokens"),
+        Some(&Json::Number(Number::from_f64(128_000.0_f64).unwrap()))
+    );
+    assert_eq!(
+        row.get("input_cost_per_token"),
+        Some(&Json::Number(Number::from_f64(0.25_f64).unwrap()))
+    );
+}
+
+#[tokio::test]
+async fn metadata_fields_replace_the_class_defaults() {
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("smart")];
+    let mut info = group("smart");
+    info.mode = None;
+    info.supported_openai_params = None;
+    info.capabilities = BTreeSet::from([
+        Capability::ParallelFunctionCalling,
+        Capability::Vision,
+        Capability::FunctionCalling,
+    ]);
+    info.supports_fast_mode = true;
+    ports.metadata.insert(String::from("smart"), info);
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    let row = wire(&rows[0]);
+    assert_eq!(
+        row.get("providers"),
+        Some(&Json::List(vec![Json::Text(String::from("openai"))]))
+    );
+    assert_eq!(
+        row.get("supports_parallel_function_calling"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(row.get("supports_vision"), Some(&Json::Bool(true)));
+    assert_eq!(
+        row.get("supports_function_calling"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(row.get("supports_fast_mode"), Some(&Json::Bool(true)));
+    assert_eq!(row.get("supports_web_search"), Some(&Json::Bool(false)));
+    assert_eq!(row.get("supports_url_context"), Some(&Json::Bool(false)));
+    assert_eq!(row.get("supports_reasoning"), Some(&Json::Bool(false)));
+    assert_eq!(row.get("mode"), Some(&Json::Null));
+    assert_eq!(row.get("supported_openai_params"), Some(&Json::Null));
 }
 
 const FALSE_DEFAULT_FIELDS: [&str; 8] = [

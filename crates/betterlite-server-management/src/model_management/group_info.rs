@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
 use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
@@ -31,15 +31,19 @@ pub struct ModelGroupInfoProxy {
     pub providers: Vec<String>,
     pub max_input_tokens: Option<f64>,
     pub max_output_tokens: Option<f64>,
+    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
     pub input_cost_per_token: Option<f64>,
+    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
     pub output_cost_per_token: Option<f64>,
+    // ast-grep-ignore: no-float-money - pydantic serves this cost as a float on the wire
     pub input_cost_per_pixel: Option<f64>,
     pub mode: Option<String>,
     pub tpm: Option<i64>,
     pub rpm: Option<i64>,
     pub itpm: Option<i64>,
     pub otpm: Option<i64>,
-    pub supports_parallel_function_calling: WireFlag,
+    #[serde(rename = "supports_parallel_function_calling")]
+    pub supports_parallel_calls: WireFlag,
     pub supports_vision: WireFlag,
     pub supports_web_search: WireFlag,
     pub supports_url_context: WireFlag,
@@ -48,7 +52,8 @@ pub struct ModelGroupInfoProxy {
     pub supports_fast_mode: WireFlag,
     pub supported_reasoning_efforts: Option<Vec<ReasoningEffort>>,
     pub supported_openai_params: Option<Vec<String>>,
-    pub configurable_clientside_auth_params: Option<Vec<ClientsideAuthParam>>,
+    #[serde(rename = "configurable_clientside_auth_params")]
+    pub clientside_auth_params: Option<Vec<ClientsideAuthParam>>,
     pub is_public_model_group: WireFlag,
     pub health_status: Option<String>,
     pub health_response_time: Option<f64>,
@@ -64,78 +69,51 @@ pub enum ClientsideAuthParam {
 }
 
 impl ModelGroupInfoProxy {
-    // The row for a group the router knows: every ModelGroupInfo field, plus the proxy markers.
+    // The /model_group/info row: the router's metadata for a name it knows, the class defaults for one it does not.
     #[must_use]
-    pub fn from_group(info: &ModelGroupInfo, is_public: bool) -> Self {
+    pub fn row(info: Option<&ModelGroupInfo>, name: &str, is_public: bool) -> Self {
+        let caps = info.map_or_else(BTreeSet::new, |found| found.capabilities.clone());
         Self {
-            model_group: info.model_group.clone(),
-            providers: info.providers.clone(),
-            max_input_tokens: info.max_input_tokens.as_ref().and_then(Decimal::to_f64),
-            max_output_tokens: info.max_output_tokens.as_ref().and_then(Decimal::to_f64),
-            input_cost_per_token: info.input_cost_per_token.as_ref().and_then(Decimal::to_f64),
-            output_cost_per_token: info
-                .output_cost_per_token
-                .as_ref()
-                .and_then(Decimal::to_f64),
-            input_cost_per_pixel: info.input_cost_per_pixel.as_ref().and_then(Decimal::to_f64),
-            mode: info.mode.clone(),
-            tpm: info.tpm,
-            rpm: info.rpm,
-            itpm: info.itpm,
-            otpm: info.otpm,
-            supports_parallel_function_calling: WireFlag(
-                info.capabilities
-                    .contains(&Capability::ParallelFunctionCalling),
+            model_group: info.map_or_else(|| name.to_owned(), |found| found.model_group.clone()),
+            providers: info.map_or_else(Vec::new, |found| found.providers.clone()),
+            max_input_tokens: cost(info.and_then(|found| found.max_input_tokens)),
+            max_output_tokens: cost(info.and_then(|found| found.max_output_tokens)),
+            input_cost_per_token: cost(info.and_then(|found| found.input_cost_per_token)),
+            output_cost_per_token: cost(info.and_then(|found| found.output_cost_per_token)),
+            input_cost_per_pixel: cost(info.and_then(|found| found.input_cost_per_pixel)),
+            mode: info.map_or_else(|| Some(String::from("chat")), |found| found.mode.clone()),
+            tpm: info.and_then(|found| found.tpm),
+            rpm: info.and_then(|found| found.rpm),
+            itpm: info.and_then(|found| found.itpm),
+            otpm: info.and_then(|found| found.otpm),
+            supports_parallel_calls: WireFlag(caps.contains(&Capability::ParallelFunctionCalling)),
+            supports_vision: WireFlag(caps.contains(&Capability::Vision)),
+            supports_web_search: WireFlag(caps.contains(&Capability::WebSearch)),
+            supports_url_context: WireFlag(caps.contains(&Capability::UrlContext)),
+            supports_reasoning: WireFlag(caps.contains(&Capability::Reasoning)),
+            supports_function_calling: WireFlag(caps.contains(&Capability::FunctionCalling)),
+            supports_fast_mode: WireFlag(info.is_some_and(|found| found.supports_fast_mode)),
+            supported_reasoning_efforts: info
+                .and_then(|found| found.supported_reasoning_efforts.clone()),
+            supported_openai_params: info.map_or_else(
+                || Some(Vec::new()),
+                |found| found.supported_openai_params.clone(),
             ),
-            supports_vision: WireFlag(info.capabilities.contains(&Capability::Vision)),
-            supports_web_search: WireFlag(info.capabilities.contains(&Capability::WebSearch)),
-            supports_url_context: WireFlag(info.capabilities.contains(&Capability::UrlContext)),
-            supports_reasoning: WireFlag(info.capabilities.contains(&Capability::Reasoning)),
-            supports_function_calling: WireFlag(
-                info.capabilities.contains(&Capability::FunctionCalling),
-            ),
-            supports_fast_mode: WireFlag(info.supports_fast_mode),
-            supported_reasoning_efforts: info.supported_reasoning_efforts.clone(),
-            supported_openai_params: info.supported_openai_params.clone(),
-            configurable_clientside_auth_params: clientside_params(info.clientside_auth.as_deref()),
+            clientside_auth_params: info
+                .and_then(|found| found.clientside_auth.as_deref())
+                .map(|items| items.iter().map(ClientsideAuthParam::from).collect()),
             is_public_model_group: WireFlag(is_public),
             health_status: None,
             health_response_time: None,
             health_checked_at: None,
         }
     }
+}
 
-    // ModelGroupInfoProxy(model_group=name, providers=[]) with every schema default the class declares.
-    #[must_use]
-    pub fn missing(model_group: &str, is_public: bool) -> Self {
-        Self {
-            model_group: model_group.to_owned(),
-            providers: Vec::new(),
-            max_input_tokens: None,
-            max_output_tokens: None,
-            input_cost_per_token: None,
-            output_cost_per_token: None,
-            input_cost_per_pixel: None,
-            mode: Some(String::from("chat")),
-            tpm: None,
-            rpm: None,
-            itpm: None,
-            otpm: None,
-            supports_parallel_function_calling: WireFlag(false),
-            supports_vision: WireFlag(false),
-            supports_web_search: WireFlag(false),
-            supports_url_context: WireFlag(false),
-            supports_reasoning: WireFlag(false),
-            supports_function_calling: WireFlag(false),
-            supports_fast_mode: WireFlag(false),
-            supported_reasoning_efforts: None,
-            supported_openai_params: Some(Vec::new()),
-            configurable_clientside_auth_params: None,
-            is_public_model_group: WireFlag(is_public),
-            health_status: None,
-            health_response_time: None,
-            health_checked_at: None,
-        }
+fn cost(value: Option<Decimal>) -> Option<f64> {
+    match value {
+        Some(amount) => amount.to_f64(),
+        None => None,
     }
 }
 
@@ -224,10 +202,8 @@ async fn build_rows(
         let marked = public
             .as_ref()
             .is_some_and(|groups| groups.iter().any(|group| group == &name));
-        let row = match ports.model_group_metadata(&name).await? {
-            Some(info) => ModelGroupInfoProxy::from_group(&info, marked),
-            None => ModelGroupInfoProxy::missing(&name, marked),
-        };
+        let metadata = ports.model_group_metadata(&name).await?;
+        let row = ModelGroupInfoProxy::row(metadata.as_ref(), &name, marked);
         rows.push(row);
     }
     Ok(rows)
@@ -271,8 +247,4 @@ fn unique_names(names: Vec<String>) -> Vec<String> {
         }
     }
     unique
-}
-
-fn clientside_params(entries: Option<&[ClientsideAuth]>) -> Option<Vec<ClientsideAuthParam>> {
-    entries.map(|items| items.iter().map(ClientsideAuthParam::from).collect())
 }
