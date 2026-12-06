@@ -81,7 +81,7 @@ struct RowInput {
 }
 
 // Prisma's raw query hands BigInt columns back as decimal strings; a case may give either form
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum BigInt {
     Number(i64),

@@ -517,6 +517,61 @@ async fn null_money_and_bigint_limits_are_json_numbers() {
     assert!(body.contains(r#""budget_reset_at":null"#), "{body}");
 }
 
+#[test]
+fn item_serde_round_trips_python_isoformat() {
+    let raw = r#"{
+        "budget_id": "team-a",
+        "max_budget": 12.5,
+        "soft_budget": null,
+        "tpm_limit": 60000,
+        "rpm_limit": null,
+        "tpd_limit": null,
+        "budget_duration": "7d",
+        "budget_reset_at": "2026-02-01T00:00:00",
+        "created_at": "2026-01-02T03:04:05.120000",
+        "updated_at": "2026-01-02T03:04:05"
+    }"#;
+    let parsed: BudgetListItem = serde_json::from_str(raw).expect("a budget item");
+    assert_eq!(
+        parsed.max_budget,
+        Some("12.5".parse::<Decimal>().expect("money"))
+    );
+    assert_eq!(parsed.created_at, timestamp(2026, 1, 2, 120_000));
+    assert_eq!(parsed.updated_at, timestamp(2026, 1, 2, 0));
+    assert_eq!(
+        parsed.budget_reset_at,
+        NaiveDate::from_ymd_opt(2026, 2, 1).and_then(|date| date.and_hms_opt(0, 0, 0))
+    );
+    let text = serde_json::to_string(&parsed).expect("serialized item");
+    assert!(
+        text.contains(r#""budget_reset_at":"2026-02-01T00:00:00""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""created_at":"2026-01-02T03:04:05.120000""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""updated_at":"2026-01-02T03:04:05""#),
+        "{text}"
+    );
+
+    let without_reset = r#"{
+        "budget_id": "team-b",
+        "budget_reset_at": null,
+        "created_at": "2026-01-02T03:04:05",
+        "updated_at": "2026-01-02T03:04:05"
+    }"#;
+    let null_reset: BudgetListItem = serde_json::from_str(without_reset).expect("a null reset");
+    assert_eq!(null_reset.budget_reset_at, None);
+    assert!(
+        serde_json::from_str::<BudgetListItem>(
+            r#"{"budget_id":"x","created_at":"nope","updated_at":"2026-01-02T03:04:05"}"#
+        )
+        .is_err()
+    );
+}
+
 #[tokio::test]
 async fn timestamps_serialize_like_python_isoformat() {
     let mut row = item("budget-a");

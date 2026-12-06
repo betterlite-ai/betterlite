@@ -84,7 +84,12 @@ async fn list_budgets(
             identity.user_role.as_deref().unwrap_or("None")
         ))
     };
-    let requested = decode_list_query(raw_query.as_deref().unwrap_or_default());
+    let query = raw_query.as_deref().unwrap_or_default();
+    execute_list(store, &scope, query.as_bytes()).await
+}
+
+async fn execute_list(store: &dyn BudgetListStore, scope: &Scope, raw_query: &[u8]) -> Response {
+    let requested = decode_list_query(raw_query);
     let executor = StoreExecutor::new(store);
     let listed = handle_list(
         &budgets_list_spec(),
@@ -92,7 +97,7 @@ async fn list_budgets(
         ListCall {
             params: &requested.last_value,
             pairs: &requested.pairs,
-            scope: &scope,
+            scope,
             path: BUDGETS_PATH,
         },
         |item| item,
