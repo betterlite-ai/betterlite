@@ -1,0 +1,32 @@
+kind: helper
+name: management-budgets-duration-filter-and-literal-search
+call:
+  b1703:
+    caller_role: proxy_admin
+    database: true
+    fail: false
+    total: 2
+    rows:
+      - budget_id: team-a
+        max_budget: 2.5
+        soft_budget: null
+        tpm_limit: null
+        rpm_limit: null
+        tpd_limit: null
+        budget_duration: 30d
+        budget_reset_at: null
+        created_at: "2026-01-03T10:00:00"
+        updated_at: "2026-01-03T10:00:00"
+      - budget_id: team-b
+        max_budget: null
+        soft_budget: null
+        tpm_limit: null
+        rpm_limit: null
+        tpd_limit: null
+        budget_duration: 7d
+        budget_reset_at: null
+        created_at: "2026-01-02T10:00:00"
+        updated_at: "2026-01-02T10:00:00"
+    query: "sort=-created_at&filter%5Bbudget_duration%5D%5Bin%5D=7d,30d&q=team_x%25&page_size=2"
+env: {}
+compare: {ignore: []}
