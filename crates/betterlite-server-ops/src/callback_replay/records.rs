@@ -80,6 +80,11 @@ fn invalid(index: usize, field: &str, kind: &'static str, message: &str) -> Call
     }
 }
 
+const STATUS_MESSAGE: &str = "Input should be 'success' or 'failure'";
+const PAYLOAD_FIELD: &str = "standard_logging_payload";
+const PAYLOAD_MESSAGE: &str = "Input should be a valid dictionary or object";
+const ERROR_MESSAGE: &str = "Input should be a valid string";
+
 fn decode_record(index: usize, item: &Json) -> Result<CallbackLogRecord, CallbackLogsError> {
     let Json::Object(fields) = item else {
         return Err(CallbackLogsError::RecordShape { index });
@@ -90,49 +95,29 @@ fn decode_record(index: usize, item: &Json) -> Result<CallbackLogRecord, Callbac
     let status = match raw_status {
         Json::Text(text) if text == "success" => CallbackLogStatus::Success,
         Json::Text(text) if text == "failure" => CallbackLogStatus::Failure,
-        _ => {
-            return Err(invalid(
-                index,
-                "status",
-                "literal_error",
-                "Input should be 'success' or 'failure'",
-            ));
+        Json::Null
+        | Json::Bool(_)
+        | Json::Number(_)
+        | Json::Text(_)
+        | Json::List(_)
+        | Json::Object(_) => {
+            return Err(invalid(index, "status", "literal_error", STATUS_MESSAGE));
         }
     };
-    let Some(raw_payload) = fields.get("standard_logging_payload") else {
-        return Err(invalid(
-            index,
-            "standard_logging_payload",
-            "missing",
-            "Field required",
-        ));
+    let Some(raw_payload) = fields.get(PAYLOAD_FIELD) else {
+        return Err(invalid(index, PAYLOAD_FIELD, "missing", "Field required"));
     };
-    let standard_logging_payload = match raw_payload {
-        Json::Object(payload) => payload.clone(),
-        _ => {
-            return Err(invalid(
-                index,
-                "standard_logging_payload",
-                "dict_type",
-                "Input should be a valid dictionary or object",
-            ));
-        }
+    let Json::Object(payload) = raw_payload else {
+        return Err(invalid(index, PAYLOAD_FIELD, "dict_type", PAYLOAD_MESSAGE));
     };
     let error = match fields.get("error") {
         None | Some(Json::Null) => None,
         Some(Json::Text(text)) => Some(text.clone()),
-        Some(_) => {
-            return Err(invalid(
-                index,
-                "error",
-                "string_type",
-                "Input should be a valid string",
-            ));
-        }
+        Some(_) => return Err(invalid(index, "error", "string_type", ERROR_MESSAGE)),
     };
     Ok(CallbackLogRecord {
         status,
-        standard_logging_payload,
+        standard_logging_payload: payload.clone(),
         error,
     })
 }

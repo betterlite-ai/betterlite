@@ -445,16 +445,19 @@ fn a_missing_or_zero_cost_and_cache_hit_take_their_defaults() {
         "success",
         r#"{"response_cost":"0.1","cache_hit":"yes"}"#,
     ));
-    let plan = plan_replay(&stringly, &mut clock).unwrap();
+    let stringly_plan = plan_replay(&stringly, &mut clock).unwrap();
     assert_eq!(
-        plan.details.get("response_cost"),
+        stringly_plan.details.get("response_cost"),
         Some(&Json::Number(Number::from_f64(0.0).unwrap()))
     );
-    assert_eq!(plan.details.get("cache_hit"), Some(&Json::Bool(false)));
-    let integer_zero = only_record(&one_record("success", r#"{"response_cost":0}"#));
-    let plan = plan_replay(&integer_zero, &mut clock).unwrap();
     assert_eq!(
-        plan.details.get("response_cost"),
+        stringly_plan.details.get("cache_hit"),
+        Some(&Json::Bool(false))
+    );
+    let integer_zero = only_record(&one_record("success", r#"{"response_cost":0}"#));
+    let integer_zero_plan = plan_replay(&integer_zero, &mut clock).unwrap();
+    assert_eq!(
+        integer_zero_plan.details.get("response_cost"),
         Some(&Json::Number(Number::from_f64(0.0).unwrap()))
     );
 }
@@ -528,11 +531,11 @@ fn the_success_response_carries_the_id_and_usage_counts() {
     let ReplayOutcome::Success { response } = plan.outcome else {
         panic!("expected a success outcome");
     };
-    let Json::Object(response) = response else {
+    let Json::Object(body) = response else {
         panic!("the response must be an object");
     };
-    assert_eq!(response.get("id"), Some(&Json::Text("call-1".to_owned())));
-    let Some(Json::Object(usage)) = response.get("usage") else {
+    assert_eq!(body.get("id"), Some(&Json::Text("call-1".to_owned())));
+    let Some(Json::Object(usage)) = body.get("usage") else {
         panic!("usage must be an object");
     };
     assert_eq!(
@@ -557,11 +560,11 @@ fn missing_usage_counts_default_to_zero() {
     let ReplayOutcome::Success { response } = plan.outcome else {
         panic!("expected a success outcome");
     };
-    let Json::Object(response) = response else {
+    let Json::Object(body) = response else {
         panic!("the response must be an object");
     };
-    assert_eq!(response.get("id"), Some(&Json::Null));
-    let Some(Json::Object(usage)) = response.get("usage") else {
+    assert_eq!(body.get("id"), Some(&Json::Null));
+    let Some(Json::Object(usage)) = body.get("usage") else {
         panic!("usage must be an object");
     };
     for name in ["prompt_tokens", "completion_tokens", "total_tokens"] {
@@ -608,11 +611,14 @@ fn an_empty_failure_text_becomes_the_replay_placeholder() {
     };
     assert_eq!(error_text, REPLAYED_FAILURE);
     let missing = only_record(&one_record("failure", "{}"));
-    let plan = plan_replay(&missing, &mut clock).unwrap();
-    let ReplayOutcome::Failure { error_text } = plan.outcome else {
+    let missing_plan = plan_replay(&missing, &mut clock).unwrap();
+    let ReplayOutcome::Failure {
+        error_text: missing_text,
+    } = missing_plan.outcome
+    else {
         panic!("expected a failure outcome");
     };
-    assert_eq!(error_text, REPLAYED_FAILURE);
+    assert_eq!(missing_text, REPLAYED_FAILURE);
 }
 
 #[derive(Default)]
@@ -726,25 +732,29 @@ impl CallbackLogger for RecordingFailureLogger {
     }
 }
 
+fn payload_builder(redactor: &Arc<Redactor>) -> PayloadBuilder {
+    PayloadBuilder::new(PayloadBuilderConfig {
+        sources: Arc::new(PayloadSources::default()),
+        settings: PayloadSettings::default(),
+        redactor: Arc::clone(redactor),
+        normalizer: Arc::new(Normalizer::new().unwrap()),
+        truncator: Base64Truncator::new(0).unwrap(),
+        privacy: PrivacySettings::default(),
+    })
+}
+
 fn replayer() -> (
     CallbackReplayer,
     Arc<RecordingEmitter>,
     Arc<RecordingFailureLogger>,
 ) {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    let payload = PayloadBuilder::new(PayloadBuilderConfig {
-        sources: Arc::new(PayloadSources::default()),
-        settings: PayloadSettings::default(),
-        redactor: Arc::clone(&redactor),
-        normalizer: Arc::new(Normalizer::new().unwrap()),
-        truncator: Base64Truncator::new(0).unwrap(),
-        privacy: PrivacySettings::default(),
-    });
-    let mut registry = CallbackRegistry::new(16);
+    let payload = payload_builder(&redactor);
+    let mut callbacks = CallbackRegistry::new(16);
     let logger = Arc::new(RecordingFailureLogger::default());
     let sink: Arc<dyn CallbackLogger> = Arc::clone(&logger);
     assert_eq!(
-        registry.register(
+        callbacks.register(
             CallbackIdentity {
                 class_name: "recording_failure".to_owned(),
                 attributes: IndexMap::new(),
@@ -754,7 +764,7 @@ fn replayer() -> (
         ),
         Registration::Registered
     );
-    let registry = Arc::new(registry);
+    let registry = Arc::new(callbacks);
     let emitter = Arc::new(RecordingEmitter::default());
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),

@@ -17,13 +17,13 @@ use tokio::runtime::Builder;
 fn serve(config: &Path, host: &str, port: u16) -> ExitCode {
     let Some(Startup {
         runtime,
-        config,
+        config: server_config,
         chat,
     }) = startup(config)
     else {
         return ExitCode::FAILURE;
     };
-    match runtime.block_on(run(config, chat, host, port)) {
+    match runtime.block_on(run(server_config, chat, host, port)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(error = ?error, "server stopped with an error");

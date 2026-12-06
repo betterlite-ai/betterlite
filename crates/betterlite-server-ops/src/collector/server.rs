@@ -98,7 +98,7 @@ impl SpendEventConsumer {
     {
         let listener = bind(address).await?;
         let mut connections = JoinSet::new();
-        let mut stop = std::pin::pin!(stop);
+        let mut shutdown = std::pin::pin!(stop);
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
@@ -109,7 +109,7 @@ impl SpendEventConsumer {
                         }
                     }
                 }
-                () = &mut stop => break,
+                () = &mut shutdown => break,
             }
         }
         drop(listener);

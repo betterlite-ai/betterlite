@@ -155,7 +155,7 @@ fn the_config_flag_selects_the_server() {
 fn the_collector_subcommand_takes_an_optional_address() {
     let cli = Cli::try_parse_from(["betterlite", "collector"]).unwrap();
     assert_eq!(invocation(cli), Invocation::Collector { address: None });
-    let cli = Cli::try_parse_from([
+    let address_cli = Cli::try_parse_from([
         "betterlite",
         "collector",
         "--address",
@@ -163,7 +163,7 @@ fn the_collector_subcommand_takes_an_optional_address() {
     ])
     .unwrap();
     assert_eq!(
-        invocation(cli),
+        invocation(address_cli),
         Invocation::Collector {
             address: Some("unix:///run/collector.sock".to_owned()),
         }

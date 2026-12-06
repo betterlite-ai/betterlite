@@ -12,6 +12,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_logging::payload::lifecycle::LoggingLifecycle;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
@@ -104,6 +105,57 @@ impl CallbackReplayer {
             redactor,
         }
     }
+
+    async fn replay_success(
+        &self,
+        state: &mut LoggingState,
+        context: &mut CorrelationContext,
+        window: (DateTime<FixedOffset>, DateTime<FixedOffset>),
+        response: Json,
+    ) {
+        let request = SuccessRequest {
+            result: SuccessResult::Other(response),
+            start_time: Some(window.0),
+            end_time: Some(window.1),
+            cache_hit: None,
+            prefer_async_handlers: true,
+            standard_logging_object: None,
+            guardrail_snapshot: None,
+        };
+        self.lifecycle.success(state, context, &request).await;
+    }
+
+    async fn replay_failure(
+        &self,
+        state: &mut LoggingState,
+        context: &mut CorrelationContext,
+        window: (DateTime<FixedOffset>, DateTime<FixedOffset>),
+        error_text: String,
+    ) {
+        let mut record = FailureRecord::default();
+        let report = FailureReport {
+            exception: Arc::new(ExceptionFacts {
+                class_name: "Exception".to_owned(),
+                message: Some(error_text),
+                ..ExceptionFacts::default()
+            }),
+            traceback: String::new(),
+            start_time: Some(window.0),
+            end_time: Some(window.1),
+        };
+        let callbacks = FailureCallbacks {
+            registry: self.registry.as_ref(),
+            dynamic: None,
+        };
+        let mut call = FailureCall {
+            state,
+            record: &mut record,
+            context,
+        };
+        self.lifecycle
+            .failure(&mut call, &report, &callbacks, true)
+            .await;
+    }
 }
 
 #[async_trait]
@@ -132,44 +184,14 @@ impl ReplayTarget for CallbackReplayer {
             state.model_call_details.insert(name, value);
         }
         let mut context = CorrelationContext::default();
+        let window = (start_time, end_time);
         match outcome {
             ReplayOutcome::Success { response } => {
-                let request = SuccessRequest {
-                    result: SuccessResult::Other(response),
-                    start_time: Some(start_time),
-                    end_time: Some(end_time),
-                    cache_hit: None,
-                    prefer_async_handlers: true,
-                    standard_logging_object: None,
-                    guardrail_snapshot: None,
-                };
-                self.lifecycle
-                    .success(&mut state, &mut context, &request)
+                self.replay_success(&mut state, &mut context, window, response)
                     .await;
             }
             ReplayOutcome::Failure { error_text } => {
-                let mut record = FailureRecord::default();
-                let report = FailureReport {
-                    exception: Arc::new(ExceptionFacts {
-                        class_name: "Exception".to_owned(),
-                        message: Some(error_text),
-                        ..ExceptionFacts::default()
-                    }),
-                    traceback: String::new(),
-                    start_time: Some(start_time),
-                    end_time: Some(end_time),
-                };
-                let callbacks = FailureCallbacks {
-                    registry: self.registry.as_ref(),
-                    dynamic: None,
-                };
-                let mut call = FailureCall {
-                    state: &mut state,
-                    record: &mut record,
-                    context: &mut context,
-                };
-                self.lifecycle
-                    .failure(&mut call, &report, &callbacks, true)
+                self.replay_failure(&mut state, &mut context, window, error_text)
                     .await;
             }
         }

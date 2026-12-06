@@ -59,31 +59,7 @@ pub fn plan_replay(
     } else {
         configured_call_type
     };
-    let litellm_call_id = call_id(payload);
-    let init_start = resolve_time(&replay_time(payload.get("startTime")), clock)?;
-    let messages = match payload.get("messages") {
-        Some(Json::List(values)) => Messages::Values(values.clone()),
-        _ => Messages::Values(Vec::new()),
-    };
-    let init = LoggingInit {
-        model: model.clone(),
-        call_type: call_type.clone(),
-        start_time: init_start,
-        litellm_call_id,
-        function_id: String::new(),
-        messages: Some(messages),
-        stream: Some(false),
-        litellm_trace_id: None,
-        kwargs: IndexMap::new(),
-        litellm_params: IndexMap::new(),
-        callback_dynamic_params: IndexMap::new(),
-        trusted_callback_vars: Vec::new(),
-        standard_built_in_tools_params: IndexMap::new(),
-        dynamic_callbacks: DynamicCallbacks::default(),
-        applied_guardrails: None,
-        request_logging: RequestLoggingFlags::default(),
-        callback_policy: CallbackPolicy::default(),
-    };
+    let init = replay_init(payload, &model, &call_type, clock)?;
     let start_time = resolve_time(&replay_time(payload.get("startTime")), clock)?;
     let end_time = resolve_time(&replay_time(payload.get("endTime")), clock)?;
     let details = seeded_details(payload, &model, &call_type);
@@ -101,6 +77,39 @@ pub fn plan_replay(
         start_time,
         end_time,
         outcome,
+    })
+}
+
+fn replay_init(
+    payload: &IndexMap<String, Json>,
+    model: &str,
+    call_type: &str,
+    clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
+) -> Result<LoggingInit, ReplayTimeError> {
+    let litellm_call_id = call_id(payload);
+    let init_start = resolve_time(&replay_time(payload.get("startTime")), clock)?;
+    let messages = match payload.get("messages") {
+        Some(Json::List(values)) => Messages::Values(values.clone()),
+        _ => Messages::Values(Vec::new()),
+    };
+    Ok(LoggingInit {
+        model: model.to_owned(),
+        call_type: call_type.to_owned(),
+        start_time: init_start,
+        litellm_call_id,
+        function_id: String::new(),
+        messages: Some(messages),
+        stream: Some(false),
+        litellm_trace_id: None,
+        kwargs: IndexMap::new(),
+        litellm_params: IndexMap::new(),
+        callback_dynamic_params: IndexMap::new(),
+        trusted_callback_vars: Vec::new(),
+        standard_built_in_tools_params: IndexMap::new(),
+        dynamic_callbacks: DynamicCallbacks::default(),
+        applied_guardrails: None,
+        request_logging: RequestLoggingFlags::default(),
+        callback_policy: CallbackPolicy::default(),
     })
 }
 

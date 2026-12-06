@@ -47,7 +47,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 // FastAPI's order: the auth dependency answers 401, the body model answers 422, then the endpoint checks the role.
 #[cfg_attr(test, mutants::skip)]
 async fn ingest(
-    State(replay): State<Option<Arc<CallbackReplayer>>>,
+    State(target): State<Option<Arc<CallbackReplayer>>>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
@@ -64,7 +64,7 @@ async fn ingest(
     if identity.user_role.as_deref() != Some(PROXY_ADMIN_ROLE) {
         return admin_only();
     }
-    let Some(replay) = replay else {
+    let Some(replay) = target else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut clock = || Utc::now().fixed_offset();

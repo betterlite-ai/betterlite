@@ -1,9 +1,8 @@
 #![no_main]
 
 use betterlite_server_ops::callback_replay::records::decode_callback_logs;
-use betterlite_server_ops::collector::line::{
-    CollectorFrame, MAX_EVENT_BYTES, decode_collector_line,
-};
+use betterlite_server_ops::collector::line::CollectorFrame;
+use betterlite_server_ops::collector::line::{MAX_EVENT_BYTES, decode_collector_line};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -11,8 +10,7 @@ fuzz_target!(|data: &[u8]| {
     let framed = decode_collector_line(data, limit);
     let line = match framed {
         CollectorFrame::Complete(line) => Some(line),
-        CollectorFrame::Split => None,
-        CollectorFrame::OverLimit => None,
+        CollectorFrame::Split | CollectorFrame::OverLimit => None,
     };
     let _decoded_line = line.map(decode_callback_logs);
     let _decoded_body = decode_callback_logs(data);
