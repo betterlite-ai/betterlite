@@ -27,10 +27,10 @@ where
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, default_auth);
     // the wrapper future outgrows clippy's size limit once the handler is inside it
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
+    Box::pin(management_endpoint_wrapper(call, deps, async move {
         handler.await.map_err(management_failure)
-    });
-    Box::pin(wrapped).await
+    }))
+    .await
 }
 
 // the failure span's facts: LiteLLM's exception class, the raised message and the status the route answers with
