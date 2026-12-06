@@ -58,13 +58,6 @@ class Answer(TypedDict):
     team_info: TeamInfoFields
 
 
-class Output(TypedDict):
-    access_group_models: list[str]
-    access_group_mcp_server_ids: list[str]
-    access_group_agent_ids: list[str]
-    access_group_details: list[GrantFields]
-
-
 ANSWER: Final = TypeAdapter(Answer)
 
 
@@ -184,7 +177,7 @@ def restore_proxy(saved: ModuleType | None) -> None:
 APP: Final = App()
 
 
-def run(input_value: Input) -> Output:
+def run(input_value: Input) -> TeamInfoFields:
     team = TEAM.validate_python(input_value["team"])
     groups = [Group(fields) for fields in input_value["groups"]]
     saved = install_proxy(team, groups)
