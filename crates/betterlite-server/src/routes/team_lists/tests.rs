@@ -148,26 +148,27 @@ fn legacy_query_binds_both_strings_without_validation() {
     assert!(decode_legacy_query(None).user_id.is_none());
 }
 
-#[test]
-fn pydantic_int_binding_accepts_integral_text_only() {
-    let accepted = [
-        ("5", 5),
-        (" 5 ", 5),
-        ("5.000", 5),
-        ("-5.0", -5),
-        ("+5.0", 5),
-        ("1_0", 10),
-        ("1_0.00", 10),
-        ("99999999999999999999", i64::MAX),
-        ("-99999999999999999999", i64::MIN),
-    ];
-    for (text, expected) in accepted {
-        assert_eq!(query_int(text), Some(expected), "{text:?}");
-    }
-    let rejected = ["5.5", "5.", ".5", "abc", ".0", "--5"];
-    for text in rejected {
-        assert_eq!(query_int(text), None, "{text:?}");
-    }
+#[rstest]
+#[case::plain("5", Some(5))]
+#[case::padded(" 5 ", Some(5))]
+#[case::zero_fraction("5.000", Some(5))]
+#[case::negative_fraction("-5.0", Some(-5))]
+#[case::signed_fraction("+5.0", Some(5))]
+#[case::underscored("1_0", Some(10))]
+#[case::underscored_fraction("1_0.00", Some(10))]
+#[case::positive_overflow("99999999999999999999", Some(i64::MAX))]
+#[case::negative_overflow("-99999999999999999999", Some(i64::MIN))]
+#[case::fraction("5.5", None)]
+#[case::trailing_dot("5.", None)]
+#[case::leading_dot(".5", None)]
+#[case::text("abc", None)]
+#[case::zero_dot(".0", None)]
+#[case::double_sign("--5", None)]
+fn pydantic_int_binding_accepts_integral_text_only(
+    #[case] text: &str,
+    #[case] expected: Option<i64>,
+) {
+    assert_eq!(query_int(text), expected, "{text:?}");
 }
 
 #[test]

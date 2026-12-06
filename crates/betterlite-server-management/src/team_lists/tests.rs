@@ -939,33 +939,24 @@ async fn ui_query_error() {
     fixture.close().await;
 }
 
-#[test]
-fn pydantic_integer_reads_python_int_text() {
-    let accepted = [
-        ("5", 5),
-        (" 5 ", 5),
-        ("-5", -5),
-        ("+5.0", 5),
-        ("1_0", 10),
-        ("1_0_0.00", 100),
-        ("-9223372036854775808", i64::MIN),
-    ];
-    for (text, expected) in accepted {
-        assert_eq!(pydantic_integer(text), Some(expected), "{text:?}");
-    }
-    let rejected = [
-        "5.5",
-        "5.",
-        ".5",
-        ".0",
-        "abc",
-        "_5",
-        "5_",
-        "1__0",
-        "--5",
-        "99999999999999999999",
-    ];
-    for text in rejected {
-        assert_eq!(pydantic_integer(text), None, "{text:?}");
-    }
+#[rstest]
+#[case::plain("5", Some(5))]
+#[case::padded(" 5 ", Some(5))]
+#[case::negative("-5", Some(-5))]
+#[case::signed_fraction("+5.0", Some(5))]
+#[case::underscored("1_0", Some(10))]
+#[case::underscored_fraction("1_0_0.00", Some(100))]
+#[case::minimum("-9223372036854775808", Some(i64::MIN))]
+#[case::fraction("5.5", None)]
+#[case::trailing_dot("5.", None)]
+#[case::leading_dot(".5", None)]
+#[case::zero_fraction_dot(".0", None)]
+#[case::text("abc", None)]
+#[case::leading_underscore("_5", None)]
+#[case::trailing_underscore("5_", None)]
+#[case::doubled_underscore("1__0", None)]
+#[case::double_sign("--5", None)]
+#[case::overflow("99999999999999999999", None)]
+fn pydantic_integer_reads_python_int_text(#[case] text: &str, #[case] expected: Option<i64>) {
+    assert_eq!(pydantic_integer(text), expected, "{text:?}");
 }
