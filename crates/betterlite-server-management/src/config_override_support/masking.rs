@@ -15,12 +15,6 @@ pub fn mask_sensitive_fields(kind: OverrideKind, config: &JsonMap) -> JsonMap {
         .filter(|field| field.sensitive)
         .map(|field| field.name)
         .collect::<BTreeSet<&str>>();
-    mask_listed_keys(config, &sensitive)
-}
-
-// The exact-key masking both settings projections share: a listed key's string value passes through the masker.
-#[must_use]
-pub(crate) fn mask_listed_keys(config: &JsonMap, sensitive: &BTreeSet<&str>) -> JsonMap {
     let masker = SensitiveDataMasker::default();
     config
         .iter()
