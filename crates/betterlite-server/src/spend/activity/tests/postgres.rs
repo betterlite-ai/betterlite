@@ -123,7 +123,7 @@ fn spending_by_provider(rows: &[ProviderSpendRow]) -> BTreeMap<String, String> {
     );
     provider_spending(rows, Some(&deployments))
         .unwrap()
-        .drain(..)
+        .into_iter()
         .map(|entry| (entry.provider, entry.spend.to_string()))
         .collect()
 }
@@ -263,7 +263,7 @@ async fn provider_attribution_drops_a_deployment_the_catalog_no_longer_has() {
     );
     let spending: BTreeMap<String, String> = provider_spending(&rows, Some(&deployments))
         .unwrap()
-        .drain(..)
+        .into_iter()
         .map(|entry| (entry.provider, entry.spend.to_string()))
         .collect();
     assert_eq!(

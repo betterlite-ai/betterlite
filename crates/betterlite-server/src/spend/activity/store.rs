@@ -110,13 +110,16 @@ impl RowDecode for ProviderSpendRow {
     }
 }
 
-async fn query<T: RowDecode>(
+async fn query<T>(
     store: &PostgresStore,
     scope: &ActivityScope,
     window: &ActivityWindow,
     global_sql: &'static str,
     user_sql: &'static str,
-) -> Result<Option<Vec<T>>, ActivityStoreError> {
+) -> Result<Option<Vec<T>>, ActivityStoreError>
+where
+    T: RowDecode,
+{
     let (sql, parameters): (&'static str, Vec<&(dyn ToSql + Sync)>) = match scope {
         ActivityScope::Global => (global_sql, vec![&window.start, &window.end]),
         ActivityScope::User(user_id) => (user_sql, vec![&window.start, &window.end, user_id]),

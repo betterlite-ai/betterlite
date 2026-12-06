@@ -263,14 +263,14 @@ async fn a_none_result_answers_an_empty_array_and_no_rows_answer_the_empty_aggre
     .await;
     assert_eq!(reply.text(), "[]");
     let empty = all_routes();
-    let reply = call(
+    let empty_reply = call(
         &format!("{ACTIVITY}{DATES}"),
         Some(&master_key()),
         state(Some(&empty), None),
     )
     .await;
     assert_eq!(
-        reply.text(),
+        empty_reply.text(),
         r#"{"daily_data":[],"sum_api_requests":0,"sum_total_tokens":0}"#
     );
 }

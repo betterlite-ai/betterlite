@@ -77,13 +77,16 @@ impl FakeStore {
             .clone()
     }
 
-    fn answer<T: Clone>(
+    fn answer<T>(
         &self,
         name: &str,
         scope: &ActivityScope,
         window: &ActivityWindow,
         value: Option<&[T]>,
-    ) -> Result<Option<Vec<T>>, ActivityStoreError> {
+    ) -> Result<Option<Vec<T>>, ActivityStoreError>
+    where
+        T: Clone,
+    {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

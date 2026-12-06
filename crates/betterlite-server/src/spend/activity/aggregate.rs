@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -82,7 +84,7 @@ pub(super) fn model_reports(rows: &[ModelActivityRow]) -> Result<Vec<ModelReport
             .ok_or(AggregateError::TokenOverflow)?;
     }
     let mut ranked: Vec<ModelReport> = models.into_values().collect();
-    ranked.sort_by(|left, right| right.sum_api_requests.cmp(&left.sum_api_requests));
+    ranked.sort_by_key(|report| Reverse(report.sum_api_requests));
     ranked.truncate(TOP_MODELS);
     for report in &mut ranked {
         report
@@ -97,12 +99,12 @@ pub(super) fn provider_spending(
     rows: &[ProviderSpendRow],
     providers: Option<&dyn DeploymentProviders>,
 ) -> Result<Vec<ProviderSpend>, ProviderSpendError> {
-    let Some(providers) = providers else {
+    let Some(router) = providers else {
         return Ok(Vec::new());
     };
     let mut totals: IndexMap<String, Decimal> = IndexMap::new();
     for row in rows {
-        let Some(provider) = providers.provider_for(&row.model_id)? else {
+        let Some(provider) = router.provider_for(&row.model_id)? else {
             continue;
         };
         let total = totals.entry(provider).or_insert(Decimal::ZERO);

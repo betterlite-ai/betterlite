@@ -13,7 +13,7 @@ use crate::caller_identity::caller_identity;
 use crate::spend::totals::responses::detail_error;
 use crate::tracing_routes::router::unauthenticated;
 
-use super::aggregate::{AggregateError, activity_report, model_reports, provider_spending};
+use super::aggregate::{activity_report, model_reports, provider_spending};
 use super::error::{CaughtError, RequestFailure, Route, RouteFailure, request_failure};
 use super::query::decode_activity_query;
 use super::store::{ActivityScope, ActivityState, ActivityStoreError, ActivityWindow};
