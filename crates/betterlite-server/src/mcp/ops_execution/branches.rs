@@ -136,10 +136,7 @@ where
     }
 }
 
-fn prefix_server<'call, Access: StdError + Send + Sync + 'static>(
-    call: &'call Call<'_>,
-    routed: &'call Routed,
-) -> Option<&'call MCPServer> {
+fn prefix_server<'call>(call: &'call Call<'_>, routed: &'call Routed) -> Option<&'call MCPServer> {
     call.allowed_servers
         .iter()
         .find(|server| server.fields.name == routed.server_name)

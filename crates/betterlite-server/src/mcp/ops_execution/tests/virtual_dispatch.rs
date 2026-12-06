@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
-use betterlite_prompts::arguments::json::Json;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::support::{

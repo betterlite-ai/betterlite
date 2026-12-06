@@ -381,6 +381,7 @@ pub enum Recorded {
     Failure(CallFailure),
 }
 
+#[derive(Clone)]
 pub struct PostFailure {
     pub error_type: String,
     pub route: String,
@@ -690,6 +691,7 @@ impl Harness {
     }
 
     pub fn operations(&self) -> TestOperations<'_> {
+        let hooks: Option<&dyn McpGuardrailHooks> = self.with_hooks.then_some(&self.hooks);
         Operations {
             routing: self.routing.clone(),
             managed: self.managed.clone(),
@@ -704,9 +706,7 @@ impl Harness {
                 root_path: "/",
             },
             access: &self.access,
-            hooks: self
-                .with_hooks
-                .then_some(&self.hooks as &dyn McpGuardrailHooks),
+            hooks,
             request_logger: None,
             header_context: &HEADER_CONTEXT,
         }
