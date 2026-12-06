@@ -1,0 +1,222 @@
+id: B10265
+title: The server authenticates virtual keys from the database
+description: >-
+  A bearer that is a virtual key never reaches the database. crates/betterlite-server/src/state/auth_key_lookup.rs
+  builds `Slot { authenticator: None }` with the note that a later task composes the key reader, the auth cache and
+  the permission stores, and state/identity_store.rs's `install` is only called from auth/identity_store/tests.rs. So
+  `master_database_auth::resolver_for` (crates/betterlite-server/src/auth/master_database_auth.rs L175-L181) finds
+  neither an installed resolver nor an identity store, the master stage falls back to MissingResolver (L199-L210), and
+  every non-master bearer gets "Authentication Error, No connected db." even with general_settings.database_url set.
+  B4171's worker hit this from an oracle case. LiteLLM resolves the same key through `IdentityStore(prisma_client,
+  user_api_key_cache).resolve`: the cache first, then get_data's combined view, then a write-back, and after that
+  validate_resolved_virtual_key checks the blocked flag, the expiry, the routes and the budgets (user_api_key_auth.py
+  L2118-L2198). B052, B2326, B738, B870, B733, B734 and B735 built every part, and B10266 adds the database source.
+  This task composes them once and installs them, and copies none of them.
+
+
+  What to fill. The identity store is the path that matters: once state.identity_store holds its ports, resolver_for
+  returns IdentityResolver and the master stage runs B2326's validate_with_state on the resolved key. Filling only the
+  auth_key_lookup slot is not enough, because authenticator_credential in virtual_key_auth/builder/master.rs
+  (L85-L108) hands back an authenticated key without validate_with_state, so a blocked or expired key would pass. So
+  build one set of parts and give it to both: identity_store gets `Ports { reader, cache, permissions, writer }`
+  (betterlite-auth identity_store/ports.rs), and the slot keeps `HashedKeyAuthenticator { lookups: Arc::new(KeyLookups
+  { reader, cache, writer, permissions }) }` (betterlite-auth auth_key_lookup.rs) for the readers that take a
+  KeyAuthenticator: the BYOK consent session check below and, later, B8621's MCP admission.
+
+
+  The parts. The store is `cli_writer_store(state)` from app/spend.rs; when it answers None (no database_url, no
+  DATABASE_URL, a URL that doesn't parse) nothing is installed and every answer stays as it is on main. The cache is one
+  AuthCache from `production_cache(&config.sections.auth_cache)` in state/end_user_identity.rs, and the same Arc serves as
+  KeyObjectCache, KeyCache, ObjectPermissionCache and the AuthInvalidation's `auth`, so a key the store writes back is
+  the key the next request reads. The writer is the AuthInvalidation (KeyCacheWriter) that B10249 builds for its team
+  cache in state/central_auth_checks/build.rs: move that construction into one pub(crate) function there and call it
+  from both places. The permissions are `PermissionSource { cache, normal, writer }` (auth_key_lookup/permission.rs)
+  with normal and writer from B10249's permission store builder in the same build.rs, made pub(crate), and B10249's
+  tracker builder is reused the same way. The reader is betterlite-auth's `KeyReader { source, reconnect: None, gate,
+  tracker, tasks, default_deadline_seconds }` with source `Arc<DatabaseKeySource>` (B10266), gate `LoopBoundSemaphore {
+  value: config.sections.database_failures.max_concurrency, slot: Mutex::new(None) }` (PROXY_DB_LOOKUP_MAX_CONCURRENCY,
+  default 25, db_lookup_gate.py L56) and default_deadline_seconds from config.sections.database_failures.deadline_seconds
+  (PROXY_DB_LOOKUP_DEADLINE_SECONDS, default 10). reconnect stays None because no production DbReconnect exists. The
+  DatabaseKeySource takes the store, `SystemJitter::try_new()`, the slot's tasks, a default DeprecatedKeyCache and a
+  KeyFailureHook written in state/auth_key_lookup/: it forwards to `ProxyAlerts::failure_handler` with
+  `ProxyHookError::Other(failure.to_string())`, the hook's duration, call_type and traceback, through the ProxyAlerts cell
+  B10249 adds next to its central-check ports. While that cell is empty it sends nothing, and so does LiteLLM's
+  failure_handler with alerting and service_callback unset (utils.py L3156-L3195). Last, install a
+  MasterKeyCacheSink over the same AuthInvalidation in state.master_database_auth's `cache`: schedule spawns `write_key`
+  of the hashed master key with a clone of the record on the slot's tasks, as LiteLLM's master branch does with
+  asyncio.create_task(_cache_key_object(hash_token(master_key), ...)) (L2102-L2109). Then MissingCache in
+  auth/master_database_auth.rs only serves a proxy without a database, and its comment says so.
+
+
+  When it installs. The server's TaskTracker reaches state only as a request Extension, and two of resolver_for's
+  callers (virtual_key_auth/internal_job.rs and the stage prefetch) have no request extensions. So the slot owns a
+  TaskTracker made in Slot::new and builds on first use, once, the way state/end_user_identity.rs keeps Unbuilt, Failed
+  and Ready: `pub(crate) async fn install(state: &Arc<ServerState>) -> Option<Arc<dyn KeyAuthenticator>>` builds off the
+  async thread with spawn_blocking (as installed_resolver in auth/end_user_identity.rs does, since cli_writer_store
+  opens a pool), fills identity_store and master_database_auth's cache, and stores the authenticator. Any failure
+  while building (no store, entropy, a cache that won't build, a refused identity store install) logs one error and
+  leaves Failed. `master_database_auth::resolver_for` becomes async and awaits install before it reads the two slots;
+  its four callers await it (builder/master.rs L74 and L89, internal_job.rs L121, the prefetch at
+  master_database_auth.rs L41). `pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>>` returns what is
+  installed without building; authenticator_for in auth/auth_key_lookup.rs reads it, and the assertion at
+  auth/auth_key_lookup/tests.rs L139 calls it. Slot::new keeps its signature, so state.rs doesn't change.
+
+
+  BYOK consent. routes/mcp_byok_consent.rs copies the slot's authenticator when the router is built, and on main that
+  is None, so session_key_is_live (betterlite-mcp session_admission/liveness.rs) treats every sk- session key as live
+  and a logged-out UI cookie keeps authorizing BYOK credential writes. LiteLLM re-resolves the session key through
+  get_key_object whenever prisma_client is set (byok_oauth_endpoints.py L134-L171). With a database configured
+  (auth_resource_grants's `database` flag), routes() passes `InstalledKeys { state: Arc::clone(state) }`, a
+  KeyAuthenticator in state/auth_key_lookup/ that awaits install and delegates to the installed authenticator, and
+  answers KeyLookupError::NoDatabase when nothing could be installed, so a broken store fails closed. Without a
+  database it passes None, as today. ConsentState keeps its fields, so the consent tests keep their fakes.
+
+
+  Fixture and cases. Add `#[serde(default)] pub blocked: Option<bool>` and `#[serde(default)] pub expires:
+  Option<DateTime<Utc>>` to KeyRow in tools/postgres-fixture/src/seed.rs, compare both in its PartialEq, and write both in
+  seed_keys in seed_sql.rs (NULL when unset; the baseline and the pinned schema both have the columns). Every KeyRow
+  literal in the fixture's tests and in tools/oracle/src/http_scenarios/tests/postgres.rs gets `blocked: None, expires:
+  None`. decode_case reads seeds from outside bytes, so add tools/oracle/fuzz/corpus/http_case/postgres-key-states.yaml (one
+  user, a blocked key and a key with expires 2020-01-01T00:00:00Z) and add its name to the arm of replay_seed in
+  tools/oracle/src/http/postgres/tests.rs that expects postgres-valid.yaml to decode. Then add HTTP cases under
+  tools/oracle/cases/auth/seeded-virtual-key/, each with master_key oracle-master and one model_list entry, seeding the
+  user rows before the keys: admin-key-admin-route.yaml (a proxy_admin key on GET /auto_router/shadow_eval answers 200
+  with an empty list), internal-user-admin-route.yaml (an internal_user key on the same route gets the admin-only 401;
+  ignore /error/message, since B742's auth_route_policy/denial.rs words that message itself), internal-user-models.yaml
+  (the internal_user key on GET /v1/models answers 200), unknown-key.yaml (a seeded database and Bearer
+  sk-not-seeded-token get the 401 "Authentication Error, Invalid proxy server token passed. ..." compared in full),
+  expired-key.yaml (a key with expires 2020-01-01T00:00:00Z on GET /v1/models gets 401 type expired_key; ignore
+  /error/message, since it carries the current time) and blocked-key.yaml (a blocked key gets the 401 "Authentication
+  Error, Key is blocked. Update via `/key/unblock` if you're an admin."). A case has this shape:
+  `{name: seeded-virtual-key-blocked, config: "general_settings:\n  master_key: oracle-master\n", env: {}, request:
+  {method: GET, path: /v1/models, headers: {Authorization: Bearer sk-blocked-token}, body: null}, upstream: [],
+  database: {seed: {users: [{user_id: blocked-owner}], keys: [{token: sk-blocked-token, user_id: blocked-owner, role:
+  internal_user, blocked: true}]}}, compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}}`.
+
+
+  Tests. crates/betterlite-server/src/state/auth_key_lookup/tests.rs (and tests/ for helpers) boot the app through
+  `crate::server::application` with general_settings.database_url pointing at a database from
+  `PostgresFixture::provision_with_statements(url, pinned_schema::statements().await?)`, POSTGRES_TEST_URL read through
+  clap as the other server Postgres tests do, and rows inserted with SQL: admin_key_reaches_an_admin_route,
+  member_key_lists_models, member_key_is_refused_an_admin_route, unknown_key_is_not_found (401, the message starts with
+  "Authentication Error, Invalid proxy server token passed." and never says "No connected db."),
+  expired_key_is_refused (401 type expired_key), blocked_key_is_refused (401 with "Key is blocked"),
+  no_database_installs_nothing (without a database URL a non-master key gets the answer it gets on main and
+  authenticator() stays None), master_key_record_is_cached (after one master-key request the installed identity store
+  resolves hash_token of the master key from the cache, with no row in the database), installs_once (two requests leave
+  the same authenticator, Arc::ptr_eq) and installed_keys_follow_the_database (InstalledKeys accepts a seeded key and
+  refuses an sk- key with no row, so a BYOK session whose key was deleted is login required).
+  tools/postgres-fixture/src/tests.rs: key_rows_write_blocked_and_expires (both columns stored when set, NULL when not).
+
+
+  Estimate about 480 changed lines outside tests: 210 for the slot, its lazy build and the two adapters, 40 for the
+  async resolver_for and its four callers, 25 for the consent route and authenticator_for, 20 for the lifted builders in
+  central_auth_checks/build.rs, 35 for the fixture fields and insert, and 150 for the six cases and the corpus seed.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/auth_key_lookup.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/**
+    - crates/betterlite-server/src/state/central_auth_checks/build.rs
+    - crates/betterlite-server/src/auth/master_database_auth.rs
+    - crates/betterlite-server/src/auth/auth_key_lookup.rs
+    - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
+    - crates/betterlite-server/src/virtual_key_auth/builder/master.rs
+    - crates/betterlite-server/src/virtual_key_auth/internal_job.rs
+    - crates/betterlite-server/src/routes/mcp_byok_consent.rs
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/tests.rs
+    - tools/postgres-fixture/src/dashboard/tests.rs
+    - tools/postgres-fixture/src/dashboard_governance/tests/support.rs
+    - tools/postgres-fixture/src/finops/tests/support.rs
+    - tools/postgres-fixture/src/finops/tests/validation.rs
+    - tools/postgres-fixture/src/daily_usage/tests.rs
+    - tools/oracle/src/http_scenarios/tests/postgres.rs
+    - tools/oracle/src/http/postgres/tests.rs
+    - tools/oracle/src/http/postgres/tests/**
+    - tools/oracle/fuzz/corpus/http_case/postgres-key-states.yaml
+    - tools/oracle/cases/auth/seeded-virtual-key/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2118-L2198
+    why: The non-master branch, the no-database 400, the sk- prefix check, the IdentityStore resolve with its 401 rewrite, and the hand-off to validate_resolved_virtual_key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2211-L2254
+    why: validate_resolved_virtual_key and its blocked-key check, the answer blocked-key.yaml compares.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2387-L2406
+    why: The expiry check and its expired_key 401, the answer expired-key.yaml compares.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2085-L2116
+    why: The master branch schedules _cache_key_object for the hashed master key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/resolvers/store.py#L42-L146
+    why: IdentityStore, the cache-then-database resolve and the write-back the installed ports carry out.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3743-L3770
+    why: The key fetch bounded by one deadline across the gate, the query, the reconnect and the retry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_lookup_gate.py#L14-L56
+    why: The loop-bound lookup gate and its PROXY_DB_LOOKUP_MAX_CONCURRENCY size.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1810-L1811
+    why: PROXY_DB_LOOKUP_MAX_CONCURRENCY (25) and PROXY_DB_LOOKUP_DEADLINE_SECONDS (10).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195
+    why: ProxyLogging.failure_handler, where the key read's failure hook goes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/byok_oauth_endpoints.py#L134-L171
+    why: The BYOK session check re-resolves an sk- session key whenever a database is connected.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L234-L365
+    why: The admin-only exception a non-admin key gets on a route outside its role's lists.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L1802-L1824
+    why: GET /auto_router/shadow_eval, the admin route both admin-route cases call.
+dod:
+  - text: With a database configured, a seeded virtual key reaches LiteLLM's answer through the booted proxy, an admin key passes an admin route, a member key lists models and is refused an admin route, and unknown, expired and blocked keys get LiteLLM's 401s.
+    proof: [key-auth-behaviors, oracle]
+  - text: The identity store and the slot's authenticator are built once from one cache, one invalidation writer, one permission source and one key reader, the master key record is written to that cache, and nothing is installed without a database.
+    proof: [key-auth-behaviors]
+  - text: A BYOK consent session whose sk- key is gone from the database is no longer live.
+    proof: [key-auth-behaviors]
+  - text: The async resolver_for, the new slot accessor and the consent route keep the existing auth, master stage, virtual key and consent tests green.
+    proof: [auth-regressions]
+  - text: A seeded key row can carry blocked and expires, stores both, and the http_case corpus has a seed that decodes them.
+    proof: [fixture-key-states, fixture-regressions, key-states-corpus]
+checks:
+  optional: []
+  commands:
+    - id: key-auth-behaviors
+      why: Seeded keys still get "No connected db.", the store is built twice or from separate caches, blocked or expired keys pass, or the consent check still trusts a deleted key.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::tests::/)'
+    - id: auth-regressions
+      why: Making resolver_for async or replacing the slot field broke the key lookup stage, the master stage, the virtual key pipeline, the consent route or B10249's central checks.
+      run: test -d crates/betterlite-server/src/state/auth_key_lookup && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_key_lookup::tests::/) | test(/^auth::master_database_auth::tests::/) | test(/^auth::identity_store::tests::/) | test(/^virtual_key_auth::tests::/) | test(/^routes::mcp_byok_consent::tests::/) | test(/^state::central_auth_checks::tests::/)'
+    - id: fixture-key-states
+      why: KeyRow has no blocked or expires, or the insert drops them.
+      run: cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail -E 'test(/^tests::key_rows_write_blocked_and_expires$/)'
+    - id: fixture-regressions
+      why: The new KeyRow fields broke a fixture test or the oracle's own database tests.
+      run: grep -q 'pub expires' tools/postgres-fixture/src/seed.rs && cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^http::postgres::tests::/) | test(/^http_scenarios::tests::postgres::/)'
+    - id: key-states-corpus
+      why: decode_case reads the new key fields from outside bytes, so the http_case corpus needs a seed for them that replays.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/http_case/postgres-key-states.yaml)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^http::postgres::tests::(corpus::)?replays_the_http_case_corpus$/)'
+oracle_cases:
+  - tools/oracle/cases/auth/seeded-virtual-key/admin-key-admin-route.yaml
+  - tools/oracle/cases/auth/seeded-virtual-key/internal-user-admin-route.yaml
+  - tools/oracle/cases/auth/seeded-virtual-key/internal-user-models.yaml
+  - tools/oracle/cases/auth/seeded-virtual-key/unknown-key.yaml
+  - tools/oracle/cases/auth/seeded-virtual-key/expired-key.yaml
+  - tools/oracle/cases/auth/seeded-virtual-key/blocked-key.yaml
+deviations: []
+out_of_scope:
+  - The database key source, the shared table client and the read ports are B10266's.
+  - Moving the auth cache into Shared is B8610's; until then this slot's cache is the only one that holds key objects.
+  - B8621's MCP RequestAdmission builds its own KeyAuthenticator port; it can take this slot's authenticator instead of composing a second reader.
+  - A production DbReconnect for attempt_db_reconnect. None exists on main, so a transport fault during a key read is reported without LiteLLM's one healed retry.
+  - Key columns other than blocked and expires (allowed_routes, models, access groups) are B10109's, and organization rows are B10110's.
+pitfalls:
+  - Filling only the slot's authenticator lets blocked and expired keys in, because authenticator_credential skips validate_with_state; the identity store must be installed for the master stage to validate.
+  - "auth.rs also has a `resolver_for(request)` that returns a RequestModelResolver; only `master_database_auth::resolver_for` becomes async."
+  - "A second `production_cache` call gives a cache the write-back never fills, so build the cache once and clone the Arc into KeyObjectCache, KeyCache, ObjectPermissionCache and AuthInvalidation.auth."
+  - PreAuthenticated forwards Authenticated, so the AuthIdentity and AuthKeyLookup stages never resolve a key on the production path; test through the booted router, not through those stage inputs.
+  - COMBINED_KEY_SQL reads t.tpd_limit and joins LiteLLM_ProjectTable, so the behavior test databases come from pinned_schema::statements(), never from BASELINE alone.
+  - "A key row with NULL models fails LiteLLM's view, and the oracle runner fills them for cases only; the behavior tests insert `models` as '{}' themselves."
+  - KeyRow's role is written to LiteLLM_UserTable.user_role by user_id, so a case seeds the user row before the key or the role is lost.
+  - expires is TIMESTAMP(3) without a time zone, so seed_keys binds the NaiveDateTime from DateTime::naive_utc; a DateTime<Utc> parameter fails the type check.
+  - tools/oracle/src/http/postgres/tests.rs sits a few lines under the 1000-line test file limit; if the corpus arm doesn't fit, move replay_seed and replays_the_http_case_corpus into tests/corpus.rs, a path key-states-corpus already accepts.
+  - The expiry and the admin-only messages differ between peers for honest reasons (the current time, B742's own wording), so those two cases ignore /error/message and nothing else.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
