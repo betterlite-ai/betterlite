@@ -11,7 +11,9 @@ use betterlite_config::credentials::CredentialItem;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::{
+    DeploymentParameters, PassThroughDeployment, PassthroughEndpointRouter,
+};
 use crate::passthrough_common_routes::ports::{
     CallerHeaderSettings, KeyAuthPort, ProviderTargetUrl, QueryRouteParams, QueryRoutePort,
     RequestStreaming, TargetUrlError,
@@ -268,12 +270,19 @@ pub(crate) fn harness_with(
     parts: DepsParts,
     cursor_credentials: Vec<CredentialItem>,
 ) -> Harness {
+    harness_with_credentials(credentials(environment), parts, cursor_credentials)
+}
+
+pub(crate) fn harness_with_credentials(
+    credentials_router: PassthroughEndpointRouter,
+    parts: DepsParts,
+    cursor_credentials: Vec<CredentialItem>,
+) -> Harness {
     let handler: Arc<dyn PassThroughRoutePort> = Arc::clone(&parts.handler);
     let gemini_handler: Arc<dyn QueryRoutePort> = Arc::clone(&parts.handler);
     let key_auth: Arc<dyn KeyAuthPort> = Arc::clone(&parts.auth);
     let target_url: Arc<dyn ProviderTargetUrl> = Arc::clone(&parts.targets);
     let streaming: Arc<dyn RequestStreaming> = Arc::clone(&parts.streaming);
-    let credentials_router = credentials(environment);
     let deps = Arc::new(CommonRoutesDeps {
         handler,
         gemini_handler,
@@ -285,4 +294,31 @@ pub(crate) fn harness_with(
         caller_headers: parts.caller_headers.clone(),
     });
     Harness { deps, parts }
+}
+
+// a pass-through deployment that supplies its own key, which may be empty
+pub(crate) fn credentials_with_deployment(
+    environment: &[(&str, &str)],
+    provider: &'static str,
+    api_key: Option<&str>,
+) -> PassthroughEndpointRouter {
+    let mut router = credentials(environment);
+    let resolved = provider.to_owned();
+    router.resolve_provider =
+        Arc::new(move |_model: &str, _provider: Option<&str>| Some(resolved.clone()));
+    router.deployments = vec![PassThroughDeployment {
+        model_name: "test-deployment".to_owned(),
+        litellm_params: DeploymentParameters {
+            model: Some(format!("{provider}/model")),
+            custom_llm_provider: Some(provider.to_owned()),
+            use_in_pass_through: true,
+            litellm_credential_name: None,
+            api_key: api_key.map(SecretString::from),
+            api_base: None,
+            vertex_project: None,
+            vertex_location: None,
+            vertex_credentials: None,
+        },
+    }];
+    router
 }

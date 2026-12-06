@@ -6,7 +6,8 @@ use serde::Deserialize;
 
 use super::support::{authenticated, body_json, send, with_header};
 use super::testing::{
-    ENVIRONMENT, FakeStreaming, RecordedCall, default_parts, harness, harness_with,
+    ENVIRONMENT, FakeStreaming, RecordedCall, credentials_with_deployment, default_parts, harness,
+    harness_with, harness_with_credentials,
 };
 
 #[derive(Deserialize)]
@@ -253,6 +254,20 @@ async fn anthropic_body_read_failure_returns_the_port_response() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(harness.parts.handler.calls().is_empty());
+}
+
+#[tokio::test]
+async fn anthropic_empty_deployment_key_counts_as_none() {
+    let router = credentials_with_deployment(&[], "anthropic", Some(""));
+    let harness = harness_with_credentials(router, default_parts(), Vec::new());
+    let response = send(
+        harness.router(),
+        authenticated("POST", "/anthropic/v1/messages"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: DetailEnvelope = body_json(response).await;
+    assert_eq!(body.detail, ANTHROPIC_MISSING_CREDENTIAL);
 }
 
 #[tokio::test]
