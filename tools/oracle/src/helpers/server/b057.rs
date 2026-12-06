@@ -92,11 +92,9 @@ async fn run_operation(call: &Call, setup: &SetUp) -> Result<Outcome, CallbackFa
         Operation::Add => add_team_callback(&deps, &call.team_id, &setup.callback)
             .await
             .map(|row| Outcome::Added(Box::new(row))),
-        Operation::Delete => {
-            delete_team_callback(&deps, &call.team_id, &call.callback.callback_name)
-                .await
-                .map(|deleted| Outcome::Deleted(Box::new(deleted)))
-        }
+        Operation::Delete => delete_team_callback(&deps, &call.team_id, &call.callback.name)
+            .await
+            .map(|deleted| Outcome::Deleted(Box::new(deleted))),
     }
 }
 
@@ -113,12 +111,12 @@ async fn answer(call: &Call) -> HelperResult {
 
 // the route's AddTeamCallback decode, minus the HTTP 422 it turns a rejection into
 fn callback_of(call: &Call) -> Result<AddTeamCallback, Box<HelperError>> {
-    let callback_type = serde_json::to_value(call.callback.callback_type)
-        .map_err(|error| failure(error.to_string()))?;
+    let callback_type =
+        serde_json::to_value(call.callback.kind).map_err(|error| failure(error.to_string()))?;
     let value = json!({
-        "callback_name": call.callback.callback_name,
+        "callback_name": call.callback.name,
         "callback_type": callback_type,
-        "callback_vars": call.callback.callback_vars,
+        "callback_vars": call.callback.vars,
     });
     let body: Json = serde_json::from_value(value).map_err(|error| failure(error.to_string()))?;
     AddTeamCallback::from_value(&body).map_err(|error| failure(error.to_string()))

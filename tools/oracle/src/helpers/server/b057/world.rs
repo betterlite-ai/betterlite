@@ -73,10 +73,12 @@ pub(super) fn metadata(world: &World) -> serde_json::Value {
         .team
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let Some(row) = guard.as_ref() else {
+    let stored = guard.as_ref().map(|row| row.fields.base.metadata.clone());
+    drop(guard);
+    let Some(metadata) = stored else {
         return serde_json::Value::Null;
     };
-    serde_json::to_value(row.fields.base.metadata.clone()).unwrap_or(serde_json::Value::Null)
+    serde_json::to_value(metadata).unwrap_or(serde_json::Value::Null)
 }
 
 fn cipher() -> DbCipher {
@@ -90,7 +92,7 @@ fn cipher() -> DbCipher {
     }
 }
 
-struct FakeStore {
+pub(super) struct FakeStore {
     team: Mutex<Option<LiteLLMTeamTable>>,
 }
 
@@ -116,11 +118,13 @@ impl TeamCallbackStore for FakeStore {
             return Ok(None);
         };
         row.fields.base.metadata = Some(metadata);
-        Ok(Some(row.clone()))
+        let written = row.clone();
+        drop(guard);
+        Ok(Some(written))
     }
 }
 
-struct FakeCache {
+pub(super) struct FakeCache {
     fail: bool,
 }
 

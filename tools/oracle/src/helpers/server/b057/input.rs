@@ -43,9 +43,10 @@ pub(super) struct Caller {
 
 #[derive(Deserialize)]
 pub(super) struct Callback {
-    pub(super) callback_name: String,
-    #[serde(default)]
-    pub(super) callback_type: Option<CallbackType>,
-    #[serde(default)]
-    pub(super) callback_vars: BTreeMap<String, String>,
+    #[serde(rename = "callback_name")]
+    pub(super) name: String,
+    #[serde(default, rename = "callback_type")]
+    pub(super) kind: Option<CallbackType>,
+    #[serde(default, rename = "callback_vars")]
+    pub(super) vars: BTreeMap<String, String>,
 }

@@ -85,6 +85,6 @@ fn normalize(value: Value) -> Value {
                 .map(|(key, item)| (key, normalize(item)))
                 .collect(),
         ),
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }
