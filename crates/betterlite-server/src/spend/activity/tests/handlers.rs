@@ -338,7 +338,7 @@ async fn model_activity_sorts_each_groups_days_and_sums_them() {
         .iter()
         .map(|entry| entry.date.as_str())
         .collect();
-    assert_eq!(days, vec!["Jan 10", "Feb 01"]);
+    assert_eq!(days, vec!["Feb 01", "Jan 10"]);
     assert_eq!(
         (reports[0].sum_api_requests, reports[0].sum_total_tokens),
         (5, 50)

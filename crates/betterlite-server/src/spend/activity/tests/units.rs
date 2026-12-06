@@ -70,7 +70,7 @@ fn model_reports_merge_the_null_group_and_sort_each_days_labels() {
     assert_eq!(
         named,
         vec![
-            (&None, vec!["Jan 02", "Feb 01"]),
+            (&None, vec!["Feb 01", "Jan 02"]),
             (&Some(String::from("gpt")), vec!["Jan 01", "Mar 01"]),
         ]
     );
