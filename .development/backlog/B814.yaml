@@ -1,7 +1,7 @@
 id: B814
 milestone: M4 keys, spend and management
 title: Team model allowlist mutation
-status: todo
+status: in-progress
 depends_on: [B001, B003, B052, B724, B732, B800, B801, B860, B865]
 file: tasks/B814-team-models.yaml
 covers:
