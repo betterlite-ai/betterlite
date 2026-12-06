@@ -151,6 +151,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "user_activity_query"
+path = "fuzz_targets/user_activity_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "user_contracts"
 path = "fuzz_targets/user_contracts.rs"
 test = false
