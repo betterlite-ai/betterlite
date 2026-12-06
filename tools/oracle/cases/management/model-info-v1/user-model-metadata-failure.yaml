@@ -1,0 +1,19 @@
+name: user-model-metadata-failure
+config: |
+  # case: user-model-metadata-failure
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params: {model: oracle/first-backend}
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params: {model: oracle/second-backend}
+      model_info: {id: id-second}
+env: {}
+request:
+  method: GET
+  path: /v1/model/info
+  headers: {authorization: Bearer oracle-master}
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
