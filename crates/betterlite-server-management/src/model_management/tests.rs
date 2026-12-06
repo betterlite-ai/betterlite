@@ -1,0 +1,606 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use super::deprecation::{DeprecationSource, deprecations};
+use super::error::DependencyError;
+use super::group_info::{GroupInfoRequest, model_group_info};
+use super::ports::{CatalogRequest, GroupInfoPorts};
+use crate::model_deprecation::types::{
+    DeprecationStatus, ModelDeprecationInfo, ModelDeprecationResponse,
+};
+use crate::model_listing::ModelListingError;
+use crate::model_listing::access::NotAMember;
+use crate::model_listing::available::AvailableModelsRequest;
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::ResolutionError;
+use betterlite_router::model_catalog_lookup::error::LookupError;
+use betterlite_router::model_group_info::error::GroupInfoError;
+use betterlite_router::model_group_info::group::ModelGroupInfo;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Call {
+    RouterNames,
+    Catalog {
+        proxy_model_list: Vec<String>,
+        key_models: Vec<String>,
+        team_models: Vec<String>,
+        user_model: Option<String>,
+        infer_model_from_keys: bool,
+        return_wildcard_routes: bool,
+        include_groups: bool,
+        only_groups: bool,
+    },
+    Available {
+        user_model: Option<String>,
+        team_id: Option<String>,
+        include_groups: bool,
+        only_groups: bool,
+        infer_model_from_keys: bool,
+        return_wildcard_routes: bool,
+    },
+    Undiscoverable {
+        names: Vec<String>,
+        team_id: Option<String>,
+    },
+    Metadata {
+        model_group: String,
+    },
+    Hidden {
+        public_names: Vec<String>,
+    },
+}
+
+#[derive(Default)]
+struct FakePorts {
+    router_names: Vec<String>,
+    catalog_models: Vec<String>,
+    available: Vec<String>,
+    undiscoverable: BTreeSet<String>,
+    metadata: BTreeMap<String, ModelGroupInfo>,
+    hidden: BTreeSet<String>,
+    public: Option<Vec<String>>,
+    translator: BTreeMap<String, String>,
+    fail_metadata: bool,
+    fail_listing: bool,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl FakePorts {
+    fn record(&self, call: Call) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl GroupInfoPorts for FakePorts {
+    fn public_model_groups(&self) -> Option<Vec<String>> {
+        self.public.clone()
+    }
+
+    fn internal_to_public(&self) -> BTreeMap<String, String> {
+        self.translator.clone()
+    }
+
+    fn router_model_names(&self) -> Result<Vec<String>, DependencyError> {
+        self.record(Call::RouterNames);
+        Ok(self.router_names.clone())
+    }
+
+    async fn complete_catalog(
+        &self,
+        request: &CatalogRequest<'_>,
+    ) -> Result<Vec<String>, DependencyError> {
+        self.record(Call::Catalog {
+            proxy_model_list: request.proxy_model_list.to_vec(),
+            key_models: request.key_models.to_vec(),
+            team_models: request.team_models.to_vec(),
+            user_model: request.user_model.map(str::to_owned),
+            infer_model_from_keys: request.flags.infer_model_from_keys,
+            return_wildcard_routes: request.flags.return_wildcard_routes,
+            include_groups: request.flags.groups.include,
+            only_groups: request.flags.groups.only,
+        });
+        Ok(self.catalog_models.clone())
+    }
+
+    async fn available_models(
+        &self,
+        _auth: &UserAPIKeyAuth,
+        request: &AvailableModelsRequest<'_>,
+    ) -> Result<Vec<String>, DependencyError> {
+        self.record(Call::Available {
+            user_model: request.user_model.map(str::to_owned),
+            team_id: request.team_id.map(str::to_owned),
+            include_groups: request.flags.groups.include,
+            only_groups: request.flags.groups.only,
+            infer_model_from_keys: request.flags.infer_model_from_keys,
+            return_wildcard_routes: request.flags.return_wildcard_routes,
+        });
+        if self.fail_listing {
+            return Err(DependencyError::Listing(ModelListingError::NotAMember(
+                NotAMember {
+                    team_id: String::from("team-a"),
+                },
+            )));
+        }
+        Ok(self.available.clone())
+    }
+
+    async fn undiscoverable(
+        &self,
+        names: &[String],
+        _auth: &UserAPIKeyAuth,
+        team_id: Option<&str>,
+    ) -> Result<BTreeSet<String>, DependencyError> {
+        self.record(Call::Undiscoverable {
+            names: names.to_vec(),
+            team_id: team_id.map(str::to_owned),
+        });
+        Ok(self.undiscoverable.clone())
+    }
+
+    async fn model_group_metadata(
+        &self,
+        model_group: &str,
+    ) -> Result<Option<ModelGroupInfo>, DependencyError> {
+        self.record(Call::Metadata {
+            model_group: model_group.to_owned(),
+        });
+        if self.fail_metadata {
+            return Err(DependencyError::Group(GroupInfoError::Lookup(
+                LookupError::MalformedAlias {
+                    alias: String::from("alias-a"),
+                    field: "model",
+                },
+            )));
+        }
+        Ok(self.metadata.get(model_group).cloned())
+    }
+
+    async fn hidden_names(
+        &self,
+        _auth: &UserAPIKeyAuth,
+        public_names: &[String],
+    ) -> Result<BTreeSet<String>, DependencyError> {
+        self.record(Call::Hidden {
+            public_names: public_names.to_vec(),
+        });
+        Ok(self.hidden.clone())
+    }
+}
+
+fn key(role: Option<UserRole>, team_id: Option<&str>) -> UserAPIKeyAuth {
+    let mut fields = BTreeMap::new();
+    if let Some(role) = role {
+        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
+    }
+    if let Some(team) = team_id {
+        fields.insert("team_id".to_owned(), JsonData::String(team.to_owned()));
+    }
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+fn group(name: &str) -> ModelGroupInfo {
+    ModelGroupInfo {
+        model_group: name.to_owned(),
+        providers: vec![String::from("openai")],
+        max_input_tokens: None,
+        max_output_tokens: None,
+        input_cost_per_token: None,
+        output_cost_per_token: None,
+        input_cost_per_pixel: None,
+        mode: Some(String::from("chat")),
+        tpm: None,
+        rpm: None,
+        itpm: None,
+        otpm: None,
+        capabilities: BTreeSet::new(),
+        supports_fast_mode: false,
+        supported_reasoning_efforts: None,
+        supported_openai_params: Some(Vec::new()),
+        clientside_auth: None,
+    }
+}
+
+fn request<'request>(model_group: Option<&'request str>) -> GroupInfoRequest<'request> {
+    GroupInfoRequest {
+        model_group,
+        user_model: None,
+        infer_model_from_keys: true,
+    }
+}
+
+fn row_names(rows: &[JsonObject]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row.get("model_group") {
+            Some(Json::Text(name)) => name.clone(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn text_field(row: &JsonObject, field: &str) -> Option<String> {
+    match row.get(field) {
+        Some(Json::Text(value)) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+struct RecordingSource {
+    windows: Mutex<Vec<i32>>,
+    rows: Vec<ModelDeprecationInfo>,
+}
+
+impl DeprecationSource for RecordingSource {
+    fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
+        self.windows.lock().unwrap().push(warn_within_days);
+        ModelDeprecationResponse {
+            deprecated: Vec::new(),
+            imminent: self.rows.clone(),
+            upcoming: Vec::new(),
+            warn_within_days,
+            checked_at: chrono::DateTime::<chrono::Utc>::from_timestamp(1_700_000_000, 0).unwrap(),
+        }
+    }
+}
+
+fn source() -> RecordingSource {
+    RecordingSource {
+        windows: Mutex::new(Vec::new()),
+        rows: vec![ModelDeprecationInfo {
+            model_name: String::from("old-model"),
+            litellm_model: Some(String::from("openai/old-model")),
+            deprecation_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+            days_until_deprecation: -700,
+            status: DeprecationStatus::Deprecated,
+            litellm_provider: Some(String::from("openai")),
+        }],
+    }
+}
+
+#[test]
+fn deprecation_alias_default30_negative_and_custom_window() {
+    let recorded = source();
+    let default = deprecations(&recorded, None);
+    assert_eq!(default.warn_within_days, 30);
+    let negative = deprecations(&recorded, Some(-1));
+    assert_eq!(negative.warn_within_days, -1);
+    let custom = deprecations(&recorded, Some(7));
+    assert_eq!(custom.warn_within_days, 7);
+    assert_eq!(*recorded.windows.lock().unwrap(), [30, -1, 7]);
+}
+
+#[test]
+fn deprecation_route_no_extra_grant_filter() {
+    let recorded = source();
+    let response = deprecations(&recorded, None);
+    assert_eq!(response.imminent, recorded.rows);
+    assert_eq!(response.imminent[0].model_name, "old-model");
+}
+
+#[tokio::test]
+async fn group_missing_router_or_models_empty() {
+    let admin = key(Some(UserRole::ProxyAdmin), None);
+    let empty = model_group_info(None, &admin, &request(None))
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
+    let ports = FakePorts::default();
+    let rows = model_group_info(Some(&ports), &admin, &request(None))
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+    assert!(ports.calls().is_empty());
+}
+
+#[tokio::test]
+async fn admin_view_catalog_arguments() {
+    let mut ports = FakePorts::default();
+    ports.router_names = vec![String::from("alpha"), String::from("beta")];
+    ports.catalog_models = vec![String::from("alpha")];
+    ports.available = vec![String::from("unused")];
+    ports.metadata.insert(String::from("alpha"), group("alpha"));
+    let rows = model_group_info(
+        Some(&ports),
+        &key(Some(UserRole::ProxyAdminViewer), Some("team-a")),
+        &request(None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row_names(&rows), ["alpha"]);
+    let calls = ports.calls();
+    assert_eq!(calls[0], Call::RouterNames);
+    assert_eq!(
+        calls[1],
+        Call::Catalog {
+            proxy_model_list: vec![String::from("alpha"), String::from("beta")],
+            key_models: Vec::new(),
+            team_models: Vec::new(),
+            user_model: None,
+            infer_model_from_keys: true,
+            return_wildcard_routes: false,
+            include_groups: false,
+            only_groups: false,
+        }
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::Available { .. }))
+    );
+}
+
+#[tokio::test]
+async fn ordinary_caller_scope_arguments() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("alpha")];
+    ports.metadata.insert(String::from("alpha"), group("alpha"));
+    let rows = model_group_info(
+        Some(&ports),
+        &key(None, Some("team-a")),
+        &GroupInfoRequest {
+            model_group: None,
+            user_model: None,
+            infer_model_from_keys: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(row_names(&rows), ["alpha"]);
+    let calls = ports.calls();
+    assert_eq!(
+        calls[0],
+        Call::Available {
+            user_model: None,
+            team_id: None,
+            include_groups: false,
+            only_groups: false,
+            infer_model_from_keys: false,
+            return_wildcard_routes: false,
+        }
+    );
+    assert!(!calls.iter().any(|call| matches!(call, Call::RouterNames)));
+}
+
+#[tokio::test]
+async fn undiscoverable_before_group_lookup() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![
+        String::from("alpha"),
+        String::from("hidden"),
+        String::from("gamma"),
+    ];
+    ports.undiscoverable.insert(String::from("hidden"));
+    for name in ["alpha", "hidden", "gamma"] {
+        ports.metadata.insert(name.to_owned(), group(name));
+    }
+    let rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
+        .await
+        .unwrap();
+    assert_eq!(row_names(&rows), ["alpha", "gamma"]);
+    let calls = ports.calls();
+    assert_eq!(
+        calls[0],
+        Call::Available {
+            user_model: None,
+            team_id: None,
+            include_groups: false,
+            only_groups: false,
+            infer_model_from_keys: true,
+            return_wildcard_routes: false,
+        }
+    );
+    assert_eq!(
+        calls[1],
+        Call::Undiscoverable {
+            names: vec![
+                String::from("alpha"),
+                String::from("hidden"),
+                String::from("gamma")
+            ],
+            team_id: Some(String::from("team-a")),
+        }
+    );
+    let looked_up: Vec<String> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Metadata { model_group } => Some(model_group.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(looked_up, ["alpha", "gamma"]);
+}
+
+#[tokio::test]
+async fn first_seen_dedup_and_exact_empty_filter() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![
+        String::from("alpha"),
+        String::from("beta"),
+        String::from("alpha"),
+        String::from("gamma"),
+    ];
+    for name in ["alpha", "beta", "gamma"] {
+        ports.metadata.insert(name.to_owned(), group(name));
+    }
+    let all = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    assert_eq!(row_names(&all), ["alpha", "beta", "gamma"]);
+    let empty = model_group_info(Some(&ports), &key(None, None), &request(Some("")))
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
+    let exact = model_group_info(Some(&ports), &key(None, None), &request(Some("beta")))
+        .await
+        .unwrap();
+    assert_eq!(row_names(&exact), ["beta"]);
+}
+
+#[tokio::test]
+async fn missing_group_metadata_default_row() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("ghost")];
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    let row = &rows[0];
+    assert_eq!(text_field(row, "model_group").as_deref(), Some("ghost"));
+    assert_eq!(row.get("providers"), Some(&Json::List(Vec::new())));
+    assert_eq!(text_field(row, "mode").as_deref(), Some("chat"));
+    assert_eq!(
+        row.get("supported_openai_params"),
+        Some(&Json::List(Vec::new()))
+    );
+    for field in [
+        "supports_parallel_function_calling",
+        "supports_vision",
+        "supports_web_search",
+        "supports_url_context",
+        "supports_reasoning",
+        "supports_function_calling",
+        "supports_fast_mode",
+        "is_public_model_group",
+    ] {
+        assert_eq!(row.get(field), Some(&Json::Bool(false)), "field {field}");
+    }
+    for field in [
+        "max_input_tokens",
+        "max_output_tokens",
+        "input_cost_per_token",
+        "output_cost_per_token",
+        "input_cost_per_pixel",
+        "configurable_clientside_auth_params",
+        "health_status",
+        "health_response_time",
+        "health_checked_at",
+    ] {
+        assert_eq!(row.get(field), Some(&Json::Null), "field {field}");
+    }
+}
+
+#[tokio::test]
+async fn public_group_marking_not_authorization() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("listed"), String::from("other")];
+    ports.public = Some(vec![String::from("hidden"), String::from("listed")]);
+    for name in ["listed", "other", "hidden"] {
+        ports.metadata.insert(name.to_owned(), group(name));
+    }
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    assert_eq!(row_names(&rows), ["listed", "other"]);
+    assert_eq!(
+        rows[0].get("is_public_model_group"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        rows[1].get("is_public_model_group"),
+        Some(&Json::Bool(false))
+    );
+    assert_eq!(
+        rows[1].get("providers"),
+        Some(&Json::List(vec![Json::Text(String::from("openai"))]))
+    );
+}
+
+#[tokio::test]
+async fn callback_unique_public_names_original_group_objects() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("m1"), String::from("m2"), String::from("m3")];
+    ports.hidden.insert(String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m1"), String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m2"), String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m3"), String::from("p3"));
+    for name in ["m1", "m2", "m3"] {
+        ports.metadata.insert(name.to_owned(), group(name));
+    }
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap();
+    assert_eq!(row_names(&rows), ["m3"]);
+    let hidden = ports
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::Hidden { public_names } => Some(public_names),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(hidden, ["p1", "p3"]);
+}
+
+#[tokio::test]
+async fn dependency_errors_not_locally_wrapped() {
+    let original: GroupInfoError<ResolutionError> =
+        GroupInfoError::Lookup(LookupError::MalformedAlias {
+            alias: String::from("alias-a"),
+            field: "model",
+        });
+    let message = original.to_string();
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("alpha")];
+    ports.fail_metadata = true;
+    let error = model_group_info(Some(&ports), &key(None, None), &request(None))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DependencyError::Group(GroupInfoError::Lookup(LookupError::MalformedAlias {
+            ref alias,
+            field: "model",
+        })) if alias == "alias-a"
+    ));
+    assert_eq!(error.to_string(), message);
+
+    let listing = ModelListingError::NotAMember(NotAMember {
+        team_id: String::from("team-a"),
+    });
+    let listing_message = listing.to_string();
+    ports.fail_listing = true;
+    let error = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DependencyError::Listing(_)));
+    assert_eq!(error.to_string(), listing_message);
+}
+
+#[tokio::test]
+async fn authenticated_routes_no_database_writes() {
+    let mut ports = FakePorts::default();
+    ports.available = vec![String::from("alpha")];
+    ports.metadata.insert(String::from("alpha"), group("alpha"));
+    let _rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
+        .await
+        .unwrap();
+    let _deprecations = deprecations(&source(), Some(3));
+    let calls = ports.calls();
+    assert!(calls.iter().all(|call| matches!(
+        call,
+        Call::RouterNames
+            | Call::Catalog { .. }
+            | Call::Available { .. }
+            | Call::Undiscoverable { .. }
+            | Call::Metadata { .. }
+            | Call::Hidden { .. }
+    )));
+    assert_eq!(calls.len(), 4);
+}
