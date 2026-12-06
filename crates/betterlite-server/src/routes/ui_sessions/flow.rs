@@ -54,6 +54,14 @@ pub(super) async fn invoke(
     context: &AuthContext,
     call: SessionCall,
 ) -> Response {
+    let database_missing = match &call {
+        SessionCall::Change(_) => state.passwords.is_none(),
+        SessionCall::Logout => state.rows.is_none(),
+    };
+    // LiteLLM checks the database before the session kind, so an absent database answers its 500 detail before the caller's key shape.
+    if database_missing {
+        return error::response(UiSessionError::DatabaseNotConnected);
+    }
     let absent = match &call {
         SessionCall::Change(_) => UiSessionError::NotPasswordSession,
         SessionCall::Logout => UiSessionError::NotUiSession,

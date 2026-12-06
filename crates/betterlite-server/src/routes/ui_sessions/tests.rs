@@ -193,6 +193,31 @@ async fn logout_revoked_bearer_auth_failure() {
     );
 }
 
+// LiteLLM's database check answers before the session kind, so a JWT caller without a key record gets the 500 detail body, not the 403.
+#[tokio::test]
+async fn missing_database_precedes_the_key_record() {
+    let database_detail = r#"{"detail":{"error":"DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"}}"#;
+    let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
+    let mut context = context(&caller);
+    context.principal.source_key = SourceKey(None);
+    let mut sessions = state();
+    sessions.passwords = None;
+    sessions.rows = None;
+    sessions.archive = None;
+    let logout = invoke(&sessions, &context, SessionCall::Logout).await;
+    assert_eq!(logout.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(logout.headers().get(SET_COOKIE).is_none());
+    assert_eq!(body_text(logout).await, database_detail);
+    let change = change_password(
+        State(Arc::new(sessions)),
+        Extension(context),
+        axum::body::Bytes::from_static(br#"{"current_password": "old", "new_password": "new"}"#),
+    )
+    .await;
+    assert_eq!(change.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_text(change).await, database_detail);
+}
+
 #[tokio::test]
 async fn change_without_database_detail() {
     let mut state = state();
