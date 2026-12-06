@@ -12,7 +12,7 @@ use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
 use betterlite_server_management::model_info_v1::pipeline::{
-    Query, Request, Settings, by_id, list,
+    Loaded, Query, Request, Settings, by_id, list,
 };
 
 use crate::auth::auth_identity::AuthContext;
@@ -84,7 +84,10 @@ async fn answer(
     };
     let Some(model_id) = values.get("litellm_model_id") else {
         return list(
-            effects::loaded(),
+            Loaded {
+                model_list: true,
+                router: true,
+            },
             world.rows.clone(),
             world.aliases.clone(),
             &request,
@@ -93,7 +96,17 @@ async fn answer(
         .await;
     };
     let row = world::row_by_id(&world.rows, model_id);
-    by_id(effects::loaded(), row, model_id, &request, world).await
+    by_id(
+        Loaded {
+            model_list: true,
+            router: true,
+        },
+        row,
+        model_id,
+        &request,
+        world,
+    )
+    .await
 }
 
 fn detail_body(detail: JsonValue) -> JsonObject {

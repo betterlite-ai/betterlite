@@ -18,8 +18,8 @@ use betterlite_server_management::model_info_scope::error::ScopeDetail as Manage
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
 use betterlite_server_management::model_info_scope::postgres::PostgresScopeReads as ManagementScopeReads;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
+use betterlite_server_management::model_info_v1::pipeline::Effects;
 use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
-use betterlite_server_management::model_info_v1::pipeline::{Effects, Loaded};
 
 use super::world::World;
 use crate::api::proxy_endpoint_support::redact_deployment;
@@ -50,15 +50,6 @@ fn keep_byok_rows(models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -
                 .is_none_or(|info| !byok_row_outside_caller_teams(info, allowed))
         })
         .collect()
-}
-
-// The deployment rows a listing call has to hand back; the route always has a config model list and a router row set.
-#[must_use]
-pub(super) const fn loaded() -> Loaded {
-    Loaded {
-        model_list: true,
-        router: true,
-    }
 }
 
 // litellm.get_model_info over the bundled cost map: the entry a model name or provider prefix resolves to.
