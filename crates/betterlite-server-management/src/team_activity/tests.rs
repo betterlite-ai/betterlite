@@ -149,6 +149,25 @@ async fn missing_user() {
 }
 
 #[tokio::test]
+async fn absent_user_id_404() {
+    let fixture = database("").await;
+    let caller = auth(r#"{"user_id":null,"user_role":"internal_user"}"#);
+
+    let error = scope_of(&fixture, &caller, None, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TeamActivityError::UserNotFound {
+            user_id: "None".to_owned()
+        }
+    );
+    assert_eq!(error.status_code(), StatusCode::NOT_FOUND);
+    assert_eq!(error.to_string(), "User= None not found");
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn explicit_membership_404() {
     let seed = [
         user_insert("bob", &["team-red"]),
