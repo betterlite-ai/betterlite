@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::bind::{AcceptedStream, bind};
+use super::bind::{AcceptedStream, Listener, bind};
 use super::line::{CollectorFrame, MAX_EVENT_BYTES, decode_collector_line};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -100,19 +100,8 @@ impl SpendEventConsumer {
         Stop: Future<Output = ()>,
     {
         let mut connections = JoinSet::new();
-        let listener = bind(address).await?;
-        let mut shutdown = pin!(stop);
-        loop {
-            let outcome = select(pin!(listener.accept()), shutdown.as_mut()).await;
-            let Either::Left((accepted, _shutdown)) = outcome else {
-                break;
-            };
-            match accepted {
-                Ok(connection) => self.spawn_accepted(connection, &mut connections),
-                Err(error) => tracing::warn!(%error, "collector: accepting a producer failed"),
-            }
-        }
-        drop(listener);
+        self.accept_until_stopped(bind(address).await?, stop, &mut connections)
+            .await;
         let cut = self.drain(drain_timeout).await;
         let report = CollectorReport {
             received: self.counters.received.load(Ordering::Relaxed),
@@ -130,6 +119,27 @@ impl SpendEventConsumer {
         connections.abort_all();
         while connections.join_next().await.is_some() {}
         Ok(report)
+    }
+
+    async fn accept_until_stopped<Stop>(
+        &self,
+        listener: Listener,
+        stop: Stop,
+        connections: &mut JoinSet<()>,
+    ) where
+        Stop: Future<Output = ()>,
+    {
+        let mut shutdown = pin!(stop);
+        loop {
+            let outcome = select(pin!(listener.accept()), shutdown.as_mut()).await;
+            let Either::Left((accepted, _shutdown)) = outcome else {
+                break;
+            };
+            match accepted {
+                Ok(connection) => self.spawn_accepted(connection, connections),
+                Err(error) => tracing::warn!(%error, "collector: accepting a producer failed"),
+            }
+        }
     }
 
     fn spawn_accepted(&self, accepted: AcceptedStream, connections: &mut JoinSet<()>) {
