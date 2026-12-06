@@ -23,6 +23,8 @@ use crate::auth::request_body_safety::request_object;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 
+pub(crate) mod install;
+pub(crate) mod names;
 pub mod rule;
 mod tests;
 

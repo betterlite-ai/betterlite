@@ -90,7 +90,20 @@ pub(crate) fn recovered(request: &Request<Body>) -> Option<UserAPIKeyAuth> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
 }
+// the admission's stamped token first, then common checks' own, so the handler sees the end user and reservation
 pub(crate) fn final_token(request: &Request<Body>, fallback: UserAPIKeyAuth) -> UserAPIKeyAuth {
+    let admitted = request
+        .extensions()
+        .get::<Arc<AuthAdmissionRule>>()
+        .and_then(|rule| {
+            rule.applied
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+    if let Some(applied) = admitted {
+        return applied;
+    }
     let Some(rule) = request.extensions().get::<Arc<CommonChecksRule>>() else {
         return fallback;
     };

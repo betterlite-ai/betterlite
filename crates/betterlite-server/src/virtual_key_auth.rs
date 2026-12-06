@@ -11,6 +11,18 @@ mod stages;
 mod tests;
 pub mod websocket;
 
+// LiteLLM's api_key_header: the raw Authorization text, empty when the caller sent none
+pub(crate) fn raw_authorization(request: &Request<Body>) -> SecretString {
+    SecretString::from(
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
 use self::builder::Builder;
 use self::intake::{Received, Source};
 use self::pipeline::{Finish, buffer_denied, deny, finish};
