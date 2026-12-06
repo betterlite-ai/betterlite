@@ -227,9 +227,6 @@ async def _answer(scenario: Scenario) -> Answer:
     return _request(client, scenario)
 
 
-async def _answers(input_value: Input) -> list[Answer]:
-    return [await _answer(scenario) for scenario in input_value["scenarios"]]
-
-
 def run(input_value: Input) -> list[Answer]:
-    return asyncio.run(_answers(input_value))
+    with asyncio.Runner() as runner:
+        return [runner.run(_answer(scenario)) for scenario in input_value["scenarios"]]

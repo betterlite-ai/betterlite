@@ -431,11 +431,15 @@ async fn storage_outage_returns_503() {
 #[tokio::test]
 async fn list_admin_viewer() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
         organizations: vec![
             organization_row("o1", "alpha", Vec::new(), Vec::new()),
             organization_row("o2", "beta", Vec::new(), Vec::new()),
         ],
-        ..ScriptedStore::default()
+        organization: None,
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let caller = caller(None, true);
     let (status, body) = answer(list_response(Some(&store), Some(&caller), None).await).await;
@@ -487,7 +491,11 @@ async fn list_empty_filters() {
 async fn list_member_scope() {
     let store = ScriptedStore {
         memberships: vec!["o1".to_owned(), "o2".to_owned()],
-        ..ScriptedStore::default()
+        organizations: Vec::new(),
+        organization: None,
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let caller = caller(Some("u1"), false);
     let (status, body) =
@@ -507,7 +515,11 @@ async fn list_member_scope() {
 async fn list_foreign_org_empty() {
     let store = ScriptedStore {
         memberships: vec!["o1".to_owned()],
-        ..ScriptedStore::default()
+        organizations: Vec::new(),
+        organization: None,
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let caller = caller(Some("u1"), false);
     let (status, body) = answer(
@@ -540,8 +552,12 @@ async fn list_no_membership_empty() {
 #[tokio::test]
 async fn get_org_admin_allowed() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
+        organizations: Vec::new(),
         organization: Some(organization_row("o1", "acme", Vec::new(), Vec::new())),
-        ..ScriptedStore::default()
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), false);
@@ -565,12 +581,16 @@ async fn get_org_admin_allowed() {
 #[tokio::test]
 async fn get_regular_member_403() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
+        organizations: Vec::new(),
         organization: Some(organization_row("o1", "acme", Vec::new(), Vec::new())),
-        ..ScriptedStore::default()
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let access = ScriptedAccess {
         denied: vec!["o1".to_owned()],
-        ..ScriptedAccess::default()
+        calls: Mutex::new(Vec::new()),
     };
     let caller = caller(Some("u1"), false);
     let (status, body) = answer(
@@ -619,8 +639,12 @@ async fn get_missing_org_404() {
 #[tokio::test]
 async fn get_relations() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
+        organizations: Vec::new(),
         organization: Some(organization_from_json(INFO_RELATIONS)),
-        ..ScriptedStore::default()
+        raw_organizations: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let access = ScriptedAccess::default();
     let caller = caller(None, true);
@@ -681,7 +705,7 @@ async fn post_checks_all_ids_before_query() {
     let store = ScriptedStore::default();
     let access = ScriptedAccess {
         denied: vec!["o2".to_owned()],
-        ..ScriptedAccess::default()
+        calls: Mutex::new(Vec::new()),
     };
     let caller = caller(Some("u1"), false);
     let body = post_body(&["o1", "o2"]);
@@ -697,7 +721,7 @@ async fn post_checks_all_ids_before_query() {
 
     let stop_access = ScriptedAccess {
         denied: vec!["o1".to_owned()],
-        ..ScriptedAccess::default()
+        calls: Mutex::new(Vec::new()),
     };
     let (stop_status, _) =
         answer(info_post_response(Some(&store), &stop_access, Some(&caller), &body).await).await;
@@ -709,8 +733,12 @@ async fn post_checks_all_ids_before_query() {
 #[tokio::test]
 async fn post_budget_only() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
+        organizations: Vec::new(),
+        organization: None,
         raw_organizations: vec![raw_organization(ONE_RAW_ORGANIZATION)],
-        ..ScriptedStore::default()
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), true);
@@ -732,11 +760,15 @@ async fn post_budget_only() {
 #[tokio::test]
 async fn post_omits_unknown_and_deduplicates() {
     let store = ScriptedStore {
+        memberships: Vec::new(),
+        organizations: Vec::new(),
+        organization: None,
         raw_organizations: vec![
             raw_organization(ONE_RAW_ORGANIZATION),
             raw_organization(SECOND_RAW_ORGANIZATION),
         ],
-        ..ScriptedStore::default()
+        calls: Mutex::new(Vec::new()),
+        queries: Mutex::new(Vec::new()),
     };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), true);
