@@ -53,15 +53,18 @@ pub trait SessionEviction: Send + Sync {
 // hash_password and verify_password, B786's formats.
 #[async_trait]
 pub trait PasswordHashing: Send + Sync {
-    async fn hash(&self, password: &SecretString) -> Result<String, UiSessionError>;
+    async fn hash_password(&self, password: &SecretString) -> Result<String, UiSessionError>;
 
-    async fn verify(&self, password: &SecretString, stored: &str) -> bool;
+    async fn verify_password(&self, password: &SecretString, stored: &str) -> bool;
 }
 
 // validate_password_policy and validate_password_not_breached, B786's checks.
 #[async_trait]
 pub trait BreachScreening: Send + Sync {
-    async fn validate_not_breached(&self, password: &SecretString) -> Result<(), PasswordError>;
+    async fn validate_password_not_breached(
+        &self,
+        password: &SecretString,
+    ) -> Result<(), PasswordError>;
 }
 
 // create_object_audit_log, B2330's sink.
@@ -72,20 +75,23 @@ pub trait UiSessionAudit: Send + Sync {
 
 #[async_trait]
 impl<S: SaltSource> PasswordHashing for PasswordHasher<S> {
-    async fn hash(&self, password: &SecretString) -> Result<String, UiSessionError> {
+    async fn hash_password(&self, password: &SecretString) -> Result<String, UiSessionError> {
         self.hash(password)
             .await
-            .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))
+            .map_err(|error| UiSessionError::from(StoreError::new(error, false)))
     }
 
-    async fn verify(&self, password: &SecretString, stored: &str) -> bool {
+    async fn verify_password(&self, password: &SecretString, stored: &str) -> bool {
         self.verify(password, stored).await
     }
 }
 
 #[async_trait]
 impl BreachScreening for BreachChecker {
-    async fn validate_not_breached(&self, password: &SecretString) -> Result<(), PasswordError> {
+    async fn validate_password_not_breached(
+        &self,
+        password: &SecretString,
+    ) -> Result<(), PasswordError> {
         self.validate_not_breached(password).await
     }
 }
@@ -93,7 +99,10 @@ impl BreachScreening for BreachChecker {
 // Without a built client the check fails open, as B786's HIBP outage policy does.
 #[async_trait]
 impl BreachScreening for Option<BreachChecker> {
-    async fn validate_not_breached(&self, password: &SecretString) -> Result<(), PasswordError> {
+    async fn validate_password_not_breached(
+        &self,
+        password: &SecretString,
+    ) -> Result<(), PasswordError> {
         match self {
             Some(checker) => checker.validate_not_breached(password).await,
             None => Ok(()),

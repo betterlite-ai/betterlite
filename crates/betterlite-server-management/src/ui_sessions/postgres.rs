@@ -83,7 +83,7 @@ impl UiSessionRows for PostgresUiSessions {
         let text: String = column(&record, 0)?;
         decode_token_record(text.as_bytes())
             .map(Some)
-            .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))
+            .map_err(|error| UiSessionError::from(StoreError::new(error, false)))
     }
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
@@ -155,7 +155,7 @@ fn decode_rows(
         let text: String = column(row, 0)?;
         sessions.push(
             decode_token_record(text.as_bytes())
-                .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))?,
+                .map_err(|error| UiSessionError::from(StoreError::new(error, false)))?,
         );
     }
     Ok(sessions)
@@ -168,19 +168,19 @@ where
     let chain = outage_chain(&error);
     let outage = chain.is_some();
     let mut store = StoreError::new(error, outage);
-    if let Some(chain) = chain {
-        store = store.with_unavailable(service_unavailable_error(&chain));
+    if let Some(unavailable) = chain {
+        store = store.with_unavailable(service_unavailable_error(&unavailable));
     }
-    UiSessionError::Store(store)
+    UiSessionError::from(store)
 }
 
 // A failed archive insert is the same store failure its neighbours raise, so a transport outage keeps B731's 503; the record-shape errors stay plain 500s.
 fn archive_failure(error: KeyArchiveError) -> UiSessionError {
     match error {
         KeyArchiveError::Database { source } => store_failure(source),
-        error @ (KeyArchiveError::InvalidTimestamp { .. }
+        record @ (KeyArchiveError::InvalidTimestamp { .. }
         | KeyArchiveError::NonTextValue { .. }) => {
-            UiSessionError::Store(StoreError::new(error, false))
+            UiSessionError::from(StoreError::new(record, false))
         }
     }
 }
@@ -219,7 +219,7 @@ fn message_marks_outage(source: &DriverError) -> bool {
         || is_database_transport_error(&fault_of(ErrorType::Prisma, message))
 }
 
-fn fault_of(error_type: ErrorType, message: String) -> Fault {
+const fn fault_of(error_type: ErrorType, message: String) -> Fault {
     Fault {
         error_type,
         message,

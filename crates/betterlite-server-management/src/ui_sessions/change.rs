@@ -3,7 +3,7 @@ use betterlite_config::sections::password_policy::Settings;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::sink::ObjectAuditLog;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::error::UiSessionError;
 use super::ports::{BreachScreening, PasswordHashing, UiSessionAudit, UserPasswords};
@@ -45,9 +45,9 @@ pub async fn change_password(
         return Err(UiSessionError::MissingPassword);
     };
     verify_new_password(deps, request, &stored).await?;
-    let hash = deps.hasher.hash(&request.new_password).await?;
+    let hash = deps.hasher.hash_password(&request.new_password).await?;
     passwords.write_password(&user_id, &hash).await?;
-    let keep_token = fields.token.as_ref().map(|token| token.expose_secret());
+    let keep_token = fields.token.as_ref().map(ExposeSecret::expose_secret);
     revoke_ui_session_keys(&deps.revocation, caller, &user_id, keep_token, None).await;
     tracing::info!("Password changed via /user/password/change for user_id={user_id}");
     record_password_change(deps, &fields, &user_id).await;
@@ -62,7 +62,11 @@ async fn verify_new_password(
     request: &ChangePasswordRequest,
     stored: &str,
 ) -> Result<(), UiSessionError> {
-    if !deps.hasher.verify(&request.current_password, stored).await {
+    if !deps
+        .hasher
+        .verify_password(&request.current_password, stored)
+        .await
+    {
         return Err(UiSessionError::WrongCurrentPassword);
     }
     if request.new_password.expose_secret() == request.current_password.expose_secret() {
@@ -70,7 +74,7 @@ async fn verify_new_password(
     }
     strength::validate(&request.new_password, deps.policy)?;
     deps.breach
-        .validate_not_breached(&request.new_password)
+        .validate_password_not_breached(&request.new_password)
         .await?;
     Ok(())
 }

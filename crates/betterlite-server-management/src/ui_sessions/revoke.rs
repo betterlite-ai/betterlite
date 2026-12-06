@@ -68,7 +68,7 @@ async fn revoke_attempt(
     }
     let tokens = tokens_of(&selected);
     let archive = revocation.archive.ok_or_else(|| {
-        UiSessionError::Store(StoreError::without_source(
+        UiSessionError::from(StoreError::without_source(
             "the UI session archive is not configured",
         ))
     })?;

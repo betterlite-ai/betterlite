@@ -71,7 +71,7 @@ async fn clear_existing_session(
     row: &LiteLLMVerificationToken,
 ) -> Result<(), UiSessionError> {
     let archive = logout.archive.ok_or_else(|| {
-        UiSessionError::Store(StoreError::without_source(
+        UiSessionError::from(StoreError::without_source(
             "the UI session archive is not configured",
         ))
     })?;

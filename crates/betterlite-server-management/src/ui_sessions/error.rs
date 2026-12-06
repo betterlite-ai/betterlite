@@ -30,6 +30,7 @@ impl StoreError {
         }
     }
 
+    #[must_use]
     pub fn without_source(message: &str) -> Self {
         Self {
             outage: false,
@@ -77,14 +78,14 @@ pub enum UiSessionError {
     #[error("the password request fields are invalid")]
     Fields(#[source] ContractError),
     #[error("the UI session store failed")]
-    Store(#[source] StoreError),
+    Store(#[source] Box<StoreError>),
     #[error("the caller identity could not be decoded")]
     Caller(#[source] serde_json::Error),
 }
 
 impl From<StoreError> for UiSessionError {
     fn from(error: StoreError) -> Self {
-        Self::Store(error)
+        Self::Store(Box::new(error))
     }
 }
 
@@ -113,7 +114,7 @@ impl UiSessionError {
 
     // B731's 503 projection travels with the outage classification, so the route need not re-derive it.
     #[must_use]
-    pub fn unavailable(&self) -> Option<&ServiceUnavailable> {
+    pub const fn unavailable(&self) -> Option<&ServiceUnavailable> {
         if let Self::Store(error) = self {
             return error.unavailable.as_ref();
         }
