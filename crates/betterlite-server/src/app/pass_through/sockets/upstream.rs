@@ -22,7 +22,7 @@ use crate::pass_through_lifecycle::websocket::{
 };
 
 // websockets 15.0.1's client defaults, which LiteLLM's connect never overrides
-const MAX_MESSAGE_SIZE: usize = 1_048_576;
+const MAX_MESSAGE_SIZE: usize = 0x0010_0000;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -59,7 +59,9 @@ impl UpstreamConnector for TungsteniteConnector {
             }),
             proxy,
         };
-        let connection = open_websocket(request).await.map_err(connect_failure)?;
+        let connection = open_websocket(request)
+            .await
+            .map_err(|error| connect_failure(&error))?;
         Ok(Box::new(TungsteniteSocket {
             sender: connection.sender,
             receiver: Mutex::new(connection.receiver),
@@ -104,10 +106,10 @@ fn proxy_server(route: Option<&ProxyRoute>) -> Result<Option<&ProxyServer>, Conn
 }
 
 // websockets' InvalidStatus is the one refusal the relay reports apart from every other connect failure
-fn connect_failure(error: WebSocketClientError) -> ConnectError {
+fn connect_failure(error: &WebSocketClientError) -> ConnectError {
     let message = error.to_string();
     match error {
-        WebSocketClientError::Status { status } => ConnectError::Rejected { status },
+        WebSocketClientError::Status { status } => ConnectError::Rejected { status: *status },
         WebSocketClientError::Timeout
         | WebSocketClientError::Io(_)
         | WebSocketClientError::Tls
@@ -122,11 +124,17 @@ fn connect_failure(error: WebSocketClientError) -> ConnectError {
 #[async_trait]
 impl UpstreamSocket for TungsteniteSocket {
     async fn send_text(&self, text: &str) -> Result<(), SocketError> {
-        self.sender.send_text(text).await.map_err(send_failure)
+        self.sender
+            .send_text(text)
+            .await
+            .map_err(|error| send_failure(&error))
     }
 
     async fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError> {
-        self.sender.send_binary(&bytes).await.map_err(send_failure)
+        self.sender
+            .send_binary(&bytes)
+            .await
+            .map_err(|error| send_failure(&error))
     }
 
     // B10211 raises Capacity once a message passes the cap, and the peer must still see websockets' 1009
@@ -158,11 +166,11 @@ impl UpstreamSocket for TungsteniteSocket {
         self.sender
             .close(NORMAL_CLOSE_CODE, "")
             .await
-            .map_err(send_failure)
+            .map_err(|error| send_failure(&error))
     }
 }
 
-fn send_failure(error: WebSocketClientError) -> SocketError {
+fn send_failure(error: &WebSocketClientError) -> SocketError {
     SocketError {
         message: format!("the upstream WebSocket send failed: {error}"),
     }

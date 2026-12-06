@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::Response;
+use futures_util::future::{Either, select};
 use http::StatusCode;
 use http::request::Parts;
 use tokio::sync::oneshot;
@@ -65,13 +66,12 @@ async fn wait_for_accept(
     route_future: &mut RouteFuture,
     accept_receiver: &mut oneshot::Receiver<Option<String>>,
 ) -> AcceptChoice {
-    tokio::select! {
-        biased;
-        accepted = &mut *accept_receiver => match accepted {
+    match select(accept_receiver, route_future).await {
+        Either::Left((accepted, _route_future)) => match accepted {
             Ok(protocol) => AcceptChoice::Accepted(protocol),
             Err(_error) => AcceptChoice::Refused,
         },
-        response = &mut *route_future => {
+        Either::Right((response, _accept_receiver)) => {
             drop(response);
             AcceptChoice::Refused
         }
