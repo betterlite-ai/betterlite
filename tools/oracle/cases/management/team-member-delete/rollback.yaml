@@ -15,6 +15,7 @@ request:
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users:
       - user_id: keys-user
       - user_id: keys-other
