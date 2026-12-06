@@ -1,0 +1,11 @@
+kind: helper
+name: cloudzero-update-settings-malformed-body
+call:
+  b3076:
+    scenarios:
+      - route: update_settings
+        role: proxy_admin
+        connected: true
+        body_text: "{"
+env: {}
+compare: {ignore: ["/calls/0/body/detail"]}
