@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::team_access::error::TeamAccessError;
