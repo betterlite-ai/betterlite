@@ -64,6 +64,7 @@ async fn update_strip_then_tag() {
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let source = NamesSource::with_names(&["alpha", "beta", "gamma"]);
+    let (logs, guard) = capture_logs(Level::DEBUG);
     let response = update_access_group(
         "alpha",
         &update_request(Some(&["beta"]), None),
@@ -73,6 +74,12 @@ async fn update_strip_then_tag() {
     )
     .await
     .expect("the updated group");
+    drop(guard);
+    assert!(
+        logs.contents()
+            .contains("Updating access group: alpha with models:"),
+        "the handler logs the group name and the requested models"
+    );
     assert_eq!(response.access_group, "alpha");
     assert_eq!(response.model_names, Some(names(&["beta"])));
     assert_eq!(response.models_updated, 1);

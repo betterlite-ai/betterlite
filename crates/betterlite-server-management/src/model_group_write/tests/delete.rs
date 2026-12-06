@@ -40,9 +40,15 @@ async fn delete_strips_before_budget() {
     let database = fixture.database();
     let cache = RecordingCache::new(fixture.operations());
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let (logs, guard) = capture_logs(Level::DEBUG);
     let response = delete_access_group("alpha", Some(&database), &cache, &reload)
         .await
         .expect("the deleted group");
+    drop(guard);
+    assert!(
+        logs.contents().contains("Deleting access group: alpha"),
+        "the handler logs the group name"
+    );
     assert_eq!(response.models_updated, 2);
     assert_eq!(
         fixture.operations().list(),
@@ -57,6 +63,57 @@ async fn delete_strips_before_budget() {
             "snapshot",
             "clear_cache",
         ])
+    );
+    let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), Vec::<String>::new());
+    assert_eq!(access_groups(&rows[1]), Vec::<String>::new());
+    drop(database);
+    fixture.teardown().await;
+}
+
+#[tokio::test]
+async fn delete_missing_before_strips() {
+    let fixture = Fixture::seeded(TAG_ONLY).await;
+    let database = fixture.database();
+    let cache = RecordingCache::new(fixture.operations());
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let missing = delete_access_group("absent", Some(&database), &cache, &reload)
+        .await
+        .expect_err("the absent group");
+    let refusal = answer(missing);
+    assert_eq!(refusal.status, StatusCode::NOT_FOUND);
+    assert_eq!(refusal.message, "Access group 'absent' not found");
+    assert_eq!(
+        fixture.operations().list(),
+        names(&["deployments_read"]),
+        "the existence check writes nothing"
+    );
+    let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), names(&["alpha"]));
+    drop(database);
+    fixture.teardown().await;
+}
+
+#[tokio::test]
+async fn degraded_delete_preserves_strips() {
+    let fixture = Fixture::seeded(TAG_ONLY).await;
+    let database = fixture.database();
+    let cache = RecordingCache::new(fixture.operations());
+    let reload = ScriptedReload::new(fixture.operations(), &["d1", "d2"], None, Some(&[]));
+    let (logs, guard) = capture_logs(Level::INFO);
+    let degraded = delete_access_group("alpha", Some(&database), &cache, &reload)
+        .await
+        .expect_err("the degraded reload");
+    drop(guard);
+    let refusal = answer(degraded);
+    assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        refusal.message,
+        "Access group 'alpha' was saved to the database, but model id(s) ['d1', 'd2'] that this pod was serving are no longer live after the reload it triggered. Other pods reload on their own interval. Check server logs for 'Error upserting deployment' for the cause."
+    );
+    assert!(
+        !logs.contents().contains("Successfully deleted"),
+        "the success log waits for the verdict"
     );
     let rows = fixture.rows().await;
     assert_eq!(access_groups(&rows[0]), Vec::<String>::new());

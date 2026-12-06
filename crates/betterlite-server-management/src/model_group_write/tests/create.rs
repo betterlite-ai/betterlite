@@ -1,10 +1,11 @@
 use axum::http::StatusCode;
+use tracing::Level;
 
 use super::Fixture;
 use super::database::RecordingDatabase;
 use super::support::{
-    NamesSource, ScriptedReload, access_groups, answer, name_check, names, new_request,
-    update_request,
+    NamesSource, ScriptedReload, access_groups, answer, capture_logs, name_check, names,
+    new_request, update_request,
 };
 use crate::model_group_write::create::create_model_group;
 use crate::model_group_write::update::update_access_group;
@@ -44,6 +45,7 @@ async fn create_name_whitespace() {
         "access_group is required and cannot be empty"
     );
     assert!(fixture.operations().list().is_empty());
+    let (logs, guard) = capture_logs(Level::DEBUG);
     let kept = create_model_group(
         &new_request(" kept ", None, Some(&["d2"])),
         Some(&database),
@@ -52,6 +54,11 @@ async fn create_name_whitespace() {
     )
     .await
     .expect("the created group");
+    drop(guard);
+    assert!(
+        logs.contents().contains("Creating access group:  kept "),
+        "the handler logs the requested name and models"
+    );
     assert_eq!(kept.access_group, " kept ");
     assert_eq!(kept.model_names, None);
     assert_eq!(kept.model_ids, Some(names(&["d2"])));
