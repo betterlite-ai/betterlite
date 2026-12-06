@@ -5,7 +5,6 @@ from collections.abc import Iterable, Mapping
 from contextlib import redirect_stdout
 from typing import Final, Literal, Protocol, TypedDict
 
-from b4685 import Configured, Tool, ToolFilterCalls, make_filter, make_router
 from litellm.caching.dual_cache import DualCache
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
     global_mcp_server_manager,
@@ -21,6 +20,8 @@ from litellm.proxy.hooks.mcp_semantic_filter.hook import (
 from litellm.types.utils import CallTypesLiteral
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
+
+from b4685 import Configured, Tool, ToolFilterCalls, make_filter, make_router
 
 SEED_QUERY: Final = "seed"
 
@@ -61,17 +62,15 @@ class PreCallReport(TypedDict):
     headers: dict[str, str] | None
 
 
-class PreCallHook(Protocol):
+class Hook(Protocol):
     async def async_pre_call_hook(
         self,
         user_api_key_dict: UserAPIKeyAuth,
         cache: DualCache,
         data: dict[str, JsonValue],
-        call_type: str,
+        call_type: CallTypesLiteral,
     ) -> object: ...  # ast-grep-ignore: no-loose-types
 
-
-class HeadersHook(Protocol):
     async def async_post_call_response_headers_hook(  # ast-grep-ignore: no-long-names
         self,
         data: dict[str, JsonValue],
@@ -134,6 +133,16 @@ async def seed_index(value: PreCallInput, instance: SemanticMCPToolFilter) -> No
     _ = await calls.filter_tools(SEED_QUERY, value["seed_tools"])
 
 
+async def run_hooks(
+    hook: Hook, data: dict[str, JsonValue], call_type: CallTypesLiteral
+) -> dict[str, str] | None:
+    cache = DualCache()
+    _ = await hook.async_pre_call_hook(UserAPIKeyAuth(), cache, data, call_type)
+    return await hook.async_post_call_response_headers_hook(
+        data, UserAPIKeyAuth(), None
+    )
+
+
 async def pre_call_outcome(value: PreCallInput) -> PreCallReport:
     configured = Configured(
         embedding_model=value["embedding_model"],
@@ -147,14 +156,7 @@ async def pre_call_outcome(value: PreCallInput) -> PreCallReport:
     hook = ScriptedHook(instance)
     hook.expanded = value["expanded"]
     data = value["request"]
-    pre_call_hook: PreCallHook = hook
-    _ = await pre_call_hook.async_pre_call_hook(
-        UserAPIKeyAuth(), DualCache(), data, value["call_type"]
-    )
-    headers_hook: HeadersHook = hook
-    headers = await headers_hook.async_post_call_response_headers_hook(
-        data, UserAPIKeyAuth(), None
-    )
+    headers = await run_hooks(hook, data, value["call_type"])
     return {"data": data, "headers": headers}
 
 
