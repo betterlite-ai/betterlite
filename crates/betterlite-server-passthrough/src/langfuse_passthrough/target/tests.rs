@@ -23,9 +23,15 @@ use super::normalize_base;
 use super::validate_path;
 use crate::langfuse_passthrough::UrlGuardPort;
 
+#[derive(Clone)]
+enum GuardAnswer {
+    Allow(String, String),
+    RefuseBlockedAddress,
+}
+
 #[derive(Default)]
 struct Guard {
-    answer: Mutex<Option<Result<(String, String), UserUrlError>>>,
+    answer: Mutex<Option<GuardAnswer>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -34,16 +40,14 @@ impl Guard {
         self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(Ok((url.to_owned(), host.to_owned())));
+            .replace(GuardAnswer::Allow(url.to_owned(), host.to_owned()));
     }
 
     fn refuse(&self) {
         self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(Err(UserUrlError::Ssrf(SsrfError::BlockedAddress {
-                address: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            })));
+            .replace(GuardAnswer::RefuseBlockedAddress);
     }
 
     fn call_log(&self) -> Vec<String> {
@@ -58,11 +62,20 @@ impl UrlGuardPort for Guard {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(url.to_owned());
-        self.answer
+        let answer = self
+            .answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| Err(UserUrlError::Ssrf(SsrfError::NoHostname)))
+            .clone();
+        match answer {
+            Some(GuardAnswer::Allow(target, host)) => Ok((target, host)),
+            Some(GuardAnswer::RefuseBlockedAddress) => {
+                Err(UserUrlError::Ssrf(SsrfError::BlockedAddress {
+                    address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                }))
+            }
+            None => Err(UserUrlError::Ssrf(SsrfError::NoHostname)),
+        }
     }
 }
 
