@@ -51,8 +51,7 @@ pub(super) fn management_failure(error: TeamListError) -> ManagementFailure<Team
             | TeamListQueryError::Count { .. },
         )
         | TeamListError::Memberships(_)
-        | TeamListError::Database(_)
-        | TeamListError::KeyRow(_) => ("Exception", Some(500_u16)),
+        | TeamListError::Database(_) => ("Exception", Some(500_u16)),
     };
     ManagementFailure {
         exception: failure_facts(class_name, error.to_string(), status),

@@ -3,7 +3,6 @@
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
@@ -201,9 +200,9 @@ fn failures_map_to_their_status_codes() {
         },
     ));
     assert_eq!(route_failure(&rejected).status(), StatusCode::NOT_FOUND);
-    let broken_row = serde_json::from_str::<JsonData>("{").unwrap_err();
+    let broken_row = TeamListError::Query(TeamListQueryError::Record(TeamRecordError::NotAnObject));
     assert_eq!(
-        route_failure(&TeamListError::KeyRow(broken_row)).status(),
+        route_failure(&broken_row).status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
     let ui = ui_failure(&UiError::Record(TeamRecordError::NotAnObject));
@@ -288,13 +287,13 @@ fn management_failure_names_each_exception() {
     )));
     assert_eq!(refused.exception.class_name, "HTTPException");
     assert_eq!(refused.exception.status_code, Some(403));
-    let broken_row = serde_json::from_str::<JsonData>("{").unwrap_err();
-    let internal = management_failure(TeamListError::KeyRow(broken_row));
+    let broken_row = TeamListError::Query(TeamListQueryError::Record(TeamRecordError::NotAnObject));
+    let internal = management_failure(broken_row);
     assert_eq!(internal.exception.class_name, "Exception");
     assert_eq!(internal.exception.status_code, Some(500));
     assert_eq!(
         internal.exception.message.as_deref(),
-        Some("a stored team key row cannot be read")
+        Some("a stored team row cannot be decoded")
     );
 }
 
