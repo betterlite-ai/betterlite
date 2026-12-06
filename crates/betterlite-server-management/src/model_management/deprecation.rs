@@ -5,8 +5,8 @@ pub trait DeprecationSource: Send + Sync {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse;
 }
 
-// model_deprecations: warn_within_days defaults to 30 and the route adds no visibility filter or admin check.
 #[must_use]
+// ast-grep-ignore: no-one-line-functions - model_deprecations defaults warn_within_days to 30 and adds no visibility or admin check; the named behavior test reads this line
 pub fn deprecations(
     source: &dyn DeprecationSource,
     requested: Option<i32>,

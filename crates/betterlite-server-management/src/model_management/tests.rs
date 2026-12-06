@@ -170,6 +170,10 @@ impl GroupInfoPorts for FakePorts {
     }
 }
 
+fn empty_ports() -> FakePorts {
+    FakePorts::default()
+}
+
 fn key(role: Option<UserRole>, team_id: Option<&str>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     if let Some(role) = role {
@@ -319,12 +323,10 @@ async fn group_missing_router_or_models_empty() {
 
 #[tokio::test]
 async fn admin_view_catalog_arguments() {
-    let mut ports = FakePorts {
-        router_names: vec![String::from("alpha"), String::from("beta")],
-        catalog_models: vec![String::from("alpha")],
-        available: vec![String::from("unused")],
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.router_names = vec![String::from("alpha"), String::from("beta")];
+    ports.catalog_models = vec![String::from("alpha")];
+    ports.available = vec![String::from("unused")];
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let rows = model_group_info(
         Some(&ports),
@@ -355,10 +357,8 @@ async fn admin_view_catalog_arguments() {
 
 #[tokio::test]
 async fn ordinary_caller_scope_arguments() {
-    let mut ports = FakePorts {
-        available: vec![String::from("alpha")],
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("alpha")];
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let rows = model_group_info(
         Some(&ports),
@@ -386,18 +386,18 @@ async fn ordinary_caller_scope_arguments() {
 
 #[tokio::test]
 async fn undiscoverable_before_group_lookup() {
-    let mut ports = FakePorts {
-        available: vec![
-            String::from("alpha"),
-            String::from("hidden"),
-            String::from("gamma"),
-        ],
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![
+        String::from("alpha"),
+        String::from("hidden"),
+        String::from("gamma"),
+    ];
     ports.undiscoverable.insert(String::from("hidden"));
-    for name in ["alpha", "hidden", "gamma"] {
-        ports.metadata.insert(name.to_owned(), group(name));
-    }
+    ports.metadata.extend([
+        (String::from("alpha"), group("alpha")),
+        (String::from("hidden"), group("hidden")),
+        (String::from("gamma"), group("gamma")),
+    ]);
     let rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
         .unwrap();
@@ -421,18 +421,18 @@ async fn undiscoverable_before_group_lookup() {
 
 #[tokio::test]
 async fn first_seen_dedup_and_exact_empty_filter() {
-    let mut ports = FakePorts {
-        available: vec![
-            String::from("alpha"),
-            String::from("beta"),
-            String::from("alpha"),
-            String::from("gamma"),
-        ],
-        ..FakePorts::default()
-    };
-    for name in ["alpha", "beta", "gamma"] {
-        ports.metadata.insert(name.to_owned(), group(name));
-    }
+    let mut ports = empty_ports();
+    ports.available = vec![
+        String::from("alpha"),
+        String::from("beta"),
+        String::from("alpha"),
+        String::from("gamma"),
+    ];
+    ports.metadata.extend([
+        (String::from("alpha"), group("alpha")),
+        (String::from("beta"), group("beta")),
+        (String::from("gamma"), group("gamma")),
+    ]);
     let all = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
@@ -449,10 +449,8 @@ async fn first_seen_dedup_and_exact_empty_filter() {
 
 #[tokio::test]
 async fn missing_group_metadata_default_row() {
-    let ports = FakePorts {
-        available: vec![String::from("ghost")],
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("ghost")];
     let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
@@ -493,14 +491,14 @@ const NULL_DEFAULT_FIELDS: [&str; 9] = [
 
 #[tokio::test]
 async fn public_group_marking_not_authorization() {
-    let mut ports = FakePorts {
-        available: vec![String::from("listed"), String::from("other")],
-        public: Some(vec![String::from("hidden"), String::from("listed")]),
-        ..FakePorts::default()
-    };
-    for name in ["listed", "other", "hidden"] {
-        ports.metadata.insert(name.to_owned(), group(name));
-    }
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("listed"), String::from("other")];
+    ports.public = Some(vec![String::from("hidden"), String::from("listed")]);
+    ports.metadata.extend([
+        (String::from("listed"), group("listed")),
+        (String::from("other"), group("other")),
+        (String::from("hidden"), group("hidden")),
+    ]);
     let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
@@ -521,19 +519,23 @@ async fn public_group_marking_not_authorization() {
 
 #[tokio::test]
 async fn callback_unique_public_names_original_group_objects() {
-    let mut ports = FakePorts {
-        available: vec![String::from("m1"), String::from("m2"), String::from("m3")],
-        hidden: BTreeSet::from([String::from("p1")]),
-        translator: BTreeMap::from([
-            (String::from("m1"), String::from("p1")),
-            (String::from("m2"), String::from("p1")),
-            (String::from("m3"), String::from("p3")),
-        ]),
-        ..FakePorts::default()
-    };
-    for name in ["m1", "m2", "m3"] {
-        ports.metadata.insert(name.to_owned(), group(name));
-    }
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("m1"), String::from("m2"), String::from("m3")];
+    ports.hidden.insert(String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m1"), String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m2"), String::from("p1"));
+    ports
+        .translator
+        .insert(String::from("m3"), String::from("p3"));
+    ports.metadata.extend([
+        (String::from("m1"), group("m1")),
+        (String::from("m2"), group("m2")),
+        (String::from("m3"), group("m3")),
+    ]);
     let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
@@ -557,11 +559,9 @@ async fn dependency_errors_not_locally_wrapped() {
             field: "model",
         });
     let message = original.to_string();
-    let ports = FakePorts {
-        available: vec![String::from("alpha")],
-        fail_metadata: true,
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("alpha")];
+    ports.fail_metadata = true;
     let error = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap_err();
@@ -578,11 +578,9 @@ async fn dependency_errors_not_locally_wrapped() {
         team_id: String::from("team-a"),
     });
     let listing_message = listing.to_string();
-    let ports = FakePorts {
-        available: vec![String::from("alpha")],
-        fail_listing: true,
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("alpha")];
+    ports.fail_listing = true;
     let error = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
         .unwrap_err();
@@ -592,10 +590,8 @@ async fn dependency_errors_not_locally_wrapped() {
 
 #[tokio::test]
 async fn authenticated_routes_no_database_writes() {
-    let mut ports = FakePorts {
-        available: vec![String::from("alpha")],
-        ..FakePorts::default()
-    };
+    let mut ports = empty_ports();
+    ports.available = vec![String::from("alpha")];
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let _rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
