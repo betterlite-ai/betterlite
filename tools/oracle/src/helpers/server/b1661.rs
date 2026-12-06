@@ -1,4 +1,4 @@
-mod fakes;
+mod fixtures;
 mod input;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,9 @@ use serde_json::json;
 use tokio::runtime::Builder;
 use tower::ServiceExt as _;
 
-use self::fakes::{FakeAudit, FakeEnvironmentVariables, FakeOverlay, FakeSso, StoreModel, cipher};
+use self::fixtures::fakes::{
+    FakeAudit, FakeEnvironmentVariables, FakeOverlay, FakeSso, StoreModel, cipher,
+};
 use self::input::{Call, CallKind, ReloadError};
 
 pub(crate) struct Op;

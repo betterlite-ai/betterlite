@@ -19,9 +19,9 @@ use betterlite_server_management::sso_settings_routes::state::{
 use chrono::{DateTime, FixedOffset, Utc};
 use secrecy::SecretString;
 
-pub(super) const SALT_KEY: &str = "b1661-oracle-key";
+pub(crate) const SALT_KEY: &str = "b1661-oracle-key";
 
-pub(super) fn cipher() -> DbCipher {
+pub(crate) fn cipher() -> DbCipher {
     DbCipher {
         settings: CipherSettings {
             signing_key: Some(SecretString::from(SALT_KEY.to_owned())),
@@ -32,18 +32,18 @@ pub(super) fn cipher() -> DbCipher {
     }
 }
 
-pub(super) struct FakeSso {
+pub(crate) struct FakeSso {
     row: Mutex<Option<String>>,
 }
 
 impl FakeSso {
-    pub(super) fn new(row: Option<String>) -> Self {
+    pub(crate) fn new(row: Option<String>) -> Self {
         Self {
             row: Mutex::new(row),
         }
     }
 
-    pub(super) fn stored(&self) -> Option<String> {
+    pub(crate) fn stored(&self) -> Option<String> {
         self.row
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -66,18 +66,18 @@ impl SsoSettingsWriter for FakeSso {
     }
 }
 
-pub(super) struct FakeEnvironmentVariables {
+pub(crate) struct FakeEnvironmentVariables {
     row: Mutex<Option<JsonData>>,
 }
 
 impl FakeEnvironmentVariables {
-    pub(super) fn new(row: Option<JsonData>) -> Self {
+    pub(crate) fn new(row: Option<JsonData>) -> Self {
         Self {
             row: Mutex::new(row),
         }
     }
 
-    pub(super) fn stored(&self) -> Option<JsonData> {
+    pub(crate) fn stored(&self) -> Option<JsonData> {
         self.row
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -105,7 +105,7 @@ impl EnvironmentVariablesStore for FakeEnvironmentVariables {
     }
 }
 
-pub(super) struct FakeOverlay(pub(super) Result<(), ConfigOverlayPortError>);
+pub(crate) struct FakeOverlay(pub(crate) Result<(), ConfigOverlayPortError>);
 
 #[async_trait]
 impl ConfigOverlayPort for FakeOverlay {
@@ -114,7 +114,7 @@ impl ConfigOverlayPort for FakeOverlay {
     }
 }
 
-pub(super) struct StoreModel(pub(super) bool);
+pub(crate) struct StoreModel(pub(crate) bool);
 
 impl StoreModelInDb for StoreModel {
     fn enabled(&self) -> bool {
@@ -122,7 +122,7 @@ impl StoreModelInDb for StoreModel {
     }
 }
 
-pub(super) struct FakeAudit;
+pub(crate) struct FakeAudit;
 
 impl ConfigOverrideAudit for FakeAudit {
     fn new_record_id(&self) -> String {
