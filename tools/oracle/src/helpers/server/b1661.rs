@@ -233,12 +233,12 @@ fn stored_environment_variables(
 }
 
 fn environment_after(runtime: &SharedRuntimeEnvironment) -> BTreeMap<String, String> {
-    let names: BTreeSet<&str> = sso_field_env_vars().values().copied().collect();
+    let sso_vars: BTreeSet<&str> = sso_field_env_vars().values().copied().collect();
     runtime
         .snapshot()
         .values
         .into_iter()
-        .filter(|(name, _)| names.contains(name.as_str()))
+        .filter(|(name, _)| sso_vars.contains(name.as_str()))
         .collect()
 }
 
