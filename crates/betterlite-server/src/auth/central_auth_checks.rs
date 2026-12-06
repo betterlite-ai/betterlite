@@ -75,7 +75,6 @@ pub(crate) async fn prefetched(
     Ok(StageInput::CentralAuthChecks(stage))
 }
 
-// the request facts every caller of the checks carries besides the rule and the token
 pub(crate) struct ChecksFacts<'request> {
     pub(crate) route: &'request str,
     pub(crate) method: Option<&'request str>,

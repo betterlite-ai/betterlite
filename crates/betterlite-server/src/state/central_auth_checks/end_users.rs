@@ -12,7 +12,6 @@ use tokio_util::task::TaskTracker;
 use crate::auth::end_user_identity::{ResolveCall, installed_for, resolve_id};
 use crate::state::ServerState;
 
-// B880's extraction and validation, over the end-user slot's settings and the shared resolver
 pub(super) struct ProductionEndUsers {
     pub(super) state: Arc<ServerState>,
     pub(super) tasks: TaskTracker,

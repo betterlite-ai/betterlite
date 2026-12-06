@@ -46,7 +46,6 @@ const fn write_options(ttl: f64) -> WriteOptions {
     }
 }
 
-// the production OrgCache: async_get_cache and async_set_cache over the auth cache the gateway owns
 pub struct GatewayOrgCache<Tier: AuthCacheTier> {
     pub cache: Arc<AuthCache<Tier>>,
 }

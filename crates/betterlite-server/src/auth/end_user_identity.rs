@@ -115,7 +115,6 @@ pub(crate) async fn prefetch(
     Ok(())
 }
 
-// the facts the validation reads; the stage and the central end-user port both call resolve_id with them
 pub(crate) struct ResolveCall<'call> {
     pub(crate) installed: Option<&'call EndUserIdResolver>,
     pub(crate) database: bool,
@@ -123,7 +122,6 @@ pub(crate) struct ResolveCall<'call> {
     pub(crate) tasks: Option<&'call TaskTracker>,
 }
 
-// the stage's own facts, as the ResolveCall the lookup and the validation take
 fn resolve_call(stage: &EndUserIdentityStageInput) -> ResolveCall<'_> {
     ResolveCall {
         installed: stage.rule.resolver.as_deref(),
@@ -159,7 +157,6 @@ async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<End
     installed_for(&resolve_call(stage)).await
 }
 
-// the production resolver the central end-user port reads too, which has no stage to build a ResolveCall from
 pub(crate) async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
     if let (None, true, Some(state), Some(tasks)) =
         (call.installed, call.database, call.state, call.tasks)

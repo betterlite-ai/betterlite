@@ -146,7 +146,6 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
     Box::pin(finalize_stages(&state, output, failure_response)).await
 }
 
-// B757's recovery: the token it answered with, the identity it recovered and the body rewrite all reach the handler
 fn recovered_staged(
     mut staged: Request<Body>,
     applied: UserAPIKeyAuth,
@@ -290,7 +289,6 @@ async fn run_stages(
     }
 }
 
-// only a caller resolution that left a PreAuthenticated context gets the rule, which the dispatched branch installs itself
 async fn install_admission(
     request: &mut Request<Body>,
     master: Option<&SecretString>,

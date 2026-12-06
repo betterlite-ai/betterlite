@@ -25,7 +25,6 @@ mod end_users;
 mod fetches;
 mod tests;
 
-// every shared collaborator _run_centralized_common_checks reads, built once from the config and the store
 pub struct CentralPorts {
     pub fetches: Arc<dyn CentralFetches>,
     pub org: Arc<OrgLookup>,

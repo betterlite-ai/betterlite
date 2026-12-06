@@ -8,13 +8,8 @@ use axum::extract::{FromRequestParts as _, RawPathParams};
 use axum::http::Request;
 use betterlite_auth::agent_policy::inference::InferenceModelKind;
 use betterlite_auth::auth_admission::input::SharedModelResolver;
-use betterlite_auth::auth_context_sources::context::{
-    ModelContext, context_failure, get_model_from_request_context,
-};
+use betterlite_auth::auth_context_sources::context::context_failure;
 use betterlite_auth::auth_headers::mode::flags;
-use betterlite_auth::auth_request_models::RequestedModels;
-use betterlite_auth::auth_request_models::catalog::Collaborators;
-use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
 use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_auth::central_auth_checks::input::{
@@ -35,9 +30,11 @@ use crate::api::file_content_route::catalog::ConfigCatalog;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
+use crate::auth::auth_context_sources::model_stage_input;
 use crate::auth::auth_context_sources::rewrite::{Markers, RawBodyAvailable, RewriteRule};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::headers_json;
+use crate::auth::auth_request_models::resolve;
 use crate::auth::central_auth_checks::gate::ProductionGate;
 use crate::auth::central_auth_checks::policy::ProductionPolicy;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
@@ -48,7 +45,6 @@ use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::entity_model_access::content::view::access_view;
 
-// What the caller resolution already knows when the admission rule is inserted.
 pub(crate) struct AdmissionFacts<'request> {
     pub(crate) token: &'request UserAPIKeyAuth,
     pub(crate) context: &'request AuthContext,
@@ -77,12 +73,27 @@ pub(crate) async fn install_rule(
     let revision = request_route(request);
     let names = model_names(&setup.state, request, &revision);
     let checks = checks_gate(&setup, &facts, &revision);
-    let rule = admitted_rule(&setup, facts, path, names, checks);
-    request.extensions_mut().insert(rule);
+    let state = &setup.state;
+    request.extensions_mut().insert(Arc::new(AuthAdmissionRule {
+        auth: facts.token.clone(),
+        api_key: facts.api_key,
+        force_virtual_key_checks: facts.force_virtual_key_checks,
+        path_model: path.model,
+        path_model_name: path.name,
+        cli_model: facts.cli_model,
+        registry: Arc::new(state.virtual_key_routes.registry_snapshot()),
+        names,
+        resolve_model: model_resolver(state),
+        managed: None,
+        checks,
+        end_users: Arc::clone(&setup.ports.end_users),
+        state: Arc::clone(state),
+        applied: Mutex::new(None),
+        recovered: AtomicBool::new(false),
+    }));
     Ok(())
 }
 
-// the state, the shared ports, the admission stage and the release slot the rule carries
 struct RuleSetup {
     state: Arc<ServerState>,
     ports: Arc<CentralPorts>,
@@ -114,7 +125,7 @@ fn rule_setup(
     };
     let checks_input = admission_stage(request, facts)?;
     if facts.stage_loop {
-        install_key_model_rule(request, &state, &ports, facts.token, &checks_input)?;
+        install_key_model_rule(request, &state, &ports, facts)?;
     }
     let release = request
         .extensions()
@@ -128,7 +139,6 @@ fn rule_setup(
     }))
 }
 
-// the gate the admission's central checks run through, over the shared ports and this request's policy
 fn checks_gate(
     setup: &RuleSetup,
     facts: &AdmissionFacts<'_>,
@@ -148,34 +158,6 @@ fn checks_gate(
     })
 }
 
-fn admitted_rule(
-    setup: &RuleSetup,
-    facts: AdmissionFacts<'_>,
-    path: PathModels,
-    names: Arc<dyn ModelNameRules>,
-    checks: Arc<ProductionGate>,
-) -> Arc<AuthAdmissionRule> {
-    let state = &setup.state;
-    Arc::new(AuthAdmissionRule {
-        auth: facts.token.clone(),
-        api_key: facts.api_key,
-        force_virtual_key_checks: facts.force_virtual_key_checks,
-        path_model: path.model,
-        path_model_name: path.name,
-        cli_model: facts.cli_model,
-        registry: Arc::new(state.virtual_key_routes.registry_snapshot()),
-        names,
-        resolve_model: model_resolver(state),
-        managed: None,
-        checks,
-        end_users: Arc::clone(&setup.ports.end_users),
-        state: Arc::clone(state),
-        applied: Mutex::new(None),
-        recovered: AtomicBool::new(false),
-    })
-}
-
-// a test or an embedding that wired either rule itself keeps its own composition
 fn kept_by_caller(request: &Request<Body>) -> bool {
     request
         .extensions()
@@ -187,7 +169,6 @@ fn kept_by_caller(request: &Request<Body>) -> bool {
             .is_some()
 }
 
-// the common checks stage's own input, which the policy and the key model rule both read
 fn admission_stage(
     request: &Request<Body>,
     facts: &AdmissionFacts<'_>,
@@ -205,54 +186,22 @@ fn install_key_model_rule(
     request: &mut Request<Body>,
     state: &Arc<ServerState>,
     ports: &Arc<CentralPorts>,
-    token: &UserAPIKeyAuth,
-    checks_input: &CommonChecksStageInput,
+    facts: &AdmissionFacts<'_>,
 ) -> Result<(), StageFailure> {
     if request.extensions().get::<Arc<EntityModelRule>>().is_some() {
         return Ok(());
     }
-    let model = request_models(state, checks_input)?;
-    let rule = entity_model_rule(state, ports, token, model)?;
-    request.extensions_mut().insert(rule);
-    Ok(())
-}
-
-// _get_model_from_request_context over the same facts common_checks resolves its own model from
-fn request_models(
-    state: &ServerState,
-    checks_input: &CommonChecksStageInput,
-) -> Result<RequestedModels, StageFailure> {
-    let context = ModelContext {
-        route: &checks_input.route,
-        body: &checks_input.body,
-        headers: Some(&checks_input.headers),
-        query: Some(&checks_input.query),
-        dispatch: DispatchContext {
-            endpoint_marker: None,
-            path_params: &checks_input.path_params,
-        },
-        team_id: checks_input.team_id.as_deref(),
-    };
-    let resolver = &state.auth_request_models.resolver;
-    let collaborators = Collaborators {
-        catalog: Some(resolver.catalog.as_ref()),
-        decoders: resolver.decoders.as_ref(),
-    };
-    get_model_from_request_context(&context, &collaborators)
-        .map_err(|error| StageFailure::EntityModelAccess(Box::new(context_failure(&error))))
-}
-
-// can_key_call_resolved_model's collaborators, the shared reads and the request's member rows
-fn entity_model_rule(
-    state: &Arc<ServerState>,
-    ports: &Arc<CentralPorts>,
-    token: &UserAPIKeyAuth,
-    model: RequestedModels,
-) -> Result<Arc<EntityModelRule>, StageFailure> {
+    let model_input = model_stage_input(
+        request,
+        facts.context.clone(),
+        &state.auth_request_models.resolver,
+    );
+    let model = resolve(&model_input)
+        .map_err(|error| StageFailure::EntityModelAccess(Box::new(context_failure(&error))))?;
     let view = access_view::<ConfigCatalog>(None, &state.config)
         .map_err(StageFailure::EntityModelAccess)?;
-    Ok(Arc::new(EntityModelRule {
-        key: Some(token.clone()),
+    request.extensions_mut().insert(Arc::new(EntityModelRule {
+        key: Some(facts.token.clone()),
         user: None,
         org: None,
         model,
@@ -266,7 +215,8 @@ fn entity_model_rule(
             ..TeamBudgetRule::default()
         }),
         now: now_seconds,
-    }))
+    }));
+    Ok(())
 }
 
 fn request_route(request: &Request<Body>) -> String {
@@ -306,7 +256,6 @@ fn model_names(
     })
 }
 
-// the CentralAuthChecksRule the admission's gate runs, over the shared ports and this request's policy
 fn central_checks_rule(
     state: &Arc<ServerState>,
     ports: &Arc<CentralPorts>,
@@ -359,7 +308,6 @@ fn model_resolver(state: &Arc<ServerState>) -> Arc<SharedModelResolver<'static>>
     )
 }
 
-// axum's matched path parameters "model" and "model_name", read when the router populated them
 struct PathModels {
     model: Option<String>,
     name: Option<String>,

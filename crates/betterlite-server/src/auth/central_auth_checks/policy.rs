@@ -146,7 +146,10 @@ impl ProductionPolicy {
             provider: None,
             global_model_aliases: BTreeMap::new(),
             team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
-            teams: self.member_rule(),
+            teams: Arc::new(TeamBudgetRule {
+                memberships: self.ports.memberships.clone(),
+                ..TeamBudgetRule::default()
+            }),
             tenant: self.tenant_rule(),
             grant: Arc::new(GrantRule::default()),
             agent_access: None,
@@ -155,14 +158,6 @@ impl ProductionPolicy {
             team_org: None,
             resources: None,
             registry: Arc::new(AgentRegistry::default()),
-        })
-    }
-
-    // the member rows the common checks and the key model check share
-    fn member_rule(&self) -> Arc<TeamBudgetRule> {
-        Arc::new(TeamBudgetRule {
-            memberships: self.ports.memberships.clone(),
-            ..TeamBudgetRule::default()
         })
     }
 
@@ -192,7 +187,6 @@ impl SkipBudgetChecks for ProductionPolicy {
             route: request.route,
             headers: &self.stage.headers,
             query: &self.stage.query,
-            // no production PricingCatalog exists yet; B10250 fills the pricing collaborator
             catalog: None,
             release: self.release.as_ref(),
         };

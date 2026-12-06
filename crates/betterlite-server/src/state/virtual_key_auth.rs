@@ -26,9 +26,7 @@ pub struct Slot {
     pub(crate) identity_seal: Arc<dyn IdentitySeal>,
     pub(crate) scopes: Arc<dyn AuthScopes>,
     pub(crate) internal_admission: Option<Arc<dyn InternalAdmission>>,
-    // the one admission counter scope the auth scope and the centralized checks share
     pub(crate) counters: Arc<SpendCounterScope>,
-    // the central checks' lazy build state, which the central Slot cannot hold: B8621's MCP fixture builds it from settings alone
     pub(crate) central_ports: PortsInstall,
 }
 

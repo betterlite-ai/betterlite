@@ -50,7 +50,6 @@ pub(crate) struct ReserveTargets<'request> {
 
 type ChecksAnswer<Answer> = Result<Answer, Box<ProxyException>>;
 
-// the empty path-parameter set every non-dispatched request context carries
 static EMPTY_PATH_PARAMS: BTreeSet<String> = BTreeSet::new();
 
 // _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team

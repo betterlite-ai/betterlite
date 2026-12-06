@@ -30,7 +30,6 @@ impl ProxyBudgetAlertSink for BudgetAlerts {
     }
 }
 
-// the CallInfo budget_alerts reads: the proxy admin as the user, the token and the amounts
 fn call_info(alert: &ProxyBudgetAlert) -> CallInfo {
     CallInfo {
         spend: alert.spend,

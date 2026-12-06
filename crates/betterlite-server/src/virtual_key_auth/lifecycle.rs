@@ -190,7 +190,6 @@ pub(super) async fn dispatched_request(call: DispatchedCall) -> Result<Request<B
     Ok(request)
 }
 
-// the AuthAdmission stage over the rule install_rule left in the extensions
 async fn admit(
     request: &mut Request<Body>,
     token: &UserAPIKeyAuth,

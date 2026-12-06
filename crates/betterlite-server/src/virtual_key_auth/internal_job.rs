@@ -181,7 +181,6 @@ impl InternalAdmission for ProductionAdmission {
     }
 }
 
-// the job's admission rule and prefetched stage, with force_virtual_key_checks and api_key the stored key hash
 async fn admit_job(
     state: &Arc<ServerState>,
     auth: &mut UserAPIKeyAuth,

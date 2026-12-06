@@ -58,7 +58,6 @@ const GLOBAL_SPEND_WAIT_SECONDS: u64 = 5;
 
 type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 
-// the lookups the shared ports and the fetches both read, built before either is composed
 struct BuildParts {
     cache: Arc<GatewayCache>,
     team_lookup: Arc<TeamLookup>,
@@ -86,16 +85,6 @@ pub(super) fn build(
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
         cache,
     };
-    assemble(state, slot, store, tasks, parts)
-}
-
-fn assemble(
-    state: &Arc<ServerState>,
-    slot: &PortsInstall,
-    store: Option<&Arc<PostgresStore>>,
-    tasks: &TaskTracker,
-    parts: BuildParts,
-) -> Option<CentralPorts> {
     let fetches = fetches(state, slot, store, tasks, &parts)?;
     Some(CentralPorts {
         fetches,
@@ -228,7 +217,6 @@ fn team_lookup(
     }))
 }
 
-// the memory tiers expire by wall time, and the team cache's own budget of 1024 KiB matches the gateway cache
 const fn dual_settings() -> DualCacheSettings {
     DualCacheSettings {
         default_in_memory_ttl: None,

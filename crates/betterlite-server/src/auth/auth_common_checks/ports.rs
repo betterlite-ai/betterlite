@@ -38,7 +38,6 @@ impl RequestMetadataPort for CoreMetadata {
     }
 }
 
-// the pre-auth metadata pass: the litellm_metadata pre-seed and the client header tags, before common_checks reads the body
 impl PreAuthMetadata for CoreMetadata {
     fn pre_seed(&self, body: &mut JsonObject, route: &str) {
         let mut data = request_data(body);

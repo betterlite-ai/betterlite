@@ -31,7 +31,6 @@ use rust_decimal::Decimal;
 
 type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 
-// the five positional lookups, each a call into the module that already owns the read
 pub(super) struct ProductionFetches {
     pub(super) team_lookup: Arc<TeamLookup>,
     pub(super) users: Option<Arc<UserLookup>>,
@@ -98,7 +97,6 @@ fn http_exception(message: String, status: u16) -> ProxyException {
     })
 }
 
-// auth_checks.py reads the project with the request's clock
 fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

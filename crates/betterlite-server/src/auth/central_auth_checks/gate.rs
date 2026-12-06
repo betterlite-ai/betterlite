@@ -8,7 +8,6 @@ use betterlite_config::sections::central_auth_checks::Settings;
 use super::rule::CentralAuthChecksRule;
 use super::{ChecksFacts, run_checks};
 
-// the checks inside the admission order, over the rule the admission inserted and the request it carries
 pub(crate) struct ProductionGate {
     pub(crate) rule: Arc<CentralAuthChecksRule>,
     pub(crate) settings: Arc<Settings>,

@@ -155,7 +155,6 @@ fn build_resolver(
     }))
 }
 
-// The end-user row lookups the central checks read, over the same store and stall tracker the resolver uses.
 pub(crate) fn production_end_users(
     store: &Arc<PostgresStore>,
     deadline_seconds: f64,
