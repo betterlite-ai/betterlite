@@ -97,6 +97,36 @@ async fn get_uses_the_classification_rubric_query() {
 }
 
 #[tokio::test]
+async fn get_keeps_the_last_repeated_window() {
+    let raw = "context_window_size=abc&context_window_size=0".to_owned();
+    let response = get_prompt(RawQuery(Some(raw))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: PromptBody = json_body(response).await;
+    assert!(body.system_prompt.ends_with(CURRENT_MESSAGE_ONLY));
+}
+
+#[tokio::test]
+async fn get_keeps_the_last_repeated_rubric() {
+    let raw = "classification_rubric=poetic&classification_rubric=business".to_owned();
+    let response = get_prompt(RawQuery(Some(raw))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: PromptBody = json_body(response).await;
+    assert!(
+        body.system_prompt
+            .contains("- SIMPLE: greetings, chitchat, or lookups of a fact, policy, price")
+    );
+}
+
+#[tokio::test]
+async fn get_validates_the_last_repeated_window() {
+    let raw = "context_window_size=0&context_window_size=abc".to_owned();
+    let response = get_prompt(RawQuery(Some(raw))).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: ValidationBody = json_body(response).await;
+    assert_eq!(body.detail[0].kind, "int_parsing");
+}
+
+#[tokio::test]
 async fn get_rejects_an_unparsable_window() {
     let response = get_prompt(RawQuery(Some("context_window_size=abc".to_owned()))).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);

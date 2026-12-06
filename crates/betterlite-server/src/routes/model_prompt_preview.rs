@@ -85,24 +85,27 @@ async fn get_prompt(RawQuery(raw_query): RawQuery) -> Response {
     }
 }
 
-// FastAPI keeps the last occurrence of a repeated scalar query parameter
+// FastAPI keeps the last occurrence of a repeated scalar query parameter and validates only that one
 fn parse_query(raw: &str) -> Result<QueryValues, QueryError> {
-    let mut window = None;
+    let mut window_text = None;
     let mut tier_labels = None;
     let mut rubric_text = None;
     for (key, value) in form_urlencoded::parse(raw.as_bytes()) {
         match key.as_ref() {
-            CONTEXT_WINDOW_SIZE => {
-                let Ok(parsed) = value.parse::<i64>() else {
-                    return Err(QueryError::ContextWindowSize);
-                };
-                window = Some(parsed);
-            }
+            CONTEXT_WINDOW_SIZE => window_text = Some(value.into_owned()),
             TIER_LABELS => tier_labels = Some(value.into_owned()),
             CLASSIFICATION_RUBRIC => rubric_text = Some(value.into_owned()),
             _ => {}
         }
     }
+    let context_window_size = match window_text {
+        Some(number) => Some(
+            number
+                .parse::<i64>()
+                .map_err(|_integer| QueryError::ContextWindowSize)?,
+        ),
+        None => None,
+    };
     let classification_rubric = match rubric_text.as_deref() {
         Some(text) => {
             let Ok(rubric) =
@@ -115,7 +118,7 @@ fn parse_query(raw: &str) -> Result<QueryValues, QueryError> {
         None => None,
     };
     Ok(QueryValues {
-        context_window_size: window,
+        context_window_size,
         tier_labels,
         classification_rubric,
     })
