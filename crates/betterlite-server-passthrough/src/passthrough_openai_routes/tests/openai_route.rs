@@ -232,6 +232,36 @@ async fn openai_route_upgrade_serves_the_socket() {
 }
 
 #[tokio::test]
+async fn openai_route_upgrade_headers_ignore_case_and_spaces() {
+    let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "model=x", None));
+    let harness = harness(
+        &[("OPENAI_API_KEY", "sk-test")],
+        Settings {
+            enable_websocket_passthrough: true,
+        },
+        Arc::clone(&socket),
+    );
+    let mut request = authenticated("GET", "/openai/v1/realtime?model=x");
+    request
+        .headers_mut()
+        .insert("connection", HeaderValue::from_static(" Upgrade "));
+    request
+        .headers_mut()
+        .insert("upgrade", HeaderValue::from_static(" WebSocket "));
+    let response = harness
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let seen = harness.serve.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].authenticated);
+    assert!(harness.handler.routes().is_empty());
+}
+
+#[tokio::test]
 async fn openai_route_upgrade_requires_authentication() {
     let harness = harness(
         &[("OPENAI_API_KEY", "sk-test")],
