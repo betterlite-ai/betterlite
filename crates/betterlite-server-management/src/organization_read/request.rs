@@ -8,42 +8,30 @@ use serde::Serialize;
 
 use crate::organization_read::filter::ListFilter;
 
-// FastAPI's required query parameter: last value wins, a bare name is the empty string
-pub struct InfoQuery {
-    pub organization_id: String,
-}
-
-#[must_use]
-pub fn decode_info_query(raw_query: Option<&str>) -> Result<InfoQuery, RequestValidationError> {
-    let mut organization_id: Option<String> = None;
+// FastAPI's query parsing: a repeated name keeps its last value, a bare name is the empty string
+fn last_query_value(raw_query: Option<&str>, wanted: &str) -> Option<String> {
+    let mut found: Option<String> = None;
     if let Some(raw) = raw_query {
         for (name, value) in parse(raw.as_bytes()) {
-            if name == "organization_id" {
-                organization_id = Some(value.into_owned());
+            if name == wanted {
+                found = Some(value.into_owned());
             }
         }
     }
-    match organization_id {
-        Some(organization_id) => Ok(InfoQuery { organization_id }),
-        None => Err(RequestValidationError::MissingQuery {
-            parameter: "organization_id",
-        }),
-    }
+    found
+}
+
+// FastAPI validates the required query before the handler runs, so a missing id is a 422
+pub fn decode_info_query(raw_query: Option<&str>) -> Result<String, RequestValidationError> {
+    last_query_value(raw_query, "organization_id").ok_or(RequestValidationError::MissingQuery {
+        parameter: "organization_id",
+    })
 }
 
 #[must_use]
 pub fn decode_list_query(raw_query: Option<&str>) -> ListFilter {
-    let mut organization_id: Option<String> = None;
-    let mut organization_alias: Option<String> = None;
-    if let Some(raw) = raw_query {
-        for (name, value) in parse(raw.as_bytes()) {
-            match name.as_ref() {
-                "org_id" => organization_id = Some(value.into_owned()),
-                "org_alias" => organization_alias = Some(value.into_owned()),
-                _ => {}
-            }
-        }
-    }
+    let organization_id = last_query_value(raw_query, "org_id");
+    let organization_alias = last_query_value(raw_query, "org_alias");
     ListFilter::from_query(organization_id.as_deref(), organization_alias.as_deref())
 }
 
@@ -71,7 +59,11 @@ impl OrganizationRequest {
         for (index, item) in items.iter().enumerate() {
             match item {
                 Json::Text(organization_id) => organizations.push(organization_id.clone()),
-                non_text => {
+                non_text @ (Json::Null
+                | Json::Bool(_)
+                | Json::Number(_)
+                | Json::List(_)
+                | Json::Object(_)) => {
                     return Err(RequestValidationError::NotString {
                         index,
                         input: non_text.clone(),
@@ -140,13 +132,10 @@ fn invalid_json(message: String) -> ValidationIssue {
 }
 
 fn unprocessable(problem: ValidationIssue) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        AxumJson(ValidationBody {
-            detail: vec![problem],
-        }),
-    )
-        .into_response()
+    let body = ValidationBody {
+        detail: vec![problem],
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
 }
 
 impl IntoResponse for RequestValidationError {

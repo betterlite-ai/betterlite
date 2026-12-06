@@ -9,10 +9,17 @@ use betterlite_server::organization_create::access::{
 };
 use betterlite_server::organization_create::caller::OrgCaller;
 use betterlite_server_management::member_request_contracts::organization::OrganizationTableWithMembers;
-use betterlite_server_management::organization_read::{
-    OrgAccessCheck, OrganizationAccessFailure, OrganizationCaller, OrganizationQuery,
-    OrganizationReadError, OrganizationReadStore, OrganizationScope, RawOrganization,
-    info_get_response, info_post_response, list_response,
+use betterlite_server_management::organization_read::access::{
+    OrgAccessCheck, OrganizationAccessFailure,
+};
+use betterlite_server_management::organization_read::caller::OrganizationCaller;
+use betterlite_server_management::organization_read::error::OrganizationReadError;
+use betterlite_server_management::organization_read::projection::RawOrganization;
+use betterlite_server_management::organization_read::query::{
+    OrganizationQuery, OrganizationScope,
+};
+use betterlite_server_management::organization_read::read::{
+    OrganizationReadStore, info_get_response, info_post_response, list_response,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,7 +28,7 @@ use tokio::runtime::Builder;
 pub(crate) struct Input {
     scenarios: Vec<Scenario>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub(crate) struct Scenario {
     route: Route,
     database: bool,
@@ -61,7 +68,7 @@ impl Helper for Op {
     }
 }
 async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
-    let store = build_store(scenario)?;
+    let store = build_store(scenario);
     let read = store.as_deref();
     let admin_view = matches!(scenario.role.as_str(), "proxy_admin" | "proxy_admin_viewer");
     let user = scenario
@@ -99,46 +106,16 @@ async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let body = serde_json::from_slice::<Value>(&bytes)?;
     Ok(serde_json::json!({ "status": status, "body": body }))
 }
-fn build_store(
-    scenario: &Scenario,
-) -> Result<Option<Box<dyn OrganizationReadStore>>, Box<HelperError>> {
+fn build_store(scenario: &Scenario) -> Option<Box<dyn OrganizationReadStore>> {
     if !scenario.database {
-        return Ok(None);
+        return None;
     }
-    let mut organizations = Vec::with_capacity(scenario.organizations.len());
-    let mut raw_organizations = Vec::with_capacity(scenario.organizations.len());
-    for value in &scenario.organizations {
-        match scenario.route {
-            Route::List | Route::InfoGet => {
-                let native: Json = serde_json::from_value(value.clone())?;
-                organizations
-                    .push(OrganizationTableWithMembers::from_value(&native).or_value_error()?);
-            }
-            Route::InfoPost => {
-                raw_organizations.push(serde_json::from_value::<RawOrganization>(value.clone())?);
-            }
-        }
-    }
-    let organization = scenario
-        .organization
-        .as_ref()
-        .map(|value| {
-            let native: Json = serde_json::from_value(value.clone())?;
-            OrganizationTableWithMembers::from_value(&native).or_value_error()
-        })
-        .transpose()?;
-    Ok(Some(Box::new(ScenarioStore {
-        memberships: scenario.memberships.clone(),
-        organizations,
-        organization,
-        raw_organizations,
-    })))
+    Some(Box::new(ScenarioStore {
+        scenario: scenario.clone(),
+    }))
 }
 struct ScenarioStore {
-    memberships: Vec<String>,
-    organizations: Vec<OrganizationTableWithMembers>,
-    organization: Option<OrganizationTableWithMembers>,
-    raw_organizations: Vec<RawOrganization>,
+    scenario: Scenario,
 }
 #[async_trait]
 impl OrganizationReadStore for ScenarioStore {
@@ -146,40 +123,47 @@ impl OrganizationReadStore for ScenarioStore {
         &self,
         _user_id: Option<&str>,
     ) -> Result<Vec<String>, OrganizationReadError> {
-        Ok(self.memberships.clone())
+        Ok(self.scenario.memberships.clone())
     }
     async fn find_organizations(
         &self,
         query: &OrganizationQuery,
     ) -> Result<Vec<OrganizationTableWithMembers>, OrganizationReadError> {
-        Ok(self
-            .organizations
-            .iter()
-            .filter(|row| matches_query(query, row))
-            .cloned()
-            .collect())
+        let mut found = Vec::new();
+        for value in &self.scenario.organizations {
+            let native: Json =
+                serde_json::from_value(value.clone()).map_err(OrganizationReadError::Row)?;
+            let row = OrganizationTableWithMembers::from_value(&native)
+                .map_err(OrganizationReadError::Contract)?;
+            if matches_query(query, &row) {
+                found.push(row);
+            }
+        }
+        Ok(found)
     }
     async fn find_organization(
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
-        Ok(self
-            .organization
-            .as_ref()
-            .filter(|row| row.table.organization_id.as_deref() == Some(organization_id))
-            .cloned())
+        let Some(value) = self.scenario.organization.as_ref() else {
+            return Ok(None);
+        };
+        let native: Json =
+            serde_json::from_value(value.clone()).map_err(OrganizationReadError::Row)?;
+        let row = OrganizationTableWithMembers::from_value(&native)
+            .map_err(OrganizationReadError::Contract)?;
+        Ok((row.table.organization_id.as_deref() == Some(organization_id)).then_some(row))
     }
     async fn find_organizations_by_ids(
         &self,
         organization_ids: &[String],
     ) -> Result<Vec<RawOrganization>, OrganizationReadError> {
         let mut found = Vec::new();
-        for row in &self.raw_organizations {
-            if organization_ids
-                .iter()
-                .any(|requested| requested == &row.organization_id)
-            {
-                found.push(row.clone());
+        for value in &self.scenario.organizations {
+            let raw: RawOrganization =
+                serde_json::from_value(value.clone()).map_err(OrganizationReadError::Row)?;
+            if organization_ids.contains(&raw.organization_id) {
+                found.push(raw);
             }
         }
         Ok(found)

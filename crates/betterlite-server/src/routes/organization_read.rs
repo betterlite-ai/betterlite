@@ -4,15 +4,20 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, RawQuery, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
-use betterlite_server_management::organization_read::{
-    OrgAccessCheck, OrganizationAccessFailure, OrganizationCaller, OrganizationReadError,
-    OrganizationReadStore, PostgresOrganizationStore, RequestValidationError, info_get_response,
-    info_post_response, list_response,
+use betterlite_server_management::organization_read::access::{
+    OrgAccessCheck, OrganizationAccessFailure,
 };
+use betterlite_server_management::organization_read::caller::OrganizationCaller;
+use betterlite_server_management::organization_read::error::OrganizationReadError;
+use betterlite_server_management::organization_read::read::{
+    OrganizationReadStore, info_get_response, info_post_response, list_response,
+};
+use betterlite_server_management::organization_read::request::RequestValidationError;
+use betterlite_server_management::organization_read::store::PostgresOrganizationStore;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -71,24 +76,39 @@ impl OrgAccessCheck for CallerAccess<'_> {
     }
 }
 
+// the caller's ids the read handlers use, and the org caller B826's access check reads
+#[cfg_attr(test, mutants::skip)]
+fn caller_context(
+    caller: Option<Extension<AuthContext>>,
+) -> Result<(OrganizationCaller, OrgCaller), Response> {
+    let Some(Extension(context)) = caller else {
+        return Err(authentication_error(&AuthenticationFailure::Missing));
+    };
+    let server_caller = OrgCaller::from_principal(&context.principal)
+        .map_err(|error| OrganizationReadError::Caller(error).into_response())?;
+    let organization_caller = OrganizationCaller {
+        user_id: server_caller.user_id.clone(),
+        admin_view: server_caller.admin_view,
+    };
+    Ok((organization_caller, server_caller))
+}
+
 #[cfg_attr(test, mutants::skip)]
 async fn list(
     State(state): State<Arc<ReadState>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
+    let (organization_caller, _) = match caller_context(caller) {
+        Ok(parts) => parts,
+        Err(response) => return response,
     };
-    let server_caller = match OrgCaller::from_principal(&context.principal) {
-        Ok(server_caller) => server_caller,
-        Err(error) => return OrganizationReadError::Caller(error).into_response(),
-    };
-    let caller = OrganizationCaller {
-        user_id: server_caller.user_id,
-        admin_view: server_caller.admin_view,
-    };
-    list_response(state.store.as_deref(), Some(&caller), raw_query.as_deref()).await
+    list_response(
+        state.store.as_deref(),
+        Some(&organization_caller),
+        raw_query.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -97,16 +117,9 @@ async fn info(
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    let server_caller = match OrgCaller::from_principal(&context.principal) {
-        Ok(server_caller) => server_caller,
-        Err(error) => return OrganizationReadError::Caller(error).into_response(),
-    };
-    let caller = OrganizationCaller {
-        user_id: server_caller.user_id.clone(),
-        admin_view: server_caller.admin_view,
+    let (organization_caller, server_caller) = match caller_context(caller) {
+        Ok(parts) => parts,
+        Err(response) => return response,
     };
     let access = CallerAccess {
         caller: server_caller,
@@ -115,7 +128,7 @@ async fn info(
     info_get_response(
         state.store.as_deref(),
         &access,
-        Some(&caller),
+        Some(&organization_caller),
         raw_query.as_deref(),
     )
     .await
@@ -127,16 +140,9 @@ async fn deprecated_info(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    let server_caller = match OrgCaller::from_principal(&context.principal) {
-        Ok(server_caller) => server_caller,
-        Err(error) => return OrganizationReadError::Caller(error).into_response(),
-    };
-    let caller = OrganizationCaller {
-        user_id: server_caller.user_id.clone(),
-        admin_view: server_caller.admin_view,
+    let (organization_caller, server_caller) = match caller_context(caller) {
+        Ok(parts) => parts,
+        Err(response) => return response,
     };
     let access = CallerAccess {
         caller: server_caller,
@@ -154,5 +160,11 @@ async fn deprecated_info(
             .into_response();
         }
     };
-    info_post_response(state.store.as_deref(), &access, Some(&caller), &decoded).await
+    info_post_response(
+        state.store.as_deref(),
+        &access,
+        Some(&organization_caller),
+        &decoded,
+    )
+    .await
 }

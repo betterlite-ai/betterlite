@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use axum::response::IntoResponse as _;
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -8,8 +10,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
+use crate::organization_read::error::OrganizationReadError;
 use crate::organization_read::query::{OrganizationQuery, OrganizationScope};
-use crate::organization_read::read::OrganizationReadStore;
+use crate::organization_read::read::OrganizationReadStore as _;
 use crate::organization_read::store::PostgresOrganizationStore;
 
 // Every column the read SQL projects, with the defaults the proxy schema gives them.
@@ -192,7 +195,7 @@ async fn membership_organization_ids_reads_only_the_callers_rows() {
 #[tokio::test]
 async fn find_organizations_projects_the_budget_members_and_alias_filter() {
     let database = TestDatabase::start().await;
-    database.budget("b1", Some(10.5)).await;
+    database.budget("b1", Some(10.5_f64)).await;
     database.organization("o1", "Acme", "b1").await;
     database.organization("o2", "beta", "b1").await;
     database.membership("u1", "o1", "org_admin").await;
@@ -233,7 +236,7 @@ async fn find_organizations_projects_the_budget_members_and_alias_filter() {
 #[tokio::test]
 async fn find_organization_reads_the_user_row_and_returns_none_when_absent() {
     let database = TestDatabase::start().await;
-    database.budget("b1", Some(5.0)).await;
+    database.budget("b1", Some(5.0_f64)).await;
     database.organization("o1", "Acme", "b1").await;
     database.user("u1", "member@example.com").await;
     database.membership("u1", "o1", "org_admin").await;
@@ -255,7 +258,7 @@ async fn find_organization_reads_the_user_row_and_returns_none_when_absent() {
 #[tokio::test]
 async fn find_organizations_by_ids_projects_the_raw_rows() {
     let database = TestDatabase::start().await;
-    database.budget("b1", Some(2.5)).await;
+    database.budget("b1", Some(2.5_f64)).await;
     database.organization("o1", "Acme", "b1").await;
     database.organization("o2", "beta", "b1").await;
     let store = database.read();
@@ -268,5 +271,34 @@ async fn find_organizations_by_ids_projects_the_raw_rows() {
     assert!(rows[0].litellm_budget_table.is_some());
     assert!(rows[0].members.is_none());
     assert!(rows[0].teams.is_none());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn storage_stale_plan_error_answers_503() {
+    let database = TestDatabase::start().await;
+    let client = database.pool.get().await.unwrap();
+    let statement = client
+        .prepare(r#"SELECT * FROM "LiteLLM_OrganizationTable""#)
+        .await
+        .unwrap();
+    client
+        .batch_execute(r#"ALTER TABLE "LiteLLM_OrganizationTable" ADD COLUMN "stale_probe" text"#)
+        .await
+        .unwrap();
+    let driver = client
+        .query(&statement, &[])
+        .await
+        .expect_err("the cached plan no longer matches the table");
+    drop(client);
+    let (status, body) =
+        super::answer(OrganizationReadError::Storage(backend(driver)).into_response()).await;
+    assert_eq!(status, 503);
+    assert_eq!(
+        body,
+        super::json_object(
+            r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#
+        )
+    );
     database.close().await;
 }

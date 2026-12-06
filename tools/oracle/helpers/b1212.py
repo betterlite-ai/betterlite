@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from typing import Final, Literal, TypeAlias, TypedDict, cast
+from typing import Final, Literal, NamedTuple, TypeAlias, TypedDict, cast
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -82,9 +82,8 @@ class FakeRow(dict[str, JsonValue]):
         return dict(self)
 
 
-class FakeMembership:
-    def __init__(self, organization_id: str) -> None:
-        self.organization_id = organization_id
+class FakeMembership(NamedTuple):
+    organization_id: str
 
 
 class FakeMembershipTable:
@@ -229,12 +228,8 @@ async def _answer(scenario: Scenario) -> Answer:
 
 
 async def _answers(input_value: Input) -> list[Answer]:
-    return [
-        await _answer(scenario) for scenario in input_value["scenarios"]
-    ]
+    return [await _answer(scenario) for scenario in input_value["scenarios"]]
 
 
 def run(input_value: Input) -> list[Answer]:
-    return asyncio.run(
-        _answers(input_value)
-    )
+    return asyncio.run(_answers(input_value))

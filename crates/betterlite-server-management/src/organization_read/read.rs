@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use axum::Json as AxumJson;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_models::decisions::Json;
 use betterlite_server_base::error_body::{AuthenticationFailure, authentication_error};
 use serde::Serialize;
@@ -58,41 +58,36 @@ pub async fn list_organizations(
     caller: &OrganizationCaller,
     filter: &ListFilter,
 ) -> Result<Vec<OrganizationTableWithMembers>, OrganizationReadError> {
-    let mut rows = if caller.admin_view {
-        let scope = match filter.organization_id.as_deref() {
-            Some(organization_id) => OrganizationScope::Exact(organization_id.to_owned()),
-            None => OrganizationScope::All,
-        };
-        let query = OrganizationQuery {
-            scope,
-            alias: filter.organization_alias.clone(),
-        };
-        store.find_organizations(&query).await?
+    let memberships = if caller.admin_view {
+        None
     } else {
-        let memberships = store
+        let member_ids = store
             .membership_organization_ids(caller.user_id.as_deref())
             .await?;
-        if memberships.is_empty() {
+        if member_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let scope = match filter.organization_id.as_deref() {
-            Some(organization_id) => {
-                if !memberships
-                    .iter()
-                    .any(|membership| membership == organization_id)
-                {
-                    return Ok(Vec::new());
-                }
-                OrganizationScope::Exact(organization_id.to_owned())
-            }
-            None => OrganizationScope::In(memberships),
-        };
-        let query = OrganizationQuery {
-            scope,
-            alias: filter.organization_alias.clone(),
-        };
-        store.find_organizations(&query).await?
+        Some(member_ids)
     };
+    let scope = match (filter.organization_id.as_deref(), memberships) {
+        (Some(organization_id), Some(member_ids)) => {
+            if !member_ids
+                .iter()
+                .any(|membership| membership == organization_id)
+            {
+                return Ok(Vec::new());
+            }
+            OrganizationScope::Exact(organization_id.to_owned())
+        }
+        (Some(organization_id), None) => OrganizationScope::Exact(organization_id.to_owned()),
+        (None, Some(member_ids)) => OrganizationScope::In(member_ids),
+        (None, None) => OrganizationScope::All,
+    };
+    let query = OrganizationQuery {
+        scope,
+        alias: filter.organization_alias.clone(),
+    };
+    let mut rows = store.find_organizations(&query).await?;
     for row in &mut rows {
         redact_member_passwords(row);
     }
@@ -126,7 +121,10 @@ pub async fn deprecated_organization_info(
     store.find_organizations_by_ids(organization_ids).await
 }
 
-fn rendered<T: Serialize>(result: Result<T, OrganizationReadError>) -> Response {
+fn rendered<T>(result: Result<T, OrganizationReadError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(value) => AxumJson(value).into_response(),
         Err(error) => error.into_response(),
@@ -138,14 +136,14 @@ pub async fn list_response(
     caller: Option<&OrganizationCaller>,
     raw_query: Option<&str>,
 ) -> Response {
-    let Some(caller) = caller else {
+    let Some(authorized_caller) = caller else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
     let filter = decode_list_query(raw_query);
-    let Some(store) = store else {
+    let Some(read_store) = store else {
         return OrganizationReadError::DatabaseNotConnected.into_response();
     };
-    rendered(list_organizations(store, caller, &filter).await)
+    rendered(list_organizations(read_store, authorized_caller, &filter).await)
 }
 
 pub async fn info_get_response(
@@ -158,8 +156,8 @@ pub async fn info_get_response(
         return authentication_error(&AuthenticationFailure::Missing);
     }
     match (decode_info_query(raw_query), store) {
-        (Ok(query), Some(store)) => {
-            rendered(organization_info(store, access, &query.organization_id).await)
+        (Ok(query), Some(read_store)) => {
+            rendered(organization_info(read_store, access, &query).await)
         }
         (Ok(_query), None) => OrganizationReadError::DatabaseNotConnected.into_response(),
         (Err(error), _store) => error.into_response(),
@@ -179,11 +177,8 @@ pub async fn info_post_response(
         Ok(request) => request,
         Err(error) => return error.into_response(),
     };
-    let Some(store) = store else {
+    let Some(read_store) = store else {
         return OrganizationReadError::DatabaseNotConnected.into_response();
     };
-    match deprecated_organization_info(store, access, &request.organizations).await {
-        Ok(rows) => AxumJson(rows).into_response(),
-        Err(error) => error.into_response(),
-    }
+    rendered(deprecated_organization_info(read_store, access, &request.organizations).await)
 }

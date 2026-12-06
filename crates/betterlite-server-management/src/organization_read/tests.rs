@@ -4,12 +4,15 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership, Timestamp};
 use betterlite_db::identity_rows::OptionalPayload;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
+use deadpool_postgres::PoolError;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -61,10 +64,13 @@ impl OrganizationReadStore for ScriptedStore {
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
-        let label = format!("info:{organization_id}");
-        let mut calls = self.calls.lock().unwrap();
-        calls.push(label);
-        Ok(self.organization.clone())
+        self.calls.lock().unwrap().push(organization_id.to_owned());
+        let found = self
+            .organization
+            .as_ref()
+            .filter(|row| row.table.organization_id.as_deref() == Some(organization_id))
+            .cloned();
+        Ok(found)
     }
 
     async fn find_organizations_by_ids(
@@ -102,7 +108,32 @@ impl OrgAccessCheck for ScriptedAccess {
     }
 }
 
-struct FailingStore;
+#[derive(Clone, Copy)]
+enum StoreFailure {
+    AccessUnavailable,
+    Outage,
+    Other,
+}
+
+fn store_error(failure: StoreFailure) -> OrganizationReadError {
+    match failure {
+        StoreFailure::AccessUnavailable => OrganizationReadError::AccessUnavailable,
+        StoreFailure::Outage => OrganizationReadError::Storage(DbError::Pool {
+            source: PoolFailure {
+                driver: PoolError::Closed,
+            },
+        }),
+        StoreFailure::Other => OrganizationReadError::Storage(DbError::Pool {
+            source: PoolFailure {
+                driver: PoolError::NoRuntimeSpecified,
+            },
+        }),
+    }
+}
+
+struct FailingStore {
+    failure: StoreFailure,
+}
 
 #[async_trait]
 impl OrganizationReadStore for FailingStore {
@@ -110,28 +141,28 @@ impl OrganizationReadStore for FailingStore {
         &self,
         _user_id: Option<&str>,
     ) -> Result<Vec<String>, OrganizationReadError> {
-        Err(OrganizationReadError::AccessUnavailable)
+        Err(store_error(self.failure))
     }
 
     async fn find_organizations(
         &self,
         _query: &OrganizationQuery,
     ) -> Result<Vec<OrganizationTableWithMembers>, OrganizationReadError> {
-        Err(OrganizationReadError::AccessUnavailable)
+        Err(store_error(self.failure))
     }
 
     async fn find_organization(
         &self,
         _organization_id: &str,
     ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
-        Err(OrganizationReadError::AccessUnavailable)
+        Err(store_error(self.failure))
     }
 
     async fn find_organizations_by_ids(
         &self,
         _organization_ids: &[String],
     ) -> Result<Vec<RawOrganization>, OrganizationReadError> {
-        Err(OrganizationReadError::AccessUnavailable)
+        Err(store_error(self.failure))
     }
 }
 
@@ -250,9 +281,9 @@ fn text(value: &Json) -> &str {
 }
 
 fn assert_calls(store: &ScriptedStore, expected: &[&str]) {
-    let calls = store.calls.lock().unwrap();
-    let actual: Vec<&str> = calls.iter().map(String::as_str).collect();
-    assert_eq!(actual, expected);
+    let actual = store.calls.lock().unwrap().clone();
+    let wanted: Vec<String> = expected.iter().map(|value| (*value).to_owned()).collect();
+    assert_eq!(actual, wanted);
 }
 
 fn post_body(organizations: &[&str]) -> Json {
@@ -264,22 +295,6 @@ fn post_body(organizations: &[&str]) -> Json {
     fields.insert("organizations".to_owned(), Json::List(items));
     Json::Object(fields)
 }
-
-const ONE_ORGANIZATION: &str = r#"{
-  "organization_id": "o1",
-  "organization_alias": "acme",
-  "budget_id": "b1",
-  "metadata": {},
-  "models": [],
-  "spend": 0.0,
-  "model_spend": {},
-  "created_by": "system",
-  "updated_by": "system",
-  "created_at": "2026-01-01T00:00:00",
-  "updated_at": "2026-01-01T00:00:00",
-  "members": [],
-  "teams": []
-}"#;
 
 const INFO_RELATIONS: &str = r#"{
   "organization_id": "o1",
@@ -380,9 +395,12 @@ async fn no_database_500_all_routes() {
     assert!(access.calls.lock().unwrap().is_empty());
 }
 
+#[rstest]
+#[case::access_unavailable(StoreFailure::AccessUnavailable)]
+#[case::storage_without_outage(StoreFailure::Other)]
 #[tokio::test]
-async fn store_failure_returns_internal_500() {
-    let store = FailingStore;
+async fn store_failure_returns_internal_500(#[case] failure: StoreFailure) {
+    let store = FailingStore { failure };
     let caller = caller(Some("u1"), true);
     let (status, body) = answer(list_response(Some(&store), Some(&caller), None).await).await;
     assert_eq!(status, 500);
@@ -395,12 +413,30 @@ async fn store_failure_returns_internal_500() {
 }
 
 #[tokio::test]
+async fn storage_outage_returns_503() {
+    let store = FailingStore {
+        failure: StoreFailure::Outage,
+    };
+    let caller = caller(Some("u1"), true);
+    let (status, body) = answer(list_response(Some(&store), Some(&caller), None).await).await;
+    assert_eq!(status, 503);
+    assert_eq!(
+        body,
+        json_object(
+            r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#
+        )
+    );
+}
+
+#[tokio::test]
 async fn list_admin_viewer() {
-    let mut store = ScriptedStore::default();
-    store.organizations = vec![
-        organization_row("o1", "alpha", Vec::new(), Vec::new()),
-        organization_row("o2", "beta", Vec::new(), Vec::new()),
-    ];
+    let store = ScriptedStore {
+        organizations: vec![
+            organization_row("o1", "alpha", Vec::new(), Vec::new()),
+            organization_row("o2", "beta", Vec::new(), Vec::new()),
+        ],
+        ..ScriptedStore::default()
+    };
     let caller = caller(None, true);
     let (status, body) = answer(list_response(Some(&store), Some(&caller), None).await).await;
     assert_eq!(status, 200);
@@ -449,8 +485,10 @@ async fn list_empty_filters() {
 
 #[tokio::test]
 async fn list_member_scope() {
-    let mut store = ScriptedStore::default();
-    store.memberships = vec!["o1".to_owned(), "o2".to_owned()];
+    let store = ScriptedStore {
+        memberships: vec!["o1".to_owned(), "o2".to_owned()],
+        ..ScriptedStore::default()
+    };
     let caller = caller(Some("u1"), false);
     let (status, body) =
         answer(list_response(Some(&store), Some(&caller), Some("org_alias=acme")).await).await;
@@ -467,8 +505,10 @@ async fn list_member_scope() {
 
 #[tokio::test]
 async fn list_foreign_org_empty() {
-    let mut store = ScriptedStore::default();
-    store.memberships = vec!["o1".to_owned()];
+    let store = ScriptedStore {
+        memberships: vec!["o1".to_owned()],
+        ..ScriptedStore::default()
+    };
     let caller = caller(Some("u1"), false);
     let (status, body) = answer(
         list_response(
@@ -499,8 +539,10 @@ async fn list_no_membership_empty() {
 
 #[tokio::test]
 async fn get_org_admin_allowed() {
-    let mut store = ScriptedStore::default();
-    store.organization = Some(organization_row("o1", "acme", Vec::new(), Vec::new()));
+    let store = ScriptedStore {
+        organization: Some(organization_row("o1", "acme", Vec::new(), Vec::new())),
+        ..ScriptedStore::default()
+    };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), false);
     let (status, body) = answer(
@@ -517,15 +559,19 @@ async fn get_org_admin_allowed() {
     assert_eq!(text(field(&body, "organization_id")), "o1");
     assert_eq!(text(field(&body, "budget_id")), "budget-o1");
     assert_eq!(*access.calls.lock().unwrap(), vec!["o1".to_owned()]);
-    assert_calls(&store, &["info:o1"]);
+    assert_calls(&store, &["o1"]);
 }
 
 #[tokio::test]
 async fn get_regular_member_403() {
-    let mut store = ScriptedStore::default();
-    store.organization = Some(organization_row("o1", "acme", Vec::new(), Vec::new()));
-    let mut access = ScriptedAccess::default();
-    access.denied = vec!["o1".to_owned()];
+    let store = ScriptedStore {
+        organization: Some(organization_row("o1", "acme", Vec::new(), Vec::new())),
+        ..ScriptedStore::default()
+    };
+    let access = ScriptedAccess {
+        denied: vec!["o1".to_owned()],
+        ..ScriptedAccess::default()
+    };
     let caller = caller(Some("u1"), false);
     let (status, body) = answer(
         info_get_response(
@@ -567,13 +613,15 @@ async fn get_missing_org_404() {
         body,
         json_object(r#"{"detail":{"error":"Organization not found"}}"#)
     );
-    assert_calls(&store, &["info:o1"]);
+    assert_calls(&store, &["o1"]);
 }
 
 #[tokio::test]
 async fn get_relations() {
-    let mut store = ScriptedStore::default();
-    store.organization = Some(organization_from_json(INFO_RELATIONS));
+    let store = ScriptedStore {
+        organization: Some(organization_from_json(INFO_RELATIONS)),
+        ..ScriptedStore::default()
+    };
     let access = ScriptedAccess::default();
     let caller = caller(None, true);
     let (status, body) = answer(
@@ -631,8 +679,10 @@ async fn post_empty_ids_400() {
 #[tokio::test]
 async fn post_checks_all_ids_before_query() {
     let store = ScriptedStore::default();
-    let mut access = ScriptedAccess::default();
-    access.denied = vec!["o2".to_owned()];
+    let access = ScriptedAccess {
+        denied: vec!["o2".to_owned()],
+        ..ScriptedAccess::default()
+    };
     let caller = caller(Some("u1"), false);
     let body = post_body(&["o1", "o2"]);
     let (status, answer_body) =
@@ -645,19 +695,23 @@ async fn post_checks_all_ids_before_query() {
     );
     assert_calls(&store, &[]);
 
-    let mut stop_access = ScriptedAccess::default();
-    stop_access.denied = vec!["o1".to_owned()];
-    let (status, _) =
+    let stop_access = ScriptedAccess {
+        denied: vec!["o1".to_owned()],
+        ..ScriptedAccess::default()
+    };
+    let (stop_status, _) =
         answer(info_post_response(Some(&store), &stop_access, Some(&caller), &body).await).await;
-    assert_eq!(status, 403);
+    assert_eq!(stop_status, 403);
     assert_eq!(*stop_access.calls.lock().unwrap(), vec!["o1".to_owned()]);
     assert_calls(&store, &[]);
 }
 
 #[tokio::test]
 async fn post_budget_only() {
-    let mut store = ScriptedStore::default();
-    store.raw_organizations = vec![raw_organization(ONE_RAW_ORGANIZATION)];
+    let store = ScriptedStore {
+        raw_organizations: vec![raw_organization(ONE_RAW_ORGANIZATION)],
+        ..ScriptedStore::default()
+    };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), true);
     let body = post_body(&["o1"]);
@@ -677,11 +731,13 @@ async fn post_budget_only() {
 
 #[tokio::test]
 async fn post_omits_unknown_and_deduplicates() {
-    let mut store = ScriptedStore::default();
-    store.raw_organizations = vec![
-        raw_organization(ONE_RAW_ORGANIZATION),
-        raw_organization(SECOND_RAW_ORGANIZATION),
-    ];
+    let store = ScriptedStore {
+        raw_organizations: vec![
+            raw_organization(ONE_RAW_ORGANIZATION),
+            raw_organization(SECOND_RAW_ORGANIZATION),
+        ],
+        ..ScriptedStore::default()
+    };
     let access = ScriptedAccess::default();
     let caller = caller(Some("u1"), true);
     let body = post_body(&["o1", "o1", "missing"]);
@@ -706,11 +762,11 @@ async fn missing_query_422() {
         answer(info_get_response(Some(&store), &access, Some(&caller), None).await).await;
     assert_eq!(status, 422);
     assert_eq!(body, expected);
-    let (status, body) =
+    let (missing_status, missing_body) =
         answer(info_get_response(Some(&store), &access, Some(&caller), Some("org_id=o1")).await)
             .await;
-    assert_eq!(status, 422);
-    assert_eq!(body, expected);
+    assert_eq!(missing_status, 422);
+    assert_eq!(missing_body, expected);
     assert_calls(&store, &[]);
     assert!(access.calls.lock().unwrap().is_empty());
 }
@@ -797,4 +853,20 @@ fn redaction_leaves_members_without_a_user() {
     );
     redact_member_passwords(&mut row);
     assert_eq!(row.members[0].user, None);
+}
+
+#[test]
+fn redaction_keeps_user_objects_without_a_password() {
+    let user = serde_json::from_str::<JsonData>(r#"{"user_id": "u2"}"#).expect("the member user");
+    let mut row = organization_row(
+        "o1",
+        "acme",
+        vec![membership("u2", "o1", None, Some(user))],
+        Vec::new(),
+    );
+    redact_member_passwords(&mut row);
+    let Some(JsonData::Object(kept)) = &row.members[0].user else {
+        panic!("the member user");
+    };
+    assert!(!kept.contains_key("password"));
 }

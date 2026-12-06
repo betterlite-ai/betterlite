@@ -91,10 +91,9 @@ pub struct RawOrganization {
 // LiteLLM types the membership user as Any, so Prisma's dump would carry the stored password hash
 pub fn redact_member_passwords(row: &mut OrganizationTableWithMembers) {
     for member in &mut row.members {
-        let Some(JsonData::Object(user)) = member.user.as_mut() else {
-            continue;
-        };
-        if user.contains_key(PASSWORD_FIELD) {
+        if let Some(JsonData::Object(user)) = member.user.as_mut()
+            && user.contains_key(PASSWORD_FIELD)
+        {
             user.insert(PASSWORD_FIELD.to_owned(), JsonData::Null);
         }
     }

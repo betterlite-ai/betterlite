@@ -5,6 +5,7 @@ use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use deadpool_postgres::Client;
+use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use crate::key_query_plan::sql::SqlValue;
@@ -43,6 +44,11 @@ pub struct PostgresOrganizationStore {
     pub store: Arc<PostgresStore>,
 }
 
+fn row_text(row: &Row, column: usize) -> Result<String, OrganizationReadError> {
+    row.try_get(column)
+        .map_err(|driver| OrganizationReadError::Storage(backend(driver)))
+}
+
 impl PostgresOrganizationStore {
     async fn client(&self) -> Result<Client, OrganizationReadError> {
         self.store
@@ -65,10 +71,7 @@ impl OrganizationReadStore for PostgresOrganizationStore {
             .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
         let mut organization_ids = Vec::with_capacity(rows.len());
         for row in rows {
-            let organization_id: String = row
-                .try_get(0)
-                .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
-            organization_ids.push(organization_id);
+            organization_ids.push(row_text(&row, 0)?);
         }
         Ok(organization_ids)
     }
@@ -88,9 +91,7 @@ impl OrganizationReadStore for PostgresOrganizationStore {
             .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
         let mut organizations = Vec::with_capacity(rows.len());
         for row in rows {
-            let text: String = row
-                .try_get(0)
-                .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
+            let text = row_text(&row, 0)?;
             let value: Json = serde_json::from_str(&text).map_err(OrganizationReadError::Row)?;
             let organization = OrganizationTableWithMembers::from_value(&value)
                 .map_err(OrganizationReadError::Contract)?;
@@ -133,9 +134,7 @@ impl OrganizationReadStore for PostgresOrganizationStore {
             .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
         let mut organizations = Vec::with_capacity(rows.len());
         for row in rows {
-            let text: String = row
-                .try_get(0)
-                .map_err(|driver| OrganizationReadError::Storage(backend(driver)))?;
+            let text = row_text(&row, 0)?;
             let raw: RawOrganization =
                 serde_json::from_str(&text).map_err(OrganizationReadError::Row)?;
             organizations.push(raw);
