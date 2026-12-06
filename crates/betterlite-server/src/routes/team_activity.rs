@@ -60,7 +60,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 type Caller = Option<Extension<AuthContext>>;
 
-fn caller_auth(caller: Option<&Extension<AuthContext>>) -> Option<&UserAPIKeyAuth> {
+const fn caller_auth(caller: Option<&Extension<AuthContext>>) -> Option<&UserAPIKeyAuth> {
     let Some(extension) = caller else {
         return None;
     };
