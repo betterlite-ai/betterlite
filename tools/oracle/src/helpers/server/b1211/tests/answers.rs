@@ -111,7 +111,7 @@ fn run_step(
     })
 }
 
-const fn case_store(step: &Step, team: Option<LiteLLMTeamTable>) -> Option<CaseStore> {
+fn case_store(step: &Step, team: Option<LiteLLMTeamTable>) -> Option<CaseStore> {
     if !step.database.0 {
         return None;
     }
