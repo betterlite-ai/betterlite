@@ -11,7 +11,7 @@ use betterlite_server_management::model_public_settings::service::{
 };
 use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
@@ -55,37 +55,38 @@ struct FakeStore {
 }
 
 impl FakeStore {
-    fn new(section: Option<JsonData>) -> Self {
+    const fn new(section: Option<JsonData>) -> Self {
         Self {
             section: Mutex::new(section),
         }
     }
 
     fn section(&self) -> Result<Option<JsonData>, Box<HelperError>> {
-        self.section
+        let guard = self
+            .section
             .lock()
-            .map(|guard| guard.clone())
-            .map_err(|_| failure(String::from("the section lock is poisoned")))
+            .map_err(|_poison| failure(String::from("the section lock is poisoned")))?;
+        Ok(guard.clone())
     }
 }
 
 #[async_trait]
 impl SettingsStore for FakeStore {
     async fn litellm_settings(&self) -> Result<Option<JsonData>, StoreError> {
-        self.section
+        let guard = self
+            .section
             .lock()
-            .map(|guard| guard.clone())
-            .map_err(|_| StoreError::Disconnected)
+            .map_err(|_poison| StoreError::Disconnected)?;
+        Ok(guard.clone())
     }
 
     async fn save_litellm_settings(&self, value: JsonData) -> Result<(), StoreError> {
-        match self.section.lock() {
-            Ok(mut guard) => {
-                *guard = Some(value);
-                Ok(())
-            }
-            Err(_) => Err(StoreError::Disconnected),
-        }
+        let mut guard = self
+            .section
+            .lock()
+            .map_err(|_poison| StoreError::Disconnected)?;
+        *guard = Some(value);
+        Ok(())
     }
 }
 
@@ -98,62 +99,75 @@ impl Helper for Op {
         let runtime = Builder::new_current_thread()
             .build()
             .map_err(|error| failure(error.to_string()))?;
-        runtime.block_on(async {
-            let mut stored = None;
-            let mut answers = Vec::with_capacity(input.calls.len());
-            for call in &input.calls {
-                if let Some(reset) = &call.stored {
-                    stored = Some(reset.clone());
-                }
-                let store = Arc::new(FakeStore::new(stored.clone()));
-                let settings = ModelPublicSettings::new(
-                    Arc::clone(&store),
-                    Memory::default(),
-                    call.store_model_in_db,
-                );
-                let caller = Caller {
-                    user_role: call.caller.user_role.clone(),
-                    user_id: call.caller.user_id.clone(),
-                };
-                let (status, body) = match call.route {
-                    Route::PublicGroups => {
-                        match settings
-                            .update_public_groups(&caller, call.model_groups.clone())
-                            .await
-                        {
-                            Ok(response) => (
-                                200_u16,
-                                serde_json::to_value(&response)
-                                    .map_err(|error| failure(error.to_string()))?,
-                            ),
-                            Err(error) => failure_answer(&error),
-                        }
-                    }
-                    Route::UsefulLinks => {
-                        match settings
-                            .update_useful_links(&caller, call.useful_links.clone())
-                            .await
-                        {
-                            Ok(response) => (
-                                200_u16,
-                                serde_json::to_value(&response)
-                                    .map_err(|error| failure(error.to_string()))?,
-                            ),
-                            Err(error) => failure_answer(&error),
-                        }
-                    }
-                };
-                stored = store.section()?;
-                answers.push(json!({
-                    "status": status,
-                    "body": body,
-                    "stored": serde_json::to_value(&stored)
-                        .map_err(|error| failure(error.to_string()))?,
-                }));
-            }
-            Ok(json!(answers))
-        })
+        let replies = runtime.block_on(answers(&input.calls))?;
+        Ok(json!(replies))
     }
+}
+
+async fn answers(calls: &[Call]) -> Result<Vec<Value>, Box<HelperError>> {
+    let mut stored = None;
+    let mut replies = Vec::with_capacity(calls.len());
+    for call in calls {
+        if let Some(reset) = &call.stored {
+            stored = Some(reset.clone());
+        }
+        let (rendered, section) = one_call(call, stored).await?;
+        replies.push(rendered);
+        stored = section;
+    }
+    Ok(replies)
+}
+
+async fn one_call(
+    call: &Call,
+    stored: Option<JsonData>,
+) -> Result<(Value, Option<JsonData>), Box<HelperError>> {
+    let fake = Arc::new(FakeStore::new(stored));
+    let store = Arc::clone(&fake);
+    let settings = ModelPublicSettings::new(store, Memory::default(), call.store_model_in_db);
+    let caller = Caller {
+        user_role: call.caller.user_role.clone(),
+        user_id: call.caller.user_id.clone(),
+    };
+    let (status, body) = answer(&settings, &caller, call).await?;
+    let section = fake.section()?;
+    let stored_json = serde_json::to_value(&section).map_err(|error| failure(error.to_string()))?;
+    Ok((
+        json!({"status": status, "body": body, "stored": stored_json}),
+        section,
+    ))
+}
+
+async fn answer(
+    settings: &ModelPublicSettings,
+    caller: &Caller,
+    call: &Call,
+) -> Result<(u16, Value), Box<HelperError>> {
+    match call.route {
+        Route::PublicGroups => match settings
+            .update_public_groups(caller, call.model_groups.clone())
+            .await
+        {
+            Ok(response) => success(&response),
+            Err(error) => Ok(failure_answer(&error)),
+        },
+        Route::UsefulLinks => match settings
+            .update_useful_links(caller, call.useful_links.clone())
+            .await
+        {
+            Ok(response) => success(&response),
+            Err(error) => Ok(failure_answer(&error)),
+        },
+    }
+}
+
+fn success<T>(response: &T) -> Result<(u16, Value), Box<HelperError>>
+where
+    T: Serialize,
+{
+    serde_json::to_value(response)
+        .map(|body| (200_u16, body))
+        .map_err(|error| failure(error.to_string()))
 }
 
 // the same statuses and bodies the route renders: detail.error for the guards, ProxyException otherwise
