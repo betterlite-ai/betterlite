@@ -4,7 +4,9 @@ config: |
     master_key: oracle-master
     team_admin_editable_team_fields: [max_budget, tpm_limit]
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}}
+  - {status: 200, headers: {}}
 database:
   seed:
     dashboard: {logs: []}

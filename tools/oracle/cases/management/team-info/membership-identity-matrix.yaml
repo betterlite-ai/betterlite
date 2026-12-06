@@ -3,7 +3,11 @@ config: |
   general_settings:
     master_key: oracle-master
 env: {}
-upstream: []
+upstream:
+  - {status: 200, headers: {}}
+  - {status: 200, headers: {}}
+  - {status: 200, headers: {}}
+  - {status: 200, headers: {}}
 database:
   seed:
     dashboard: {logs: []}
