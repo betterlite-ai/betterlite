@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -311,4 +312,27 @@ async fn a_tiny_spend_reads_back_through_its_exponent() {
         rows[0].total_spend,
         Some(Decimal::from_scientific("1.5e-6").unwrap())
     );
+}
+
+#[tokio::test]
+async fn the_end_user_report_keeps_the_top_hundred() {
+    let mut rows = String::new();
+    for index in 0_u32..101 {
+        writeln!(
+            rows,
+            r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user)
+               VALUES ('r{index}', 'k', 1.0, '2024-01-01 10:00:00', 'user{index}')"#
+        )
+        .unwrap();
+    }
+    let (_fixture, store) = database(&rows).await;
+    let report = store
+        .end_user_spend(EndUserSpendRequest {
+            start: midnight(2024, 1, 1),
+            end: midnight(2024, 1, 2),
+            api_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.len(), 100);
 }
