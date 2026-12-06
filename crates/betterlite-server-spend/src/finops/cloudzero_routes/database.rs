@@ -156,10 +156,10 @@ pub(super) fn logger_settings(
 fn store_error(error: SettingsRowError) -> CloudZeroStoreError {
     match error {
         SettingsRowError::Decrypt { .. } => CloudZeroStoreError::DecryptFailed,
-        other @ SettingsRowError::Read { .. }
-        | other @ SettingsRowError::Write { .. }
-        | other @ SettingsRowError::Shape { .. }
-        | other @ SettingsRowError::Field { .. }
-        | other @ SettingsRowError::Encrypt { .. } => CloudZeroStoreError::Row(other),
+        other @ (SettingsRowError::Read { .. }
+        | SettingsRowError::Write { .. }
+        | SettingsRowError::Shape { .. }
+        | SettingsRowError::Field { .. }
+        | SettingsRowError::Encrypt { .. }) => CloudZeroStoreError::Row(other),
     }
 }

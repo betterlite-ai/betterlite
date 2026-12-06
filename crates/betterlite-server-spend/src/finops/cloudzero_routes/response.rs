@@ -15,9 +15,9 @@ use crate::finops::cloudzero::schedule::dry_run::{DryRunExport, DryRunSummary};
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PreviewError {
     #[error("the dry run total cost is not a JSON number")]
-    Cost(#[source] serde_json::Error),
+    Cost(#[source] Box<serde_json::Error>),
     #[error("the dry run count does not fit in a JSON number")]
-    Count(#[source] TryFromIntError),
+    Count(#[source] Box<TryFromIntError>),
 }
 
 // get_cloudzero_settings_view: null fields when nothing is configured, otherwise the masked key.
@@ -95,14 +95,17 @@ fn value_json(value: &JsonData) -> Json {
 }
 
 fn summary_json(summary: &DryRunSummary) -> Result<Json, PreviewError> {
-    let total_records = u64::try_from(summary.total_records).map_err(PreviewError::Count)?;
-    let unique_accounts = u64::try_from(summary.unique_accounts).map_err(PreviewError::Count)?;
-    let unique_services = u64::try_from(summary.unique_services).map_err(PreviewError::Count)?;
+    let total_records = u64::try_from(summary.total_records)
+        .map_err(|error| PreviewError::Count(Box::new(error)))?;
+    let unique_accounts = u64::try_from(summary.unique_accounts)
+        .map_err(|error| PreviewError::Count(Box::new(error)))?;
+    let unique_services = u64::try_from(summary.unique_services)
+        .map_err(|error| PreviewError::Count(Box::new(error)))?;
     let total_cost = summary
         .total_cost
         .to_string()
         .parse::<Number>()
-        .map_err(PreviewError::Cost)?;
+        .map_err(|error| PreviewError::Cost(Box::new(error)))?;
     let mut object = IndexMap::new();
     object.insert(
         "total_records".to_owned(),

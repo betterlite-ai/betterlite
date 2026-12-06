@@ -145,10 +145,7 @@ async fn read_settings_returns_the_row_written_through_the_backend() {
         .expect("the settings are read")
         .expect("a stored row");
     assert_eq!(
-        stored
-            .api_key
-            .as_ref()
-            .map(|key| key.expose_secret().as_str()),
+        stored.api_key.as_ref().map(|key| key.expose_secret()),
         Some("sk-b3076-database")
     );
     assert_eq!(stored.connection_id.as_deref(), Some("connection-database"));

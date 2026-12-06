@@ -33,7 +33,7 @@ pub(crate) enum CloudZeroRoutesError {
         message: String,
     },
     #[error("the request body is invalid")]
-    Validation(BodyError),
+    Validation(#[source] BodyError),
 }
 
 impl CloudZeroRoutesError {
@@ -42,9 +42,9 @@ impl CloudZeroRoutesError {
         match error {
             CloudZeroStoreError::DatabaseMissing => Self::DatabaseMissing,
             CloudZeroStoreError::DecryptFailed => Self::DecryptFailed,
-            other @ CloudZeroStoreError::Row(_)
-            | other @ CloudZeroStoreError::Table(_)
-            | other @ CloudZeroStoreError::Database(_) => Self::Failed {
+            other @ (CloudZeroStoreError::Row(_)
+            | CloudZeroStoreError::Table(_)
+            | CloudZeroStoreError::Database(_)) => Self::Failed {
                 action,
                 message: other.to_string(),
             },
@@ -91,13 +91,13 @@ impl IntoResponse for CloudZeroRoutesError {
         match self {
             Self::Unauthenticated => unauthenticated(),
             Self::Validation(error) => error.into_response(),
-            other @ Self::Forbidden
-            | other @ Self::NoUpdateFields
-            | other @ Self::SettingsMissing
-            | other @ Self::DeleteMissing
-            | other @ Self::DecryptFailed
-            | other @ Self::DatabaseMissing
-            | other @ Self::Failed { .. } => (
+            other @ (Self::Forbidden
+            | Self::NoUpdateFields
+            | Self::SettingsMissing
+            | Self::DeleteMissing
+            | Self::DecryptFailed
+            | Self::DatabaseMissing
+            | Self::Failed { .. }) => (
                 other.status(),
                 Json(DetailBody {
                     detail: DetailMessage {
