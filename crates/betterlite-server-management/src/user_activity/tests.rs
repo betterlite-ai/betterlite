@@ -310,6 +310,16 @@ fn query_defaults() {
     assert_eq!(decoded.model, None);
     assert_eq!(decoded.api_key, None);
     assert_eq!(decoded.timezone, None);
+
+    let filtered = query::decode(Some(
+        "start_date=2024-01-01&end_date=2024-01-31&model=gpt-4o&api_key=sk-one&user_id=alice&timezone=480&include_current_utc_day=false",
+    ))
+    .unwrap();
+    assert_eq!(filtered.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(filtered.api_key.as_deref(), Some("sk-one"));
+    assert_eq!(filtered.user_id.as_deref(), Some("alice"));
+    assert_eq!(filtered.timezone, Some(480));
+    assert!(!filtered.include_current_utc_day);
 }
 
 #[test]
