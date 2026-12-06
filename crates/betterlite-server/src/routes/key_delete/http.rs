@@ -38,7 +38,7 @@ const KEY_DELETE_PATH: &str = "/key/delete";
 const FUNCTION_NAME: &str = "delete_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 // 16 MiB in bytes
-const MAX_BODY_BYTES: usize = 16_777_216;
+const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn mount(state: Arc<KeyDeleteState>) -> Router {
@@ -70,7 +70,7 @@ struct Incoming {
 async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>) -> Response {
     let incoming = match read_request(request).await {
         Ok(incoming) => incoming,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Ok(auth) = default_management_auth(incoming.source_key.as_ref()) else {
         return authentication_error(&AuthenticationFailure::Invalid);
@@ -82,9 +82,9 @@ async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>
         }) {
         Ok(caller) => caller,
         Err(error) => {
-            let failure = DeleteFailure::from_key_delete(error, &state.notices);
+            let failure = DeleteFailure::from_key_delete(&error, &state.notices);
             let headers = &incoming.headers;
-            return error_response(&state, &incoming.method, &incoming.path, headers, failure);
+            return error_response(&state, &incoming.method, &incoming.path, headers, &failure);
         }
     };
     let changed_by = incoming
@@ -96,32 +96,34 @@ async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn read_request(request: Request<Body>) -> Result<Incoming, Response> {
+async fn read_request(request: Request<Body>) -> Result<Incoming, Box<Response>> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let headers = request.headers().clone();
     let context = request.extensions().get::<AuthContext>().cloned();
     let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
         Ok(body) => body,
-        Err(error) => return Err(unprocessable(&error.to_string())),
+        Err(error) => return Err(Box::new(unprocessable(&error.to_string()))),
     };
     let value: JsonValue = match serde_json::from_slice(&body) {
         Ok(value) => value,
-        Err(error) => return Err(unprocessable(&error.to_string())),
+        Err(error) => return Err(Box::new(unprocessable(&error.to_string()))),
     };
-    let request = match KeyRequest::from_value(&value) {
-        Ok(request) => request,
-        Err(error) => return Err(unprocessable(&error.to_string())),
+    let validated = match KeyRequest::from_value(&value) {
+        Ok(validated) => validated,
+        Err(error) => return Err(Box::new(unprocessable(&error.to_string()))),
     };
-    let Some(context) = context else {
-        return Err(authentication_error(&AuthenticationFailure::Missing));
+    let Some(auth_context) = context else {
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Missing,
+        )));
     };
     Ok(Incoming {
         method,
         path,
         headers,
-        source_key: context.principal.source_key.0,
-        request,
+        source_key: auth_context.principal.source_key.0,
+        request: validated,
     })
 }
 
@@ -150,7 +152,7 @@ async fn invoke(
         run_delete(state, &incoming.request, caller, changed_by)
             .await
             .map_err(|error| {
-                let failure = DeleteFailure::from_key_delete(error, &state.notices);
+                let failure = DeleteFailure::from_key_delete(&error, &state.notices);
                 let facts = failure_facts(
                     "ProxyException",
                     failure.exception.message.clone(),
@@ -167,7 +169,7 @@ async fn invoke(
         Ok(body) => Json(body).into_response(),
         Err(failure) => {
             let headers = &incoming.headers;
-            error_response(state, &incoming.method, &incoming.path, headers, failure)
+            error_response(state, &incoming.method, &incoming.path, headers, &failure)
         }
     }
 }

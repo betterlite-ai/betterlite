@@ -19,7 +19,7 @@ pub(super) struct DeleteFailure {
 
 impl DeleteFailure {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn from_key_delete(error: KeyDeleteError, notices: &BugReportNotices) -> Self {
+    pub(super) fn from_key_delete(error: &KeyDeleteError, notices: &BugReportNotices) -> Self {
         if matches!(error, KeyDeleteError::NullDeleteResult) {
             let proxy = ProxyException::new(ProxyExceptionInit {
                 message: error.detail(),
@@ -65,7 +65,7 @@ pub(super) fn error_response(
     method: &Method,
     path: &str,
     headers: &HeaderMap,
-    failure: DeleteFailure,
+    failure: &DeleteFailure,
 ) -> Response {
     let request = ErrorRequest {
         method,

@@ -10,6 +10,7 @@ use betterlite_auth::auth_key_lookup::jwt::{
 };
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_db::postgres_store::errors::DbError;
@@ -126,6 +127,7 @@ impl KeyDeleteTables for Fake {
         journal.events.push("archive");
         journal.archived = tokens(rows);
         journal.archived_changed_by = litellm_changed_by.map(str::to_owned);
+        drop(journal);
         Ok(())
     }
 
@@ -139,6 +141,7 @@ impl KeyDeleteTables for Fake {
         let mut journal = self.journal();
         journal.events.push("delete");
         journal.deleted_batches.push(hashed_tokens.to_vec());
+        drop(journal);
         let deleted = u64::try_from(self.found.len()).expect("a row count");
         Ok(Some(deleted))
     }
@@ -164,6 +167,7 @@ impl KeyInvalidation for Fake {
         let mut journal = self.journal();
         journal.events.push("evict");
         journal.jwt_evictions.push(cache_keys.to_vec());
+        drop(journal);
         Ok(())
     }
 
@@ -171,6 +175,7 @@ impl KeyInvalidation for Fake {
         let mut journal = self.journal();
         journal.events.push("evict-key");
         journal.evicted.push(hashed_token.to_owned());
+        drop(journal);
         Ok(())
     }
 }
@@ -192,6 +197,7 @@ impl KeyGroupSync for Fake {
         journal
             .group_syncs
             .push((key_token.to_owned(), previous_access_group_ids.to_vec()));
+        drop(journal);
         Ok(())
     }
 }
@@ -215,7 +221,7 @@ impl JwtMappingSource for Fake {
     }
 }
 
-fn service<'deps>(fake: &'deps Fake) -> KeyDeleteService<'deps> {
+fn service(fake: &Fake) -> KeyDeleteService<'_> {
     KeyDeleteService {
         tables: fake,
         jwt: fake,
@@ -375,17 +381,19 @@ async fn delete_keys_precede_aliases() {
     assert_eq!(outcome.echo, vec!["sk-a".to_owned()]);
     assert_eq!(journal.deleted_batches, vec![vec![hashed("sk-a")]]);
     assert!(!journal.events.contains(&"aliases"));
+    drop(journal);
 }
 
 #[tokio::test]
 async fn delete_empty_lists_422() {
-    let both_empty = serde_json::json!({"keys": [], "key_aliases": []});
+    let both_empty = serde_json::from_str::<JsonValue>(r#"{"keys": [], "key_aliases": []}"#)
+        .expect("the empty-list request parses");
     let error = KeyRequest::from_value(&both_empty).expect_err("two empty lists are refused");
     assert_eq!(
         error.to_string(),
         "At least one of 'keys' or 'key_aliases' must be provided."
     );
-    let missing = serde_json::json!({});
+    let missing = serde_json::from_str::<JsonValue>("{}").expect("the missing-list request parses");
     KeyRequest::from_value(&missing).expect_err("a missing list pair is refused");
 }
 
@@ -463,7 +471,10 @@ async fn delete_caller_identity_and_event_caller() {
         user_role: None,
         token: Some(SecretString::from("sk-token")),
         api_key: Some(SecretString::from("sk-api")),
-        metadata: Some(serde_json::json!({"source": "test"})),
+        metadata: Some(
+            serde_json::from_str::<JsonValue>(r#"{"source": "test"}"#)
+                .expect("the caller metadata parses"),
+        ),
         team_metadata: None,
     };
     let identity = caller.identity();
@@ -598,6 +609,7 @@ async fn delete_foreign_aborts_all() {
     let journal = fake.journal();
     assert!(journal.archived.is_empty());
     assert!(journal.deleted_batches.is_empty());
+    drop(journal);
 }
 
 #[tokio::test]
@@ -714,6 +726,7 @@ async fn archive_failure_keeps_live_keys() {
     let journal = fake.journal();
     assert!(journal.deleted_batches.is_empty());
     assert!(!journal.events.contains(&"jwt"));
+    drop(journal);
 }
 
 #[tokio::test]
@@ -730,6 +743,7 @@ async fn delete_failure_retains_archive() {
     let journal = fake.journal();
     assert_eq!(journal.archived, vec![hashed("sk-a")]);
     assert!(journal.evicted.is_empty());
+    drop(journal);
 }
 
 #[tokio::test]
@@ -747,6 +761,7 @@ async fn mapping_eviction_failure_keeps_delete() {
     assert_eq!(journal.deleted_batches, vec![vec![hashed("sk-a")]]);
     assert!(journal.group_syncs.is_empty());
     assert!(!journal.events.contains(&"evict-key"));
+    drop(journal);
 }
 
 #[tokio::test]

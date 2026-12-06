@@ -77,7 +77,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
+const fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
     DualCacheSettings {
         default_in_memory_ttl: Some(settings.gateway_memory_ttl),
         default_redis_ttl: settings.gateway_redis_ttl,
