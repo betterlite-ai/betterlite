@@ -118,15 +118,14 @@ fn rule_setup(
     if facts.stage_loop {
         key_model::install_key_model_rule(request, &state, &ports, facts)?;
     }
-    let release = request
-        .extensions()
-        .get::<ReservationSlot<ReservationHandle>>()
-        .cloned();
     Ok(Some(RuleSetup {
         state,
         ports,
         stage: checks_input,
-        release,
+        release: request
+            .extensions()
+            .get::<ReservationSlot<ReservationHandle>>()
+            .cloned(),
     }))
 }
 
@@ -260,6 +259,7 @@ fn model_resolver(state: &Arc<ServerState>) -> Arc<SharedModelResolver<'static>>
     )
 }
 
+#[derive(Default)]
 struct PathModels {
     model: Option<String>,
     name: Option<String>,
@@ -270,17 +270,12 @@ async fn path_models(request: &mut Request<Body>) -> PathModels {
     let params = RawPathParams::from_request_parts(&mut parts, &())
         .await
         .ok();
-    let mut found = PathModels {
-        model: None,
-        name: None,
-    };
-    if let Some(raw) = params {
-        for (name, value) in &raw {
-            match name.as_str() {
-                "model" => found.model = Some(value.to_owned()),
-                "model_name" => found.name = Some(value.to_owned()),
-                _ => {}
-            }
+    let mut found = PathModels::default();
+    for (name, value) in params.iter().flatten() {
+        match name.as_str() {
+            "model" => found.model = Some(value.to_owned()),
+            "model_name" => found.name = Some(value.to_owned()),
+            _ => {}
         }
     }
     *request = Request::from_parts(parts, body);

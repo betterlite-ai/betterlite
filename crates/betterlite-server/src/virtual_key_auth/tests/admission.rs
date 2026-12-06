@@ -37,7 +37,11 @@ fn application(state: Arc<ServerState>) -> Router {
 }
 
 fn keyed_state(fields: &[(&str, JsonData)]) -> Arc<ServerState> {
-    let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    keyed_state_with("general_settings:\n  master_key: sk-master\n", fields)
+}
+
+fn keyed_state_with(source: &str, fields: &[(&str, JsonData)]) -> Arc<ServerState> {
+    let mut state = state_yaml(source);
     let resolver = Arc::new(FakeResolver::token(token(fields)));
     let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
     let slot = Arc::get_mut(&mut state).expect("the state is unshared");
@@ -98,6 +102,43 @@ async fn key_model_grant_denies_an_unlisted_model() {
         .expect("the request reaches the router");
     assert_eq!(allowed.status(), StatusCode::OK);
     assert_eq!(body_text(allowed).await, "user-1");
+}
+
+#[tokio::test]
+async fn provider_wildcard_grant_admits_a_listed_provider_model() {
+    let state = keyed_state(&[
+        ("token", JsonData::String("sk-test-hash".to_owned())),
+        ("user_id", JsonData::String("user-1".to_owned())),
+        ("models", listed_models(&["openai/*"])),
+    ]);
+    let response = application(state)
+        .oneshot(completion("gpt-4o"))
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_text(response).await, "user-1");
+}
+
+#[tokio::test]
+async fn access_group_grant_is_denied_without_router_deployments() {
+    let source = "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      \
+                  model: openai/gpt-4o\n      api_key: dummy\n    model_info:\n      \
+                  access_groups: [team-a-group]\ngeneral_settings:\n  master_key: sk-master\n";
+    let state = keyed_state_with(
+        source,
+        &[
+            ("token", JsonData::String("sk-test-hash".to_owned())),
+            ("user_id", JsonData::String("user-1".to_owned())),
+            ("models", listed_models(&["team-a-group"])),
+        ],
+    );
+    let response = application(state)
+        .oneshot(completion("gpt-4o"))
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let text = body_text(response).await;
+    assert!(text.contains("key_model_access_denied"), "{text}");
 }
 
 #[tokio::test]
