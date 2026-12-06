@@ -40,7 +40,7 @@ use crate::team_callback_policy::error::{ErrorDetail, HttpFailure, TeamCallbackE
 use crate::team_callbacks::TeamCallbackDeps;
 use crate::team_callbacks::add::add_team_callback;
 use crate::team_callbacks::cipher::{CallbackVarsCipher, CipherError};
-use crate::team_callbacks::delete::{DeleteOutcome, delete_team_callback};
+use crate::team_callbacks::delete::delete_team_callback;
 use crate::team_callbacks::error::CallbackFailure;
 use crate::team_callbacks::store::{StoreError, TeamCallbackStore};
 use crate::team_fields::rows::TeamObjectCache;
@@ -442,20 +442,6 @@ fn add_as_team_admin(
         &deps(fixture, &team_admin, &who, None),
         TEAM_ID,
         request,
-    ))
-}
-
-// the same admin's delete, which most delete tests share
-fn delete_as_team_admin(
-    fixture: &Fixture,
-    callback_name: &str,
-) -> Result<DeleteOutcome, CallbackFailure> {
-    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
-    let who = identity(Some("team-admin"));
-    runtime().block_on(delete_team_callback(
-        &deps(fixture, &team_admin, &who, None),
-        TEAM_ID,
-        callback_name,
     ))
 }
 

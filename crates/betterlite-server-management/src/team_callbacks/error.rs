@@ -2,6 +2,7 @@ use std::fmt::Display;
 
 use axum::http::StatusCode;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::team_access::error::TeamAccessError;
 
 use crate::team_callback_policy::error::{ErrorDetail, HttpFailure, TeamCallbackError};
@@ -75,6 +76,37 @@ impl CallbackFailure {
         }
     }
 
+    // The Python exception this failure stands for, as B865 records it on the failure span
+    pub fn facts(&self) -> ExceptionFacts {
+        let (class_name, message, status) = match self {
+            Self::Http(HttpFailure { status, detail }) => {
+                ("HTTPException", detail_text(detail), Some(status.as_u16()))
+            }
+            Self::Proxy { message } => ("ProxyException", message.clone(), Some(400)),
+            Self::Internal { message, .. } => ("Exception", message.clone(), None),
+        };
+        ExceptionFacts {
+            class_name: class_name.to_owned(),
+            class: None,
+            message: Some(message),
+            code: None,
+            status_code: status,
+            response_status_code: status,
+            llm_provider: None,
+            category: None,
+            rate_limit_type: None,
+            budget_entity_type: None,
+            budget_entity_id: None,
+            budget_limit: None,
+            budget_spend: None,
+            proxy_type: None,
+            headers: None,
+            response_headers: None,
+            litellm_response_headers: None,
+            traceback_lines: Vec::new(),
+        }
+    }
+
     // Add logs one exception line for anything else; delete logs ERROR plus a DEBUG traceback
     pub fn log(&self, route: CallbackRoute) {
         let Self::Internal { message, .. } = self else {
@@ -91,5 +123,13 @@ impl CallbackFailure {
                 tracing::debug!("{message}");
             }
         }
+    }
+}
+
+// the text an HTTPException's detail carries, whichever shape it has
+fn detail_text(detail: &ErrorDetail) -> String {
+    match detail {
+        ErrorDetail::Error { error } => error.clone(),
+        ErrorDetail::Text(text) => text.clone(),
     }
 }

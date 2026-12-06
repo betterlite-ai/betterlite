@@ -28,6 +28,7 @@ use betterlite_server_management::team_callbacks::TeamCallbackDeps;
 use betterlite_server_management::team_callbacks::add::add_team_callback;
 use betterlite_server_management::team_callbacks::delete::delete_team_callback;
 use betterlite_server_management::team_callbacks::error::{CallbackFailure, CallbackRoute};
+use betterlite_server_management::team_callbacks::store::TeamCallbackStore;
 use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
@@ -43,8 +44,8 @@ use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 use self::ports::{
-    DenyAllOrgRoles, PostgresTeamCallbackStore, UnwiredTeamCache, exception_facts,
-    failure_response, path_capture, store_of, team_callback_audit, validation_response,
+    DenyAllOrgRoles, PostgresTeamCallbackStore, UnwiredTeamCache, failure_response, path_capture,
+    team_callback_audit, validation_response,
 };
 
 const ADD_PATH: &str = "/team/{team_id}/callback";
@@ -206,7 +207,7 @@ where
         deps,
         async move {
             handler.await.map_err(|failure| ManagementFailure {
-                exception: exception_facts(&failure),
+                exception: failure.facts(),
                 error: failure,
             })
         },
@@ -256,8 +257,12 @@ fn deps_of<'deps>(
     identity: &'deps CallerIdentity,
     litellm_changed_by: Option<&'deps str>,
 ) -> TeamCallbackDeps<'deps> {
+    let store: Option<&dyn TeamCallbackStore> = state
+        .store
+        .as_deref()
+        .map(|concrete| -> &dyn TeamCallbackStore { concrete });
     TeamCallbackDeps {
-        store: store_of(state.store.as_deref()),
+        store,
         access: state.access.as_ref(),
         cipher: state.cipher.as_ref(),
         cache: state.cache.as_ref(),

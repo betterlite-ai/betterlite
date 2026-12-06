@@ -18,7 +18,6 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::audit_events::callbacks::TrackerSpawner;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
@@ -41,8 +40,6 @@ use chrono::Utc;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
-
-use crate::error_handlers::request::failure_facts;
 
 // get_data(table_name="team", query_type="find_unique") and the update that includes object_permission
 pub(crate) struct PostgresTeamCallbackStore {
@@ -73,14 +70,6 @@ impl TeamCallbackStore for PostgresTeamCallbackStore {
             .await
             .map_err(|error| StoreError::Query(error.to_string()))
     }
-}
-
-// The state's concrete store as the optional trait object the domain deps carry.
-pub(super) fn store_of(
-    store: Option<&PostgresTeamCallbackStore>,
-) -> Option<&dyn TeamCallbackStore> {
-    let store: &dyn TeamCallbackStore = store?;
-    Some(store)
 }
 
 // The captured path parameters, and the route shape the callback name decides.
@@ -238,24 +227,5 @@ pub(crate) fn failure_response(failure: &CallbackFailure) -> Response {
             param,
             "500",
         ),
-    }
-}
-
-// The facts B865 logs for a failure span
-pub(crate) fn exception_facts(failure: &CallbackFailure) -> ExceptionFacts {
-    let (exception, message, status) = match failure {
-        CallbackFailure::Http(HttpFailure { status, detail }) => {
-            ("HTTPException", detail_text(detail), Some(status.as_u16()))
-        }
-        CallbackFailure::Proxy { message } => ("ProxyException", message.clone(), Some(400)),
-        CallbackFailure::Internal { message, .. } => ("Exception", message.clone(), None),
-    };
-    failure_facts(exception, message, status)
-}
-
-fn detail_text(detail: &ErrorDetail) -> String {
-    match detail {
-        ErrorDetail::Error { error } => error.clone(),
-        ErrorDetail::Text(text) => text.clone(),
     }
 }

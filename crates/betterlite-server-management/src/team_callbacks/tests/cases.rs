@@ -2,16 +2,32 @@ use std::fs;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_auth::user_roles::UserRole;
 use tempfile::NamedTempFile;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use crate::member_request_contracts::callbacks::CallbackType;
+use crate::team_callbacks::delete::{DeleteOutcome, delete_team_callback};
 use crate::team_callbacks::error::{CallbackFailure, CallbackRoute};
 
 use super::{
-    TWO_EVENTS, add, add_as_team_admin, delete_as_team_admin, fixture, http_status,
-    sealed_metadata, team, team_with_metadata,
+    Fixture, TEAM_ID, TWO_EVENTS, add, add_as_team_admin, caller, deps, fixture, http_status,
+    identity, runtime, sealed_metadata, team, team_with_metadata,
 };
+
+// the team admin's delete against team-1, which the delete cases share
+fn delete_as_team_admin(
+    fixture: &Fixture,
+    callback_name: &str,
+) -> Result<DeleteOutcome, CallbackFailure> {
+    let team_admin = caller("team-admin", Some(UserRole::InternalUser));
+    let who = identity(Some("team-admin"));
+    runtime().block_on(delete_team_callback(
+        &deps(fixture, &team_admin, &who, None),
+        TEAM_ID,
+        callback_name,
+    ))
+}
 
 fn capture_logs() -> (NamedTempFile, DefaultGuard) {
     let log = NamedTempFile::new().unwrap();
