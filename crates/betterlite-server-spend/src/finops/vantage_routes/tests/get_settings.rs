@@ -86,6 +86,19 @@ async fn get_settings_treats_a_credential_only_row_as_configured() {
 }
 
 #[tokio::test]
+async fn get_settings_treats_a_single_credential_row_as_configured() {
+    let store = FakeStore::with_settings(settings(Some("123456789"), None, None));
+    let app = app(Some(store), loggers_with(VantageCallbackList::Success));
+    let reply = call(app, with_caller(get_request(), Some(&admin()))).await;
+    assert_eq!(reply.status, axum::http::StatusCode::OK);
+    let view: VantageSettingsView = reply.json();
+    assert_eq!(view.api_key_masked.as_deref(), Some("1234*6789"));
+    assert!(view.integration_token_masked.is_none());
+    assert!(view.base_url.is_none());
+    assert_eq!(view.status.as_deref(), Some("configured"));
+}
+
+#[tokio::test]
 async fn get_settings_rejects_plain_user() {
     let app = app(
         Some(FakeStore::empty()),
