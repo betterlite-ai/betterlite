@@ -118,6 +118,7 @@ impl VantageSettingsStore for MemoryStore {
             integration_token: Some(settings.integration_token.clone()),
             base_url: Some(settings.base_url.clone()),
         });
+        drop(guard);
         Ok(())
     }
 
@@ -195,10 +196,7 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     });
     let context = caller(&call.caller.user_role);
     let (status, body) = send(app, route_request(call, &context)?).await?;
-    let mut after = None;
-    if let Some(settings_store) = &memory {
-        after = Some(after_view(settings_store).await?);
-    }
+    let after = after_view(memory.as_ref()).await?;
     Ok(json!({
         "status": status.as_u16(),
         "body": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
@@ -207,9 +205,12 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     }))
 }
 
-// The state the case left behind, read through the GET route a dashboard would call.
-async fn after_view(memory: &Arc<dyn VantageSettingsStore>) -> Result<Value, Failure> {
-    let store = Some(Arc::clone(memory));
+// The state the case left behind, read through the GET route a dashboard would call; null with no database.
+async fn after_view(memory: Option<&Arc<dyn VantageSettingsStore>>) -> Result<Value, Failure> {
+    let Some(settings_store) = memory else {
+        return Ok(Value::Null);
+    };
+    let store = Some(Arc::clone(settings_store));
     let app = router(VantageRoutesState {
         store,
         loggers: Arc::new(VantageLoggers::new()),
@@ -268,10 +269,10 @@ fn route_request(call: &Call, context: &AuthContext) -> Result<Request<Body>, Fa
         Route::Init => ("POST", INIT_PATH),
         Route::Delete => ("DELETE", DELETE_PATH),
     };
-    let body = match &call.body {
-        Some(text) => Body::from(text.clone()),
-        None => Body::empty(),
-    };
+    let body = call
+        .body
+        .as_ref()
+        .map_or_else(Body::empty, |text| Body::from(text.clone()));
     let request = Request::builder()
         .method(method)
         .uri(path)
