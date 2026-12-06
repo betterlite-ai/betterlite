@@ -1,5 +1,6 @@
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{MessageContent, Role};
+use betterlite_router::classifier_context::native::NativePayload;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::llm_classifier::call::ClassifierCall;
@@ -63,6 +64,9 @@ fn masked(request: &Json) -> Json {
 
 // the part kinds the classifier model receives, mirroring the image case that must reach it
 fn user_parts(call: &ClassifierCall) -> Vec<String> {
+    if let Some(native) = &call.native {
+        return native_parts(native);
+    }
     let Some(user) = call
         .messages
         .iter()
@@ -75,4 +79,27 @@ fn user_parts(call: &ClassifierCall) -> Vec<String> {
         Some(MessageContent::Parts(parts)) => parts.iter().map(|part| part.kind.clone()).collect(),
         None => Vec::new(),
     }
+}
+
+// the Responses call's last input item is the delegated task, whose parts reach the model
+fn native_parts(native: &NativePayload) -> Vec<String> {
+    let Some(Json::Object(task)) = native.input.last() else {
+        return Vec::new();
+    };
+    let Some(Json::List(parts)) = task.get("content") else {
+        return Vec::new();
+    };
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            Json::Object(fields) => match fields.get("type") {
+                Some(Json::Text(kind)) => Some(kind.clone()),
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+                ) => None,
+            },
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        })
+        .collect()
 }

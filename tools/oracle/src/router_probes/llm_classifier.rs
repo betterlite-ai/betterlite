@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -11,17 +14,21 @@ use betterlite_router::llm_classifier::call::{
     ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply,
 };
 use betterlite_router::llm_classifier::error::ClassifierError;
+use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
 use betterlite_router::llm_classifier::service::{ClassifierRequest, ClassifierService};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
+use tokio::sync::Notify;
 
+use self::encrypted::encrypted_task;
 use self::output::{call_out, outcome_of};
 use self::service::{image_message, invalid, service};
 use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
 use crate::router_probes::random::InjectedRandom;
 
+mod encrypted;
 mod output;
 mod service;
 
@@ -79,12 +86,14 @@ struct Reply {
     tier: Option<String>,
     cost: Option<String>,
     timeout: bool,
+    hang: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Step {
     advance_ms: u64,
+    detach: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +140,9 @@ pub(crate) fn run(
     Ok(ProbeOutput::LlmClassifier(Output(Box::new(fields))))
 }
 
+type Detached<'future> =
+    Pin<Box<dyn Future<Output = Result<ClassifierOutcome, ClassifierError>> + 'future>>;
+
 async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let completion = Arc::new(Completion::new(payload.replies.clone()));
     let clock = Arc::new(AtomicU64::new(0));
@@ -145,37 +157,64 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     } else {
         payload.steps.clone()
     };
-    let mut fields = Fields::default();
-    for step in steps {
-        clock.fetch_add(step.advance_ms, Ordering::SeqCst);
-        let request = ClassifierRequest {
+    let task = encrypted_task(payload)?;
+    let requests: Vec<ClassifierRequest<'_>> = steps
+        .iter()
+        .map(|_step| ClassifierRequest {
             prompt: &payload.prompt,
             system_prompt: None,
             request_kwargs: payload.request_kwargs.as_ref(),
             messages: &messages,
             markers: &[],
-            encrypted_task: None,
-        };
-        match service.classify(&request).await {
-            Ok(outcome) => fields.outcomes.push(outcome_of(&outcome)),
-            Err(ClassifierError::Cancelled) => fields.outcomes.push(Outcome {
-                tier: None,
-                score: None,
-                signals: Vec::new(),
-                cause: None,
-                cost: None,
-                cancelled: true,
-            }),
-            Err(error) => return Err(invalid(&error)),
+            encrypted_task: task.as_ref(),
+        })
+        .collect();
+    let mut results: Vec<Option<Outcome>> = steps.iter().map(|_step| None).collect();
+    let mut pending: Vec<(usize, Detached<'_>)> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        clock.fetch_add(step.advance_ms, Ordering::SeqCst);
+        let mut call: Detached<'_> = Box::pin(service.classify(&requests[index]));
+        if step.detach {
+            // poll the call once so it reaches its provider await, then keep it in flight
+            let polled = poll_fn(|cx| match call.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(Some(result)),
+                Poll::Pending => Poll::Ready(None),
+            })
+            .await;
+            match polled {
+                Some(result) => results[index] = Some(recorded(result)?),
+                None => pending.push((index, call)),
+            }
+        } else {
+            results[index] = Some(recorded(call.await)?);
         }
     }
-    fields.calls = completion.calls().iter().map(call_out).collect();
-    Ok(fields)
+    completion.release.notify_waiters();
+    for (index, call) in pending {
+        results[index] = Some(recorded(call.await)?);
+    }
+    let calls: Vec<CallOut> = completion.calls().iter().map(call_out).collect();
+    Ok(Fields {
+        outcomes: results.into_iter().flatten().collect(),
+        calls,
+    })
+}
+
+fn recorded(result: Result<ClassifierOutcome, ClassifierError>) -> Result<Outcome, OperationError> {
+    match result {
+        Ok(outcome) => Ok(outcome_of(&outcome)),
+        Err(ClassifierError::Cancelled) => Ok(Outcome {
+            cancelled: true,
+            ..Outcome::default()
+        }),
+        Err(error) => Err(invalid(&error)),
+    }
 }
 
 struct Completion {
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<ClassifierCall>>,
+    release: Notify,
 }
 
 impl Completion {
@@ -183,6 +222,7 @@ impl Completion {
         Self {
             replies: Mutex::new(VecDeque::from(replies)),
             calls: Mutex::new(Vec::new()),
+            release: Notify::new(),
         }
     }
 
@@ -210,6 +250,9 @@ impl ClassifierCompletion for Completion {
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .unwrap_or_default();
+        if reply.hang {
+            self.release.notified().await;
+        }
         if reply.timeout {
             return Err(ClassifierCallError::Timeout);
         }

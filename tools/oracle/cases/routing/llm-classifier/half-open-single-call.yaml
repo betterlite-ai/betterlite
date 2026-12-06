@@ -10,9 +10,10 @@ probes:
         prompt: ""
         steps:
           - {}
-          - {advance_ms: 2100}
+          - {advance_ms: 2100, detach: true}
           - {}
           - {}
         replies:
           - {timeout: true}
-          - {timeout: true}
+          - {timeout: true, hang: true}
+          - {tier: COMPLEX}

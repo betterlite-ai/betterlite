@@ -27,10 +27,12 @@ class Reply(Strict):
     tier: str | None = None
     cost: str | None = None
     timeout: bool = False
+    hang: bool = False
 
 
 class Step(Strict):
     advance_ms: int = 0
+    detach: bool = False
 
 
 class Outcome(Strict):
@@ -60,7 +62,8 @@ class CallArgs(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore")
 
     model: str
-    messages: list[dict[str, JsonValue]]
+    messages: list[dict[str, JsonValue]] = Field(default_factory=list)
+    input_items: list[JsonValue] = Field(default_factory=list, alias="input")
     metadata: dict[str, JsonValue]
     proxy_server_request: dict[str, JsonValue]
     turn_off_message_logging: bool | None = None
@@ -105,6 +108,27 @@ def part_kinds(messages: list[dict[str, JsonValue]]) -> list[str]:
     return kinds
 
 
+def input_part_kinds(items: list[JsonValue]) -> list[str]:
+    item = items[-1] if items else None
+    if not isinstance(item, dict):
+        return []
+    content = item.get("content")
+    if not isinstance(content, list):
+        return []
+    kinds: list[str] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if isinstance(kind, str):
+            kinds.append(kind)
+    return kinds
+
+
+def call_parts(args: CallArgs) -> list[str]:
+    return input_part_kinds(args.input_items) if args.input_items else part_kinds(args.messages)
+
+
 def call_out(args: CallArgs) -> CallOut:
     return CallOut(
         model=args.model,
@@ -112,7 +136,7 @@ def call_out(args: CallArgs) -> CallOut:
         session_id=args.litellm_session_id,
         logging_off=args.turn_off_message_logging,
         masked=args.proxy_server_request.get("originating_request_masked"),
-        user_parts=part_kinds(args.messages),
+        user_parts=call_parts(args),
     )
 
 
@@ -120,13 +144,16 @@ class ScriptedProvider:
     def __init__(self, replies: list[Reply]) -> None:
         self.replies: list[Reply] = list(replies)
         self.calls: list[CallOut] = []
+        self.release: asyncio.Event = asyncio.Event()
 
-    async def acompletion(self, **kwargs: object) -> FakeResponse:
+    async def answer(self, kwargs: object) -> FakeResponse:
         args = CallArgs.model_validate(kwargs)
         self.calls.append(call_out(args))
         if not self.replies:
             raise ValueError("the scripted classifier has no reply left")
         reply = self.replies.pop(0)
+        if reply.hang:
+            await self.release.wait()
         if reply.timeout:
             raise TimeoutError("the classifier call timed out")
         if reply.tier is None:
@@ -134,9 +161,15 @@ class ScriptedProvider:
         cost = None if reply.cost is None else float(reply.cost)
         return FakeResponse(f'{{"tier": "{reply.tier}"}}', cost)
 
+    async def acompletion(self, **kwargs: object) -> FakeResponse:
+        return await self.answer(kwargs)
+
+    async def aresponses(self, **kwargs: object) -> FakeResponse:
+        return await self.answer(kwargs)
+
 
 class ProbeRouter(ComplexityRouter):
-    def classify(
+    async def classify(
         self,
         kind: Literal["llm", "heuristic_first", "hybrid"],
         prompt: str,
@@ -144,14 +177,24 @@ class ProbeRouter(ComplexityRouter):
         messages: list[dict[str, JsonValue]] | None,
     ) -> ClassificationOutcome:
         if kind == "heuristic_first":
-            return asyncio.run(
-                self._classify_heuristic_first(prompt, None, request_kwargs, messages)
-            )
+            return await self._classify_heuristic_first(prompt, None, request_kwargs, messages)
         if kind == "hybrid":
-            return asyncio.run(self._classify_hybrid(prompt, None, request_kwargs, messages))
-        return asyncio.run(
-            self._llm_classifier_outcome(prompt, None, request_kwargs, messages)
-        )
+            return await self._classify_hybrid(prompt, None, request_kwargs, messages)
+        return await self._llm_classifier_outcome(prompt, None, request_kwargs, messages)
+
+
+def outcome_of(outcome: ClassificationOutcome) -> Outcome:
+    return Outcome(
+        tier=_TIER.validate_python(outcome.tier).name,
+        score=None if outcome.score is None else f"{outcome.score:.6f}",
+        signals=list(outcome.signals),
+        cause=outcome.cause,
+        cost=None if outcome.classifier_cost is None else f"{outcome.classifier_cost:.6f}",
+    )
+
+
+def advance(millis: int) -> None:
+    time.sleep(millis / 1000)
 
 
 class LlmClassifier(Operation):
@@ -170,33 +213,39 @@ class LlmClassifier(Operation):
     @override
     def run(self) -> Output:
         provider = ScriptedProvider(self.replies)
+        litellm_router = Router()
         router = ProbeRouter(
             model_name="probe",
-            litellm_router_instance=Router(),
+            litellm_router_instance=litellm_router,
             complexity_router_config=self.probe_config(),
         )
-        outcomes: list[Outcome] = []
-        with patch.object(Router, "acompletion", provider.acompletion):
-            for step in self.steps or [Step()]:
-                if step.advance_ms:
-                    time.sleep(step.advance_ms / 1000)
-                outcome = router.classify(
-                    self.kind, self.prompt, self.call_kwargs(), self.image_messages()
-                )
-                outcomes.append(
-                    Outcome(
-                        tier=_TIER.validate_python(outcome.tier).name,
-                        score=None if outcome.score is None else f"{outcome.score:.6f}",
-                        signals=list(outcome.signals),
-                        cause=outcome.cause,
-                        cost=(
-                            None
-                            if outcome.classifier_cost is None
-                            else f"{outcome.classifier_cost:.6f}"
-                        ),
-                    )
-                )
+        with (
+            patch.object(litellm_router, "acompletion", provider.acompletion),
+            patch.object(litellm_router, "aresponses", provider.aresponses),
+        ):
+            outcomes = asyncio.run(self.drive(router, provider))
         return Output(outcomes=outcomes, calls=provider.calls)
+
+    async def drive(self, router: ProbeRouter, provider: ScriptedProvider) -> list[Outcome]:
+        steps = self.steps or [Step()]
+        results: list[Outcome | None] = [None] * len(steps)
+        pending: list[tuple[int, asyncio.Task[ClassificationOutcome]]] = []
+        for index, step in enumerate(steps):
+            if step.advance_ms:
+                advance(step.advance_ms)
+            task = asyncio.create_task(
+                router.classify(self.kind, self.prompt, self.call_kwargs(), self.image_messages())
+            )
+            if step.detach:
+                # let the call reach its provider await, then keep it in flight
+                await asyncio.sleep(0)
+                pending.append((index, task))
+            else:
+                results[index] = outcome_of(await task)
+        provider.release.set()
+        for index, task in pending:
+            results[index] = outcome_of(await task)
+        return [result for result in results if result is not None]
 
     def probe_config(self) -> dict[str, object]:
         tiers: dict[str, object] = {
