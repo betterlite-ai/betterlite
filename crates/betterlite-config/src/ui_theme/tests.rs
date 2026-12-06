@@ -25,7 +25,7 @@ fn loads_ui_theme_settings() {
     let source = "litellm_settings:\n  ui_theme_config:\n    logo_url: https://cdn.example.com/logo.png\n    logo_url_dark: /srv/theme/dark.png\n    favicon_url: null\n";
     let env = environment(&[
         (UI_LOGO_PATH, "https://env.example.com/logo.png"),
-        (UI_LOGO_PATH_DARK, ""),
+        (UI_LOGO_PATH_DARK, "https://env.example.com/dark.png"),
         (LITELLM_FAVICON_URL, "https://env.example.com/favicon.ico"),
     ]);
     let settings = load_ui_theme_settings(source, &env).expect("the config loads");
@@ -42,9 +42,24 @@ fn loads_ui_theme_settings() {
         settings.environment.logo_url.as_deref(),
         Some("https://env.example.com/logo.png")
     );
-    assert_eq!(settings.environment.logo_url_dark, None);
+    assert_eq!(
+        settings.environment.logo_url_dark.as_deref(),
+        Some("https://env.example.com/dark.png")
+    );
     assert_eq!(
         settings.environment.favicon_url.as_deref(),
+        Some("https://env.example.com/favicon.ico")
+    );
+    assert_eq!(
+        settings.environment.field(LOGO_URL),
+        Some("https://env.example.com/logo.png")
+    );
+    assert_eq!(
+        settings.environment.field(LOGO_URL_DARK),
+        Some("https://env.example.com/dark.png")
+    );
+    assert_eq!(
+        settings.environment.field(FAVICON_URL),
         Some("https://env.example.com/favicon.ico")
     );
     let dumped = settings.stored.values();
@@ -54,8 +69,29 @@ fn loads_ui_theme_settings() {
             "https://cdn.example.com/logo.png".to_owned()
         ))
     );
+    assert_eq!(
+        dumped.get(LOGO_URL_DARK),
+        Some(&JsonValue::String("/srv/theme/dark.png".to_owned()))
+    );
     assert_eq!(dumped.get(FAVICON_URL), Some(&JsonValue::Null));
+    assert_eq!(
+        settings.stored.set_values().get(LOGO_URL_DARK),
+        Some(&JsonValue::String("/srv/theme/dark.png".to_owned()))
+    );
     assert_eq!(settings.stored.set_values().get(FAVICON_URL), None);
+}
+
+#[test]
+fn loads_ui_theme_settings_treats_an_empty_environment_value_as_unset() {
+    let env = environment(&[
+        (UI_LOGO_PATH, ""),
+        (UI_LOGO_PATH_DARK, ""),
+        (LITELLM_FAVICON_URL, ""),
+    ]);
+    let settings = load_ui_theme_settings("{}", &env).expect("the empty config loads");
+    assert_eq!(settings.environment.field(LOGO_URL), None);
+    assert_eq!(settings.environment.field(LOGO_URL_DARK), None);
+    assert_eq!(settings.environment.field(FAVICON_URL), None);
 }
 
 #[test]
@@ -77,11 +113,21 @@ fn loads_ui_theme_settings_reads_a_null_block_as_defaults() {
 
 #[test]
 fn loads_ui_theme_settings_ignores_other_litellm_settings() {
-    let source = "litellm_settings:\n  num_retries: 3\n  ui_theme_config:\n    logo_url: https://cdn.example.com/logo.png\n";
+    let source = "litellm_settings:\n  num_retries: 3\n  ui_theme_config:\n    logo_url: https://cdn.example.com/logo.png\n    favicon_url: https://cdn.example.com/favicon.ico\n";
     let settings = load_ui_theme_settings(source, &BTreeMap::new()).expect("the config loads");
     assert_eq!(
         settings.stored.logo_url.as_deref(),
         Some("https://cdn.example.com/logo.png")
+    );
+    assert_eq!(
+        settings.stored.field(FAVICON_URL),
+        Some("https://cdn.example.com/favicon.ico")
+    );
+    assert_eq!(
+        settings.stored.values().get(FAVICON_URL),
+        Some(&JsonValue::String(
+            "https://cdn.example.com/favicon.ico".to_owned()
+        ))
     );
 }
 
