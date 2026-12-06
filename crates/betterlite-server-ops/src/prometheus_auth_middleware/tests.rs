@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::body::to_bytes;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::middleware::from_fn_with_state;
@@ -80,7 +81,7 @@ impl MetricsAuthenticator for ReplayAuth {
         request: Request<Body>,
     ) -> Result<Request<Body>, MetricsAuthError> {
         let (parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.unwrap();
+        let bytes = to_bytes(body, BODY_LIMIT).await.unwrap();
         *self.seen.lock().unwrap() = bytes.to_vec();
         Ok(Request::from_parts(parts, Body::from(bytes)))
     }
@@ -117,7 +118,7 @@ fn get_request(uri: &str) -> Request<Body> {
 }
 
 async fn body_bytes(response: Response) -> Vec<u8> {
-    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+    to_bytes(response.into_body(), BODY_LIMIT)
         .await
         .unwrap()
         .to_vec()
@@ -272,6 +273,26 @@ async fn prometheus_auth_leaves_a_lookalike_path_alone() {
     assert_eq!(denying.calls.load(Ordering::Acquire), 0);
 }
 
+// a raw path keeps its %2F, so the route check skips auth and the router answers no scrape either
+#[tokio::test]
+async fn prometheus_auth_treats_a_percent_encoded_path_as_unmatched() {
+    let denying = DenyingAuth::new("the API key is not valid");
+    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let middleware = PrometheusAuthMiddleware {
+        require_auth: true,
+        authenticator: port,
+    };
+    let response = auth_app(middleware)
+        .oneshot(get_request("/metrics%2Fcpu"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(denying.calls.load(Ordering::Acquire), 0);
+    let router = metrics_router(counter_registry(), None).unwrap();
+    let scrape = router.oneshot(get_request("/metrics%2Fcpu")).await.unwrap();
+    assert_eq!(scrape.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn prometheus_auth_authenticates_a_request_with_a_query() {
     let denying = DenyingAuth::new("the API key is not valid");
@@ -325,10 +346,7 @@ async fn prometheus_auth_replays_the_body_the_authenticator_read() {
     let response = auth_app(middleware).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_text(response).await, "scrape=1");
-    assert_eq!(
-        replay.seen.lock().unwrap().as_slice(),
-        "scrape=1".as_bytes()
-    );
+    assert_eq!(replay.seen.lock().unwrap().as_slice(), b"scrape=1");
 }
 
 #[tokio::test]
