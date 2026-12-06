@@ -209,9 +209,10 @@ class ScriptedPage:
             metadata = await resolve(
                 cast("Sequence[DailySpendRecord]", records)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L96-L143
             )
-        self.result = JSON.validate_python(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L886-L976
-            {"endpoint": endpoint_payload(call), "metadata": metadata}
-        )
+        payload: JsonValue = JSON.validate_python(endpoint_payload(call))
+        metadata_json: JsonValue = JSON.validate_python(metadata)
+        answer: dict[str, JsonValue] = {"endpoint": payload, "metadata": metadata_json}
+        self.result = JSON.validate_python(answer)
         return AnalyticsPage(results=[])
 
 
