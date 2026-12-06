@@ -257,7 +257,8 @@ async fn create_paths_are_registered(#[case] path: &str) {
 #[tokio::test]
 async fn block_paths_are_registered(#[case] path: &str) {
     let cache = Arc::new(RecordingCache::default());
-    let cache_port: Arc<dyn EndUserCacheEviction> = Arc::clone(&cache);
+    let cache_handle: Arc<RecordingCache> = Arc::clone(&cache);
+    let cache_port: Arc<dyn EndUserCacheEviction> = cache_handle;
     let application = http::mount(Arc::new(state(
         Some(Arc::new(StoredCustomer {
             response: customer("case-user"),
