@@ -1,12 +1,15 @@
 #![cfg(test)]
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
+use betterlite_db::team_repository::decoder::TeamRecord;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
 
 use crate::team_models::error::TeamModelsError;
 use crate::team_models::request::TeamModelsRequest;
 use crate::team_models::service::{team_model_add, team_model_delete};
+use crate::team_models::store::{TeamModelStore, TeamModelStoreError};
 
 use self::support::{FakeCache, FakeRow, FakeStore, access, caller, plain_user, proxy_admin};
 
@@ -355,4 +358,61 @@ fn detail_names_only_the_declared_failures() {
         Some("Team not found, passed team_id=team-1")
     );
     assert!(TeamModelsError::AccessLookup.detail().is_none());
+}
+
+struct NoWrite<'a> {
+    inner: &'a FakeStore,
+}
+
+#[async_trait]
+impl TeamModelStore for NoWrite<'_> {
+    async fn find_team(&self, team_id: &str) -> Result<Option<TeamRecord>, TeamModelStoreError> {
+        self.inner.find_team(team_id).await
+    }
+
+    async fn append_models(
+        &self,
+        team_id: &str,
+        models: &[String],
+    ) -> Result<(), TeamModelStoreError> {
+        self.inner.append_models(team_id, models).await
+    }
+
+    async fn write_updated_at(
+        &self,
+        team_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
+        self.inner.write_updated_at(team_id, now).await
+    }
+
+    async fn write_models(
+        &self,
+        _team_id: &str,
+        _models: &[String],
+        _now: DateTime<Utc>,
+    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn a_missing_delete_write_is_not_found() {
+    let store = FakeStore::with_models("team-1", Some(strings(&["a"])));
+    let cache = FakeCache::working();
+    let error = team_model_delete(
+        Some(&NoWrite { inner: &store }),
+        Some(&access(None)),
+        &cache,
+        &proxy_admin(),
+        &request(&["a"]),
+        now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, TeamModelsError::TeamNotFound { .. }));
+    assert!(
+        cache.seen().is_none(),
+        "a failed write never reaches the cache"
+    );
 }
