@@ -162,9 +162,10 @@ where
     }
 }
 
-fn log_error<Access: StdError + Send + Sync + 'static>(
-    failure: LogError,
-) -> ExecutionError<Access> {
+fn log_error<Access>(failure: LogError) -> ExecutionError<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match failure {
         LogError::Guardrail(hook) => ExecutionError::Guardrail(hook),
         LogError::Cancelled => ExecutionError::Cancelled,

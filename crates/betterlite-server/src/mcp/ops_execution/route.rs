@@ -78,11 +78,10 @@ pub struct Routed {
 }
 
 #[must_use]
-pub fn strip_known_server_prefix<R: Routing>(
-    routing: &R,
-    name: &str,
-    server: &MCPServer,
-) -> String {
+pub fn strip_known_server_prefix<R>(routing: &R, name: &str, server: &MCPServer) -> String
+where
+    R: Routing,
+{
     let prefixes = routing.prefixes_of(server);
     match match_known_server_prefix(name, &prefixes, routing.policy()) {
         Some((_prefix, bare)) => bare,
@@ -91,12 +90,15 @@ pub fn strip_known_server_prefix<R: Routing>(
 }
 
 // LiteLLM's _execute_mcp_tool routing block, up to the server-level permission check
-pub fn resolve<R: Routing>(
+pub fn resolve<R>(
     routing: &R,
     name: &str,
     allowed: &[MCPServer],
     requested_server_id: Option<&str>,
-) -> Result<Routed, McpHttpError> {
+) -> Result<Routed, McpHttpError>
+where
+    R: Routing,
+{
     let policy = routing.policy();
     // B8195 owns the display-name reverse map; the sorted collision winner is its decision
     let name = resolve_display_name(name, allowed, policy);
@@ -141,7 +143,10 @@ pub fn resolve<R: Routing>(
     })
 }
 
-fn all_prefixes<R: Routing>(routing: &R) -> BTreeSet<String> {
+fn all_prefixes<R>(routing: &R) -> BTreeSet<String>
+where
+    R: Routing,
+{
     let mut prefixes = BTreeSet::new();
     for server in routing.registry_servers() {
         for prefix in routing.prefixes_of(server) {
@@ -153,13 +158,16 @@ fn all_prefixes<R: Routing>(routing: &R) -> BTreeSet<String> {
 
 type Owner = (Option<MCPServer>, String, String);
 
-fn resolve_owner<R: Routing>(
+fn resolve_owner<R>(
     routing: &R,
     name: &str,
     split: (String, String),
     requested: Option<&MCPServer>,
     name_is_prefixed: bool,
-) -> Result<Owner, McpHttpError> {
+) -> Result<Owner, McpHttpError>
+where
+    R: Routing,
+{
     let (split_tool_name, split_server_name) = split;
     if let Some(server) = requested.filter(|_requested| !name_is_prefixed) {
         return Ok((
@@ -196,11 +204,10 @@ fn resolve_owner<R: Routing>(
     Ok((Some(owner), server_name, original_tool_name))
 }
 
-fn prefixed_candidates<R: Routing>(
-    routing: &R,
-    requested: &MCPServer,
-    name: &str,
-) -> Option<MCPServer> {
+fn prefixed_candidates<R>(routing: &R, requested: &MCPServer, name: &str) -> Option<MCPServer>
+where
+    R: Routing,
+{
     for prefix in routing.prefixes_of(requested) {
         let candidate = add_server_prefix_to_name(name, &prefix, &routing.policy().separator);
         if let Some(server) = routing.server_for_tool_name(&candidate) {
@@ -229,13 +236,16 @@ pub fn tool_allowed(allowed: &[MCPServer], server_name: &str) -> bool {
 
 // LiteLLM's _get_standard_logging_mcp_tool_call
 #[must_use]
-pub fn standard_logging_call<R: Routing>(
+pub fn standard_logging_call<R>(
     routing: &R,
     name: &str,
     arguments: &ToolArguments,
     server_name: &str,
     session_id: Option<String>,
-) -> StandardLoggingMcpToolCall {
+) -> StandardLoggingMcpToolCall
+where
+    R: Routing,
+{
     let lookup_name = if server_name.is_empty() {
         name.to_owned()
     } else {
@@ -255,12 +265,15 @@ pub fn standard_logging_call<R: Routing>(
 
 // LiteLLM's warm-up gate: a server the caller may reach that does not yet expose the tool in its cache
 #[must_use]
-pub fn needs_warm_up<R: Routing>(
+pub fn needs_warm_up<R>(
     routing: &R,
     server: Option<&MCPServer>,
     tool_name: &str,
     allowed: &[MCPServer],
-) -> bool {
+) -> bool
+where
+    R: Routing,
+{
     let Some(server) = server else {
         return false;
     };

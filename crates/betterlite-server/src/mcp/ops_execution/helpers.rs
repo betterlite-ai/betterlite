@@ -17,10 +17,10 @@ use crate::mcp::upstream_auth::RawHeaders;
 use crate::mcp::upstream_client::resolution::identity;
 
 // LiteLLM's routing plus server-level permission check, before the display-name and owner lookups run
-pub(super) fn resolve_for_call<R: Routing>(
-    routing: &R,
-    call: &Call<'_>,
-) -> Result<Routed, McpHttpError> {
+pub(super) fn resolve_for_call<R>(routing: &R, call: &Call<'_>) -> Result<Routed, McpHttpError>
+where
+    R: Routing,
+{
     let routed = resolve(
         routing,
         call.name,
@@ -62,9 +62,12 @@ pub(super) fn server_name<'call>(server: &'call MCPServer, routed_name: &'call s
     }
 }
 
-pub(super) fn user_id<Access: StdError + Send + Sync + 'static>(
+pub(super) fn user_id<Access>(
     auth: Option<&UserAPIKeyAuth>,
-) -> Result<Option<String>, ExecutionError<Access>> {
+) -> Result<Option<String>, ExecutionError<Access>>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match auth {
         None => Ok(None),
         Some(value) => identity(Some(value))
@@ -73,10 +76,14 @@ pub(super) fn user_id<Access: StdError + Send + Sync + 'static>(
     }
 }
 
-pub(super) fn byok_challenge<Store: CredentialRead, Access: StdError + Send + Sync + 'static>(
+pub(super) fn byok_challenge<Store, Access>(
     checks: &ByokChecks<'_, Store>,
     server: &MCPServer,
-) -> ExecutionError<Access> {
+) -> ExecutionError<Access>
+where
+    Store: CredentialRead,
+    Access: StdError + Send + Sync + 'static,
+{
     let error = ByokError::Challenge {
         status: 401,
         detail: ChallengeDetail {

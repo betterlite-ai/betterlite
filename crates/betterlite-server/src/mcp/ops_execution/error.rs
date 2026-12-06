@@ -139,9 +139,10 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 }
 
-fn precheck_response<Access: StdError + Send + Sync + 'static>(
-    error: &PreCheckError<Access>,
-) -> Option<McpHttpError> {
+fn precheck_response<Access>(error: &PreCheckError<Access>) -> Option<McpHttpError>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match error {
         PreCheckError::Check(CheckError::Denied(denial)) => Some(denial.clone()),
         PreCheckError::Check(CheckError::Hooks(_)) => None,
@@ -160,9 +161,10 @@ fn precheck_response<Access: StdError + Send + Sync + 'static>(
     }
 }
 
-fn server_error<Access: StdError + Send + Sync + 'static>(
-    error: &PreCheckError<Access>,
-) -> McpHttpError {
+fn server_error<Access>(error: &PreCheckError<Access>) -> McpHttpError
+where
+    Access: StdError + Send + Sync + 'static,
+{
     McpHttpError {
         status: INTERNAL_STATUS,
         detail: JsonValue::String(error.to_string()),
@@ -187,11 +189,14 @@ fn upstream_response(error: &UpstreamAuthError) -> McpHttpError {
     }
 }
 
-fn challenge<Access: StdError + Send + Sync + 'static>(
+fn challenge<Access>(
     status: u16,
     detail: JsonValue,
     headers: Vec<(String, String)>,
-) -> ExecutionError<Access> {
+) -> ExecutionError<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     let message = detail_message(&detail);
     ExecutionError::Http {
         response: McpHttpError {

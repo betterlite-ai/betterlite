@@ -142,18 +142,20 @@ fn prefix_server<'call>(call: &'call Call<'_>, routed: &'call Routed) -> Option<
         .find(|server| server.fields.name == routed.server_name)
 }
 
-fn required_server<Access: StdError + Send + Sync + 'static>(
-    routed: &Routed,
-) -> Result<&MCPServer, ExecutionError<Access>> {
+fn required_server<Access>(routed: &Routed) -> Result<&MCPServer, ExecutionError<Access>>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match routed.mcp_server.as_ref() {
         Some(server) => Ok(server),
         None => Err(ExecutionError::server_unavailable(&routed.name)),
     }
 }
 
-pub(super) fn managed_error<Access: StdError + Send + Sync + 'static>(
-    error: ManagedError,
-) -> ExecutionError<Access> {
+pub(super) fn managed_error<Access>(error: ManagedError) -> ExecutionError<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match error {
         ManagedError::UpstreamAuth(error) => ExecutionError::UpstreamAuth(error),
         ManagedError::Failed(message) => ExecutionError::internal("MCPError", message),
