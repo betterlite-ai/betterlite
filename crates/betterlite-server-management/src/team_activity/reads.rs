@@ -5,10 +5,10 @@ use crate::team_activity::error::TeamActivityError;
 use crate::team_fields::tables::{raw_team_table, team_table};
 use crate::team_list_query::read::find_teams as find_team_rows;
 
-// _team_db.find_many(where={"team_id": {"in": list(team_ids_list)}})
-const TEAMS_IN_SQL: &str = "SELECT row_to_json(team)::TEXT FROM \"LiteLLM_TeamTable\" team WHERE team.\"team_id\" = ANY($1::text[])";
+// _team_db.find_many(where={"team_id": {"in": list(team_ids_list)}}); narrower than the stored row, so its null array columns never fail the decoder
+const TEAMS_IN_SQL: &str = "SELECT row_to_json(team)::TEXT FROM (SELECT team_id, team_alias, members_with_roles, team_member_permissions FROM \"LiteLLM_TeamTable\" WHERE team_id = ANY($1::text[])) team";
 // _team_db.find_many() when the requested team list is falsey
-const ALL_TEAMS_SQL: &str = "SELECT row_to_json(team)::TEXT FROM \"LiteLLM_TeamTable\" team";
+const ALL_TEAMS_SQL: &str = "SELECT row_to_json(team)::TEXT FROM (SELECT team_id, team_alias, members_with_roles, team_member_permissions FROM \"LiteLLM_TeamTable\") team";
 // _tokens_db.find_many(where={"user_id": user_api_key_dict.user_id})
 const USER_TOKENS_SQL: &str =
     "SELECT \"token\" FROM \"LiteLLM_VerificationToken\" WHERE \"user_id\" IS NOT DISTINCT FROM $1";

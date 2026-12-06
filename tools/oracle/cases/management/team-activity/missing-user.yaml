@@ -12,6 +12,7 @@ request:
 upstream: []
 database:
   seed:
+    users: [{user_id: ghost}]
     keys: [{token: sk-ghost-token, user_id: ghost}]
     teams: [{team_id: team-red, team_alias: Red}]
     daily_usage:

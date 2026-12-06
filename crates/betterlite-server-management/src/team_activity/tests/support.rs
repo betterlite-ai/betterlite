@@ -173,14 +173,14 @@ fn members_json(roster: &[(&str, &str)]) -> String {
 
 pub(super) fn team_insert(team_id: &str, team_alias: &str, roster: &[(&str, &str)]) -> String {
     format!(
-        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, team_alias, members_with_roles) VALUES ('{team_id}', '{team_alias}', '[{}]'::jsonb);",
+        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, team_alias, admins, members, members_with_roles, models) VALUES ('{team_id}', '{team_alias}', ARRAY[]::text[], ARRAY[]::text[], '[{}]'::jsonb, ARRAY[]::text[]);",
         members_json(roster)
     )
 }
 
 pub(super) fn team_insert_without_alias(team_id: &str) -> String {
     format!(
-        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, members_with_roles) VALUES ('{team_id}', '[]'::jsonb);"
+        "INSERT INTO \"LiteLLM_TeamTable\" (team_id, admins, members, members_with_roles, models) VALUES ('{team_id}', ARRAY[]::text[], ARRAY[]::text[], '[]'::jsonb, ARRAY[]::text[]);"
     )
 }
 
