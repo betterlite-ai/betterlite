@@ -16,10 +16,13 @@ fn update_request(text: &str) -> AccessGroupUpdateRequest {
     AccessGroupUpdateRequest::from_value(&fixture(text)).expect("the update request parses")
 }
 
-fn carries<T: MemberRow>(rows: &[T], row_id: &str, access_group_id: &str) -> bool {
+fn carries<T>(rows: &[T], row_id: &str, access_group_id: &str) -> bool
+where
+    T: MemberRow,
+{
     rows.iter()
         .find(|row| row.owner() == row_id)
-        .and_then(|row| row.groups().as_deref())
+        .and_then(|row| row.groups())
         .unwrap_or_default()
         .contains(&access_group_id.to_owned())
 }

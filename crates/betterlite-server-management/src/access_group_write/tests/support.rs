@@ -159,7 +159,8 @@ pub(crate) async fn response_parts(response: Response) -> (u16, Json) {
 }
 
 pub(crate) fn snapshot(database: &FakeDatabase) -> Json {
-    serde_json::to_value(database.snapshot()).expect("the snapshot serializes")
+    let serialized = serde_json::to_string(&database.snapshot()).expect("the snapshot serializes");
+    serde_json::from_str(&serialized).expect("the snapshot reads back")
 }
 
 pub(crate) fn fixture(text: &str) -> Json {

@@ -16,8 +16,7 @@ use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
 use crate::access_group_read::protocols::records::{AccessGroupRecord, AgentRecord};
 use crate::access_group_read::protocols::tables::{
-    AccessGroupTable as _, AccessGroupTx as _, AgentTable as _, KeyTable as _, TeamTable as _,
-    TeamWhere,
+    AccessGroupTable as _, AccessGroupTx as _, AgentTable as _, KeyTable, TeamTable, TeamWhere,
 };
 use crate::access_group_read::types::{AccessGroupCreateRequest, AccessGroupUpdateRequest};
 use crate::access_group_write::database::{
@@ -105,6 +104,49 @@ fn updated_membership(
     groups
 }
 
+async fn change_team_membership<Table>(
+    table: &Table,
+    ids: &[String],
+    access_group_id: &str,
+    direction: MembershipDirection,
+) -> Result<(), AccessGroupWriteError>
+where
+    Table: TeamTable,
+{
+    for team_id in ids {
+        let Some(team) = table.find(team_id).await? else {
+            continue;
+        };
+        let groups = updated_membership(team.access_group_ids, access_group_id, direction);
+        table.set_access_group_ids(team_id, &groups).await?;
+    }
+    Ok(())
+}
+
+async fn change_key_membership<Table>(
+    table: &Table,
+    access_group_id: &str,
+    direction: MembershipDirection,
+    ids: &[String],
+) -> Result<(), AccessGroupWriteError>
+where
+    Table: KeyTable,
+{
+    let mut rows: Vec<(String, Vec<String>)> = Vec::with_capacity(ids.len());
+    for token in ids {
+        if let Some(key) = table.find(token).await? {
+            rows.push((
+                token.clone(),
+                updated_membership(key.access_group_ids, access_group_id, direction),
+            ));
+        }
+    }
+    for (token, groups) in rows {
+        table.set_access_group_ids(&token, &groups).await?;
+    }
+    Ok(())
+}
+
 impl TransactionEffects for TestEffects {
     async fn change_membership<C>(
         &self,
@@ -126,28 +168,13 @@ impl TransactionEffects for TestEffects {
         match target {
             MemberTarget::Team => {
                 let table = tx.litellm_teamtable();
-                for team_id in ids {
-                    let Some(team) = table.find(team_id).await? else {
-                        continue;
-                    };
-                    let groups =
-                        updated_membership(team.access_group_ids, access_group_id, direction);
-                    table.set_access_group_ids(team_id, &groups).await?;
-                }
+                change_team_membership(&table, ids, access_group_id, direction).await
             }
             MemberTarget::Key => {
                 let table = tx.litellm_verificationtoken();
-                for token in ids {
-                    let Some(key) = table.find(token).await? else {
-                        continue;
-                    };
-                    let groups =
-                        updated_membership(key.access_group_ids, access_group_id, direction);
-                    table.set_access_group_ids(token, &groups).await?;
-                }
+                change_key_membership(&table, access_group_id, direction, ids).await
             }
         }
-        Ok(())
     }
 
     async fn detach_agents<C>(
@@ -212,7 +239,7 @@ impl PostCommitEffects for TestEffects {
     }
 }
 
-fn cache_label(target: MemberTarget, direction: MembershipDirection) -> &'static str {
+const fn cache_label(target: MemberTarget, direction: MembershipDirection) -> &'static str {
     match (target, direction) {
         (MemberTarget::Team, MembershipDirection::Add) => "team_caches:add",
         (MemberTarget::Team, MembershipDirection::Remove) => "team_caches:remove",
@@ -266,26 +293,29 @@ where
     groups(row).unwrap_or_default()
 }
 
-async fn team_groups<C: GenericClient + Sync>(
-    tables: &PgAccessGroupTables<'_, C>,
-    team_id: &str,
-) -> Vec<String> {
+async fn team_groups<C>(tables: &PgAccessGroupTables<'_, C>, team_id: &str) -> Vec<String>
+where
+    C: GenericClient + Sync,
+{
     let table = tables.litellm_teamtable();
     member_groups(table.find(team_id), |team| team.access_group_ids).await
 }
 
-async fn key_groups<C: GenericClient + Sync>(
-    tables: &PgAccessGroupTables<'_, C>,
-    token: &str,
-) -> Vec<String> {
+async fn key_groups<C>(tables: &PgAccessGroupTables<'_, C>, token: &str) -> Vec<String>
+where
+    C: GenericClient + Sync,
+{
     let table = tables.litellm_verificationtoken();
     member_groups(table.find(token), |key| key.access_group_ids).await
 }
 
-async fn stored_group<C: GenericClient + Sync>(
+async fn stored_group<C>(
     tables: &PgAccessGroupTables<'_, C>,
     access_group_id: &str,
-) -> Option<AccessGroupRecord> {
+) -> Option<AccessGroupRecord>
+where
+    C: GenericClient + Sync,
+{
     tables
         .litellm_accessgrouptable()
         .find_by_id(access_group_id)
@@ -293,10 +323,10 @@ async fn stored_group<C: GenericClient + Sync>(
         .expect("the access group query runs")
 }
 
-async fn agent_groups<C: GenericClient + Sync>(
-    tables: &PgAccessGroupTables<'_, C>,
-    agent_id: &str,
-) -> Vec<String> {
+async fn agent_groups<C>(tables: &PgAccessGroupTables<'_, C>, agent_id: &str) -> Vec<String>
+where
+    C: GenericClient + Sync,
+{
     let statement = r#"SELECT "access_group_ids" FROM "LiteLLM_AgentsTable" WHERE "agent_id" = $1"#;
     let rows = tables
         .client
@@ -369,10 +399,10 @@ fn assert_created_fields(created: &AccessGroupRecord) {
     );
 }
 
-async fn assert_created<C: GenericClient + Sync>(
-    tables: &PgAccessGroupTables<'_, C>,
-    created: &AccessGroupRecord,
-) {
+async fn assert_created<C>(tables: &PgAccessGroupTables<'_, C>, created: &AccessGroupRecord)
+where
+    C: GenericClient + Sync,
+{
     assert_eq!(
         stored_group(tables, &created.access_group_id).await,
         Some(created.clone())
@@ -388,13 +418,15 @@ async fn assert_created<C: GenericClient + Sync>(
     assert_membership(tables, &created.access_group_id, &["t3"], &["k3"], false).await;
 }
 
-async fn assert_membership<C: GenericClient + Sync>(
+async fn assert_membership<C>(
     tables: &PgAccessGroupTables<'_, C>,
     access_group_id: &str,
     teams: &[&str],
     keys: &[&str],
     present: bool,
-) {
+) where
+    C: GenericClient + Sync,
+{
     for team_id in teams {
         let groups = team_groups(tables, team_id).await;
         assert_eq!(
@@ -445,12 +477,14 @@ async fn reset_timestamp(database: &TestDatabase, access_group_id: &str) {
         .await;
 }
 
-async fn apply_update<C: GenericClient + Sync>(
+async fn apply_update<C>(
     write: &PostgresAccessGroupWrite<TestEffects>,
     tables: &PgAccessGroupTables<'_, C>,
     created: &AccessGroupRecord,
     update: &AccessGroupUpdateRequest,
-) {
+) where
+    C: GenericClient + Sync,
+{
     let updated = write
         .update(&created.access_group_id, update, Some("editor".to_owned()))
         .await
@@ -495,12 +529,14 @@ async fn apply_update<C: GenericClient + Sync>(
     .await;
 }
 
-async fn delete_and_check<C: GenericClient + Sync>(
+async fn delete_and_check<C>(
     database: &TestDatabase,
     write: &PostgresAccessGroupWrite<TestEffects>,
     tables: &PgAccessGroupTables<'_, C>,
     created: &AccessGroupRecord,
-) {
+) where
+    C: GenericClient + Sync,
+{
     let agent_access = vec![created.access_group_id.clone()];
     let parameters: [&(dyn ToSql + Sync); 1] = [&agent_access];
     database
@@ -556,10 +592,13 @@ pub(crate) async fn failure_effects(database: &TestDatabase) {
     delete_failures_keep_rows(database, &tables, &committed_id).await;
 }
 
-async fn cache_failure_keeps_row<C: GenericClient + Sync>(
+async fn cache_failure_keeps_row<C>(
     database: &TestDatabase,
     tables: &PgAccessGroupTables<'_, C>,
-) -> String {
+) -> String
+where
+    C: GenericClient + Sync,
+{
     let write = PostgresAccessGroupWrite {
         store: store(database),
         effects: TestEffects::with(Failure::CacheGroup),
@@ -582,10 +621,10 @@ async fn cache_failure_keeps_row<C: GenericClient + Sync>(
     committed_id
 }
 
-async fn rollback_leaves_members<C: GenericClient + Sync>(
-    database: &TestDatabase,
-    tables: &PgAccessGroupTables<'_, C>,
-) {
+async fn rollback_leaves_members<C>(database: &TestDatabase, tables: &PgAccessGroupTables<'_, C>)
+where
+    C: GenericClient + Sync,
+{
     let before_team = team_groups(tables, "t1").await;
     let before_key = key_groups(tables, "k1").await;
     let write = PostgresAccessGroupWrite {
@@ -610,11 +649,13 @@ async fn rollback_leaves_members<C: GenericClient + Sync>(
     assert_eq!(key_groups(tables, "k1").await, before_key);
 }
 
-async fn delete_failures_keep_rows<C: GenericClient + Sync>(
+async fn delete_failures_keep_rows<C>(
     database: &TestDatabase,
     tables: &PgAccessGroupTables<'_, C>,
     committed_id: &str,
-) {
+) where
+    C: GenericClient + Sync,
+{
     let write = PostgresAccessGroupWrite {
         store: store(database),
         effects: TestEffects::with(Failure::DetachAgents),
