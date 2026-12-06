@@ -5,7 +5,7 @@
 name: key-list-team-list-permission-union
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-list-team-union
 env: {}
 upstream: []
 database:
@@ -21,20 +21,20 @@ steps:
       method: GET
       path: /key/list?include_team_keys=true
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-team-union
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/list?include_created_by_keys=true
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-team-union
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/list?include_team_keys=true&include_created_by_keys=true
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-team-union
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

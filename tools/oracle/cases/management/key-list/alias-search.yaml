@@ -4,7 +4,7 @@
 name: key-list-alias-search
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-list-alias-search
 env: {}
 upstream: []
 database:
@@ -25,34 +25,34 @@ steps:
       method: GET
       path: /key/aliases?search=50%25_off
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-alias-search
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?search=nothing
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-alias-search
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?search=OFF
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-alias-search
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?team_id=team-a
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-alias-search
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?team_id=
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-alias-search
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -2,7 +2,7 @@
 name: key-list-page-count
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-list-page-count
 env: {}
 upstream: []
 database:
@@ -19,13 +19,13 @@ steps:
       method: GET
       path: /key/list?page=3&size=2&sort_by=token&sort_order=asc
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-page-count
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/list?page=2&size=4&sort_by=token&sort_order=asc
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-page-count
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

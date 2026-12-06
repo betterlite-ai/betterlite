@@ -3,7 +3,7 @@
 name: key-list-invalid-sort
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-list-invalid-sort
 env: {}
 upstream: []
 database:
@@ -16,7 +16,7 @@ steps:
       method: GET
       path: /key/list?sort_by=bogus
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-invalid-sort
       body: null
     compare:
       headers: []
@@ -29,7 +29,7 @@ steps:
       method: GET
       path: /key/list?sort_by=user_id
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-invalid-sort
       body: null
     compare:
       headers: []
@@ -42,7 +42,7 @@ steps:
       method: GET
       path: /key/list?sort_by=created_at&sort_order=sideways
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-invalid-sort
       body: null
     compare:
       headers: []

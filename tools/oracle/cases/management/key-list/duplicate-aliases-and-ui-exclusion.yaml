@@ -3,7 +3,7 @@
 name: key-list-duplicate-aliases-and-ui-exclusion
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-list-duplicate-aliases
 env: {}
 upstream: []
 database:
@@ -29,27 +29,27 @@ steps:
       method: GET
       path: /key/aliases
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?size=2
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?size=2&page=2
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: GET
       path: /key/aliases?size=2&page=3
       headers:
-        authorization: Bearer oracle-master
+        authorization: Bearer oracle-master-key-list-duplicate-aliases
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
