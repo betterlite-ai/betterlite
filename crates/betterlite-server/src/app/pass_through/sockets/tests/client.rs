@@ -7,7 +7,10 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::Response;
-use betterlite_server_passthrough::passthrough_openai_routes::socket::RouteSocket;
+use betterlite_server_passthrough::passthrough_openai_routes::socket::{
+    ClientSocket as RouteClientSocket, RouteSocket,
+};
+use bytes::Bytes;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -80,6 +83,7 @@ type EchoOutcome = (Vec<Seen>, States);
 type CloseOutcome = (bool, bool, States);
 type ReceiveOutcome = (Result<RelayFrame, RelayError>, States);
 type RequestOutcome = (String, String, Option<String>, Option<String>);
+type TraitOutcome = (bool, bool, bool, bool, Option<String>);
 
 // echoes each data frame and records every relay frame until the client disconnects
 async fn echo_session(
@@ -169,6 +173,30 @@ async fn request_session(
     let path = RouteSocket::path(socket.as_ref()).to_owned();
     let query = RouteSocket::query(socket.as_ref()).to_owned();
     drop(done.send((path, query, test_header, protocol)));
+    Response::new(Body::empty())
+}
+
+// drives B3628's RouteSocket surface: accept, headers, both writes and the close
+async fn route_trait_session(
+    socket: Arc<AxumClientSocket>,
+    done: oneshot::Sender<TraitOutcome>,
+) -> Response {
+    let accepted = RouteClientSocket::accept(socket.as_ref()).await.is_ok();
+    let header = RouteClientSocket::headers(socket.as_ref())
+        .get("x-test")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let sent_text = RouteClientSocket::send_text(socket.as_ref(), "one")
+        .await
+        .is_ok();
+    let sent_bytes = RouteClientSocket::send_bytes(socket.as_ref(), Bytes::from_static(&[7]))
+        .await
+        .is_ok();
+    let closed = RouteClientSocket::close(socket.as_ref(), 4003, "bye")
+        .await
+        .is_ok();
+    done.send((accepted, sent_text, sent_bytes, closed, header))
+        .expect("route outcome recorded");
     Response::new(Body::empty())
 }
 
@@ -415,4 +443,54 @@ async fn client_receive_after_a_server_close_maps_to_disconnect() {
         states,
         (WebSocketState::Disconnected, WebSocketState::Disconnected)
     );
+}
+
+#[tokio::test]
+async fn client_route_socket_accepts_and_writes() {
+    let (done, done_receiver) = oneshot::channel();
+    let server =
+        client_server(move |socket| -> RouteFuture { Box::pin(route_trait_session(socket, done)) })
+            .await;
+    let (mut client, answer) =
+        RawClient::upgrade(server.address, "/realtime", &[("x-test", "yes")]).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(answer.header("sec-websocket-protocol"), None);
+    assert_eq!(client.read_data().await, (0x1, b"one".to_vec()));
+    assert_eq!(client.read_data().await, (0x2, vec![7]));
+    let (opcode, payload) = client.read_data().await;
+    let mut expected = 4003_u16.to_be_bytes().to_vec();
+    expected.extend_from_slice(b"bye");
+    assert_eq!((opcode, payload), (0x8, expected));
+    let (accepted, sent_text, sent_bytes, closed, header) =
+        timeout(Duration::from_secs(5), done_receiver)
+            .await
+            .expect("done")
+            .expect("sent");
+    assert!(accepted);
+    assert!(sent_text);
+    assert!(sent_bytes);
+    assert!(closed);
+    assert_eq!(header.as_deref(), Some("yes"));
+}
+
+#[tokio::test]
+async fn client_accept_after_close_is_an_error() {
+    let (done, done_receiver) = oneshot::channel();
+    let server = client_server(move |socket| -> RouteFuture {
+        Box::pin(async move {
+            drop(RelaySocket::close(socket.as_ref(), 1011, "no key").await);
+            let accepted = RouteSocket::accept_with_protocol(socket.as_ref(), None).await;
+            drop(done.send(accepted.err().map(|error| error.message)));
+            Response::new(Body::empty())
+        })
+    })
+    .await;
+    let (_client, answer) = RawClient::upgrade(server.address, "/realtime", &[]).await;
+    assert_eq!(answer.status, 403);
+    let message = timeout(Duration::from_secs(5), done_receiver)
+        .await
+        .expect("done")
+        .expect("sent")
+        .expect("accept fails");
+    assert!(message.contains("closed before it was accepted"));
 }

@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
@@ -224,8 +226,14 @@ impl RawClient {
         (opcode, payload)
     }
 
-    // the next frame that isn't a pong, since the server answers every ping itself
+    // the next frame that isn't a pong, and bounded so a dropped frame fails the test instead of hanging it
     pub(super) async fn read_data(&mut self) -> (u8, Vec<u8>) {
+        timeout(Duration::from_secs(5), self.read_next_data())
+            .await
+            .expect("the server sends a frame")
+    }
+
+    async fn read_next_data(&mut self) -> (u8, Vec<u8>) {
         loop {
             let frame = self.read_frame().await;
             if frame.0 != 0xA {
