@@ -202,12 +202,7 @@ async fn update_verdict_pair_merge() {
     );
     let fixture = Fixture::seeded(TWO_TAGGED).await;
     let database = fixture.database();
-    let reload = ScriptedReload::new(
-        fixture.operations(),
-        &["d1", "d2", "d3"],
-        None,
-        Some(&[] as &[&str]),
-    );
+    let reload = ScriptedReload::new(fixture.operations(), &["d1", "d2", "d3"], None, Some(&[]));
     let (logs, guard) = capture_logs(Level::INFO);
     let failure = update_access_group(
         "alpha",

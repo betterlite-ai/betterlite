@@ -189,7 +189,7 @@ async fn create_update_validation_precedence() {
     let fixture = Fixture::seeded(SEED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
-    let missing_database: Option<&RecordingDatabase> = None;
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let blank_id = create_model_group(
         &new_request("", None, Some(&["d2"])),
         Some(&database),

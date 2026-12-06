@@ -133,7 +133,7 @@ pub(crate) fn names_set(values: &[&str]) -> BTreeSet<String> {
 
 pub(crate) fn name_check(source: Option<&NamesSource>) -> NameCheck<'_> {
     NameCheck {
-        source: source.map(|found| found as &dyn ModelNameSource),
+        source: source.map(|found: &NamesSource| -> &dyn ModelNameSource { found }),
         read_through: None,
     }
 }

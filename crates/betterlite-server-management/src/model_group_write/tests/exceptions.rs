@@ -173,7 +173,7 @@ async fn pre_try_failures_escape() {
     .await
     .expect_err("the failing router read");
     assert_eq!(escaped(create), "router read failed");
-    let no_database_target: Option<&RecordingDatabase> = None;
+    let no_database_target: Option<&RecordingDatabase<'_>> = None;
     let no_database = create_model_group(
         &new_request("g", Some(&["alpha"]), None),
         no_database_target,

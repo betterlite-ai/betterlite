@@ -101,7 +101,7 @@ async fn answer(call: &Call) -> HelperResult {
     let names = NameCheck {
         source: names_source
             .as_ref()
-            .map(|source| source as &dyn ModelNameSource),
+            .map(|source: &RouterNames| -> &dyn ModelNameSource { source }),
         read_through: None,
     };
     let reload = FakeReload {
