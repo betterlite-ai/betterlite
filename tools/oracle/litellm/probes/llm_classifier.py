@@ -232,7 +232,7 @@ class LlmClassifier(Operation):
     def call_kwargs(self) -> dict[str, object] | None:
         if self.request_kwargs is None:
             return None
-        return {key: value for key, value in self.request_kwargs.items()}
+        return dict(self.request_kwargs.items())
 
     def image_messages(self) -> list[dict[str, JsonValue]] | None:
         return IMAGE_MESSAGES if self.inline_image else None

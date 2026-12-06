@@ -154,7 +154,7 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
             request_kwargs: payload.request_kwargs.as_ref(),
             messages: &messages,
             markers: &[],
-            encrypted_task: false,
+            encrypted_task: None,
         };
         match service.classify(&request).await {
             Ok(outcome) => fields.outcomes.push(outcome_of(&outcome)),
