@@ -1,0 +1,16 @@
+kind: helper
+name: custom-auth-expired-key
+call:
+  custom_auth:
+    function: post_checks
+    post:
+      post_enabled: true
+      end_user_id: true
+      end_user_row: true
+      expiry: "2026-05-01T00:00:00+00:00"
+      models: [gpt-4]
+env: {}
+compare:
+  ignore:
+    - pointer: /raised/message
+      why: betterlite renders the two expiry timestamps itself

@@ -1,0 +1,228 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_oracle_helper_api::helper::HelperResult;
+use betterlite_server_ops::custom_auth::post::{PostChecks, PostPorts, run_post_custom_checks};
+use chrono::Utc;
+use serde::Serialize;
+use tokio::runtime::Builder;
+
+use super::fakes::{
+    Access, EndUserBudget, EndUserModelLimiter, EndUsers, KeyBudget, Models, Projects, UserBudget,
+    UserModelLimiter, Zero,
+};
+use super::{PostScript, TokenView};
+
+const ROUTE: &str = "/v1/chat/completions";
+const MINIMUM_CUSTOM_KEY_LENGTH: i64 = 16;
+const END_USER_ID: &str = "eu-1";
+
+pub(super) struct Episode {
+    pub(super) script: PostScript,
+    calls: Mutex<Vec<String>>,
+    models: Mutex<Vec<String>>,
+}
+
+impl Episode {
+    fn new(script: &PostScript) -> Self {
+        Self {
+            script: script.clone(),
+            calls: Mutex::new(Vec::new()),
+            models: Mutex::new(script.models.clone()),
+        }
+    }
+
+    pub(super) fn push(&self, entry: String) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
+    }
+
+    pub(super) fn call(&self, name: &str) {
+        self.push(name.to_owned());
+    }
+
+    pub(super) fn next_model(&self) -> Option<String> {
+        let mut models = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        if models.is_empty() {
+            return None;
+        }
+        Some(models.remove(0))
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[derive(Serialize)]
+struct PostAnswer {
+    calls: Vec<String>,
+    token: TokenView,
+    raised: Option<RaisedView>,
+}
+
+#[derive(Serialize)]
+struct RaisedView {
+    #[serde(rename = "type")]
+    error_type: String,
+    code: String,
+    param: Option<String>,
+    message: String,
+}
+
+pub(super) fn answer(script: Option<&PostScript>) -> HelperResult {
+    let script = script.cloned().unwrap_or_default();
+    let token = build_token(&script)?;
+    if !script.post_enabled {
+        return Ok(serde_json::to_value(PostAnswer {
+            calls: Vec::new(),
+            token: token_view(&token)?,
+            raised: None,
+        })?);
+    }
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .or_value_error()?;
+    let answer = runtime.block_on(run(&script, &token))?;
+    Ok(serde_json::to_value(answer)?)
+}
+
+async fn run(script: &PostScript, token: &UserAPIKeyAuth) -> Result<PostAnswer, Box<HelperError>> {
+    let episode = Arc::new(Episode::new(script));
+    let end_users = EndUsers(Arc::clone(&episode));
+    let end_user_budget = EndUserBudget(Arc::clone(&episode));
+    let access = Access(Arc::clone(&episode));
+    let models = Models(Arc::clone(&episode));
+    let zero_cost = Zero(Arc::clone(&episode));
+    let key_budget = KeyBudget(Arc::clone(&episode));
+    let user_budget = UserBudget(Arc::clone(&episode));
+    let user_model_budget = UserModelLimiter(Arc::clone(&episode));
+    let end_user_model_budget = EndUserModelLimiter(Arc::clone(&episode));
+    let projects = Projects(Arc::clone(&episode));
+    let ports = PostPorts {
+        end_users: &end_users,
+        end_user_budget: &end_user_budget,
+        access: &access,
+        models: &models,
+        zero_cost: &zero_cost,
+        key_budget: &key_budget,
+        user_budget: &user_budget,
+        user_model_budget: &user_model_budget,
+        end_user_model_budget: &end_user_model_budget,
+        projects: &projects,
+    };
+    let checks = PostChecks {
+        run_common_checks: script.run_common_checks,
+        has_router: true,
+        minimum_custom_key_length: MINIMUM_CUSTOM_KEY_LENGTH,
+        max_end_user_budget_id: None,
+        now: Utc::now().fixed_offset(),
+    };
+    let mut request_data = JsonObject::new();
+    let outcome =
+        run_post_custom_checks(token.clone(), &mut request_data, ROUTE, &checks, &ports).await;
+    let calls = episode.calls();
+    match outcome {
+        Ok(result) => Ok(PostAnswer {
+            calls,
+            token: token_view(&result)?,
+            raised: None,
+        }),
+        Err(failure) => Ok(PostAnswer {
+            calls,
+            token: token_view(token)?,
+            raised: Some(raised_view(&failure)),
+        }),
+    }
+}
+
+fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> {
+    let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
+    if let Some(token) = &script.token {
+        fields.insert("token".to_owned(), JsonData::String(token.clone()));
+    }
+    if let Some(user_id) = &script.user_id {
+        fields.insert("user_id".to_owned(), JsonData::String(user_id.clone()));
+    }
+    if script.end_user_id {
+        fields.insert(
+            "end_user_id".to_owned(),
+            JsonData::String(END_USER_ID.to_owned()),
+        );
+    }
+    if let Some(expiry) = &script.expiry {
+        fields.insert("expires".to_owned(), JsonData::String(expiry.clone()));
+    }
+    if script.key_model_max_budget {
+        fields.insert("model_max_budget".to_owned(), budget("gpt-4", 5.0));
+    }
+    if script.end_user_model_max_budget {
+        fields.insert("end_user_model_max_budget".to_owned(), budget("gpt-4", 3.0));
+    }
+    if let Some(project_id) = &script.project_id {
+        fields.insert(
+            "project_id".to_owned(),
+            JsonData::String(project_id.clone()),
+        );
+        if script.start_metadata {
+            fields.insert(
+                "project_metadata".to_owned(),
+                JsonData::Object(BTreeMap::from([(
+                    "who".to_owned(),
+                    JsonData::String("keep".to_owned()),
+                )])),
+            );
+            fields.insert(
+                "project_alias".to_owned(),
+                JsonData::String("old".to_owned()),
+            );
+        }
+    }
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
+}
+
+fn budget(model: &str, value: f64) -> JsonData {
+    let number = serde_json::Number::from_f64(value).map_or(JsonData::Null, JsonData::Number);
+    JsonData::Object(BTreeMap::from([(model.to_owned(), number)]))
+}
+
+fn token_view(token: &UserAPIKeyAuth) -> Result<TokenView, Box<HelperError>> {
+    let serialized = serde_json::to_value(token)?;
+    Ok(TokenView {
+        user_model_max_budget: field(&serialized, "user_model_max_budget"),
+        project_metadata: field(&serialized, "project_metadata"),
+        project_alias: field(&serialized, "project_alias"),
+    })
+}
+
+fn field(serialized: &JsonData, name: &str) -> JsonData {
+    match serialized {
+        JsonData::Object(map) => map.get(name).cloned().unwrap_or(JsonData::Null),
+        JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::String(_)
+        | JsonData::Array(_) => JsonData::Null,
+    }
+}
+
+fn raised_view(failure: &AuthFailure) -> RaisedView {
+    let exception = as_proxy_exception(failure).exception().clone();
+    RaisedView {
+        error_type: exception.error_type,
+        code: exception.code,
+        param: exception.param,
+        message: exception.message,
+    }
+}
