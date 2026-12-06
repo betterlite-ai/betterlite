@@ -69,12 +69,18 @@ pub(super) const DELETED_TOKENS: &str = r#"CREATE TABLE IF NOT EXISTS "LiteLLM_D
     CONSTRAINT "LiteLLM_DeletedVerificationToken_pkey" PRIMARY KEY ("id")
 )"#;
 
-// A named stage makes the archive insert or the session delete raise, so each failure stops where revoke_ui_session_keys says it does.
-pub(super) const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
+// A named stage makes the archive insert or the session delete raise its recorded message, with the connection-failure SQLSTATE when the stage asks for a transport fault, so each failure stops where revoke_ui_session_keys says it does and B731 can classify it.
+pub(super) const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL, "message" TEXT NOT NULL, "connection_failure" BOOLEAN NOT NULL DEFAULT false);
 CREATE OR REPLACE FUNCTION test_fail() RETURNS TRIGGER AS $$
+DECLARE fault RECORD;
 BEGIN
-    IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = TG_ARGV[0]) THEN
-        RAISE EXCEPTION 'injected failure at %', TG_ARGV[0];
+    SELECT * INTO fault FROM test_failures WHERE "stage" = TG_ARGV[0];
+    IF FOUND THEN
+        IF fault."connection_failure" THEN
+            RAISE EXCEPTION '%', fault."message" USING ERRCODE = '08006';
+        ELSE
+            RAISE EXCEPTION '%', fault."message";
+        END IF;
     END IF;
     IF TG_OP = 'DELETE' THEN
         RETURN OLD;
@@ -85,10 +91,16 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER test_fail_archive BEFORE INSERT ON "LiteLLM_DeletedVerificationToken" FOR EACH ROW EXECUTE FUNCTION test_fail('archive');
 CREATE TRIGGER test_fail_session_delete BEFORE DELETE ON "LiteLLM_VerificationToken" FOR EACH ROW EXECUTE FUNCTION test_fail('delete');"#;
 
+// The injected failure a stage raises when it only needs the operation to fail, not a particular classification.
+pub(super) const INJECTED_FAILURE: &str = "injected failure";
+
 pub(super) const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password", "password_reset_required", "last_breach_check_at") VALUES ($1, $2, true, NOW())"#;
 pub(super) const INSERT_SESSION: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "metadata") VALUES ($1, $2, $3, $4::jsonb)"#;
-pub(super) const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
+pub(super) const INSERT_FAILURE: &str =
+    r#"INSERT INTO test_failures ("stage", "message", "connection_failure") VALUES ($1, $2, $3)"#;
 pub(super) const CLEAR_FAILURES: &str = r#"DELETE FROM test_failures"#;
+pub(super) const DELETE_SESSION: &str =
+    r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 pub(super) const SELECT_PASSWORD: &str = r#"SELECT COALESCE("password", 'null'), "password_reset_required"::text, COALESCE("last_breach_check_at"::text, 'null') FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
 pub(super) const SELECT_TOKENS: &str = r#"SELECT COALESCE(string_agg("token", ',' ORDER BY "token"), '') FROM "LiteLLM_VerificationToken""#;
 pub(super) const COUNT_ARCHIVED: &str =

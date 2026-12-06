@@ -20,9 +20,9 @@ use crate::ui_sessions::postgres::PostgresUiSessions;
 use crate::ui_sessions::revoke::{Revocation, revoke_ui_session_keys};
 use fakes::{CALLER_TOKEN, FakeEviction, OTHER_TEAM, UI_TEAM};
 use postgres_support::{
-    CLEAR_FAILURES, COUNT_ARCHIVED, INSERT_FAILURE, INSERT_SESSION, INSERT_USER, PostgresHarness,
-    RENAME_SESSIONS_AWAY, RENAME_SESSIONS_BACK, SELECT_ARCHIVED_TOKENS, SELECT_PASSWORD,
-    SELECT_TOKENS,
+    CLEAR_FAILURES, COUNT_ARCHIVED, DELETE_SESSION, INJECTED_FAILURE, INSERT_FAILURE,
+    INSERT_SESSION, INSERT_USER, PostgresHarness, RENAME_SESSIONS_AWAY, RENAME_SESSIONS_BACK,
+    SELECT_ARCHIVED_TOKENS, SELECT_PASSWORD, SELECT_TOKENS,
 };
 
 const SESSION_METADATA: &str = r#"{"login_method": "username_password"}"#;
@@ -86,6 +86,8 @@ async fn postgres_rows_and_failures() {
     logout_flow(&world).await;
     logout_stage_failures(&world).await;
     logout_cache_failure(&world).await;
+    failure_classification(&world).await;
+    archive_outage_keeps_projection(&world).await;
     let World { harness, .. } = world;
     harness.close().await;
 }
@@ -180,18 +182,26 @@ async fn prepare_stage(world: &World, stage: FailureStage) {
     match stage {
         FailureStage::Archive => {
             insert_session(&world.harness, "second").await;
-            world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+            world
+                .harness
+                .exec(INSERT_FAILURE, &[&"archive", &INJECTED_FAILURE, &false])
+                .await;
         }
-        FailureStage::Delete => world.harness.exec(INSERT_FAILURE, &[&"delete"]).await,
+        FailureStage::Delete => {
+            world
+                .harness
+                .exec(INSERT_FAILURE, &[&"delete", &INJECTED_FAILURE, &false])
+                .await;
+        }
         FailureStage::Read => {
             world.harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
             let error = world.sessions.sessions_for_user("u1").await.unwrap_err();
             assert_eq!(
                 error.status_code(),
-                503,
-                "a SQLSTATE from the driver is B731's outage classification"
+                500,
+                "a missing table is a data error, not a transport outage"
             );
-            assert!(error.unavailable().is_some());
+            assert!(error.unavailable().is_none());
         }
         FailureStage::Cache => {}
     }
@@ -276,12 +286,18 @@ async fn logout_stage_failures(world: &World) {
         archive: Some(&world.sessions),
         eviction: Some(&world.eviction),
     };
-    world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+    world
+        .harness
+        .exec(INSERT_FAILURE, &[&"archive", &INJECTED_FAILURE, &false])
+        .await;
     logout(&closing, &caller).await.unwrap_err();
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
-    world.harness.exec(INSERT_FAILURE, &[&"delete"]).await;
+    world
+        .harness
+        .exec(INSERT_FAILURE, &[&"delete", &INJECTED_FAILURE, &false])
+        .await;
     logout(&closing, &caller).await.unwrap_err();
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
@@ -316,4 +332,50 @@ async fn logout_cache_failure(world: &World) {
     logout(&failing, &caller).await.unwrap_err();
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 6);
     assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout3"));
+}
+
+// LiteLLM's is_database_service_unavailable_error: a native transport SQLSTATE, an outage word in the server message or the stale prepared plan is the 503; a missing table stays a 500.
+async fn failure_classification(world: &World) {
+    insert_session(&world.harness, "outage").await;
+    delete_failure_is_an_outage(world, "connection failure", true).await;
+    delete_failure_is_an_outage(world, "connection closed", false).await;
+    delete_failure_is_an_outage(world, "cached plan must not change result type", false).await;
+    world.harness.exec(DELETE_SESSION, &[&"outage"]).await;
+}
+
+async fn delete_failure_is_an_outage(world: &World, message: &str, connection_failure: bool) {
+    world
+        .harness
+        .exec(INSERT_FAILURE, &[&"delete", &message, &connection_failure])
+        .await;
+    let error = world
+        .sessions
+        .delete_sessions(&["outage".to_owned()])
+        .await
+        .unwrap_err();
+    assert_eq!(error.status_code(), 503, "{message} is a database outage");
+    assert!(
+        error.unavailable().is_some(),
+        "{message} keeps B731's projection"
+    );
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
+}
+
+// A failing archive insert carries the same outage classification as the read and delete stages around it.
+async fn archive_outage_keeps_projection(world: &World) {
+    insert_session(&world.harness, "archive-outage").await;
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("archive-outage"));
+    let closing = Logout {
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(&world.eviction),
+    };
+    world
+        .harness
+        .exec(INSERT_FAILURE, &[&"archive", &"connection failure", &true])
+        .await;
+    let error = logout(&closing, &caller).await.unwrap_err();
+    assert_eq!(error.status_code(), 503);
+    assert!(error.unavailable().is_some());
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
 }

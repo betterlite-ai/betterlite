@@ -50,15 +50,8 @@ pub async fn change_password(
     let keep_token = fields
         .token
         .as_ref()
-        .map(|token| token.expose_secret().to_owned());
-    revoke_ui_session_keys(
-        &deps.revocation,
-        caller,
-        &user_id,
-        keep_token.as_deref(),
-        None,
-    )
-    .await;
+        .map(|token| token.expose_secret().as_str());
+    revoke_ui_session_keys(&deps.revocation, caller, &user_id, keep_token, None).await;
     tracing::info!("Password changed via /user/password/change for user_id={user_id}");
     record_password_change(deps, &fields, &user_id).await;
     Ok(ChangePasswordResponse {

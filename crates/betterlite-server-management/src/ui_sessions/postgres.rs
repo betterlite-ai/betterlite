@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_db::database_availability::chain::{Chain, Failure, Origin};
+use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
 use betterlite_db::database_availability::projection::service_unavailable_error;
-use betterlite_db::database_faults::{DbError as Fault, ErrorType};
+use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_faults::{DbError as Fault, ErrorType, is_database_transport_error};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::decode_token_record;
+use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
@@ -17,6 +20,7 @@ use tokio_postgres::types::{FromSql, ToSql};
 
 use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, UiSessionRows, UserPasswords};
+use crate::key_archive::KeyArchiveError;
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::key_archive::persist_deleted_verification_tokens as persist_deleted_tokens; // ast-grep-ignore: no-long-names
 
@@ -84,9 +88,8 @@ impl UiSessionRows for PostgresUiSessions {
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
         let client = self.store.session().await.map_err(store_failure)?;
-        let tokens = hashed_tokens.to_vec();
         client
-            .execute(DELETE_SESSIONS_SQL, &[&tokens])
+            .execute(DELETE_SESSIONS_SQL, &[&hashed_tokens])
             .await
             .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
         Ok(())
@@ -114,7 +117,7 @@ impl SessionArchive for PostgresUiSessions {
             &SystemArchiveClock,
         )
         .await
-        .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))?;
+        .map_err(archive_failure)?;
         transaction
             .commit()
             .await
@@ -171,28 +174,54 @@ where
     UiSessionError::Store(store)
 }
 
-// B731 classifies a driver failure through the shared availability chain; a pool, a driver backend failure or a transport SQLSTATE is the outage the route answers 503 for.
+// A failed archive insert is the same store failure its neighbours raise, so a transport outage keeps B731's 503; the record-shape errors stay plain 500s.
+fn archive_failure(error: KeyArchiveError) -> UiSessionError {
+    match error {
+        KeyArchiveError::Database { source } => store_failure(source),
+        error @ (KeyArchiveError::InvalidTimestamp { .. }
+        | KeyArchiveError::NonTextValue { .. }) => {
+            UiSessionError::Store(StoreError::new(error, false))
+        }
+    }
+}
+
+// B731 classifies a driver failure through the shared availability chain; a pool, a native transport fault, LiteLLM's outage words or the stale prepared plan is the outage the route answers 503 for, and a data error is not.
 fn outage_chain<E>(error: &DbError<E>) -> Option<Chain> {
     let fault = match error {
-        DbError::Pool { source } => Some(fault_of(ErrorType::Connect, source.to_string())),
-        DbError::Backend { source } => Some(fault_of(ErrorType::Read, source.to_string())),
-        DbError::SqlState { source, .. } => {
-            Some(fault_of(ErrorType::Prisma, source.driver.to_string()))
-        }
         DbError::NoDbConnected
         | DbError::InvalidRecord { .. }
         | DbError::CreateNull
-        | DbError::UniqueViolation { .. } => None,
+        | DbError::UniqueViolation { .. } => return None,
+        DbError::Pool { source } => fault_of(ErrorType::Connect, source.to_string()),
+        DbError::Backend { source } | DbError::SqlState { source, .. } => {
+            transport_fault(error, source)?
+        }
     };
     let chain = Chain {
         failures: vec![Failure {
-            origin: Origin::Database(fault?),
+            origin: Origin::Database(fault),
             message: error.to_string(),
             cause: None,
             context: None,
         }],
     };
     chain.find_outage().is_some().then_some(chain)
+}
+
+// A driver failure is an outage when B731 sees a native transport fault or LiteLLM's outage words in the server message.
+fn transport_fault<E>(error: &DbError<E>, source: &DriverError) -> Option<Fault> {
+    let outage = is_native_transport_error(error) || message_marks_outage(source);
+    outage.then(|| fault_of(ErrorType::Read, error.to_string()))
+}
+
+// LiteLLM's is_database_transport_error also reads its outage words out of the server message, and the stale prepared plan is one of them.
+fn message_marks_outage(source: &DriverError) -> bool {
+    let Some(database) = source.driver.as_db_error() else {
+        return false;
+    };
+    let message = database.message().to_ascii_lowercase();
+    message.contains(STALE_PLAN_MARKER)
+        || is_database_transport_error(&fault_of(ErrorType::Prisma, message))
 }
 
 fn fault_of(error_type: ErrorType, message: String) -> Fault {
