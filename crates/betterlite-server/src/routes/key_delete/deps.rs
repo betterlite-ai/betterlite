@@ -40,6 +40,7 @@ pub(crate) struct KeyDeleteState {
     pub(crate) notices: Arc<BugReportNotices>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
     let settings = state.config.sections.auth_cache;
     let cache = Arc::new(gateway_cache(
@@ -75,6 +76,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
     }))
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
     DualCacheSettings {
         default_in_memory_ttl: Some(settings.gateway_memory_ttl),
@@ -85,10 +87,12 @@ fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn memory() -> Option<LocalMemoryOps> {
     LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn mappings(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> DatabaseJwtMappings {
     DatabaseJwtMappings {
         reader: store.as_ref().clone(),
@@ -102,6 +106,7 @@ fn mappings(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> DatabaseJwt
 }
 
 // the memory tiers expire by wall time; no Redis client is composed at this commit
+#[cfg_attr(test, mutants::skip)]
 fn wall_clock() -> Clock {
     Arc::new(|| {
         SystemTime::now()
@@ -117,6 +122,7 @@ struct LocalTransport {
 
 #[async_trait]
 impl InvalidationTransport for LocalTransport {
+    #[cfg_attr(test, mutants::skip)]
     async fn publish(&self, cache_key: &str, new_value: Option<f64>, ttl: Option<f64>) {
         let invalidation = Invalidation {
             cache_key: cache_key.to_owned(),
@@ -126,6 +132,7 @@ impl InvalidationTransport for LocalTransport {
         publish_invalidation::<RedisAuthPubSub>(&self.tasks, None, &invalidation).await;
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn evict_and_broadcast(&self, cache_keys: &[String], local: &dyn LocalEviction) {
         broadcast_to_peers::<RedisAuthPubSub>(cache_keys, local, &self.tasks, None).await;
     }

@@ -8,7 +8,9 @@ use betterlite_auth::auth_key_lookup::jwt::{
     JwtError, JwtMappingSource, jwt_key_mapping_cache_key,
 };
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_db::postgres_store::errors::DbError;
@@ -426,6 +428,61 @@ async fn delete_changed_by() {
 }
 
 #[tokio::test]
+async fn delete_caller_from_auth() {
+    let fields = BTreeMap::from([
+        ("user_id".to_owned(), JsonData::String("leader".to_owned())),
+        (
+            "user_role".to_owned(),
+            JsonData::String("proxy_admin".to_owned()),
+        ),
+        ("token".to_owned(), JsonData::String("sk-caller".to_owned())),
+    ]);
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
+        .expect("the caller auth constructs from its fields");
+    let caller = DeleteCaller::from_auth(&auth).expect("the caller fields are read");
+    assert_eq!(caller.user_id.as_deref(), Some("leader"));
+    assert!(caller.is_proxy_admin());
+    assert!(caller.token.is_some());
+}
+
+#[tokio::test]
+async fn delete_caller_identity_and_event_caller() {
+    let caller = DeleteCaller {
+        user_id: Some("actor".to_owned()),
+        token: Some(SecretString::from("sk-token")),
+        api_key: Some(SecretString::from("sk-api")),
+        metadata: Some(serde_json::json!({"source": "test"})),
+        ..DeleteCaller::default()
+    };
+    let identity = caller.identity();
+    assert_eq!(identity.user_id.as_deref(), Some("actor"));
+    assert!(identity.api_key.is_some());
+    let event = caller.key_event_caller();
+    assert_eq!(event.identity.user_id.as_deref(), Some("actor"));
+    assert!(event.token.is_some());
+}
+
+#[tokio::test]
+async fn delete_owner_partial_missing() {
+    let fake = Fake {
+        found: vec![
+            row("sk-a", Some("owner"), None, None),
+            row("sk-b", Some("owner"), None, None),
+        ],
+        ..Fake::default()
+    };
+    let outcome = service(&fake)
+        .delete(&keys(&["sk-a", "sk-b", "sk-missing"]), &user("owner"), None)
+        .await
+        .expect("the owned rows are deleted");
+    assert_eq!(
+        outcome.response.deleted_keys,
+        DeletedKeys::Tokens(vec![Some(hashed("sk-a")), Some(hashed("sk-b"))])
+    );
+    assert_eq!(outcome.response.failed_tokens, vec![hashed("sk-missing")]);
+}
+
+#[tokio::test]
 async fn delete_proxy_admin() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), Some("team-a"), None)],
@@ -796,4 +853,9 @@ async fn postgres_alias_rows() {
 #[tokio::test]
 async fn postgres_archive_precedes_delete() {
     Box::pin(postgres::postgres_archive_precedes_delete()).await;
+}
+
+#[tokio::test]
+async fn postgres_team_admin_delete() {
+    Box::pin(postgres::postgres_team_admin_delete()).await;
 }

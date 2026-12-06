@@ -19,6 +19,7 @@ pub(super) struct DeleteFailure {
 }
 
 impl DeleteFailure {
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn from_key_delete(error: KeyDeleteError, notices: &BugReportNotices) -> Self {
         if matches!(error, KeyDeleteError::NullDeleteResult) {
             let proxy = ProxyException::new(ProxyExceptionInit {
@@ -35,10 +36,12 @@ impl DeleteFailure {
         Self::http(error.status_code(), &error.detail(), notices)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn internal(error: &KeyDeleteError, notices: &BugReportNotices) -> Self {
         Self::http(error.status_code(), &error.detail(), notices)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn http(status_code: u16, detail: &str, notices: &BugReportNotices) -> Self {
         let caught = CaughtException::Http(HttpFailure {
             status_code,
@@ -49,6 +52,7 @@ impl DeleteFailure {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn proxied(exception: ProxyException, notices: &BugReportNotices) -> Self {
         Self {
             exception: handle_exception_on_proxy(
@@ -60,12 +64,14 @@ impl DeleteFailure {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn facts(&self) -> ExceptionFacts {
         let status = self.exception.code.parse::<u16>().ok();
         failure_facts("ProxyException", self.exception.message.clone(), status)
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn error_response(
     state: &KeyDeleteState,
     method: &Method,

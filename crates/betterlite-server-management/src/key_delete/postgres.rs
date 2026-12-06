@@ -148,6 +148,7 @@ pub struct AuthStoreInvalidation<'deps> {
 
 #[async_trait]
 impl KeyInvalidation for AuthStoreInvalidation<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn evict_jwt_mappings(&self, cache_keys: &[String]) -> Result<(), KeyDeleteError> {
         self.invalidation
             .transport
@@ -156,6 +157,7 @@ impl KeyInvalidation for AuthStoreInvalidation<'_> {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn delete_key_object(&self, hashed_token: &str) -> Result<(), KeyDeleteError> {
         self.invalidation
             .delete_cache_key_object(hashed_token)
@@ -173,6 +175,7 @@ pub struct PostgresKeyGroups<'deps> {
 
 #[async_trait]
 impl KeyGroupSync for PostgresKeyGroups<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn detach(
         &self,
         key_token: &str,

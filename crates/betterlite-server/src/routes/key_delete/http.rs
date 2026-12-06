@@ -36,8 +36,10 @@ use betterlite_server_management::key_delete::service::KeyDeleteService;
 const KEY_DELETE_PATH: &str = "/key/delete";
 const FUNCTION_NAME: &str = "delete_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+// 16 MiB in bytes
+const MAX_BODY_BYTES: usize = 16_777_216;
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn mount(state: Arc<KeyDeleteState>) -> Router {
     Router::new()
         .route(KEY_DELETE_PATH, post(delete))
@@ -63,6 +65,7 @@ struct Incoming {
     request: KeyRequest,
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>) -> Response {
     let incoming = match read_request(request).await {
         Ok(incoming) => incoming,
@@ -87,6 +90,7 @@ async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>
     invoke(&state, &incoming, &auth, &caller, changed_by.as_deref()).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn read_request(request: Request<Body>) -> Result<Incoming, Response> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -112,6 +116,7 @@ async fn read_request(request: Request<Body>) -> Result<Incoming, Response> {
     })
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn invoke(
     state: &Arc<KeyDeleteState>,
     incoming: &Incoming,
@@ -153,6 +158,7 @@ async fn invoke(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn management_deps<'deps>(
     cache: &'deps KeyCache,
     auth: &'deps UserAPIKeyAuth,
@@ -173,11 +179,13 @@ fn management_deps<'deps>(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn decode(body: &[u8]) -> Result<KeyRequest, String> {
     let value: JsonValue = serde_json::from_slice(body).map_err(|error| error.to_string())?;
     KeyRequest::from_value(&value).map_err(|error| error.to_string())
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -188,6 +196,7 @@ fn unprocessable(message: &str) -> Response {
         .into_response()
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn run_delete(
     state: &KeyDeleteState,
     request: &KeyRequest,

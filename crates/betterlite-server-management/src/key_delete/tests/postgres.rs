@@ -8,7 +8,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Config, NoTls};
 
-use super::{Fake, admin, aliases, hashed, keys};
+use super::{Fake, admin, aliases, hashed, keys, user};
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::key_delete::caller::DeleteCaller;
 use crate::key_delete::error::KeyDeleteError;
@@ -105,6 +105,8 @@ CREATE TRIGGER key_delete_fail_key BEFORE DELETE ON "LiteLLM_VerificationToken" 
 CREATE TRIGGER key_delete_require_archived BEFORE DELETE ON "LiteLLM_VerificationToken" FOR EACH ROW EXECUTE FUNCTION key_delete_require_archived();"#;
 
 const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "key_alias", "models") VALUES ($1, $2, $3, $4, ARRAY[]::TEXT[])"#;
+const INSERT_TEAM: &str =
+    r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles") VALUES ($1, $2::JSONB)"#;
 const LIVE_COUNT: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_VerificationToken""#;
 const LIVE_EXISTS: &str =
     r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_VerificationToken" WHERE "token" = $1)"#;
@@ -155,6 +157,12 @@ async fn insert_key(
     let parameters: [&(dyn ToSql + Sync); 4] = [&stored, &user_id, &team_id, &alias];
     let client = pool.get().await.unwrap();
     client.execute(INSERT_KEY, &parameters).await.unwrap();
+}
+
+async fn insert_team(pool: &Pool, team_id: &str, members_with_roles: &str) {
+    let parameters: [&(dyn ToSql + Sync); 2] = [team_id, members_with_roles];
+    let client = pool.get().await.unwrap();
+    client.execute(INSERT_TEAM, &parameters).await.unwrap();
 }
 
 async fn live_count(pool: &Pool) -> i64 {
@@ -276,6 +284,28 @@ pub(super) async fn postgres_alias_rows() {
     assert_eq!(
         archived_actors(&pool, &hashed("sk-alias-c")).await,
         (Some("admin".to_owned()), None)
+    );
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+pub(super) async fn postgres_team_admin_delete() {
+    let (fixture, pool, store) = postgres_store(None).await;
+    insert_team(&pool, "team-a", r#"[{"user_id":"boss","role":"admin"}]"#).await;
+    insert_key(&pool, "sk-team", Some("owner"), Some("team-a"), None).await;
+    let outcome = delete_via_postgres(&store, &keys(&["sk-team"]), &user("boss"), None)
+        .await
+        .expect("a team admin deletes a teammate's key");
+    assert_eq!(
+        outcome.response.deleted_keys,
+        DeletedKeys::Tokens(vec![Some(hashed("sk-team"))])
+    );
+    assert!(outcome.response.failed_tokens.is_empty());
+    assert!(!live_exists(&pool, &hashed("sk-team")).await);
+    assert_eq!(archived_count(&pool).await, 1);
+    assert_eq!(
+        archived_actors(&pool, &hashed("sk-team")).await,
+        (Some("boss".to_owned()), None)
     );
     pool.close();
     fixture.close_async().await.unwrap();
