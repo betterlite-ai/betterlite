@@ -23,4 +23,11 @@ deviations:
       Prisma does not exist in betterlite, so the caught exception has no Prisma text to carry; the status (500 for
       the per-deployment chart, 400 for the grouped chart) and the {"detail":{"error":...}} shape are preserved.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L1084-L1088
+  - what: >-
+      The end-user spend body is capped at 1 MiB; a larger request body is rejected before the handler runs.
+      LiteLLM's FastAPI app parses a JSON body of any size.
+    why: >-
+      The project rules require every inbound body to have a size limit. The body is a small JSON object with three
+      optional fields, so 1 MiB leaves room for any valid request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L4190-L4196
 kept_bugs: []
