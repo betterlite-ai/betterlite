@@ -93,8 +93,8 @@ async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
     let cache = recording_cache(call);
     let store_port: Option<Arc<dyn JwtMappingStore>> = store
         .as_ref()
-        .map(|seeded| -> Arc<dyn JwtMappingStore> { Arc::clone(seeded) });
-    let cache_port: Arc<dyn JwtMappingCache> = Arc::clone(&cache);
+        .map(|seeded| -> Arc<dyn JwtMappingStore> { Arc::<ScriptedStore>::clone(seeded) });
+    let cache_port: Arc<dyn JwtMappingCache> = Arc::<RecordingCache>::clone(&cache);
     let state = JwtMappingState {
         store: store_port,
         cache: Some(cache_port),
