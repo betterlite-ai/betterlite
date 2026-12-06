@@ -1,0 +1,12 @@
+task: B1214
+deviations:
+  - what: betterlite resolves the store_model_in_db gate only from the process environment variable STORE_MODEL_IN_DB; a general_settings.store_model_in_db entry in the proxy YAML is rejected as an unsupported key, and the general_settings row LiteLLM reads from the database as its last fallback is never consulted.
+    why: betterlite's typed Config.general_settings carries only cipher and master_key, and startup and database-override resolution belong to B8372; this endpoint reads the flag the running server's environment supplies and leaves config parsing to the configuration owner.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10703-L10719
+  - what: The 500 raised after a durable write when the reload leaves the model not live renders the missing and collateral model ids comma-joined (m1) where LiteLLM prints Python's list form (['m1']); status, type, param and code match.
+    why: B841's raise_if_reload_degraded_serving builds that message and B1214 calls it; the wording and its id rendering belong to B841, and the db-success-reload-fails oracle case ignores only this message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3212
+  - what: With audit logging enabled, LiteLLM writes a LiteLLM_ProxyModelTable audit row for a blocked-status change (action blocked or unblocked, before and after row dumps, the litellm-changed-by header or the caller's user id) and dispatches audit callbacks; betterlite writes neither, and the endpoint reads no litellm-changed-by header.
+    why: B065's audit delivery is built, but the running server constructs no AuditEventSink and mounts no route that submits an object audit yet, so B1214 cannot schedule the record from inside its scope; the row write and the degraded-serving answer are unaffected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1392-L1405
+kept_bugs: []

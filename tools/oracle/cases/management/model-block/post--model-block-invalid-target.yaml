@@ -1,0 +1,23 @@
+name: model-block-invalid-target
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true"}
+request:
+  method: POST
+  path: /model/block
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model_id: ghost-model
+upstream: []
+# The endpoint reads the model table before it can answer, so both gateways get a migrated database;
+# the empty seed leaves no model row and no config deployment names ghost-model.
+database:
+  seed: {}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
