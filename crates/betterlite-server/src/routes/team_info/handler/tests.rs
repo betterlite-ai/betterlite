@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -5,7 +7,8 @@ use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::team_access::access::OrgRoles as _;
-use betterlite_server_management::team_info::{MemberBudgetSource, TeamInfoError};
+use betterlite_server_management::team_info::error::TeamInfoError;
+use betterlite_server_management::team_info::response::MemberBudgetSource;
 
 use super::{NoOrgRoles, SpendBudgetPolicy, error_response, status_from_code};
 

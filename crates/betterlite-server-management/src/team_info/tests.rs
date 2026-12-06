@@ -1,24 +1,22 @@
+#![cfg(test)]
+
+mod errors;
 mod postgres;
 mod support;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
-use betterlite_error::proxy_error_types::ProxyErrorTypes;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_server_base::team_access::error::TeamAccessError;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::team_fields::rows::TeamEditAccess;
-use crate::team_info::{
-    DATABASE_NOT_CONNECTED, MemberBudgetSource, MembershipError, TeamInfoError, TeamInfoRowError,
-};
+use crate::team_info::response::MemberBudgetSource;
+use crate::team_info::source::{DATABASE_NOT_CONNECTED, UserRow};
 
 use support::{
     FakeStore, FixedSpends, OrgRolesFake, StoreCall, access, auth, budget, data, group, membership,
-    run, run_with_cache, settings, token, user_row,
+    run, run_store, settings, token, user_row,
 };
 
 const ADMIN: &str = r#"{"user_role":"proxy_admin","user_id":"admin"}"#;
@@ -41,7 +39,7 @@ async fn missing_database() {
     )
     .await
     .expect_err("no database is a 500");
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.failure().status, 500);
     let exception = error.into_proxy_exception();
     assert_eq!(exception.message, DATABASE_NOT_CONNECTED);
     assert_eq!(exception.error_type, "auth_error");
@@ -55,10 +53,7 @@ async fn missing_team_id() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(SIMPLE_TEAM)),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::new(Some(data(SIMPLE_TEAM)));
     let error = run(
         Some(&store),
         None,
@@ -69,7 +64,7 @@ async fn missing_team_id() {
     )
     .await
     .expect_err("no team id is a 422");
-    assert_eq!(error.status(), 422);
+    assert_eq!(error.failure().status, 422);
     assert!(store.calls().is_empty());
     let exception = error.into_proxy_exception();
     assert_eq!(
@@ -85,11 +80,8 @@ async fn positive_key_limit() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(SIMPLE_TEAM)),
-        keys: vec![token(r#"{"token":"k1","team_id":"t1"}"#)],
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(SIMPLE_TEAM)));
+    store.keys = vec![token(r#"{"token":"k1","team_id":"t1"}"#)];
     let response = run(
         Some(&store),
         Some("t1"),
@@ -139,10 +131,8 @@ async fn lookup_failure_404(#[case] fails: bool) {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team_fails: fails,
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(None);
+    store.team_fails = fails;
     let error = run(
         Some(&store),
         Some("t1"),
@@ -153,7 +143,7 @@ async fn lookup_failure_404(#[case] fails: bool) {
     )
     .await
     .expect_err("a missing or failed team read is a 404");
-    assert_eq!(error.status(), 404);
+    assert_eq!(error.failure().status, 404);
     assert!(store.calls().contains(&StoreCall::Team("t1".to_owned())));
     let exception = error.into_proxy_exception();
     assert_eq!(exception.message, "Team not found, passed team id: t1.");
@@ -171,112 +161,107 @@ fn roster_team() -> &'static str {
     r#"{"team_id":"t1","members_with_roles":[{"user_id":"u1","role":"user"}]}"#
 }
 
+#[rstest]
+#[case::proxy_admin("proxy admin", ADMIN, SIMPLE_TEAM, &[][..], ExpectedAccess::Allowed)]
+#[case::proxy_admin_viewer(
+    "proxy admin viewer",
+    r#"{"user_role":"proxy_admin_viewer","user_id":"viewer"}"#,
+    SIMPLE_TEAM,
+    &[][..],
+    ExpectedAccess::Allowed
+)]
+#[case::matching_team_key(
+    "matching team key",
+    r#"{"team_id":"t1"}"#,
+    SIMPLE_TEAM,
+    &[][..],
+    ExpectedAccess::Allowed
+)]
+#[case::other_team_key(
+    "other team key",
+    r#"{"team_id":"t2"}"#,
+    SIMPLE_TEAM,
+    &[][..],
+    ExpectedAccess::Denied {
+        status: 403,
+        message: "Team key for team=t2 not authorized to access this team=t1",
+    }
+)]
+#[case::anonymous_key(
+    "anonymous key",
+    r#"{"api_key":"sk-anonymous"}"#,
+    SIMPLE_TEAM,
+    &[][..],
+    ExpectedAccess::Denied {
+        status: 403,
+        message: "API key not authorized to access this team=t1. No user_id or team_id associated with this key.",
+    }
+)]
+#[case::roster_member(
+    "roster member",
+    r#"{"user_id":"u1"}"#,
+    roster_team(),
+    &[][..],
+    ExpectedAccess::Allowed
+)]
+#[case::organization_admin(
+    "organization admin",
+    r#"{"user_id":"u1"}"#,
+    TEAM_AND_ORGANIZATION,
+    &[("u1", "org1")][..],
+    ExpectedAccess::Allowed
+)]
+#[case::outsider(
+    "outsider",
+    r#"{"user_id":"u9"}"#,
+    roster_team(),
+    &[][..],
+    ExpectedAccess::Denied {
+        status: 403,
+        message: "User=u9 not authorized to access this team=t1",
+    }
+)]
 #[tokio::test]
-async fn membership_identity_matrix() {
-    let cases = vec![
-        (
-            "proxy admin",
-            ADMIN,
-            SIMPLE_TEAM,
-            &[][..],
-            ExpectedAccess::Allowed,
-        ),
-        (
-            "proxy admin viewer",
-            r#"{"user_role":"proxy_admin_viewer","user_id":"viewer"}"#,
-            SIMPLE_TEAM,
-            &[][..],
-            ExpectedAccess::Allowed,
-        ),
-        (
-            "matching team key",
-            r#"{"team_id":"t1"}"#,
-            SIMPLE_TEAM,
-            &[][..],
-            ExpectedAccess::Allowed,
-        ),
-        (
-            "other team key",
-            r#"{"team_id":"t2"}"#,
-            SIMPLE_TEAM,
-            &[][..],
-            ExpectedAccess::Denied {
-                status: 403,
-                message: "Team key for team=t2 not authorized to access this team=t1",
-            },
-        ),
-        (
-            "anonymous key",
-            r#"{"api_key":"sk-anonymous"}"#,
-            SIMPLE_TEAM,
-            &[][..],
-            ExpectedAccess::Denied {
-                status: 403,
-                message: "API key not authorized to access this team=t1. No user_id or team_id associated with this key.",
-            },
-        ),
-        (
-            "roster member",
-            r#"{"user_id":"u1"}"#,
-            roster_team(),
-            &[][..],
-            ExpectedAccess::Allowed,
-        ),
-        (
-            "organization admin",
-            r#"{"user_id":"u1"}"#,
-            TEAM_AND_ORGANIZATION,
-            &[("u1", "org1")][..],
-            ExpectedAccess::Allowed,
-        ),
-        (
-            "outsider",
-            r#"{"user_id":"u9"}"#,
-            roster_team(),
-            &[][..],
-            ExpectedAccess::Denied {
-                status: 403,
-                message: "User=u9 not authorized to access this team=t1",
-            },
-        ),
-    ];
-    for (name, caller_json, team_json, admins, expected) in cases {
-        let caller = auth(caller_json);
-        let roles = OrgRolesFake::new(admins);
-        let team_access = access(&roles);
-        let general_settings = settings(None);
-        let store = FakeStore {
-            team: Some(data(team_json)),
-            ..FakeStore::default()
-        };
-        let outcome = run(
-            Some(&store),
-            Some("t1"),
-            None,
-            &caller,
-            &team_access,
-            &general_settings,
-        )
-        .await;
-        match (outcome, expected) {
-            (Ok(_), ExpectedAccess::Allowed) => {}
-            (Ok(response), ExpectedAccess::Denied { .. }) => {
-                panic!(
-                    "{name}: expected a denial, got {} keys",
-                    response.keys.len()
-                );
-            }
-            (Err(error), ExpectedAccess::Allowed) => {
-                panic!(
-                    "{name}: expected access, got {} ({})",
-                    error.status(),
-                    error.proxy_message()
-                );
-            }
-            (Err(error), ExpectedAccess::Denied { status, message }) => {
-                assert_eq!(error.status(), status, "{name}");
-                assert_eq!(error.proxy_message(), message, "{name}");
-            }
+async fn membership_identity_matrix(
+    #[case] name: &str,
+    #[case] caller_json: &str,
+    #[case] team_json: &str,
+    #[case] admins: &[(&str, &str)],
+    #[case] expected: ExpectedAccess,
+) {
+    let caller = auth(caller_json);
+    let roles = OrgRolesFake::new(admins);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let store = FakeStore::new(Some(data(team_json)));
+    let outcome = run(
+        Some(&store),
+        Some("t1"),
+        None,
+        &caller,
+        &team_access,
+        &general_settings,
+    )
+    .await;
+    match (outcome, expected) {
+        (Ok(_), ExpectedAccess::Allowed) => {}
+        (Ok(response), ExpectedAccess::Denied { .. }) => {
+            panic!(
+                "{name}: expected a denial, got {} keys",
+                response.keys.len()
+            );
+        }
+        (Err(error), ExpectedAccess::Allowed) => {
+            let failure = error.failure();
+            panic!(
+                "{name}: expected access, got {} ({})",
+                failure.status, failure.message
+            );
+        }
+        (Err(error), ExpectedAccess::Denied { status, message }) => {
+            let failure = error.failure();
+            assert_eq!(failure.status, status, "{name}");
+            assert_eq!(failure.message, message, "{name}");
         }
     }
 }
@@ -304,10 +289,7 @@ async fn parent_model_disclosure(
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(team_json)),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::new(Some(data(team_json)));
     let response = run(
         Some(&store),
         Some("t1"),
@@ -370,10 +352,7 @@ async fn caller_edit_access_projection(
     let roles = OrgRolesFake::new(admins);
     let team_access = access(&roles);
     let general_settings = settings(editable);
-    let store = FakeStore {
-        team: Some(data(team_json)),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::new(Some(data(team_json)));
     let response = run(
         Some(&store),
         Some("t1"),
@@ -393,18 +372,13 @@ async fn key_collection_projection() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(SIMPLE_TEAM)),
-        keys: vec![
-            token(
-                r#"{"token":"hashed-a","team_id":"t1","user_id":"u1","budget_id":"b1","key_alias":"first","spend":1.5}"#,
-            ),
-            token(
-                r#"{"token":"hashed-b","team_id":"t1","expires":"2020-01-01T00:00:00Z","spend":0}"#,
-            ),
-        ],
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(SIMPLE_TEAM)));
+    store.keys = vec![
+        token(
+            r#"{"token":"hashed-a","team_id":"t1","user_id":"u1","budget_id":"b1","key_alias":"first","spend":1.5}"#,
+        ),
+        token(r#"{"token":"hashed-b","team_id":"t1","expires":"2020-01-01T00:00:00Z","spend":0}"#),
+    ];
     let response = run(
         Some(&store),
         Some("t1"),
@@ -525,15 +499,12 @@ async fn default_budget_found_missing_error(
             )),
         );
     }
-    let store = FakeStore {
-        team: Some(data(&format!(
-            r#"{{"team_id":"t1","metadata":{metadata}}}"#
-        ))),
-        budgets,
-        budget_fails,
-        memberships: vec![membership(r#"{"user_id":"u1","team_id":"t1"}"#)],
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(&format!(
+        r#"{{"team_id":"t1","metadata":{metadata}}}"#
+    ))));
+    store.budgets = budgets;
+    store.budget_fails = budget_fails;
+    store.memberships = vec![membership(r#"{"user_id":"u1","team_id":"t1"}"#)];
     let response = run(
         Some(&store),
         Some("t1"),
@@ -585,14 +556,11 @@ async fn membership_budget_sources() {
         String::from("b1"),
         budget(r#"{"budget_id":"b1","created_at":"2024-01-01T00:00:00Z"}"#),
     )]);
-    let active = FakeStore {
-        team: Some(data(
-            r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
-        )),
-        memberships: memberships.clone(),
-        budgets,
-        ..FakeStore::default()
-    };
+    let mut active = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
+    )));
+    active.memberships = memberships.clone();
+    active.budgets = budgets;
     let response = run(
         Some(&active),
         Some("t1"),
@@ -616,13 +584,10 @@ async fn membership_budget_sources() {
             MemberBudgetSource::Custom,
         ]
     );
-    let inactive = FakeStore {
-        team: Some(data(
-            r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
-        )),
-        memberships,
-        ..FakeStore::default()
-    };
+    let mut inactive = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
+    )));
+    inactive.memberships = memberships;
     let response = run(
         Some(&inactive),
         Some("t1"),
@@ -672,13 +637,10 @@ async fn group_union_and_detail_order() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(
-            r#"{"team_id":"t1","access_group_ids":["g2","g1","g2"]}"#,
-        )),
-        groups: groups_fixture(),
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","access_group_ids":["g2","g1","g2"]}"#,
+    )));
+    store.groups = groups_fixture();
     let response = run(
         Some(&store),
         Some("t1"),
@@ -724,13 +686,10 @@ async fn unknown_group_omitted() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(
-            r#"{"team_id":"t1","access_group_ids":["ghost","g1"]}"#,
-        )),
-        groups: groups_fixture(),
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","access_group_ids":["ghost","g1"]}"#,
+    )));
+    store.groups = groups_fixture();
     let response = run(
         Some(&store),
         Some("t1"),
@@ -755,10 +714,7 @@ async fn unknown_group_omitted() {
         response.team_info.access_group_models.as_deref(),
         Some(&[String::from("m1"), String::from("m2")][..])
     );
-    let without_ids = FakeStore {
-        team: Some(data(SIMPLE_TEAM)),
-        ..FakeStore::default()
-    };
+    let without_ids = FakeStore::new(Some(data(SIMPLE_TEAM)));
     let response = run(
         Some(&without_ids),
         Some("t1"),
@@ -821,7 +777,7 @@ async fn member_hydration_one_query(
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let users: Vec<crate::team_info::UserRow> = user_fixtures
+    let users: Vec<UserRow> = user_fixtures
         .iter()
         .map(|(user_id, email, alias)| {
             user_row(&format!(
@@ -829,11 +785,8 @@ async fn member_hydration_one_query(
             ))
         })
         .collect();
-    let store = FakeStore {
-        team: Some(data(team_json)),
-        users,
-        ..FakeStore::default()
-    };
+    let mut store = FakeStore::new(Some(data(team_json)));
+    store.users = users;
     let response = run(
         Some(&store),
         Some("t1"),
@@ -882,19 +835,16 @@ async fn model_usage() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let store = FakeStore {
-        team: Some(data(
-            r#"{"team_id":"t1","model_max_budget":{"gpt-4":{"max_budget":10,"budget_duration":"1d"},"gpt-5":{"max_budget":5,"budget_duration":"1d"}}}"#,
-        )),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","model_max_budget":{"gpt-4":{"max_budget":10,"budget_duration":"1d"},"gpt-5":{"max_budget":5,"budget_duration":"1d"}}}"#,
+    )));
     let cache = FixedSpends {
         spends: BTreeMap::from([(
             String::from("team_model_spend:t1:gpt-4:1d"),
             CachedSpend::Number(Decimal::new(25, 1)),
         )]),
     };
-    let response = run_with_cache(
+    let response = run_store(
         Some(&store),
         Some("t1"),
         None,
@@ -925,164 +875,4 @@ async fn model_usage() {
     .await
     .expect("the team reads without a spend cache");
     assert!(unwired.team_info.model_max_budget_usage.is_empty());
-}
-
-#[tokio::test]
-async fn own_exception_mapping() {
-    let cases = vec![
-        (
-            "no database",
-            TeamInfoError::<Infallible>::DatabaseNotConnected,
-            500,
-            Some(DATABASE_NOT_CONNECTED),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "no team id",
-            TeamInfoError::MissingTeamId,
-            422,
-            Some("Malformed request. No team id passed in."),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "not found",
-            TeamInfoError::NotFound {
-                team_id: String::from("t1"),
-            },
-            404,
-            Some("Team not found, passed team id: t1."),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "other team key",
-            TeamInfoError::Membership(MembershipError::OtherTeamKey {
-                key_team: String::from("t2"),
-                team: String::from("t1"),
-            }),
-            403,
-            Some("Team key for team=t2 not authorized to access this team=t1"),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "anonymous key",
-            TeamInfoError::Membership(MembershipError::AnonymousKey {
-                team: String::from("t1"),
-            }),
-            403,
-            Some(
-                "API key not authorized to access this team=t1. No user_id or team_id associated with this key.",
-            ),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "outsider",
-            TeamInfoError::Membership(MembershipError::User {
-                user_id: String::from("u9"),
-                team: String::from("t1"),
-            }),
-            403,
-            Some("User=u9 not authorized to access this team=t1"),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "denied http exception",
-            TeamInfoError::Membership(MembershipError::Access(TeamAccessError::Denied)),
-            403,
-            Some("You do not have access to this team"),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "denied direct",
-            TeamInfoError::Access(TeamAccessError::Denied),
-            400,
-            Some("Authentication Error, You do not have access to this team"),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "team member permission",
-            TeamInfoError::Membership(MembershipError::Access(TeamAccessError::NotTeamMember {
-                team_id: String::from("t1"),
-                route: String::from("key/info"),
-            })),
-            401,
-            None,
-            "team_member_permission_error",
-            Some("key/info"),
-        ),
-        (
-            "undecodable row",
-            TeamInfoError::Row(TeamInfoRowError::NotAnObject),
-            400,
-            Some("Authentication Error, the stored team row is not a JSON object"),
-            "auth_error",
-            Some("None"),
-        ),
-        (
-            "store failure",
-            TeamInfoError::Store(support::decode_failure()),
-            400,
-            Some("Authentication Error, a stored row cannot be decoded"),
-            "auth_error",
-            Some("None"),
-        ),
-    ];
-    for (name, error, status, message, error_type, param) in cases {
-        assert_eq!(error.status(), status, "{name}");
-        let proxy_message = error.proxy_message();
-        let facts = error.facts();
-        assert_eq!(facts.class_name, "ProxyException", "{name}");
-        assert_eq!(
-            facts.message.as_deref(),
-            Some(proxy_message.as_str()),
-            "{name}"
-        );
-        assert_eq!(facts.status_code, Some(status), "{name}");
-        assert_eq!(facts.response_status_code, Some(status), "{name}");
-        let traceback = error.traceback();
-        assert!(
-            traceback.starts_with(&error.to_string()),
-            "the traceback starts with the mapped error: {name}"
-        );
-        if name == "store failure" {
-            assert!(
-                traceback.lines().count() > 1,
-                "a source keeps its own traceback line: {name}"
-            );
-        }
-        let exception = error.into_proxy_exception();
-        if let Some(message) = message {
-            assert_eq!(exception.message, message, "{name}");
-        }
-        assert_eq!(exception.error_type, error_type, "{name}");
-        assert_eq!(exception.param.as_deref(), param, "{name}");
-        assert_eq!(exception.code, status.to_string(), "{name}");
-    }
-}
-
-#[tokio::test]
-async fn downstream_proxy_exception() {
-    let downstream = ProxyException::new(ProxyExceptionInit {
-        message: String::from("Not allowed to call this route"),
-        error_type: ProxyErrorTypes::TeamMemberPermissionError.to_string(),
-        param: Some(String::from("key/info")),
-        code: ExceptionCode::Status(401),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    });
-    let error: TeamInfoError<Infallible> = TeamInfoError::Proxy(downstream.clone());
-    assert_eq!(error.status(), 401);
-    assert_eq!(error.proxy_message(), "Not allowed to call this route");
-    let facts = error.facts();
-    assert_eq!(facts.class_name, "ProxyException");
-    assert_eq!(facts.status_code, Some(401));
-    assert_eq!(error.into_proxy_exception(), downstream);
 }

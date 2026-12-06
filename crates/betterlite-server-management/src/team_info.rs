@@ -1,20 +1,8 @@
-mod access;
-mod error;
-mod response;
-mod source;
+pub mod access;
+pub mod error;
+pub mod response;
+pub mod source;
 
-pub use access::{MembershipError, caller_role, validate_membership};
-pub use error::TeamInfoError;
-pub use response::{
-    MemberBudgetSource, TeamAccessGroupModelGrant, TeamBudgetPolicy, TeamInfoMember,
-    TeamInfoMembership, TeamInfoResponse, TeamInfoTeamTable,
-};
-pub use source::postgres::PostgresTeamInfoStore;
-pub use source::{
-    DATABASE_NOT_CONNECTED, TeamInfoRowError, TeamInfoStore, TeamInfoStoreError, TeamRow, UserRow,
-};
-
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -28,6 +16,12 @@ use betterlite_auth::model_budget_values::usage_report::build_model_max_budget_u
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
+
+use self::access::validate_membership;
+use self::error::TeamInfoError;
+use self::response::table::TeamInfoTeamTable;
+use self::response::{TeamBudgetPolicy, TeamInfoMembership, TeamInfoResponse};
+use self::source::{TeamInfoStore, TeamRow};
 
 // The route reads no model-budget counter until the limiter's dual cache is wired to it.
 pub struct NoSpendCache;

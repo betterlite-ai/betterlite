@@ -39,43 +39,50 @@ where
     Proxy(ProxyException),
 }
 
+// The status and message the outer except's ProxyException and B865's facts both read.
+#[derive(Debug)]
+pub struct TeamInfoFailure {
+    pub status: u16,
+    pub message: String,
+}
+
 impl<CacheError> TeamInfoError<CacheError>
 where
     CacheError: StdError + 'static,
 {
     #[must_use]
-    pub fn status(&self) -> u16 {
+    pub fn failure(&self) -> TeamInfoFailure {
         match self {
-            Self::DatabaseNotConnected => 500,
-            Self::MissingTeamId => 422,
-            Self::NotFound { .. } => 404,
-            Self::Membership(error) => error.status(),
-            Self::Proxy(exception) => exception
-                .code
-                .parse::<i64>()
-                .ok()
-                .and_then(|code| u16::try_from(code).ok())
-                .unwrap_or(400),
-            Self::Access(_) | Self::Auth(_) | Self::Row(_) | Self::Store(_) | Self::Usage(_) => 400,
-        }
-    }
-
-    #[must_use]
-    pub fn proxy_message(&self) -> String {
-        match self {
-            Self::Proxy(exception) => exception.message.clone(),
-            Self::DatabaseNotConnected => DATABASE_NOT_CONNECTED.to_owned(),
-            Self::MissingTeamId => "Malformed request. No team id passed in.".to_owned(),
-            Self::NotFound { team_id } => format!("Team not found, passed team id: {team_id}."),
-            Self::Membership(error) => match error {
-                MembershipError::OtherTeamKey { .. }
-                | MembershipError::AnonymousKey { .. }
-                | MembershipError::User { .. } => format!("{error}"),
-                // an HTTPException's detail is the message; anything else keeps the generic prefix
-                MembershipError::Access(access) => access_message(access),
+            Self::Proxy(exception) => TeamInfoFailure {
+                status: exception
+                    .code
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|code| u16::try_from(code).ok())
+                    .unwrap_or(400),
+                message: exception.message.clone(),
+            },
+            Self::DatabaseNotConnected => TeamInfoFailure {
+                status: 500,
+                message: DATABASE_NOT_CONNECTED.to_owned(),
+            },
+            Self::MissingTeamId => TeamInfoFailure {
+                status: 422,
+                message: "Malformed request. No team id passed in.".to_owned(),
+            },
+            Self::NotFound { team_id } => TeamInfoFailure {
+                status: 404,
+                message: format!("Team not found, passed team id: {team_id}."),
+            },
+            Self::Membership(error) => TeamInfoFailure {
+                status: error.status(),
+                message: membership_message(error),
             },
             Self::Access(_) | Self::Auth(_) | Self::Row(_) | Self::Store(_) | Self::Usage(_) => {
-                format!("Authentication Error, {self}")
+                TeamInfoFailure {
+                    status: 400,
+                    message: format!("Authentication Error, {self}"),
+                }
             }
         }
     }
@@ -83,27 +90,42 @@ where
     // HTTPException detail reaches ProxyException as auth_error at the original status, param "None"
     #[must_use]
     pub fn into_proxy_exception(self) -> ProxyException {
-        match self {
-            Self::Proxy(exception) => exception,
-            // a team member permission failure is already a ProxyException LiteLLM rethrows
-            Self::Membership(MembershipError::Access(error)) => match error.proxy_exception() {
-                Some(exception) => exception,
-                None => http_exception_proxy(error.status().unwrap_or(400), access_message(&error)),
-            },
-            other => http_exception_proxy(other.status(), other.proxy_message()),
+        if let Self::Proxy(exception) = self {
+            return exception;
         }
+        if let Self::Membership(MembershipError::Access(error)) = &self {
+            if let Some(exception) = error.proxy_exception() {
+                return exception;
+            }
+        }
+        let failure = self.failure();
+        http_exception_proxy(failure.status, failure.message)
     }
 
     // The failure span the B865 wrapper emits: the ProxyException the handler raises, not its source.
     #[must_use]
     pub fn facts(&self) -> ExceptionFacts {
-        let status = Some(self.status());
+        let failure = self.failure();
+        let status = Some(failure.status);
         ExceptionFacts {
             class_name: "ProxyException".to_owned(),
-            message: Some(self.proxy_message()),
+            class: None,
+            message: Some(failure.message),
+            code: None,
             status_code: status,
             response_status_code: status,
-            ..ExceptionFacts::default()
+            llm_provider: None,
+            category: None,
+            rate_limit_type: None,
+            budget_entity_type: None,
+            budget_entity_id: None,
+            budget_limit: None,
+            budget_spend: None,
+            proxy_type: None,
+            headers: None,
+            response_headers: None,
+            litellm_response_headers: None,
+            traceback_lines: Vec::new(),
         }
     }
 
@@ -117,6 +139,16 @@ where
             source = error.source();
         }
         lines.join("\n")
+    }
+}
+
+fn membership_message(error: &MembershipError) -> String {
+    match error {
+        MembershipError::OtherTeamKey { .. }
+        | MembershipError::AnonymousKey { .. }
+        | MembershipError::User { .. } => format!("{error}"),
+        // an HTTPException's detail is the message; anything else keeps the generic prefix
+        MembershipError::Access(access) => access_message(access),
     }
 }
 

@@ -19,9 +19,13 @@ use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_management::team_info::error::TeamInfoError;
+use betterlite_server_management::team_info::response::{
+    MemberBudgetSource, TeamBudgetPolicy, TeamInfoResponse,
+};
+use betterlite_server_management::team_info::source::postgres::PostgresTeamInfoStore;
 use betterlite_server_management::team_info::{
-    MemberBudgetSource, NoSpendCache, PostgresTeamInfoStore, TeamBudgetPolicy, TeamInfoError,
-    TeamInfoRequest, TeamInfoResponse, team_info as run_team_info,
+    NoSpendCache, TeamInfoRequest, team_info as run_team_info,
 };
 use betterlite_server_management::team_limits::durations::ZoneDurations;
 use betterlite_server_spend::team_budget_source::{
@@ -38,9 +42,9 @@ use crate::management_effects::wrapper::{
     management_endpoint_wrapper, no_effect_deps,
 };
 
-use super::{TeamInfoQuery, TeamInfoState, query};
+use super::TeamInfoState;
+use super::query::{self, TeamInfoQuery};
 
-#[cfg(test)]
 mod tests;
 
 // Team membership is the only scope read here, so a missing lookup denies instead of reaching an org.

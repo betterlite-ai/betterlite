@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -19,10 +21,10 @@ use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 
 use crate::team_fields::rows::GeneralSettingsMap;
-use crate::team_info::{
-    MemberBudgetSource, NoSpendCache, TeamBudgetPolicy, TeamInfoError, TeamInfoRequest,
-    TeamInfoResponse, TeamInfoStore, TeamInfoStoreError, UserRow, team_info,
-};
+use crate::team_info::error::TeamInfoError;
+use crate::team_info::response::{MemberBudgetSource, TeamBudgetPolicy, TeamInfoResponse};
+use crate::team_info::source::{TeamInfoStore, TeamInfoStoreError, UserRow};
+use crate::team_info::{NoSpendCache, TeamInfoRequest, team_info};
 use crate::team_limits::durations::ZoneDurations;
 
 pub(super) fn data(text: &str) -> JsonData {
@@ -57,9 +59,9 @@ pub(super) fn user_row(text: &str) -> UserRow {
 }
 
 pub(super) fn decode_failure() -> TeamInfoStoreError {
-    serde_json::from_str::<JsonData>("{")
-        .expect_err("the text is not JSON")
-        .into()
+    TeamInfoStoreError::from(
+        serde_json::from_str::<JsonData>("{").expect_err("the text is not JSON"),
+    )
 }
 
 pub(super) fn settings(fields: Option<&str>) -> GeneralSettingsMap {
@@ -95,6 +97,20 @@ pub(super) struct FakeStore {
 }
 
 impl FakeStore {
+    pub(super) fn new(team: Option<JsonData>) -> Self {
+        Self {
+            team,
+            team_fails: false,
+            keys: Vec::new(),
+            memberships: Vec::new(),
+            budgets: BTreeMap::new(),
+            budget_fails: false,
+            users: Vec::new(),
+            groups: BTreeMap::new(),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
     pub(super) fn calls(&self) -> Vec<StoreCall> {
         self.calls
             .lock()
@@ -265,21 +281,6 @@ pub(super) async fn run(
         None::<&NoSpendCache>,
     )
     .await
-}
-
-pub(super) async fn run_with_cache<Cache>(
-    store: Option<&FakeStore>,
-    team_id: Option<&str>,
-    key_limit: Option<i64>,
-    caller: &UserAPIKeyAuth,
-    access: &TeamAccess,
-    settings: &GeneralSettingsMap,
-    cache: Option<&Cache>,
-) -> Result<TeamInfoResponse, TeamInfoError<Cache::Error>>
-where
-    Cache: SpendCache + Sync,
-{
-    run_store(store, team_id, key_limit, caller, access, settings, cache).await
 }
 
 pub(super) async fn run_store<Store, Cache>(

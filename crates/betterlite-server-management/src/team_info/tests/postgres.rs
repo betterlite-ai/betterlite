@@ -15,10 +15,10 @@ use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use crate::team_info::{
-    MemberBudgetSource, NoSpendCache, PostgresTeamInfoStore, TeamInfoStore, TeamInfoStoreError,
-    UserRow,
-};
+use crate::team_info::NoSpendCache;
+use crate::team_info::response::MemberBudgetSource;
+use crate::team_info::source::postgres::PostgresTeamInfoStore;
+use crate::team_info::source::{TeamInfoStore, TeamInfoStoreError, UserRow};
 
 use super::support::{OrgRolesFake, access, auth, run_store, settings};
 

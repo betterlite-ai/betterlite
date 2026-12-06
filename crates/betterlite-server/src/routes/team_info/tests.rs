@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -6,6 +8,7 @@ use axum::extract::{RawQuery, State};
 use axum::http::{Request, StatusCode, header};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::routes::tests::{empty_config, state_for};
@@ -95,17 +98,18 @@ fn parse_reads_the_declared_parameters() {
     assert_eq!(empty.key_limit, None);
 }
 
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
 #[tokio::test]
-async fn parse_rejects_non_positive_limits() {
-    for text in ["0", "-1"] {
-        let raw = format!("team_id=t1&key_limit={text}");
-        let failure = query::parse(Some(&raw)).expect_err("a non-positive limit is rejected");
-        let response = query::failure(failure);
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let value = body_json(response).await;
-        assert_eq!(value["detail"][0]["type"], "greater_than");
-        assert_eq!(value["detail"][0]["msg"], "Input should be greater than 0");
-    }
+async fn parse_rejects_non_positive_limits(#[case] text: &str) {
+    let raw = format!("team_id=t1&key_limit={text}");
+    let failure = query::parse(Some(&raw)).expect_err("a non-positive limit is rejected");
+    let response = query::failure(failure);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let value = body_json(response).await;
+    assert_eq!(value["detail"][0]["type"], "greater_than");
+    assert_eq!(value["detail"][0]["msg"], "Input should be greater than 0");
 }
 
 #[tokio::test]

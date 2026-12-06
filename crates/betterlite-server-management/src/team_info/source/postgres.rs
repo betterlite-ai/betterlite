@@ -38,8 +38,7 @@ const USERS_SQL: &str = "SELECT row_to_json(u)::text FROM \"LiteLLM_UserTable\" 
 const BUDGET_SQL: &str =
     "SELECT row_to_json(b)::text FROM \"LiteLLM_BudgetTable\" b WHERE b.\"budget_id\" = $1";
 
-// The database reads team_info makes: the included team row, B8397's team keys, B803's
-// memberships, one budget row, one user batch and B1209's one access-group batch.
+// team_info's reads: the team row, B8397's keys, B803's memberships, a budget row, users and groups.
 pub struct PostgresTeamInfoStore<'store> {
     pub store: &'store PostgresStore,
     pub availability: &'store Availability,
@@ -53,20 +52,27 @@ impl PostgresTeamInfoStore<'_> {
             availability: self.availability,
         }
     }
+
+    async fn optional_json(
+        &self,
+        sql: &str,
+        value: &str,
+    ) -> Result<Option<String>, TeamInfoStoreError> {
+        let session = self.store.session().await?;
+        let row = session.query_opt(sql, &[&value]).await.map_err(backend)?;
+        let Some(found) = row else {
+            return Ok(None);
+        };
+        Ok(Some(found.try_get(0).map_err(backend)?))
+    }
 }
 
 #[async_trait]
 impl TeamInfoStore for PostgresTeamInfoStore<'_> {
     async fn team(&self, team_id: &str) -> Result<Option<JsonData>, TeamInfoStoreError> {
-        let session = self.store.session().await?;
-        let row = session
-            .query_opt(TEAM_SQL, &[&team_id])
-            .await
-            .map_err(backend)?;
-        let Some(found) = row else {
+        let Some(text) = self.optional_json(TEAM_SQL, team_id).await? else {
             return Ok(None);
         };
-        let text: String = found.try_get(0).map_err(backend)?;
         Ok(Some(serde_json::from_str(&text)?))
     }
 
@@ -101,15 +107,9 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
         &self,
         budget_id: &str,
     ) -> Result<Option<LiteLLMBudgetTableFull>, TeamInfoStoreError> {
-        let session = self.store.session().await?;
-        let row = session
-            .query_opt(BUDGET_SQL, &[&budget_id])
-            .await
-            .map_err(backend)?;
-        let Some(found) = row else {
+        let Some(text) = self.optional_json(BUDGET_SQL, budget_id).await? else {
             return Ok(None);
         };
-        let text: String = found.try_get(0).map_err(backend)?;
         Ok(Some(serde_json::from_str(&text)?))
     }
 
@@ -237,5 +237,4 @@ impl ConfigParamInvalidator for NoInvalidator {
     }
 }
 
-#[cfg(test)]
 mod tests;
