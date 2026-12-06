@@ -68,6 +68,22 @@ async fn assert_stored_retained(db: &TestDatabase) {
 }
 
 #[tokio::test]
+async fn v2_models_replace() {
+    let app = TestApp::start().await;
+    let db = app.db();
+    db.seed_budget("budget-1", 5.0).await;
+    db.seed_organization("org-1", "existing", None).await;
+    let reply = app
+        .patch(Some(caller("editor")), "org-1", r#"{"models":["gpt-5"]}"#)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.field("models"), json(r#"["gpt-5"]"#));
+    let stored = db.organization_row("org-1").await.unwrap();
+    assert_eq!(stored["models"], json(r#"["gpt-5"]"#));
+    app.close().await;
+}
+
+#[tokio::test]
 async fn v2_metadata_replaces() {
     let app = TestApp::start().await;
     let db = app.db();

@@ -29,6 +29,29 @@ async fn v2_tx_write_order() {
     app.close().await;
 }
 
+// the upsert's update path: an existing permission row keeps its id and takes the merged record
+#[tokio::test]
+async fn v2_permission_upsert_merges_existing() {
+    let app = TestApp::start().await;
+    let db = app.db();
+    db.seed_budget("budget-1", 5.0).await;
+    db.seed_organization("org-1", "existing", Some("perm-1"))
+        .await;
+    db.seed_permission("perm-1", &["old"]).await;
+    let reply = app
+        .patch(
+            Some(caller("editor")),
+            "org-1",
+            r#"{"object_permission":{"mcp_servers":["new"]}}"#,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.field("object_permission_id"), json(r#""perm-1""#));
+    let stored = db.permission_row("perm-1").await.unwrap();
+    assert_eq!(stored["mcp_servers"], json(r#"["new"]"#));
+    app.close().await;
+}
+
 #[tokio::test]
 async fn v2_budget_null_and_reset() {
     let app = TestApp::start().await;
