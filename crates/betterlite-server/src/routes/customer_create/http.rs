@@ -136,12 +136,7 @@ async fn unblock(
 }
 
 fn decode_customer(body: &[u8]) -> Result<NewCustomerRequest, Box<Response>> {
-    let Ok(value) = serde_json::from_slice::<JsonValue>(body) else {
-        return Err(Box::new(validation_error(
-            "json_invalid",
-            INVALID_BODY.to_owned(),
-        )));
-    };
+    let value = decode_json(body)?;
     NewCustomerRequest::from_value(&value).map_err(|error| {
         Box::new(validation_error(
             "value_error",
@@ -151,18 +146,20 @@ fn decode_customer(body: &[u8]) -> Result<NewCustomerRequest, Box<Response>> {
 }
 
 fn decode_block(body: &[u8]) -> Result<BlockUsersRequest, Box<Response>> {
-    let Ok(value) = serde_json::from_slice::<JsonValue>(body) else {
-        return Err(Box::new(validation_error(
-            "json_invalid",
-            INVALID_BODY.to_owned(),
-        )));
-    };
-    serde_json::from_value::<BlockUsersRequest>(value).map_err(|error| {
-        Box::new(validation_error(
+    let value = decode_json(body)?;
+    match serde_json::from_value::<BlockUsersRequest>(value) {
+        Ok(request) => Ok(request),
+        Err(error) => Err(Box::new(validation_error(
             "value_error",
             format!("Value error, {error}"),
-        ))
-    })
+        ))),
+    }
+}
+
+// FastAPI answers a body that is not JSON with the json_invalid issue before any model sees it.
+fn decode_json(body: &[u8]) -> Result<JsonValue, Box<Response>> {
+    serde_json::from_slice(body)
+        .map_err(|_error| Box::new(validation_error("json_invalid", INVALID_BODY.to_owned())))
 }
 
 fn contract_message(error: ContractError) -> String {
