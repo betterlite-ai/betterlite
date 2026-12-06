@@ -564,6 +564,17 @@ async fn update_treats_a_null_environment_variables_row_as_empty() {
 }
 
 #[tokio::test]
+async fn update_skips_the_cleanup_for_an_absent_environment_variables_row() {
+    let harness = Harness::new();
+
+    let (status, _body) = update(&harness, json!({"google_client_id": "new"})).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(harness.updated_rows().is_empty());
+    assert!(harness.invalidations().is_empty());
+}
+
+#[tokio::test]
 async fn update_answers_a_legacy_string_environment_variables_row_that_is_not_json() {
     let harness = Harness::new();
     harness.set_environment_variables(JsonValue::String(String::from("not json")));
