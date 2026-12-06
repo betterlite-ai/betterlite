@@ -12,7 +12,9 @@ from litellm.proxy.management_endpoints.model_management_endpoints import (
 from litellm.router_strategy.complexity_router.config import (
     DEFAULT_CLASSIFIER_CONTEXT_WINDOW_SIZE as DEFAULT_WINDOW_SIZE,
 )
-from litellm.router_strategy.complexity_router.config import ClassificationRubric
+from litellm.router_strategy.complexity_router.config import (
+    ClassificationRubric,
+)
 from pydantic import ValidationError
 from typing_extensions import TypedDict
 
