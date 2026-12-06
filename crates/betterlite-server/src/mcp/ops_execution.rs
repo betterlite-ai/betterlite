@@ -14,3 +14,6 @@ pub mod types;
 pub mod virtual_calls;
 pub mod virtual_dispatch;
 pub mod warm_up;
+
+#[cfg(test)]
+mod tests;

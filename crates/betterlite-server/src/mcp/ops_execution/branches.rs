@@ -10,6 +10,7 @@ use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
+use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_auth::byok::CredentialRead;
 use crate::mcp::ops_execution::calls::CallContext;
 use crate::mcp::ops_execution::error::{ExecutionError, ToolResult};
@@ -49,10 +50,17 @@ where
             header,
         } = branch;
         let server = required_server(routed)?;
-        self.run_local(call, routed, server, &routed.name, header)
-            .await
+        let arguments = self.local_arguments(call, routed, server).await?;
+        let request = LocalCall {
+            context: CallContext::from_call(call, header),
+            name: &routed.name,
+            arguments,
+            server: Some(server),
+        };
+        self.local_response(request, call.wire_compat).await
     }
 
+    // The fallback only checks when the bare name is registered, and it resolves no upstream auth, as LiteLLM's legacy path does not
     pub(super) async fn legacy_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
         let BranchCall {
             call,
@@ -61,50 +69,36 @@ where
         } = branch;
         let name = routed.original_tool_name.as_str();
         if !self.local.exposes(name) {
-            return self.local_without_hooks(call, name, header).await;
+            let request = LocalCall {
+                context: CallContext::from_call(call, header),
+                name,
+                arguments: call.arguments.clone(),
+                server: None,
+            };
+            return self.local_response(request, call.wire_compat).await;
         }
         let Some(server) = prefix_server(call, routed) else {
             return Err(ExecutionError::server_unavailable(name));
         };
-        self.run_local(call, routed, server, name, header).await
-    }
-
-    // The local registry lookup found the tool: pre-call checks run against its resolved server
-    async fn run_local<'call>(
-        &self,
-        call: &'call Call<'call>,
-        routed: &'call Routed,
-        server: &'call MCPServer,
-        name: &'call str,
-        header: Option<SecretString>,
-    ) -> ToolResult<Access> {
-        let resolved = server_name(server, &routed.server_name);
-        let arguments = self
-            .hooked_arguments(call, server, &routed.original_tool_name, resolved)
-            .await?;
+        let arguments = self.local_arguments(call, routed, server).await?;
         let request = LocalCall {
             context: CallContext::from_call(call, header),
             name,
             arguments,
-            server: Some(server),
+            server: None,
         };
         self.local_response(request, call.wire_compat).await
     }
 
-    // The fallback path only runs the checks when the bare name is in the registry; otherwise the handler reports 404
-    async fn local_without_hooks(
+    async fn local_arguments(
         &self,
         call: &Call<'_>,
-        name: &str,
-        header: Option<SecretString>,
-    ) -> ToolResult<Access> {
-        let request = LocalCall {
-            context: CallContext::from_call(call, header),
-            name,
-            arguments: call.arguments.clone(),
-            server: None,
-        };
-        self.local_response(request, call.wire_compat).await
+        routed: &Routed,
+        server: &MCPServer,
+    ) -> Result<ToolArguments, ExecutionError<Access>> {
+        let resolved = server_name(server, &routed.server_name);
+        self.hooked_arguments(call, server, &routed.original_tool_name, resolved)
+            .await
     }
 
     pub(super) fn managed_request<'call>(

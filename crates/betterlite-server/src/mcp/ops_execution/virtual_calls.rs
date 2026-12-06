@@ -5,6 +5,7 @@ use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_models::decisions::Json;
 use chrono::Utc;
+use num_traits::ToPrimitive as _;
 
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::logging::{
@@ -101,7 +102,10 @@ where
 pub(super) fn coerce_top_k(value: Option<&Json>, default: i64) -> i64 {
     match value {
         Some(Json::Bool(flag)) => i64::from(u8::from(*flag)),
-        Some(Json::Number(number)) => number.as_i64().unwrap_or(default),
+        Some(Json::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().and_then(|value| value.to_i64()))
+            .unwrap_or(default),
         Some(Json::Text(text)) => text.trim().parse().unwrap_or(default),
         Some(Json::Null | Json::List(_) | Json::Object(_)) | None => default,
     }
