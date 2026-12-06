@@ -15,6 +15,7 @@ use betterlite_postgres_fixture::sql::BASELINE;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use chrono::{DateTime, Utc};
+use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -27,6 +28,12 @@ use crate::finops::cloudzero::schedule::ExportOperation;
 
 const POOL_SIZE: usize = 2;
 const SIGNING_KEY: &str = "b3076-database-backend-key";
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
 
 #[derive(Clone)]
 struct NoBilling;
@@ -58,8 +65,8 @@ struct Fixture {
 
 impl Fixture {
     async fn provision() -> Self {
-        let url = std::env::var("POSTGRES_TEST_URL")
-            .ok()
+        let url = Environment::parse_from(["finops-cloudzero-database-tests"])
+            .url
             .map(SecretString::from);
         let fixture =
             PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()])
