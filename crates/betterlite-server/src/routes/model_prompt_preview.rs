@@ -160,3 +160,5 @@ fn proxy_failure(error: &PreviewError) -> Response {
     };
     (status, Json(ErrorEnvelope { error: body })).into_response()
 }
+
+mod tests;
