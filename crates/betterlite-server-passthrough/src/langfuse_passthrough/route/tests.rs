@@ -381,13 +381,14 @@ fn header_text(headers: &HeaderMap, name: &str) -> String {
 }
 
 #[rstest]
-#[case::get(Method::GET)]
-#[case::post(Method::POST)]
-#[case::put(Method::PUT)]
-#[case::delete(Method::DELETE)]
-#[case::patch(Method::PATCH)]
+#[case::get(Method::GET, "relayed")]
+#[case::post(Method::POST, "relayed")]
+#[case::put(Method::PUT, "relayed")]
+#[case::delete(Method::DELETE, "relayed")]
+#[case::patch(Method::PATCH, "relayed")]
+#[case::head(Method::HEAD, "")]
 #[tokio::test]
-async fn route_serves_a_langfuse_method(#[case] method: Method) {
+async fn route_serves_a_langfuse_method(#[case] method: Method, #[case] expected_body: &str) {
     let harness = Harness::default();
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, body) = call(
@@ -400,7 +401,7 @@ async fn route_serves_a_langfuse_method(#[case] method: Method) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, "relayed");
+    assert_eq!(body, expected_body);
     assert_eq!(harness.relay.relay_calls().len(), 1);
 }
 

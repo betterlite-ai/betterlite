@@ -213,6 +213,19 @@ fn get_credentials_prefers_a_non_empty_dynamic_key() {
 }
 
 #[test]
+fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
+    let secrets = FakeSecrets::with(PUBLIC_KEY_SECRET, Some("pk-secret"));
+    let dynamic = DynamicSettings {
+        public_key: Some(String::new()),
+        secret_key: None,
+        host: None,
+    };
+    let credentials = get_credentials(false, &dynamic, &secrets).expect("the credentials resolve");
+    assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
+    assert_eq!(secrets.lookup_calls(), vec![PUBLIC_KEY_SECRET.to_owned()]);
+}
+
+#[test]
 fn get_credentials_leaves_a_missing_secret_as_none() {
     let secrets = FakeSecrets::default();
     let credentials = get_credentials(false, &DynamicSettings::default(), &secrets)

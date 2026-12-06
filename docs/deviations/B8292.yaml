@@ -12,6 +12,9 @@ deviations:
   - what: A raw path whose percent escapes are not valid UTF-8 is answered 400 by axum's path extractor before the route runs. LiteLLM's unquote replaces the invalid bytes with U+FFFD and forwards the path.
     why: The route receives its endpoint from a typed path extractor; validate_path still applies the U+FFFD replacement for escapes that reach it after the first decode.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L45-L51
+  - what: A method outside the route's five is answered 405 with an empty body, where FastAPI writes a JSON body whose detail is Method Not Allowed.
+    why: axum's method router answers the 405 itself and strips the body. The status code matches, no Langfuse SDK sends another method, and the empty body names nothing a caller can use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L149-L153
 kept_bugs:
   - what: A Basic header with bad base64, bad UTF-8 or no colon is answered 500 with the gateway's generic internal error body, not a 4xx.
     why: LiteLLM leaves the decode exception unhandled and Starlette answers 500; the route keeps that status for parity even though a 400 would name the bad header.
