@@ -1,0 +1,22 @@
+name: debug-report-admin-access
+config: |
+  general_settings:
+    master_key: oracle-master
+    enforce_fallback_model_access: true
+  litellm_settings:
+    drop_params: true
+env: {}
+request:
+  method: GET
+  path: /debug/report
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /litellm_version, why: betterlite reports its own version where LiteLLM reports 1.105.1}
+    - {pointer: /python_version, why: betterlite runs no CPython interpreter and reports unknown}
