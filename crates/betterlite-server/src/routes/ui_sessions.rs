@@ -19,8 +19,8 @@ pub(crate) const PASSWORD_CHANGE_PATH: &str = "/user/password/change";
 pub(crate) const SESSION_LOGOUT_PATH: &str = "/session/logout";
 
 // B1100 registers this router as a stub, so the two owned endpoints are mounted here and nowhere else.
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let sessions = UiSessionState::from_server(state);
+pub(crate) fn routes(server: &Arc<ServerState>) -> Router {
+    let sessions = UiSessionState::from_server(server);
     Router::new()
         .route(PASSWORD_CHANGE_PATH, post(change_password))
         // POST /session/logout: no body or key selector, so the token comes only from the authenticated caller.
