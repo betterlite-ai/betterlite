@@ -573,6 +573,8 @@ fn awards_clean_credit_once() {
         "def f(): return 1",
         T0.saturating_add(1),
     ));
+    let after_two = service.session_state("s", "fast").unwrap();
+    assert!(!after_two.clean_credit_awarded);
     drop(record_turn_with(
         &mut service,
         "fast",

@@ -93,14 +93,11 @@ fn snapshots_for(
 }
 
 fn sweep_expired_contexts(feedback: &mut AdaptiveFeedback, now_millis: u64) {
-    loop {
-        let expired = feedback
-            .feedback_contexts
-            .first()
-            .is_some_and(|(_session_id, context)| context.expires_at_millis <= now_millis);
-        if !expired {
-            break;
-        }
+    while feedback
+        .feedback_contexts
+        .first()
+        .is_some_and(|(_session_id, context)| context.expires_at_millis <= now_millis)
+    {
         drop(feedback.feedback_contexts.shift_remove_index(0));
     }
 }
