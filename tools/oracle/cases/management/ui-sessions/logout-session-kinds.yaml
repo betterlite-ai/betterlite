@@ -1,0 +1,98 @@
+kind: helper
+name: logout-session-kinds
+call:
+  b789:
+    sessions:
+      - {token: t1, user_id: u1, team_id: litellm-dashboard}
+      - {token: t2, user_id: u2, team_id: litellm-dashboard}
+    steps:
+      - function: logout
+        database: false
+        caller: {user_id: u1, team_id: other-team, token: t1, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: other-team, token: t1, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: null, token: t1, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: litellm-dashboard, token: null, metadata: {login_method: sso}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: litellm-dashboard, token: ghost, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: litellm-dashboard, token: t1, metadata: {login_method: sso}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: litellm-dashboard, token: t1, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+      - function: logout
+        database: true
+        caller: {user_id: u1, team_id: litellm-dashboard, token: t2, metadata: {}}
+        current_password: ""
+        new_password: ""
+        stored_password: null
+        general_settings: {}
+        breached: false
+        keep_hashed_token: null
+        changed_by: null
+        failures: []
+env: {}
+compare: {ignore: []}
