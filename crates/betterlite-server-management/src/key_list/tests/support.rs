@@ -15,12 +15,12 @@ use chrono::{DateTime, TimeZone as _, Utc};
 
 use crate::key_list::aliases::{AliasStore, AliasStoreError};
 use crate::key_list::error::ScopeFailure;
-use crate::key_list::query::{KeyFlag, KeyListParams, parse_key_list_query};
+use crate::key_list::query::{KeyListParams, parse_key_list_query};
 use crate::key_list::scope::{AliasScope, AliasScopeSql, KeyListScope, ScopeSelectors};
 use crate::key_query_plan::KeyQueryPlanError;
 use crate::key_query_plan::filters::{KeyColumn, KeyScalar, Where};
 use crate::key_query_plan::plan::KeyQueryPlan;
-use crate::key_query_plan::response::KeyRow;
+use crate::key_query_plan::response::{KeyListEntry, KeyRow};
 use crate::key_query_plan::sort::SortError;
 use crate::key_query_plan::source::KeyListSource;
 use crate::key_query_plan::sql::{RenderedQuery, SqlValue};
@@ -71,7 +71,7 @@ fn leaves(clause: &[Where]) -> Vec<&Where> {
     let mut pending: Vec<&Where> = clause.iter().collect();
     while let Some(entry) = pending.pop() {
         match entry {
-            Where::And(children) | Where::Or(children) => pending.extend(children),
+            Where::And(children) | Where::Or(children) => pending.extend(children.iter().flatten()),
             Where::IsNull(_)
             | Where::IsNotNull(_)
             | Where::Equals(_, _)
@@ -210,6 +210,7 @@ pub(super) struct FakeSource {
     pub(super) page_fault: Option<SourceFault>,
     pub(super) count_fault: Option<SourceFault>,
     pub(super) plans: Mutex<Vec<KeyQueryPlan>>,
+    pub(super) rows: Vec<KeyRow>,
 }
 
 impl FakeSource {
@@ -232,7 +233,8 @@ impl KeyListSource for FakeSource {
     ) -> impl Future<Output = Result<Vec<KeyRow>, KeyQueryPlanError>> + Send {
         self.plans.lock().unwrap().push(plan.clone());
         let fault = self.page_fault;
-        async move { fault.map_or(Ok(Vec::new()), |found| Err(source_failure(found))) }
+        let rows = self.rows.clone();
+        async move { fault.map_or(Ok(rows), |found| Err(source_failure(found))) }
     }
 
     fn count(
@@ -246,9 +248,14 @@ impl KeyListSource for FakeSource {
 
     fn find_users(
         &self,
-        _ids: Vec<String>,
+        ids: Vec<String>,
     ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, KeyQueryPlanError>> + Send {
-        async move { Ok(Vec::new()) }
+        async move {
+            Ok(ids
+                .iter()
+                .map(|user_id| user_row(user_id.as_str()))
+                .collect())
+        }
     }
 
     fn attach_object_permission(
@@ -263,6 +270,35 @@ pub(super) fn only_plan(source: &FakeSource) -> KeyQueryPlan {
     let plans = source.plans();
     assert_eq!(plans.len(), 1);
     plans[0].clone()
+}
+
+// one live key row as the store hands it over, before expansion adds the owner object
+pub(super) fn key_row(user_id: &str) -> KeyRow {
+    let mut row = BTreeMap::new();
+    row.insert(
+        String::from("token"),
+        JsonData::String(String::from("hash-1")),
+    );
+    row.insert(
+        String::from("user_id"),
+        JsonData::String(String::from(user_id)),
+    );
+    row
+}
+
+// the wire fields of a response entry, so an expansion hidden in the flattened auth is visible
+pub(super) fn entry_fields(entry: &KeyListEntry) -> BTreeMap<String, JsonData> {
+    let document = serde_json::to_string(entry).unwrap();
+    let value: JsonData = serde_json::from_str(&document).unwrap();
+    let JsonData::Object(fields) = value else {
+        panic!("a full key entry serializes to an object");
+    };
+    fields
+}
+
+// the user row a key's owner reads as; only user_id is required, every other column defaults
+fn user_row(user_id: &str) -> LiteLLMUserTable {
+    serde_json::from_str(&format!(r#"{{"user_id":"{user_id}"}}"#)).unwrap()
 }
 
 #[derive(Default)]

@@ -4,6 +4,8 @@ mod support;
 
 use std::sync::Mutex;
 
+use betterlite_db::budget_permission_rows::JsonData;
+
 use crate::key_list::aliases::run_aliases;
 use crate::key_list::list::run_list;
 use crate::key_list::query::{
@@ -11,13 +13,14 @@ use crate::key_list::query::{
 };
 use crate::key_query_plan::filters::{KeyColumn, KeyScalar, Where};
 use crate::key_query_plan::plan::KeyTable;
+use crate::key_query_plan::response::KeyListEntry;
 use crate::key_query_plan::sort::{SortBy, SortColumn, SortOrder};
 use crate::key_query_plan::sql::SqlValue;
 
 use support::{
-    FakeAliasScope, FakeAliasStore, FakeScope, FakeSource, ScopeFault, admin, defaults, equals,
-    fixed_now, holds, internal, names_column, only_count_query, only_page_query, only_plan,
-    substring, text,
+    FakeAliasScope, FakeAliasStore, FakeScope, FakeSource, ScopeFault, SourceFault, admin,
+    defaults, entry_fields, equals, fixed_now, holds, internal, key_row, names_column,
+    only_count_query, only_page_query, only_plan, substring, text,
 };
 
 #[test]
@@ -124,11 +127,17 @@ fn aliases_query_parsing() {
 
 #[tokio::test]
 async fn list_selector_forwarding() {
-    let source = FakeSource::default();
+    let source = FakeSource {
+        total: 1,
+        page_fault: None,
+        count_fault: None,
+        plans: Mutex::new(Vec::new()),
+        rows: vec![key_row("alice")],
+    };
     let scope = FakeScope::default();
-    let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&expand=user&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
+    let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&expand=user&return_full_object=true&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
     let params = parse_key_list_query(raw).unwrap();
-    run_list(Some(&source), &scope, &admin(), params, fixed_now())
+    let response = run_list(Some(&source), &scope, &admin(), params, fixed_now())
         .await
         .unwrap();
     let plan = only_plan(&source);
@@ -156,6 +165,38 @@ async fn list_selector_forwarding() {
     let blocked = Where::Equals(KeyColumn::Blocked, KeyScalar::Bool(false));
     assert!(holds(clause, &blocked));
     assert!(holds(clause, &Where::IsNull(KeyColumn::Expires)));
+    // expand=user reaches the helper, which attaches the owner object it looks up
+    assert_eq!(response.keys.len(), 1);
+    assert!(matches!(response.keys[0], KeyListEntry::Auth(_)));
+    let fields = entry_fields(&response.keys[0]);
+    let Some(JsonData::Object(user)) = fields.get("user") else {
+        panic!("expand=user attaches the owner's user object");
+    };
+    assert_eq!(
+        user.get("user_id"),
+        Some(&JsonData::String(String::from("alice")))
+    );
+    // return_full_object alone also answers objects, which expand=user would otherwise mask
+    let full_source = FakeSource {
+        total: 1,
+        page_fault: None,
+        count_fault: None,
+        plans: Mutex::new(Vec::new()),
+        rows: vec![key_row("alice")],
+    };
+    let full = parse_key_list_query("return_full_object=true").unwrap();
+    let full_response = run_list(
+        Some(&full_source),
+        &FakeScope::default(),
+        &admin(),
+        full,
+        fixed_now(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(full_response.keys[0], KeyListEntry::Auth(_)));
+    let full_fields = entry_fields(&full_response.keys[0]);
+    assert_eq!(full_fields.get("user"), Some(&JsonData::Null));
 }
 
 #[tokio::test]
@@ -187,6 +228,7 @@ async fn list_sort_error() {
         page_fault: Some(SourceFault::Sort),
         count_fault: None,
         plans: Mutex::new(Vec::new()),
+        rows: Vec::new(),
     };
     let error = run_list(
         Some(&source),
@@ -210,6 +252,7 @@ async fn list_query_database_error() {
         page_fault: Some(SourceFault::Database),
         count_fault: None,
         plans: Mutex::new(Vec::new()),
+        rows: Vec::new(),
     };
     let error = run_list(
         Some(&source),

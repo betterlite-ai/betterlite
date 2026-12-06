@@ -10,13 +10,13 @@ use crate::key_query_plan::plan::KeyListQuery;
 use crate::key_query_plan::response::KeyListResponseObject;
 use crate::key_query_plan::sort::SortError;
 use crate::key_query_plan::source::KeyListSource;
+use crate::key_query_plan::status::VALID_EXPIRES_FILTER_VALUES;
 
 use super::error::{http_exception, scope_exception};
 use super::query::KeyListParams;
 use super::scope::{KeyListScope, ScopeSelectors};
 
 pub const VALID_STATUS_FILTER_VALUES: [&str; 4] = ["active", "expired", "revoked", "deleted"];
-pub const VALID_EXPIRES_FILTER_VALUES: [&str; 2] = ["active", "expired"];
 
 // what the two team flags reached, absent when the flag that needs it is off
 #[derive(Default)]

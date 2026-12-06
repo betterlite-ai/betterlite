@@ -152,8 +152,12 @@ fn aliases_response(
     params: &AliasesParams,
 ) -> KeyAliasesResponse {
     let aliases = rows.into_iter().filter(|alias| !alias.is_empty()).collect();
-    let total_pages = if total_count != 0 {
-        total_count.div_ceil(params.size)
+    let total_pages = if total_count > 0 {
+        total_count
+            .checked_sub(1)
+            .and_then(|whole| whole.checked_div(params.size))
+            .and_then(|pages| pages.checked_add(1))
+            .unwrap_or(i64::MAX)
     } else {
         0
     };
