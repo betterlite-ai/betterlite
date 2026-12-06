@@ -1,0 +1,24 @@
+name: user-activity-timezone-filter
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-activity-timezone-filter}
+request:
+  method: GET
+  path: /user/daily/activity?start_date=2024-01-01&end_date=2024-01-31&timezone=-300&include_current_utc_day=true
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    daily_usage:
+      - {table: user, id: daily-1, entity_id: null, date: "2024-01-15", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "1.5", prompt_tokens: 100, completion_tokens: 50, api_requests: 2, successful_requests: 2}
+      - {table: user, id: daily-2, entity_id: null, date: "2024-01-31", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "0.5", prompt_tokens: 10, completion_tokens: 5, api_requests: 1, successful_requests: 1}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

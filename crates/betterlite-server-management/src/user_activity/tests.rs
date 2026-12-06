@@ -92,7 +92,7 @@ impl UserRows for FakeRows {
         let selected = self
             .users
             .iter()
-            .filter(|user| ids.contains(&user.user_id))
+            .filter(|row| ids.contains(&row.user_id))
             .cloned()
             .collect::<Vec<_>>();
         let requested = Arc::clone(&self.requested);
@@ -474,7 +474,7 @@ async fn email_alias_nulls() {
     insert_user(&pool, "alice", Some("alice@example.com"), None).await;
     insert_user(&pool, "bob", None, Some("Bob")).await;
     insert_user(&pool, "carol", Some("carol@example.com"), Some("Carol")).await;
-    let resolver = resolver(&pool);
+    let resolver = metadata_resolver(&pool);
     let metadata: UserMetadata = resolver
         .resolve(vec![
             Some(String::from("alice")),
@@ -508,7 +508,7 @@ async fn email_alias_nulls() {
 async fn missing_metadata_user() {
     let (fixture, pool) = database().await;
     insert_user(&pool, "alice", Some("alice@example.com"), None).await;
-    let resolver = resolver(&pool);
+    let resolver = metadata_resolver(&pool);
     let metadata = resolver
         .resolve(vec![
             Some(String::from("alice")),
@@ -522,7 +522,7 @@ async fn missing_metadata_user() {
     close(fixture, pool).await;
 }
 
-fn resolver(pool: &Pool) -> UserMetadataResolver {
+fn metadata_resolver(pool: &Pool) -> UserMetadataResolver {
     UserMetadataResolver::new(Arc::new(PostgresUserRows {
         store: PostgresStore {
             pool: Some(pool.clone()),

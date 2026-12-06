@@ -1,0 +1,13 @@
+task: B798
+deviations:
+  - what: >-
+      A user daily activity report keys every row under the Unassigned entity and never attaches
+      user_email or user_alias, because B3091's DailyActivityRow conversion drops the row's user_id
+      column. LiteLLM keys the entity breakdown by record.user_id and _resolve_user_email_metadata
+      decorates each entity with the user's email and alias.
+    why: >-
+      The row contract belongs to B3091 and is outside this task; the handler's entity and metadata
+      paths are built and tested against LiteLLM's code, and the difference disappears once B3091
+      carries the entity column.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L428-L448
+kept_bugs: []
