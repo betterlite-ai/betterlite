@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,7 +35,6 @@ use betterlite_server_management::object_permissions::error::ObjectPermissionErr
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::json;
 use tower::ServiceExt as _;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
@@ -69,8 +69,8 @@ fn customer(user_id: &str) -> CustomerResponse {
 }
 
 fn blocked(user_id: &str) -> LiteLLMEndUserTable {
-    let value: JsonData = serde_json::from_value(json!({"user_id": user_id, "blocked": true}))
-        .expect("the block row");
+    let text = format!(r#"{{"user_id": "{user_id}", "blocked": true}}"#);
+    let value: JsonData = serde_json::from_str(&text).expect("the block row");
     blocked_row(value).expect("the block row decodes")
 }
 
@@ -137,7 +137,7 @@ struct RecordingCache {
 
 impl RecordingCache {
     fn take(&self) -> Vec<Vec<String>> {
-        std::mem::take(&mut self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+        mem::take(&mut self.calls.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -257,11 +257,12 @@ async fn create_paths_are_registered(#[case] path: &str) {
 #[tokio::test]
 async fn block_paths_are_registered(#[case] path: &str) {
     let cache = Arc::new(RecordingCache::default());
+    let cache_port: Arc<dyn EndUserCacheEviction> = Arc::clone(&cache);
     let application = http::mount(Arc::new(state(
         Some(Arc::new(StoredCustomer {
             response: customer("case-user"),
         })),
-        Arc::clone(&cache) as Arc<dyn EndUserCacheEviction>,
+        cache_port,
         &[],
     )));
     let (status, body) = post(
@@ -384,11 +385,11 @@ async fn unblock_parses_the_body_before_the_enterprise_error() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "json_invalid");
     assert_eq!(body["detail"][0]["msg"], "JSON decode error");
-    let (status, body) = post(application, "/customer/unblock", "{}", Some(caller())).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["detail"][0]["type"], "value_error");
+    let (shape_status, shape_body) = post(application, "/customer/unblock", "{}", Some(caller())).await;
+    assert_eq!(shape_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(shape_body["detail"][0]["type"], "value_error");
     assert!(
-        body["detail"][0]["msg"]
+        shape_body["detail"][0]["msg"]
             .as_str()
             .unwrap()
             .starts_with("Value error, ")
@@ -410,16 +411,16 @@ async fn malformed_customer_bodies_are_validation_errors() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["msg"], "JSON decode error");
-    let (status, body) = post(
+    let (both_status, both_body) = post(
         application,
         "/end_user/new",
         r#"{"user_id": "case-user", "max_budget": 1, "budget_id": "b"}"#,
         Some(caller()),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(both_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
-        body["detail"][0]["msg"],
+        both_body["detail"][0]["msg"],
         "Value error, Set either 'max_budget' or 'budget_id', not both."
     );
 }
@@ -535,6 +536,12 @@ async fn create_error_maps_every_failure_to_its_status() {
         "Customer already exists, passed user_id=dup. Please pass a new user_id."
     );
 
+    assert_request_failure_mappings().await;
+    assert_guard_and_permission_mappings().await;
+    assert_internal_failure_mappings().await;
+}
+
+async fn assert_request_failure_mappings() {
     assert_failure_mapping(
         CustomerCreateError::NoRouter,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -567,6 +574,9 @@ async fn create_error_maps_every_failure_to_its_status() {
         "400",
     )
     .await;
+}
+
+async fn assert_guard_and_permission_mappings() {
     assert_failure_mapping(
         CustomerCreateError::Guard(ManagementGuardError::EmptyModelName),
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -589,6 +599,9 @@ async fn create_error_maps_every_failure_to_its_status() {
         "500",
     )
     .await;
+}
+
+async fn assert_internal_failure_mappings() {
     assert_failure_mapping(
         CustomerCreateError::Store(StoreError::Unavailable {
             message: "no row".to_owned(),
@@ -627,7 +640,7 @@ async fn create_error_maps_every_failure_to_its_status() {
     .await;
 }
 
-const ALIAS_CONFIG: &str = r#"
+const ALIAS_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -640,7 +653,7 @@ router_settings:
       models:
         - chat
       routing_strategy: simple-shuffle
-"#;
+";
 
 // get_model_names(None) carries the model_list groups, the aliases and the routing groups, so all three pass as default_model.
 #[tokio::test]
@@ -681,7 +694,7 @@ async fn default_model_accepts_an_alias_and_a_routing_group() {
     assert_eq!(body["user_id"], "alias-user");
 }
 
-const SHADOWED_GROUP_CONFIG: &str = r#"
+const SHADOWED_GROUP_CONFIG: &str = "
 model_list:
   - model_name: shared-name
     litellm_params: {model: gpt-4o-mini}
@@ -691,7 +704,7 @@ router_settings:
       models: [gpt-4o-mini]
       routing_strategy: priority
       model_priorities: {gpt-4o-mini: 1}
-"#;
+";
 
 // An index that fails leaves no accepted name, so every default_model answers the not-on-proxy 422.
 #[test]

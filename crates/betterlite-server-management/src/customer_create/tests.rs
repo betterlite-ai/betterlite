@@ -4,16 +4,15 @@ mod fixtures;
 mod support;
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::Region;
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use rust_decimal::Decimal;
@@ -69,13 +68,32 @@ async fn postgres_customer_rows() {
     let fixture = ContextFixture::new();
     let cache = RecordingCache::default();
 
+    insert_defaults(&database, &store, &cache, &fixture).await;
+
+    insert_supplied_budget(&database, &store, &cache, &fixture).await;
+
+    insert_generated_budget(&database, &store, &cache, &fixture).await;
+
+    insert_fallback_budget(&database, &store, &cache, &fixture).await;
+
+    insert_with_permission(&store, &cache, &fixture).await;
+
+    block_round_trip(&store, &cache).await;
+
+    database.close().await;
+}
+
+async fn insert_defaults(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let defaults = create(
         &request(r#"{"user_id": "cust-default"}"#),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
@@ -86,7 +104,7 @@ async fn postgres_customer_rows() {
     assert_eq!(defaults.budget_id, None);
     assert_eq!(defaults.litellm_budget_table, None);
     assert_eq!(defaults.object_permission, None);
-    let stored = stored_row(&database, "cust-default").await;
+    let stored = stored_row(database, "cust-default").await;
     assert_eq!(stored["user_id"], "cust-default");
     assert_eq!(stored["blocked"], false);
     assert!(stored["budget_id"].is_null());
@@ -97,18 +115,23 @@ async fn postgres_customer_rows() {
             REGISTRY_KEY.to_owned(),
         ]]
     );
+}
 
+async fn insert_supplied_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     database.seed_budget("budget-supplied", 5.0).await;
     let supplied = create(
         &request(
             r#"{"user_id": "cust-supplied", "budget_id": "budget-supplied", "alias": "Alias",
                 "spend": 1.5, "allowed_model_region": "eu", "blocked": true}"#,
         ),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
@@ -121,7 +144,7 @@ async fn postgres_customer_rows() {
         .litellm_budget_table
         .as_ref()
         .expect("the supplied budget is included");
-    assert_eq!(table.budget.max_budget, Some(Decimal::from(5)));
+    assert_eq!(table.budget.max_budget, Some(Decimal::from(5_i32)));
     let encoded = serde_json::to_value(&supplied).unwrap();
     assert!(encoded["litellm_budget_table"].get("created_by").is_none());
     assert!(encoded["litellm_budget_table"].get("updated_by").is_none());
@@ -131,17 +154,22 @@ async fn postgres_customer_rows() {
             .is_some()
     );
     assert!(encoded["litellm_budget_table"].get("created_at").is_some());
+}
 
+async fn insert_generated_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let generated = create(
         &request(
             r#"{"user_id": "cust-generated", "max_budget": 12.5, "tpm_limit": 0,
                 "model_max_budget": {}, "budget_duration": "1h"}"#,
         ),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
@@ -160,14 +188,19 @@ async fn postgres_customer_rows() {
         database.budget_actor(&budget_id).await,
         ("admin".to_owned(), "admin".to_owned())
     );
+}
 
+async fn insert_fallback_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let fallback = create(
         &request(r#"{"user_id": "cust-fallback", "max_budget": 1}"#),
-        &store,
-        &cache,
-        None,
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(None, &[]),
     )
     .await
     .unwrap();
@@ -176,14 +209,18 @@ async fn postgres_customer_rows() {
         database.budget_actor(&fallback_id).await,
         ("default_user_id".to_owned(), "default_user_id".to_owned())
     );
+}
 
+async fn insert_with_permission(
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let permitted = create(
         &request(r#"{"user_id": "cust-permitted", "object_permission": {"models": ["gpt-4"]}}"#),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
@@ -192,9 +229,11 @@ async fn postgres_customer_rows() {
         permitted.object_permission.is_some(),
         "the created permission row is included on the response"
     );
+}
 
+async fn block_round_trip(store: &PostgresCustomerStore, cache: &RecordingCache) {
     let ids = ["one".to_owned(), "two".to_owned(), "one".to_owned()];
-    let blocked = block_customers(&ids, &store, &cache).await.unwrap();
+    let blocked = block_customers(&ids, store, cache).await.unwrap();
     assert_eq!(
         blocked
             .iter()
@@ -213,11 +252,9 @@ async fn postgres_customer_rows() {
         ]]
     );
 
-    let empty = block_customers(&[], &store, &cache).await.unwrap();
+    let empty = block_customers(&[], store, cache).await.unwrap();
     assert!(empty.is_empty());
     assert_eq!(cache.take(), vec![vec![REGISTRY_KEY.to_owned()]]);
-
-    database.close().await;
 }
 
 #[tokio::test]
@@ -227,11 +264,24 @@ async fn postgres_customer_failures() {
     let fixture = ContextFixture::new();
     let cache = RecordingCache::default();
 
-    let failing_block = FailingStore::new(&store, FailAt::SecondUpsert);
+    failed_block_keeps_the_first_upsert(&database, &store, &cache).await;
+    duplicate_keeps_the_orphan_budget(&database, &store, &cache, &fixture).await;
+    failed_budget_insert_writes_no_customer(&database, &store, &cache, &fixture).await;
+    failed_cache_eviction_keeps_the_customer(&database, &store, &fixture).await;
+
+    database.close().await;
+}
+
+async fn failed_block_keeps_the_first_upsert(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+) {
+    let failing_block = FailingStore::new(store, FailAt::SecondUpsert);
     let error = block_customers(
         &["kept".to_owned(), "lost".to_owned()],
         &failing_block,
-        &cache,
+        cache,
     )
     .await
     .unwrap_err();
@@ -239,25 +289,28 @@ async fn postgres_customer_failures() {
     assert!(database.end_user("kept").await.is_some());
     assert!(database.end_user("lost").await.is_none());
     assert!(cache.take().is_empty(), "a failed block never evicts keys");
+}
 
+async fn duplicate_keeps_the_orphan_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let (budgets_before, _) = database.budget_counts().await;
     create(
         &request(r#"{"user_id": "taken", "max_budget": 3}"#),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
     let error = create(
         &request(r#"{"user_id": "taken", "max_budget": 4}"#),
-        &store,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        store,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap_err();
@@ -265,16 +318,21 @@ async fn postgres_customer_failures() {
     let (budgets_after, orphan_budgets) = database.budget_counts().await;
     assert_eq!(budgets_after, budgets_before + 2);
     assert!(orphan_budgets >= 1);
+}
 
+async fn failed_budget_insert_writes_no_customer(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    cache: &RecordingCache,
+    fixture: &ContextFixture,
+) {
     let (budgets_before, _) = database.budget_counts().await;
-    let failing_budget = FailingStore::new(&store, FailAt::CreateBudget);
+    let failing_budget = FailingStore::new(store, FailAt::CreateBudget);
     let error = create(
         &request(r#"{"user_id": "budget-fails", "max_budget": 1}"#),
         &failing_budget,
-        &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        cache,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap_err();
@@ -282,21 +340,23 @@ async fn postgres_customer_failures() {
     assert!(database.end_user("budget-fails").await.is_none());
     let (budgets_after, _) = database.budget_counts().await;
     assert_eq!(budgets_after, budgets_before);
+}
 
+async fn failed_cache_eviction_keeps_the_customer(
+    database: &TestDatabase,
+    store: &PostgresCustomerStore,
+    fixture: &ContextFixture,
+) {
     let error = create(
         &request(r#"{"user_id": "cache-fails"}"#),
-        &store,
+        store,
         &FailingCache,
-        Some("admin"),
-        &[],
-        &fixture,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap_err();
     assert!(matches!(error, CustomerCreateError::Cache(_)));
     assert!(database.end_user("cache-fails").await.is_some());
-
-    database.close().await;
 }
 
 #[tokio::test]
@@ -309,9 +369,7 @@ async fn a_non_duplicate_insert_failure_keeps_the_store_error() {
         &request(r#"{"user_id": "insert-fails"}"#),
         &failing,
         &cache,
-        None,
-        &[],
-        &fixture,
+        &fixture.context(None, &[]),
     )
     .await
     .unwrap_err();
@@ -332,9 +390,7 @@ async fn permission_residue_warns() {
         &request(r#"{"user_id": "kept", "object_permission": {"mcp_servers": ["server-1"]}}"#),
         &store,
         &cache,
-        Some("admin"),
-        &[],
-        &fixture,
+        &fixture.context(Some("admin"), &[]),
     )
     .await
     .unwrap();
@@ -346,7 +402,7 @@ async fn permission_residue_warns() {
         store.permission_seen(),
         Some(json_data(r#"{"mcp_servers": ["server-1"]}"#))
     );
-    let output = std::fs::read_to_string(log.path()).unwrap();
+    let output = fs::read_to_string(log.path()).unwrap();
     assert!(
         output.contains("object_permission still in new_end_user_obj after _set_object_permission"),
         "the residue warning is logged: {output}"
@@ -356,7 +412,7 @@ async fn permission_residue_warns() {
 struct FixedPermissions {
     result: Option<String>,
     called: AtomicBool,
-    existing: Mutex<Option<Option<String>>>,
+    existing: Mutex<Option<String>>,
 }
 
 impl FixedPermissions {
@@ -372,7 +428,7 @@ impl FixedPermissions {
         self.called.load(Ordering::SeqCst)
     }
 
-    fn existing(&self) -> Option<Option<String>> {
+    fn existing(&self) -> Option<String> {
         self.existing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -389,7 +445,7 @@ impl ObjectPermissionUpdates for FixedPermissions {
     ) -> Result<Option<String>, ObjectPermissionError> {
         self.called.store(true, Ordering::SeqCst);
         *self.existing.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(existing_object_permission_id.map(str::to_owned));
+            existing_object_permission_id.map(str::to_owned);
         data.remove("object_permission");
         Ok(self.result.clone())
     }
@@ -411,7 +467,7 @@ async fn permission_result_none() {
     assert!(permissions.called());
     assert_eq!(
         permissions.existing(),
-        Some(Some("existing-permission".to_owned()))
+        Some("existing-permission".to_owned())
     );
     assert!(
         !update.contains_key("object_permission_id"),
@@ -423,13 +479,13 @@ async fn permission_result_none() {
     );
 
     let idle = FixedPermissions::none();
-    let mut values = object(r#"{"user_id": "kept"}"#);
-    let mut update = BTreeMap::new();
-    apply_customer_permission(&mut values, None, &mut update, &idle)
+    let mut absent_values = object(r#"{"user_id": "kept"}"#);
+    let mut absent_update = BTreeMap::new();
+    apply_customer_permission(&mut absent_values, None, &mut absent_update, &idle)
         .await
         .unwrap();
     assert!(!idle.called(), "an absent key never reaches B816");
-    assert!(update.is_empty());
+    assert!(absent_update.is_empty());
 }
 
 #[tokio::test]
@@ -444,12 +500,6 @@ async fn permission_updates_need_a_prisma_client() {
         .await
         .unwrap_err();
     assert!(matches!(error, ObjectPermissionError::PrismaClientMissing));
-}
-
-#[test]
-fn store_errors_expose_the_database_error() {
-    let error = StoreError::Table(TableError::Database(DbError::NoDbConnected));
-    assert!(error.database_error().is_some());
 }
 
 #[test]
@@ -477,7 +527,7 @@ fn response_contracts_keep_the_pinned_fields() {
         blocked_users: vec!["a".to_owned()],
     })
     .unwrap();
-    assert_eq!(unblock, serde_json::json!({"blocked_users": ["a"]}));
+    assert_eq!(unblock, json(r#"{"blocked_users": ["a"]}"#));
     let delete = serde_json::to_value(DeleteCustomersResponse {
         deleted_customers: 2,
         message: "removed".to_owned(),
@@ -485,7 +535,7 @@ fn response_contracts_keep_the_pinned_fields() {
     .unwrap();
     assert_eq!(
         delete,
-        serde_json::json!({"deleted_customers": 2, "message": "removed"})
+        json(r#"{"deleted_customers": 2, "message": "removed"}"#)
     );
 }
 
@@ -571,12 +621,11 @@ fn an_invalid_duration_is_a_bad_request_guard() {
         &fixture.budget(),
     )
     .unwrap_err();
-    match error {
-        CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { status, .. }) => {
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-        }
-        other => panic!("expected the duration guard, got {other:?}"),
-    }
+    let CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { status, .. }) = error
+    else {
+        panic!("expected the duration guard");
+    };
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -586,43 +635,21 @@ async fn default_model_needs_a_configured_router_and_the_name_in_it() {
     let cache = RecordingCache::default();
     let models = vec!["known-model".to_owned()];
 
-    let error = create(
+    let no_router = create(
         &request(r#"{"user_id": "model-customer", "default_model": "known-model"}"#),
         &store,
         &cache,
-        None,
-        &[],
-        &fixture,
+        &fixture.context(None, &[]),
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, CustomerCreateError::NoRouter));
-
-    let error = create(
-        &request(r#"{"user_id": "model-customer", "default_model": "other-model"}"#),
-        &store,
-        &cache,
-        None,
-        &models,
-        &fixture,
-    )
-    .await
-    .unwrap_err();
-    match error {
-        CustomerCreateError::UnknownDefaultModel { model, names } => {
-            assert_eq!(model, "other-model");
-            assert_eq!(names, models);
-        }
-        other => panic!("expected the unknown default model, got {other:?}"),
-    }
+    assert!(matches!(no_router, CustomerCreateError::NoRouter));
 
     let response = create(
         &request(r#"{"user_id": "model-customer", "default_model": "known-model"}"#),
         &store,
         &cache,
-        None,
-        &models,
-        &fixture,
+        &fixture.context(None, &models),
     )
     .await
     .unwrap();
@@ -631,6 +658,28 @@ async fn default_model_needs_a_configured_router_and_the_name_in_it() {
         store.created().unwrap()["default_model"],
         JsonData::String("known-model".to_owned())
     );
+}
+
+#[tokio::test]
+async fn an_unknown_default_model_names_the_configured_set() {
+    let fixture = ContextFixture::new();
+    let store = MemoryStore::keeping(customer("model-customer"));
+    let cache = RecordingCache::default();
+    let models = vec!["known-model".to_owned()];
+
+    let error = create(
+        &request(r#"{"user_id": "model-customer", "default_model": "other-model"}"#),
+        &store,
+        &cache,
+        &fixture.context(None, &models),
+    )
+    .await
+    .unwrap_err();
+    let CustomerCreateError::UnknownDefaultModel { model, names } = error else {
+        panic!("expected the unknown default model");
+    };
+    assert_eq!(model, "other-model");
+    assert_eq!(names, models);
 }
 
 #[test]

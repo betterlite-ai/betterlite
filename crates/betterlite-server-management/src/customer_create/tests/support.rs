@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -75,11 +76,9 @@ pub(crate) async fn create(
     request: &NewCustomerRequest,
     store: &dyn CustomerStore,
     cache: &dyn EndUserCacheEviction,
-    caller_id: Option<&str>,
-    models: &[String],
-    fixture: &ContextFixture,
+    context: &CreateContext<'_>,
 ) -> Result<CustomerResponse, CustomerCreateError> {
-    create_customer(request, store, cache, &fixture.context(caller_id, models)).await
+    create_customer(request, store, cache, context).await
 }
 
 pub(crate) fn customer(user_id: &str) -> CustomerResponse {
@@ -110,7 +109,7 @@ pub(crate) struct RecordingCache {
 
 impl RecordingCache {
     pub(crate) fn take(&self) -> Vec<Vec<String>> {
-        std::mem::take(&mut self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+        mem::take(&mut self.calls.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -274,7 +273,7 @@ pub(crate) fn capture_warnings() -> (NamedTempFile, DefaultGuard) {
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)
-        .with_writer(std::sync::Arc::new(log.reopen().unwrap()))
+        .with_writer(Arc::new(log.reopen().unwrap()))
         .finish();
     (log, set_default(subscriber))
 }

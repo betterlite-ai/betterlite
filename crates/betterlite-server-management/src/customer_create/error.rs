@@ -1,6 +1,6 @@
 use betterlite_core::duration::error::DurationError;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::postgres_store::errors::{DbError, is_unique_violation};
+use betterlite_db::postgres_store::errors::is_unique_violation;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use thiserror::Error;
 
@@ -34,19 +34,6 @@ impl StoreError {
             | Self::Row(_)
             | Self::MissingRow
             | Self::Unavailable { .. } => false,
-        }
-    }
-
-    #[must_use]
-    pub const fn database_error(&self) -> Option<&DbError> {
-        match self {
-            Self::Table(TableError::Database(error)) => Some(error),
-            Self::Table(_)
-            | Self::NotAnObject
-            | Self::MissingColumn { .. }
-            | Self::Row(_)
-            | Self::MissingRow
-            | Self::Unavailable { .. } => None,
         }
     }
 }

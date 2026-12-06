@@ -5,7 +5,6 @@ use std::panic::Location;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::management_guards::error::ManagementGuardError;
@@ -90,7 +89,7 @@ pub(crate) fn create_error(state: &CustomerRouteState, error: &CustomerCreateErr
         CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { message, status }) => {
             proxy_http(state, status.as_u16(), message)
         }
-        CustomerCreateError::Guard(_) => proxy_failure(state, error, None),
+        CustomerCreateError::Guard(_) => proxy_failure(state, error),
         CustomerCreateError::BudgetCreate(store) => {
             proxy_http(state, UNPROCESSABLE, &store.to_string())
         }
@@ -98,29 +97,25 @@ pub(crate) fn create_error(state: &CustomerRouteState, error: &CustomerCreateErr
             Some(StatusCode::BAD_REQUEST) => {
                 proxy_http(state, BAD_REQUEST_STATUS, &error.to_string())
             }
-            Some(_) | None => proxy_failure(state, error, None),
+            Some(_) | None => proxy_failure(state, error),
         },
-        CustomerCreateError::Store(store) => proxy_failure(state, error, store.database_error()),
+        CustomerCreateError::Store(_) => proxy_failure(state, error),
         CustomerCreateError::Cache(_)
         | CustomerCreateError::Duration(_)
         | CustomerCreateError::ResetOffset
-        | CustomerCreateError::Encoding(_) => proxy_failure(state, error, None),
+        | CustomerCreateError::Encoding(_) => proxy_failure(state, error),
     }
 }
 
 // handle_exception_on_proxy builds the ProxyException; the route answers it with LiteLLM's error envelope.
-pub(crate) fn proxy_failure(
-    state: &CustomerRouteState,
-    error: &dyn Error,
-    database_error: Option<&DbError>,
-) -> Response {
+pub(crate) fn proxy_failure(state: &CustomerRouteState, error: &dyn Error) -> Response {
     let message = error.to_string();
     let facts = FailureFacts {
         message: &message,
         exception_type: EXCEPTION,
         status_code: None,
         param: None,
-        database_error,
+        database_error: None,
         location: Location::caller(),
     };
     let exception = handle_exception_on_proxy(
