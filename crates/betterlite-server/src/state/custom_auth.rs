@@ -29,8 +29,8 @@ pub enum CustomAuthError {
 }
 
 pub struct Slot {
-    settings: Settings,
-    flags: LogFlags,
+    pub settings: Settings,
+    pub flags: LogFlags,
 }
 
 impl Slot {
@@ -43,11 +43,11 @@ impl Slot {
             post_checks: config.sections.virtual_key_auth.post_checks,
         };
         let flags = LogFlags::default();
-        flags.warn_once_if_custom_auth_skips_common_checks(CommonChecks {
+        flags.warn_once_if_common_skipped(CommonChecks {
             custom_auth_configured: settings.callable.is_some(),
             run_common_checks: settings.run_common_checks,
         });
-        flags.log_once_if_budget_reservation_disabled(
+        flags.log_once_reservation_disabled(
             config
                 .sections
                 .budget_admission_handoff
@@ -69,17 +69,6 @@ impl Slot {
         auth.post = ports.post;
         Ok(())
     }
-
-    #[must_use]
-    pub const fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    #[must_use]
-    pub const fn flags(&self) -> &LogFlags {
-        &self.flags
-    }
 }
 
-#[cfg(test)]
 mod tests;

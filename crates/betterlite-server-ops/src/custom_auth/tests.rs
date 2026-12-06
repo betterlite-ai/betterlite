@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,8 +15,7 @@ use secrecy::SecretString;
 
 use super::expiry::check_expiry;
 use super::flags::{
-    BUDGET_RESERVATION_DISABLED_INFO, CUSTOM_AUTH_COMMON_CHECKS_WARNING, CommonChecks, LogFlags,
-    custom_auth_common_checks_warning,
+    COMMON_CHECKS_WARNING, CommonChecks, LogFlags, RESERVATION_DISABLED_INFO, common_checks_warning,
 };
 use super::hook::{self, HookArguments, HookCaller, HookFailure, HookRequest, Raised};
 
@@ -275,64 +276,49 @@ fn hook_absent_not_example() {
 #[test]
 fn warning_conditions_exact_message_and_once_flag() {
     assert_eq!(
-        custom_auth_common_checks_warning(common(true, false)),
-        Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
+        common_checks_warning(common(true, false)),
+        Some(COMMON_CHECKS_WARNING)
     );
-    assert_eq!(custom_auth_common_checks_warning(common(true, true)), None);
-    assert_eq!(
-        custom_auth_common_checks_warning(common(false, false)),
-        None
-    );
-    assert_eq!(custom_auth_common_checks_warning(common(false, true)), None);
-    assert!(CUSTOM_AUTH_COMMON_CHECKS_WARNING.contains("custom_auth_run_common_checks"));
-    assert!(
-        CUSTOM_AUTH_COMMON_CHECKS_WARNING
-            .contains("https://docs.litellm.ai/docs/proxy/custom_auth")
-    );
+    assert_eq!(common_checks_warning(common(true, true)), None);
+    assert_eq!(common_checks_warning(common(false, false)), None);
+    assert_eq!(common_checks_warning(common(false, true)), None);
+    assert!(COMMON_CHECKS_WARNING.contains("custom_auth_run_common_checks"));
+    assert!(COMMON_CHECKS_WARNING.contains("https://docs.litellm.ai/docs/proxy/custom_auth"));
 
     let flags = LogFlags::default();
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
-        Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
+        flags.warn_once_if_common_skipped(common(true, false)),
+        Some(COMMON_CHECKS_WARNING)
     );
-    assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
-        None
-    );
-    assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(true, true)),
-        None
-    );
+    assert_eq!(flags.warn_once_if_common_skipped(common(true, false)), None);
+    assert_eq!(flags.warn_once_if_common_skipped(common(true, true)), None);
 }
 
 #[test]
 fn no_warning_does_not_set_flag() {
     let flags = LogFlags::default();
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(false, false)),
+        flags.warn_once_if_common_skipped(common(false, false)),
         None
     );
+    assert_eq!(flags.warn_once_if_common_skipped(common(true, true)), None);
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(true, true)),
-        None
-    );
-    assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
-        Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
+        flags.warn_once_if_common_skipped(common(true, false)),
+        Some(COMMON_CHECKS_WARNING)
     );
 }
 
 #[test]
 fn reservation_info_disabled_and_once() {
     let flags = LogFlags::default();
-    assert_eq!(flags.log_once_if_budget_reservation_disabled(false), None);
+    assert_eq!(flags.log_once_reservation_disabled(false), None);
     assert_eq!(
-        flags.log_once_if_budget_reservation_disabled(true),
-        Some(BUDGET_RESERVATION_DISABLED_INFO)
+        flags.log_once_reservation_disabled(true),
+        Some(RESERVATION_DISABLED_INFO)
     );
-    assert_eq!(flags.log_once_if_budget_reservation_disabled(true), None);
-    assert!(BUDGET_RESERVATION_DISABLED_INFO.contains("disable_budget_reservation is enabled"));
-    assert!(BUDGET_RESERVATION_DISABLED_INFO.contains("disable_budget_reservation to False"));
+    assert_eq!(flags.log_once_reservation_disabled(true), None);
+    assert!(RESERVATION_DISABLED_INFO.contains("disable_budget_reservation is enabled"));
+    assert!(RESERVATION_DISABLED_INFO.contains("disable_budget_reservation to False"));
 }
 
 #[test]

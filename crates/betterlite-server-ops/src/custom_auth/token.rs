@@ -6,13 +6,11 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::resolved_key::view::VerificationTokenView;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
-use betterlite_db::identity_rows::key::Expiry;
-use secrecy::SecretString;
 
 // the post checks read the token through its serde form and write the two fields the auth type keeps private
 pub(crate) struct PostToken {
     fields: BTreeMap<String, JsonData>,
-    view: VerificationTokenView,
+    pub(crate) view: VerificationTokenView,
 }
 
 impl PostToken {
@@ -25,42 +23,6 @@ impl PostToken {
             return Err(not_an_object());
         };
         Ok(Self { fields, view })
-    }
-
-    #[must_use]
-    pub(crate) const fn view(&self) -> &VerificationTokenView {
-        &self.view
-    }
-
-    #[must_use]
-    pub(crate) fn expires(&self) -> Option<&Expiry> {
-        self.view.token.expires.as_ref()
-    }
-
-    #[must_use]
-    pub(crate) fn token(&self) -> Option<&SecretString> {
-        self.view.token.token.as_ref()
-    }
-
-    #[must_use]
-    pub(crate) fn user_id(&self) -> Option<&str> {
-        self.view.token.user_id.as_deref()
-    }
-
-    #[must_use]
-    pub(crate) fn end_user_id(&self) -> Option<&str> {
-        self.view.end_user_id.as_deref()
-    }
-
-    #[must_use]
-    pub(crate) fn project_id(&self) -> Option<&str> {
-        self.view.token.project_id.as_deref()
-    }
-
-    // a token always carries a dict here, and only a nonempty one is enforced
-    #[must_use]
-    pub(crate) fn key_model_max_budget(&self) -> &BTreeMap<String, JsonData> {
-        &self.view.token.model_max_budget.0
     }
 
     #[must_use]

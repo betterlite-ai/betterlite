@@ -18,6 +18,7 @@ use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::{CHAT_ROUTE, now, record, seen, shared, wire};
@@ -294,7 +295,10 @@ impl KeyBudgetFallback for ScriptedKeyBudget {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         record(&self.log, format!("key_budget:{model}"));
-        self.failure.clone().map_or(Ok(()), Err)
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
+        }
+        Ok(())
     }
 }
 
@@ -345,14 +349,14 @@ impl EndUserModelBudgetLimiter for ScriptedEndUserModelBudget {
     async fn is_end_user_within_model_budget(
         &self,
         end_user_id: &str,
-        _end_user_model_max_budget: &BTreeMap<String, JsonData>,
+        budget_map: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
         record(&self.log, format!("end_user_model:{end_user_id}:{model}"));
-        match &self.failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(true),
-        }
+        let Some(_limit) = budget_map.get(model) else {
+            return Ok(false);
+        };
+        self.failure.clone().map_or(Ok(true), Err)
     }
 }
 
@@ -372,37 +376,41 @@ impl ProjectSource for ScriptedProjects {
     }
 }
 
+#[rstest]
+#[case::no_post_no_common(false, false)]
+#[case::no_post_common(false, true)]
+#[case::post_no_common(true, false)]
+#[case::post_common(true, true)]
 #[tokio::test]
-async fn post_and_common_flags_four_combinations() {
-    for (post_enabled, run_common_checks) in
-        [(false, false), (false, true), (true, false), (true, true)]
-    {
-        let rig = Rig::new();
-        let mut data = JsonObject::new();
-        let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
-        let outcome = if post_enabled {
-            run_post_custom_checks(
-                token,
-                &mut data,
-                CHAT_ROUTE,
-                &checks(run_common_checks),
-                &rig.ports(),
-            )
-            .await
-        } else {
-            Ok(token)
-        };
-        outcome.unwrap();
-        let logs = seen(&rig.log);
-        let access_called = logs.iter().any(|entry| entry.starts_with("access:"));
-        assert_eq!(
-            access_called,
-            post_enabled && run_common_checks,
-            "post={post_enabled} common={run_common_checks} logs={logs:?}"
-        );
-        let post_called = logs.iter().any(|entry| entry.starts_with("user_budget:"));
-        assert_eq!(post_called, post_enabled);
-    }
+async fn post_and_common_flags_four_combinations(
+    #[case] post_enabled: bool,
+    #[case] run_common_checks: bool,
+) {
+    let rig = Rig::new();
+    let mut data = JsonObject::new();
+    let token = token(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    let outcome = if post_enabled {
+        run_post_custom_checks(
+            token,
+            &mut data,
+            CHAT_ROUTE,
+            &checks(run_common_checks),
+            &rig.ports(),
+        )
+        .await
+    } else {
+        Ok(token)
+    };
+    outcome.unwrap();
+    let logs = seen(&rig.log);
+    let access_called = logs.iter().any(|entry| entry.starts_with("access:"));
+    assert_eq!(
+        access_called,
+        post_enabled && run_common_checks,
+        "post={post_enabled} common={run_common_checks} logs={logs:?}"
+    );
+    let post_called = logs.iter().any(|entry| entry.starts_with("user_budget:"));
+    assert_eq!(post_called, post_enabled);
 }
 
 #[tokio::test]
@@ -729,12 +737,12 @@ async fn project_metadata_refresh_missing_row_unchanged() {
     .unwrap();
     assert!(seen(&rig.log).iter().any(|entry| entry == "project:p1"));
     let rebuilt = PostToken::new(&checked).unwrap();
-    let kept = rebuilt.view().project_metadata.as_ref().unwrap();
+    let kept = rebuilt.view.project_metadata.as_ref().unwrap();
     assert_eq!(
         kept.0.get("who"),
         Some(&JsonData::String("keep".to_owned()))
     );
-    assert_eq!(rebuilt.view().project_alias.as_deref(), Some("old"));
+    assert_eq!(rebuilt.view.project_alias.as_deref(), Some("old"));
 
     let mut found = Rig::new();
     found.projects.row = Some((
@@ -757,12 +765,12 @@ async fn project_metadata_refresh_missing_row_unchanged() {
     .await
     .unwrap();
     let rebuilt = PostToken::new(&checked).unwrap();
-    let replaced = rebuilt.view().project_metadata.as_ref().unwrap();
+    let replaced = rebuilt.view.project_metadata.as_ref().unwrap();
     assert_eq!(
         replaced.0.get("team"),
         Some(&JsonData::String("t1".to_owned()))
     );
-    assert_eq!(rebuilt.view().project_alias.as_deref(), Some("new"));
+    assert_eq!(rebuilt.view.project_alias.as_deref(), Some("new"));
 }
 
 #[tokio::test]
@@ -789,5 +797,109 @@ async fn no_common_gate_or_reservation_here() {
             "model".to_owned(),
             "user_budget:u1".to_owned(),
         ]
+    );
+}
+
+#[tokio::test]
+async fn expired_token_rejected_with_hashed_key_param() {
+    let rig = Rig::new();
+    let token = token(
+        r#"{"api_key":"sk-test-key-1234567890","token":"sk-abcdefghijklmnopqrstuvwx","user_id":"u1","expires":"2020-01-01T00:00:00+00:00"}"#,
+    );
+    let failure = run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(false),
+        &rig.ports(),
+    )
+    .await
+    .unwrap_err();
+    let exception = wire(&failure);
+    assert_eq!(exception.error_type, "expired_key");
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.param.as_deref(), Some("sk-...uvwx"));
+}
+
+#[tokio::test]
+async fn zero_cost_skips_both_model_budgets() {
+    let mut rig = Rig::new();
+    rig.zero.zero = true;
+    rig.reply(Some("free-model"));
+    let token = token(
+        r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","token":"sk-token-value","model_max_budget":{"gpt-4":5.0},"end_user_model_max_budget":{"gpt-4":3}}"#,
+    );
+    run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(false),
+        &rig.ports(),
+    )
+    .await
+    .unwrap();
+    let logs = seen(&rig.log);
+    assert!(logs.iter().any(|entry| entry == "zero_cost"), "{logs:?}");
+    assert!(
+        !logs.iter().any(|entry| entry.starts_with("key_budget:")),
+        "{logs:?}"
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|entry| entry.starts_with("end_user_model:")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn empty_end_user_budget_map_skips_end_user_model_check() {
+    let rig = Rig::new();
+    rig.reply(Some("gpt-4"));
+    let token = token(
+        r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","end_user_model_max_budget":{}}"#,
+    );
+    run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(false),
+        &rig.ports(),
+    )
+    .await
+    .unwrap();
+    let logs = seen(&rig.log);
+    assert!(
+        logs.iter().any(|entry| entry == "end_user:eu-1"),
+        "{logs:?}"
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|entry| entry.starts_with("end_user_model:")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn empty_models_skip_key_budget() {
+    let rig = Rig::new();
+    let token = token(
+        r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
+    );
+    run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(false),
+        &rig.ports(),
+    )
+    .await
+    .unwrap();
+    let logs = seen(&rig.log);
+    assert!(logs.iter().any(|entry| entry == "model"), "{logs:?}");
+    assert!(
+        !logs.iter().any(|entry| entry.starts_with("key_budget:")),
+        "{logs:?}"
     );
 }

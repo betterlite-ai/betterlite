@@ -44,10 +44,6 @@ impl Episode {
             .push(entry);
     }
 
-    pub(super) fn call(&self, name: &str) {
-        self.push(name.to_owned());
-    }
-
     pub(super) fn next_model(&self) -> Option<String> {
         let mut models = self.models.lock().unwrap_or_else(PoisonError::into_inner);
         if models.is_empty() {
@@ -178,10 +174,22 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
         fields.insert("expires".to_owned(), JsonData::String(expiry.clone()));
     }
     if script.key_model_max_budget.0 {
-        fields.insert("model_max_budget".to_owned(), budget("gpt-4", 5.0));
+        fields.insert(
+            "model_max_budget".to_owned(),
+            JsonData::Object(BTreeMap::from([(
+                "gpt-4".to_owned(),
+                serde_json::Number::from_f64(5.0).map_or(JsonData::Null, JsonData::Number),
+            )])),
+        );
     }
     if script.end_user_model_max_budget.0 {
-        fields.insert("end_user_model_max_budget".to_owned(), budget("gpt-4", 3.0));
+        fields.insert(
+            "end_user_model_max_budget".to_owned(),
+            JsonData::Object(BTreeMap::from([(
+                "gpt-4".to_owned(),
+                serde_json::Number::from_f64(3.0).map_or(JsonData::Null, JsonData::Number),
+            )])),
+        );
     }
     if let Some(project_id) = &script.project_id {
         fields.insert(
@@ -203,11 +211,6 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
         }
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
-}
-
-fn budget(model: &str, value: f64) -> JsonData {
-    let number = serde_json::Number::from_f64(value).map_or(JsonData::Null, JsonData::Number);
-    JsonData::Object(BTreeMap::from([(model.to_owned(), number)]))
 }
 
 fn token_view(token: &UserAPIKeyAuth) -> Result<TokenView, Box<HelperError>> {

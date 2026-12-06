@@ -39,7 +39,7 @@ impl EndUserSource for EndUsers {
         &self,
         _request: &EndUserRequest<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, EnrichmentError> {
-        self.0.call("lookup_end_user");
+        self.0.push("lookup_end_user".to_owned());
         Ok(self.0.script.end_user_row.0.then(end_user_row))
     }
 
@@ -60,7 +60,7 @@ impl EndUserBudgetCheck for EndUserBudget {
         _end_user: &LiteLLMEndUserTable,
         _route: &str,
     ) -> Result<(), AuthFailure> {
-        self.0.call("end_user_budget");
+        self.0.push("end_user_budget".to_owned());
         if !self.0.script.end_user_budget_exceeded.0 {
             return Ok(());
         }
@@ -78,11 +78,11 @@ pub(super) struct Access(pub(super) Arc<Episode>);
 impl KeyAccessEnforcer for Access {
     async fn enforce(
         &self,
-        _token: &UserAPIKeyAuth,
-        _request_data: &mut JsonObject,
-        _route: &str,
+        _key: &UserAPIKeyAuth,
+        _body: &mut JsonObject,
+        path: &str,
     ) -> Result<(), AuthFailure> {
-        self.0.call("access");
+        self.0.push(format!("access:{path}"));
         if !self.0.script.access_denied.0 {
             return Ok(());
         }
@@ -104,7 +104,7 @@ impl RequestModels for Models {
         _route: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
-        self.0.call("models");
+        self.0.push("models".to_owned());
         Ok(self.0.next_model().map(RequestedModels::One))
     }
 }
@@ -113,7 +113,7 @@ pub(super) struct Zero(pub(super) Arc<Episode>);
 
 impl ZeroCostProbe for Zero {
     fn is_zero(&self, _model: &RequestedModels) -> bool {
-        self.0.call("zero_cost");
+        self.0.push("zero_cost".to_owned());
         self.0.script.free.0
     }
 }
@@ -124,12 +124,15 @@ pub(super) struct KeyBudget(pub(super) Arc<Episode>);
 impl KeyBudgetFallback for KeyBudget {
     async fn check(
         &self,
-        _token: &UserAPIKeyAuth,
-        _model: &str,
-        _request_data: &mut JsonObject,
-        _route: &str,
+        _auth: &UserAPIKeyAuth,
+        name: &str,
+        _data: &mut JsonObject,
+        _path: &str,
     ) -> Result<(), AuthFailure> {
-        self.0.call("key_budget");
+        // LiteLLM reaches the fallback only for a key that carries a model budget map of its own
+        if self.0.script.key_model_max_budget.0 {
+            self.0.push(format!("key_budget:{name}"));
+        }
         Ok(())
     }
 }
@@ -139,7 +142,7 @@ pub(super) struct UserBudget(pub(super) Arc<Episode>);
 #[async_trait]
 impl UserModelBudgetLookup for UserBudget {
     async fn read(&self, _user_id: Option<&str>) -> Option<ModelMaxBudget> {
-        self.0.call("user_budget");
+        self.0.push("user_budget".to_owned());
         self.0.script.user_budget.clone()
     }
 }
@@ -150,11 +153,11 @@ pub(super) struct UserModelLimiter(pub(super) Arc<Episode>);
 impl UserModelBudgetLimiter for UserModelLimiter {
     async fn is_user_within_model_budget(
         &self,
-        _user_id: &str,
+        user_id: &str,
         _user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
+        model: &str,
     ) -> Result<bool, ErrorClass> {
-        self.0.call("user_model");
+        self.0.push(format!("user_model:{user_id}:{model}"));
         Ok(true)
     }
 }
@@ -163,13 +166,18 @@ pub(super) struct EndUserModelLimiter(pub(super) Arc<Episode>);
 
 #[async_trait]
 impl EndUserModelBudgetLimiter for EndUserModelLimiter {
+    // ast-grep-ignore: no-long-names
     async fn is_end_user_within_model_budget(
         &self,
-        _end_user_id: &str,
-        _end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
+        who: &str,
+        limits: &BTreeMap<String, JsonData>,
+        choice: &str,
     ) -> Result<bool, ErrorClass> {
-        self.0.call("end_user_model");
+        self.0.push(format!("end_user_model:{who}"));
+        let listed = limits.contains_key(choice);
+        if !listed {
+            return Ok(false);
+        }
         Ok(true)
     }
 }

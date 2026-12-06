@@ -40,6 +40,8 @@ pub struct B753UserBudget<'lookup>(pub &'lookup UserLookup);
 
 #[async_trait]
 impl UserModelBudgetLookup for B753UserBudget<'_> {
+    // a real read needs B753's database-backed lookup, which no test in this crate builds; the reader it delegates to is tested at its owner
+    #[cfg_attr(test, mutants::skip)]
     async fn read(&self, user_id: Option<&str>) -> Option<ModelMaxBudget> {
         read_user_model_max_budget(Some(self.0), user_id).await
     }
@@ -97,15 +99,15 @@ async fn prepare(
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
 ) -> Result<(UserAPIKeyAuth, PostToken), AuthFailure> {
-    let resolved = if PostToken::new(&token)?.end_user_id().is_some() {
+    let resolved = if PostToken::new(&token)?.view.end_user_id.is_some() {
         load_end_user(token, request.route, checks, ports).await?
     } else {
         token
     };
     let post = PostToken::new(&resolved)?;
     expiry::check_expiry(
-        post.expires(),
-        post.token(),
+        post.view.token.expires.as_ref(),
+        post.view.token.token.as_ref(),
         checks.minimum_custom_key_length,
         checks.now,
     )?;
@@ -125,7 +127,7 @@ async fn apply_budgets(
     checks: &PostChecks<'_>,
     ports: &PostPorts<'_>,
 ) -> Result<(UserAPIKeyAuth, PostToken, bool, Vec<String>), AuthFailure> {
-    let team_id = post.view().token.team_id.clone();
+    let team_id = post.view.token.team_id.clone();
     let (current, mut models) = resolve_models(request, team_id.as_deref(), ports)?;
     let skip = current
         .as_ref()
@@ -134,7 +136,10 @@ async fn apply_budgets(
         check_key_model_budgets(token, &models, request, ports).await?;
         models = resolve_models(request, team_id.as_deref(), ports)?.1;
     }
-    let user_budget = ports.user_budget.read(post.user_id()).await;
+    let user_budget = ports
+        .user_budget
+        .read(post.view.token.user_id.as_deref())
+        .await;
     post.set_user_model_max_budget(user_budget.as_ref());
     let rebuilt = post.rebuild()?;
     let validated = PostToken::new(&rebuilt)?;
@@ -227,9 +232,9 @@ fn model_names(current: &Option<RequestedModels>) -> Vec<String> {
 // unlike the ordinary key path there is no database prerequisite: a nonempty map and a nonnull token suffice
 fn key_budget_enforced(skip: bool, post: &PostToken, current_models: &[String]) -> bool {
     !skip
-        && !post.key_model_max_budget().is_empty()
+        && !post.view.token.model_max_budget.0.is_empty()
         && !current_models.is_empty()
-        && post.token().is_some()
+        && post.view.token.token.is_some()
 }
 
 async fn enforce_end_user_model_budgets(
@@ -238,8 +243,10 @@ async fn enforce_end_user_model_budgets(
     current_models: &[String],
     limiter: &dyn EndUserModelBudgetLimiter,
 ) -> Result<(), AuthFailure> {
-    let (Some(budget), Some(end_user_id)) = (post.end_user_model_max_budget(), post.end_user_id())
-    else {
+    let (Some(budget), Some(end_user_id)) = (
+        post.end_user_model_max_budget(),
+        post.view.end_user_id.as_deref(),
+    ) else {
         return Ok(());
     };
     if skip || budget.is_empty() || current_models.is_empty() {
@@ -259,7 +266,7 @@ async fn refresh_project(
     post: &mut PostToken,
     projects: &dyn ProjectSource,
 ) -> Result<(), AuthFailure> {
-    let Some(project_id) = post.project_id().map(str::to_owned) else {
+    let Some(project_id) = post.view.token.project_id.as_deref().map(str::to_owned) else {
         return Ok(());
     };
     let Some(snapshot) = projects.get(&project_id).await? else {

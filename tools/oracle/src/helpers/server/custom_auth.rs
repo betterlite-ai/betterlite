@@ -122,7 +122,7 @@ fn log_flags(input: &Input) -> LogFlagsAnswer {
             .iter()
             .map(|call| {
                 flags
-                    .warn_once_if_custom_auth_skips_common_checks(CommonChecks {
+                    .warn_once_if_common_skipped(CommonChecks {
                         custom_auth_configured: call.custom_auth_configured,
                         run_common_checks: call.run_common_checks,
                     })
@@ -134,7 +134,7 @@ fn log_flags(input: &Input) -> LogFlagsAnswer {
             .iter()
             .map(|disabled| {
                 flags
-                    .log_once_if_budget_reservation_disabled(*disabled)
+                    .log_once_reservation_disabled(*disabled)
                     .map(str::to_owned)
             })
             .collect(),

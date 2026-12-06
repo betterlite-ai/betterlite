@@ -103,7 +103,7 @@ fn settings_and_once_flags_come_from_the_config() {
     let source = "general_settings:\n  custom_auth: my_hooks.authenticate\n  custom_auth_run_common_checks: false\n\
                   litellm_settings:\n  enable_post_custom_auth_checks: true\n";
     let (slot, _auth) = slots(source);
-    let settings = slot.settings();
+    let settings = &slot.settings;
     assert_eq!(settings.callable.as_deref(), Some("my_hooks.authenticate"));
     assert!(!settings.run_common_checks);
     assert!(settings.post_checks);
@@ -112,16 +112,7 @@ fn settings_and_once_flags_come_from_the_config() {
         custom_auth_configured: true,
         run_common_checks: false,
     };
-    assert!(
-        slot.flags()
-            .warn_once_if_custom_auth_skips_common_checks(common)
-            .is_none()
-    );
+    assert!(slot.flags.warn_once_if_common_skipped(common).is_none());
     let (quiet, _auth) = slots("");
-    assert!(
-        quiet
-            .flags()
-            .warn_once_if_custom_auth_skips_common_checks(common)
-            .is_some()
-    );
+    assert!(quiet.flags.warn_once_if_common_skipped(common).is_some());
 }
