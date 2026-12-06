@@ -29,6 +29,7 @@ pub struct OrganizationActivityQuery {
 }
 
 // everything B3091's get_daily_activity receives for the organization table
+#[derive(Clone)]
 pub struct DailyActivityRequest {
     pub table: DailyActivityTable,
     pub entity_id_field: &'static str,
@@ -67,8 +68,8 @@ pub async fn organization_daily_activity<S, A>(
     activity: &A,
 ) -> Result<DailySpendPage, OrganizationActivityError>
 where
-    S: OrganizationActivityStore + ?Sized,
-    A: DailyActivityService + ?Sized,
+    S: OrganizationActivityStore + ?Sized + Sync,
+    A: DailyActivityService + ?Sized + Sync,
 {
     let Some(store) = database else {
         return Err(OrganizationActivityError::DatabaseNotConnected);

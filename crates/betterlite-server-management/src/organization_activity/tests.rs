@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::mem::replace;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use betterlite_analytics::daily_metrics::DailySpendMetadata;
 use betterlite_analytics::daily_metrics::DailySpendPage;
@@ -111,7 +112,7 @@ impl FakeStore {
 fn take<Row>(
     slot: &Mutex<Result<Vec<Row>, OrganizationActivityError>>,
 ) -> Result<Vec<Row>, OrganizationActivityError> {
-    let mut guard = slot.lock().unwrap();
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     replace(&mut *guard, Ok(Vec::new()))
 }
 
@@ -155,6 +156,10 @@ impl FakeActivity {
 
     fn call_count(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+
+    fn request(&self) -> DailyActivityRequest {
+        self.calls.lock().unwrap().first().unwrap().clone()
     }
 }
 
@@ -266,16 +271,6 @@ async fn query_defaults_and_passthrough() {
 
     let raw = "organization_ids=org-a&exclude_organization_ids=org-b&start_date=2025-01-02&end_date=2025-01-03&model=gpt-4o&api_key=sk-test&page=7&page_size=3";
     let query = decode(Some(raw)).unwrap();
-    // pydantic ints accept underscores, a sign and a zero fraction; everything else is int_parsing
-    assert_eq!(decode(Some("page=007")).unwrap().page, 7);
-    assert_eq!(decode(Some("page=-7")).unwrap().page, -7);
-    assert_eq!(decode(Some("page=%2B7")).unwrap().page, 7);
-    assert_eq!(decode(Some("page=1_0")).unwrap().page, 10);
-    assert_eq!(decode(Some("page=7.0")).unwrap().page, 7);
-    assert!(decode(Some("page=7.5")).is_err());
-    assert!(decode(Some("page=7.")).is_err());
-    assert!(decode(Some("page=_7")).is_err());
-    assert!(decode(Some("page=7_")).is_err());
     assert_eq!(query.organization_ids.as_deref(), Some("org-a"));
     assert_eq!(query.exclude_organization_ids.as_deref(), Some("org-b"));
     assert_eq!(query.start_date.as_deref(), Some("2025-01-02"));
@@ -294,14 +289,42 @@ async fn query_defaults_and_passthrough() {
     organization_daily_activity(Some(&store), admin, query, &activity)
         .await
         .unwrap();
-    let calls = activity.calls.lock().unwrap();
-    let request = calls.first().unwrap();
+    let request = activity.request();
     assert_eq!(request.start_date.as_deref(), Some("2025-01-02"));
     assert_eq!(request.end_date.as_deref(), Some("2025-01-03"));
     assert_eq!(request.model.as_deref(), Some("gpt-4o"));
     assert_eq!(request.api_key.as_deref(), Some("sk-test"));
     assert_eq!(request.page, 7);
     assert_eq!(request.page_size, 3);
+}
+
+#[test]
+fn pydantic_integer_forms_are_parsed() {
+    // pydantic ints accept underscores, a sign and a zero fraction; everything else is int_parsing
+    assert_eq!(decode(Some("page=007")).unwrap().page, 7);
+    assert_eq!(decode(Some("page=-7")).unwrap().page, -7);
+    assert_eq!(decode(Some("page=%2B7")).unwrap().page, 7);
+    assert_eq!(decode(Some("page=1_0")).unwrap().page, 10);
+    assert_eq!(decode(Some("page=7.0")).unwrap().page, 7);
+    assert!(decode(Some("page=7.5")).is_err());
+    assert!(decode(Some("page=7.")).is_err());
+    assert!(decode(Some("page=_7")).is_err());
+    assert!(decode(Some("page=7_")).is_err());
+}
+
+#[test]
+fn invalid_pagination_parameters_are_reported_together_in_signature_order() {
+    let Err(invalid) = decode(Some("page_size=eight&page=seven")) else {
+        panic!("both invalid pagination parameters are refused together");
+    };
+    assert_eq!(invalid.parameters, vec!["page", "page_size"]);
+}
+
+#[test]
+fn a_repeated_parameter_keeps_its_last_value() {
+    let query = decode(Some("page=1&page=2&model=first&model=second")).unwrap();
+    assert_eq!(query.page, 2);
+    assert_eq!(query.model.as_deref(), Some("second"));
 }
 
 #[tokio::test]
@@ -322,8 +345,7 @@ async fn comma_ids_preserve_spaces_empty_segments_duplicates() {
         store.calls(),
         vec![StoreCall::Organizations(Some(expected.clone()))]
     );
-    let calls = activity.calls.lock().unwrap();
-    let request = calls.first().unwrap();
+    let request = activity.request();
     assert_eq!(request.entity_ids.as_deref(), Some(expected.as_slice()));
     assert_eq!(
         request.exclude_entity_ids.as_slice(),
@@ -344,8 +366,7 @@ async fn admin_view_skips_memberships() {
     .await;
     result.unwrap();
     assert_eq!(store.calls(), vec![StoreCall::Organizations(None)]);
-    let calls = activity.calls.lock().unwrap();
-    assert!(calls.first().unwrap().entity_ids.is_none());
+    assert!(activity.request().entity_ids.is_none());
 }
 
 #[tokio::test]
@@ -376,11 +397,8 @@ async fn only_org_admin_memberships_count() {
             StoreCall::Organizations(Some(expected.clone())),
         ]
     );
-    let calls = activity.calls.lock().unwrap();
-    assert_eq!(
-        calls.first().unwrap().entity_ids.as_deref(),
-        Some(expected.as_slice())
-    );
+    let request = activity.request();
+    assert_eq!(request.entity_ids.as_deref(), Some(expected.as_slice()));
 }
 
 #[tokio::test]
@@ -426,9 +444,8 @@ async fn absent_ids_empty_memberships_never_all() {
             StoreCall::Organizations(Some(Vec::new())),
         ]
     );
-    let calls = activity.calls.lock().unwrap();
-    let entity_ids = &calls.first().unwrap().entity_ids;
-    assert!(entity_ids.as_ref().is_some_and(Vec::is_empty));
+    let request = activity.request();
+    assert!(request.entity_ids.as_ref().is_some_and(Vec::is_empty));
 }
 
 #[tokio::test]
@@ -457,8 +474,7 @@ async fn admin_absent_ids_all_rows() {
     .await;
     result.unwrap();
     assert_eq!(store.calls(), vec![StoreCall::Organizations(None)]);
-    let calls = activity.calls.lock().unwrap();
-    let request = calls.first().unwrap();
+    let request = activity.request();
     assert!(request.entity_ids.is_none());
     assert_eq!(
         request.organization_metadata.get("org-a"),
@@ -474,8 +490,7 @@ async fn metadata_alias_null_and_missing_row() {
     query.organization_ids = Some("org-a,org-b,org-missing".to_owned());
     let (result, activity) = run(&store, admin_caller(), query, ActivityOutcome::Page).await;
     result.unwrap();
-    let calls = activity.calls.lock().unwrap();
-    let request = calls.first().unwrap();
+    let request = activity.request();
     assert_eq!(
         request.entity_ids.as_deref(),
         Some(strings(&["org-a", "org-b", "org-missing"]).as_slice())
@@ -487,7 +502,7 @@ async fn metadata_alias_null_and_missing_row() {
     .into_iter()
     .collect();
     assert_eq!(request.organization_metadata, expected);
-    assert!(request.organization_metadata.get("org-missing").is_none());
+    assert!(!request.organization_metadata.contains_key("org-missing"));
 }
 
 #[tokio::test]
@@ -508,8 +523,7 @@ async fn activity_table_entity_exclusions_and_pagination() {
     query.page_size = 25;
     let (result, activity) = run(&store, user_caller("user-1"), query, ActivityOutcome::Page).await;
     result.unwrap();
-    let calls = activity.calls.lock().unwrap();
-    let request = calls.first().unwrap();
+    let request = activity.request();
     assert_eq!(request.table, DailyActivityTable::Organization);
     assert_eq!(request.entity_id_field, "organization_id");
     assert_eq!(
@@ -528,58 +542,43 @@ async fn activity_table_entity_exclusions_and_pagination() {
     assert_eq!(request.page_size, 25);
 }
 
+async fn admin_error(store: &FakeStore, outcome: ActivityOutcome) -> OrganizationActivityError {
+    error_of(store, admin_caller(), default_query(), outcome).await
+}
+
+async fn member_error(store: &FakeStore) -> OrganizationActivityError {
+    error_of(
+        store,
+        user_caller("user-1"),
+        default_query(),
+        ActivityOutcome::Page,
+    )
+    .await
+}
+
 #[tokio::test]
 async fn repository_and_activity_errors_propagate() {
     let organizations_store = FakeStore::new();
     organizations_store.fail_organizations();
-    let organizations_error = error_of(
-        &organizations_store,
-        admin_caller(),
-        default_query(),
-        ActivityOutcome::Page,
-    )
-    .await;
     assert!(matches!(
-        organizations_error,
+        admin_error(&organizations_store, ActivityOutcome::Page).await,
         OrganizationActivityError::Organizations(_)
     ));
 
     let memberships_store = FakeStore::new();
     memberships_store.fail_memberships();
-    let memberships_error = error_of(
-        &memberships_store,
-        user_caller("user-1"),
-        default_query(),
-        ActivityOutcome::Page,
-    )
-    .await;
     assert!(matches!(
-        memberships_error,
+        member_error(&memberships_store).await,
         OrganizationActivityError::Database(_)
     ));
 
     let activity_store = FakeStore::new();
-    let activity_error = error_of(
-        &activity_store,
-        admin_caller(),
-        default_query(),
-        ActivityOutcome::Failed,
-    )
-    .await;
     assert!(matches!(
-        activity_error,
+        admin_error(&activity_store, ActivityOutcome::Failed).await,
         OrganizationActivityError::Activity(DailyActivityFailure::Failed { .. })
     ));
-
-    let invalid_date_error = error_of(
-        &activity_store,
-        admin_caller(),
-        default_query(),
-        ActivityOutcome::InvalidDate,
-    )
-    .await;
     assert!(matches!(
-        invalid_date_error,
+        admin_error(&activity_store, ActivityOutcome::InvalidDate).await,
         OrganizationActivityError::Activity(DailyActivityFailure::InvalidDate { .. })
     ));
 }

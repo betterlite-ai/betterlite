@@ -79,7 +79,7 @@ struct ValidationIssue {
 
 #[derive(Serialize)]
 struct ValidationBody {
-    detail: [ValidationIssue; 1],
+    detail: Vec<ValidationIssue>,
 }
 
 async fn daily_activity(
@@ -92,7 +92,7 @@ async fn daily_activity(
     };
     let requested = match decode(raw_query.as_deref()) {
         Ok(requested) => requested,
-        Err(invalid) => return invalid_integer(invalid.parameter),
+        Err(invalid) => return invalid_pagination(&invalid.parameters),
     };
     let Some(store) = database else {
         return database_missing();
@@ -180,15 +180,19 @@ fn activity_error(error: OrganizationActivityError) -> Response {
     }
 }
 
-fn invalid_integer(parameter: &'static str) -> Response {
-    let issue = ValidationIssue {
-        kind: "int_parsing",
-        loc: ["query", parameter],
-        msg: "Input should be a valid integer, unable to parse string as an integer",
-    };
+fn invalid_pagination(parameters: &[&'static str]) -> Response {
+    let detail = parameters
+        .iter()
+        .copied()
+        .map(|parameter| ValidationIssue {
+            kind: "int_parsing",
+            loc: ["query", parameter],
+            msg: "Input should be a valid integer, unable to parse string as an integer",
+        })
+        .collect();
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: [issue] }),
+        Json(ValidationBody { detail }),
     )
         .into_response()
 }

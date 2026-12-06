@@ -55,6 +55,22 @@ async fn an_invalid_page_answers_int_parsing_422() {
 }
 
 #[tokio::test]
+async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
+    let response = daily_activity(
+        State(None),
+        Some(Extension(master_caller())),
+        RawQuery(Some("page_size=eight&page=seven".to_owned())),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_text(response).await;
+    assert_eq!(body.matches("\"type\":\"int_parsing\"").count(), 2);
+    let page_at = body.find("\"loc\":[\"query\",\"page\"]").unwrap();
+    let page_size_at = body.find("\"loc\":[\"query\",\"page_size\"]").unwrap();
+    assert!(page_at < page_size_at);
+}
+
+#[tokio::test]
 async fn a_missing_database_answers_500() {
     let response = daily_activity(
         State(None),

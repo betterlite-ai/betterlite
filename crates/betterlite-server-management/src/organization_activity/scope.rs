@@ -52,7 +52,7 @@ pub async fn resolve_daily_activity_scope<S>(
     organization_ids: Option<&[String]>,
 ) -> Result<OrganizationDailyActivityScope, OrganizationActivityError>
 where
-    S: OrganizationActivityStore + ?Sized,
+    S: OrganizationActivityStore + ?Sized + Sync,
 {
     let memberships = if caller.admin_view {
         Vec::new()
@@ -74,7 +74,7 @@ async fn user_memberships<S>(
     user_id: Option<&str>,
 ) -> Result<Vec<OrganizationMembershipRow>, OrganizationActivityError>
 where
-    S: OrganizationActivityStore + ?Sized,
+    S: OrganizationActivityStore + ?Sized + Sync,
 {
     let Some(caller_id) = user_id else {
         return Ok(Vec::new());

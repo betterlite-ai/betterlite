@@ -1,56 +1,50 @@
-use super::OrganizationActivityQuery;
+use std::collections::BTreeMap;
 
-// Starlette keeps a scalar's last value; page and page_size go through pydantic's int parsing
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidInteger {
-    pub parameter: &'static str,
+use super::OrganizationActivityQuery;
+use crate::list_api::plan::query::decode_list_query;
+
+// FastAPI validates the route's own pagination parameters in their declared order and keeps every error
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidPagination {
+    pub parameters: Vec<&'static str>,
 }
 
-pub fn decode(raw_query: Option<&str>) -> Result<OrganizationActivityQuery, InvalidInteger> {
-    let mut organization_ids = None;
-    let mut exclude_organization_ids = None;
-    let mut start_date = None;
-    let mut end_date = None;
-    let mut model = None;
-    let mut api_key = None;
-    let mut page = None;
-    let mut page_size = None;
-    for (name, value) in
-        form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()).into_owned()
-    {
-        match name.as_str() {
-            "organization_ids" => organization_ids = Some(value),
-            "exclude_organization_ids" => exclude_organization_ids = Some(value),
-            "start_date" => start_date = Some(value),
-            "end_date" => end_date = Some(value),
-            "model" => model = Some(value),
-            "api_key" => api_key = Some(value),
-            "page" => page = Some(value),
-            "page_size" => page_size = Some(value),
-            _ => {}
-        }
+pub fn decode(raw_query: Option<&str>) -> Result<OrganizationActivityQuery, InvalidPagination> {
+    let values = decode_list_query(raw_query.unwrap_or_default().as_bytes()).last_value;
+    let mut invalid = Vec::new();
+    let page = pagination(&values, "page", 1_i64, &mut invalid);
+    let page_size = pagination(&values, "page_size", 10_i64, &mut invalid);
+    if !invalid.is_empty() {
+        return Err(InvalidPagination {
+            parameters: invalid,
+        });
     }
     Ok(OrganizationActivityQuery {
-        organization_ids,
-        exclude_organization_ids,
-        start_date,
-        end_date,
-        model,
-        api_key,
-        page: parse_parameter(page.as_deref(), 1_i64, "page")?,
-        page_size: parse_parameter(page_size.as_deref(), 10_i64, "page_size")?,
+        organization_ids: values.get("organization_ids").cloned(),
+        exclude_organization_ids: values.get("exclude_organization_ids").cloned(),
+        start_date: values.get("start_date").cloned(),
+        end_date: values.get("end_date").cloned(),
+        model: values.get("model").cloned(),
+        api_key: values.get("api_key").cloned(),
+        page,
+        page_size,
     })
 }
 
-fn parse_parameter(
-    text: Option<&str>,
-    default: i64,
+fn pagination(
+    values: &BTreeMap<String, String>,
     parameter: &'static str,
-) -> Result<i64, InvalidInteger> {
-    match text {
-        None => Ok(default),
-        Some(text) => parse_integer(text).ok_or(InvalidInteger { parameter }),
-    }
+    default: i64,
+    invalid: &mut Vec<&'static str>,
+) -> i64 {
+    let Some(text) = values.get(parameter) else {
+        return default;
+    };
+    let Some(value) = parse_integer(text) else {
+        invalid.push(parameter);
+        return default;
+    };
+    value
 }
 
 // pydantic reads a JSON int from text: digits with single underscores, an optional sign, and a zero fraction

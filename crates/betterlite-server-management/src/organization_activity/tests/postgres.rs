@@ -11,7 +11,7 @@ use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use tokio_postgres::NoTls;
 
-use super::super::scope::OrganizationActivityStore;
+use super::super::scope::OrganizationActivityStore as _;
 use super::super::scope::OrganizationMembershipRow;
 use super::super::scope::OrganizationMetadataRow;
 use super::super::store::PostgresActivityStore;
@@ -34,20 +34,24 @@ struct Environment {
     url: Option<String>,
 }
 
-#[tokio::test]
-async fn the_store_reads_the_users_memberships_and_the_organization_rows() {
+async fn database() -> (PostgresFixture, PostgresStore) {
     let url = Environment::parse_from(["organization-activity-store-tests"])
         .url
         .map(SecretString::from);
     let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
-    let postgres = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
         .resolve()
         .await
         .unwrap();
-    let manager = Manager::new(postgres.options.url.expose_secret().parse().unwrap(), NoTls);
+    let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(4).build().unwrap();
     pool.get().await.unwrap().batch_execute(SEED).await.unwrap();
-    let store = PostgresStore { pool: Some(pool) };
+    (fixture, PostgresStore { pool: Some(pool) })
+}
+
+#[tokio::test]
+async fn the_store_reads_the_users_memberships_and_the_organization_rows() {
+    let (postgres, store) = database().await;
     let availability = Availability::default();
     let client = PrismaClient {
         writer: &store,
