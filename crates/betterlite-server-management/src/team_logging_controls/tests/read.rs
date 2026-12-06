@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn get_slash_team_id() {
-    let metadata = r#"{"logging": [{"callback_name": "langfuse", "callback_type": "success"}]}"#;
+    let metadata = r#"{"logging": [{"callback_name": "langfuse", "callback_type": "success", "callback_vars": {}}]}"#;
     let store = fake_store(Some(team("org/team-a", metadata)));
     let access = team_access(false);
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));

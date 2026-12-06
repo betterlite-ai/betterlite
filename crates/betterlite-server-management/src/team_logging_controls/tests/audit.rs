@@ -73,10 +73,10 @@ fn assert_first_row(row: &AuditLogRecord) {
         (AuditAction::Updated, AuditTable::Team, "team-1")
     );
     let before = value(
-        r#"{"metadata": {"owner": "ops", "logging": [{"callback_name": "langsmith", "callback_vars": {"langsmith_api_key": "***REDACTED***"}}], "callback_settings": {"success_callback": ["langsmith"], "failure_callback": ["datadog"], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***REDACTED***"}}}}"#,
+        r#"{"metadata": {"owner": "ops", "logging": [{"callback_name": "langsmith", "callback_vars": {"langsmith_api_key": "***R******D***"}}], "callback_settings": {"success_callback": ["langsmith"], "failure_callback": ["datadog"], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***R******D***"}}}}"#,
     );
     let after = value(
-        r#"{"metadata": {"owner": "ops", "logging": [], "callback_settings": {"success_callback": [], "failure_callback": [], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***REDACTED***"}}}}"#,
+        r#"{"metadata": {"owner": "ops", "logging": [], "callback_settings": {"success_callback": [], "failure_callback": [], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***R******D***"}}}}"#,
     );
     assert_eq!(row.before_value.as_ref(), Some(&before));
     assert_eq!(row.updated_values.as_ref(), Some(&after));

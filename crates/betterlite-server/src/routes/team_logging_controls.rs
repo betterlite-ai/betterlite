@@ -69,7 +69,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         built
     });
     let audit_store = writer
-        .as_ref()
+        .as_deref()
         .map_or_else(|| PostgresStore { pool: None }, PostgresStore::clone);
     let team_logging = TeamLoggingState {
         store,

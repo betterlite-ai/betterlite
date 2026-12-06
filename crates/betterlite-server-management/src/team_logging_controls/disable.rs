@@ -68,7 +68,15 @@ where
         caller: &call.caller.identity(),
         litellm_changed_by: call.litellm_changed_by,
     })?;
-    Ok(disabled_response(updated, call.team_id))
+    Ok(DisableResponse {
+        status: "success",
+        message: format!("Logging disabled for team {}", call.team_id),
+        data: DisableData {
+            team_id: updated.fields.base.team_id,
+            success_callbacks: Vec::new(),
+            failure_callbacks: Vec::new(),
+        },
+    })
 }
 
 fn connected_store(
@@ -135,16 +143,4 @@ async fn refresh_cached_record(
         tracing::warn!("Failed to refresh the cached team after disabling logging: {error}");
     }
     Ok(())
-}
-
-fn disabled_response(updated: LiteLLMTeamTable, team_id: &str) -> DisableResponse {
-    DisableResponse {
-        status: "success",
-        message: format!("Logging disabled for team {team_id}"),
-        data: DisableData {
-            team_id: updated.fields.base.team_id,
-            success_callbacks: Vec::new(),
-            failure_callbacks: Vec::new(),
-        },
-    }
 }
