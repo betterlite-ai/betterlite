@@ -13,9 +13,11 @@ request:
     model_id: m1
 upstream: []
 # A live virtual key owned by an ordinary internal user: the auth layer refuses a route outside the
-# internal-user, self-managed and team allowlists before the endpoint's own role check runs.
+# internal-user, self-managed and team allowlists before the endpoint's own role check runs; the
+# dashboard seed installs the pinned history LiteLLM's Prisma key lookup selects columns from.
 database:
   seed:
+    dashboard: {logs: []}
     users: [{user_id: alice}]
     keys: [{token: sk-alice-token, user_id: alice}]
 compare:

@@ -12,10 +12,13 @@ request:
   body:
     model_id: ghost-model
 upstream: []
-# The endpoint reads the model table before it can answer, so both gateways get a migrated database;
-# the empty seed leaves no model row and no config deployment names ghost-model.
+# The endpoint reads the model table before it can answer, so both gateways get a database, and the
+# dashboard seed installs LiteLLM's pinned migration history because its Prisma client selects every
+# column a model declares (ProxyModelTable.blocked among them); the empty log list leaves no model row
+# and no config deployment names ghost-model.
 database:
-  seed: {}
+  seed:
+    dashboard: {logs: []}
 compare:
   headers: [content-type]
   headers_present: []

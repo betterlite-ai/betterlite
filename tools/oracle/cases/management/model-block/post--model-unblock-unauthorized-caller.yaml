@@ -12,8 +12,10 @@ request:
   body:
     model_id: m1
 upstream: []
+# The dashboard seed installs the pinned history LiteLLM's Prisma key lookup selects columns from.
 database:
   seed:
+    dashboard: {logs: []}
     users: [{user_id: alice}]
     keys: [{token: sk-alice-token, user_id: alice}]
 compare:
