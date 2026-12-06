@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use axum::Json as AxumJson;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use chrono::{DateTime, TimeZone as _, Utc};
 
 use super::caller::Caller;
 use super::error::{
@@ -19,7 +21,7 @@ use super::error::{
 };
 use super::reload::WriteReload;
 use super::request::BlockModelRequest;
-use super::response::failure;
+use super::response::{UpdatedRow, failure};
 use super::service::{BlockedState, Dependencies, set_model_blocked_status};
 use super::store::{ModelBlockStore, StoreError};
 use crate::model_reload::cache::ReconcileOutcome;
@@ -35,7 +37,7 @@ struct FakeStore {
     connected: bool,
     rows: Mutex<BTreeMap<String, JsonObject>>,
     writes: Mutex<Vec<Write>>,
-    find_error: Option<&'static str>,
+    find_fails: bool,
 }
 
 impl FakeStore {
@@ -48,16 +50,16 @@ impl FakeStore {
             connected: true,
             rows: Mutex::new(rows),
             writes: Mutex::new(Vec::new()),
-            find_error: None,
+            find_fails: false,
         }
     }
 
-    fn failing_find(message: &'static str) -> Self {
+    fn failing_find() -> Self {
         Self {
             connected: true,
             rows: Mutex::new(BTreeMap::new()),
             writes: Mutex::new(Vec::new()),
-            find_error: Some(message),
+            find_fails: true,
         }
     }
 
@@ -94,8 +96,10 @@ impl ModelBlockStore for FakeStore {
     }
 
     async fn find_row(&self, model_id: &str) -> Result<Option<JsonObject>, StoreError> {
-        if let Some(message) = self.find_error {
-            return Err(StoreError::Database(message.to_owned()));
+        if self.find_fails {
+            return Err(StoreError::Table(TableError::Database(
+                DbError::NoDbConnected,
+            )));
         }
         let rows = self.rows.lock().unwrap();
         Ok(rows.get(model_id).cloned())
@@ -152,6 +156,14 @@ impl FakeReload {
             calls: 0,
         }
     }
+
+    // The route's PodReload with no serving router: clear_cache answers the empty outcome.
+    fn without_a_router() -> Self {
+        Self {
+            outcome: ReconcileOutcome::default(),
+            calls: 0,
+        }
+    }
 }
 
 #[async_trait]
@@ -164,6 +176,11 @@ impl WriteReload for FakeReload {
 
 fn ids(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+// The clock the route passes in, pinned so the stored updated_at is an exact value.
+fn fixed_now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2024, 1, 2, 3, 4, 5).unwrap()
 }
 
 fn row(model_id: &str, blocked: bool, model_info: JsonObject) -> JsonObject {
@@ -214,6 +231,7 @@ async fn model_block() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let updated = set_model_blocked_status(
@@ -238,7 +256,7 @@ async fn model_block() {
     assert_eq!(model_id, "m1");
     assert!(blocked);
     assert_eq!(updated_by, "admin-user");
-    assert!(!updated_at.is_empty());
+    assert_eq!(updated_at, "2024-01-02T03:04:05.000");
     assert_eq!(reload.calls, 1);
 }
 
@@ -253,6 +271,7 @@ async fn model_unblock() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let updated = set_model_blocked_status(
@@ -268,9 +287,11 @@ async fn model_unblock() {
     assert_eq!(updated.get("blocked"), Some(&Json::Bool(false)));
     assert_eq!(store.blocked("m1"), Some(false));
     assert_eq!(store.write_count(), 1);
-    let (model_id, blocked, _updated_by, _updated_at) = store.last_write().unwrap();
+    let (model_id, blocked, updated_by, updated_at) = store.last_write().unwrap();
     assert_eq!(model_id, "m1");
     assert!(!blocked);
+    assert_eq!(updated_by, "admin-user");
+    assert_eq!(updated_at, "2024-01-02T03:04:05.000");
 }
 
 #[tokio::test]
@@ -284,6 +305,7 @@ async fn unknown_model() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -316,6 +338,7 @@ async fn db_success_reload_fails() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -354,6 +377,7 @@ async fn db_success_reload_fails_unblocked() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -378,13 +402,51 @@ async fn db_success_reload_fails_unblocked() {
     assert_eq!(store.write_count(), 1);
 }
 
+// The production route reloads with no serving router, so clear_cache answers the empty outcome and the verdict is always degraded.
+#[tokio::test]
+async fn no_serving_router_degrades_the_saved_write() {
+    let store = FakeStore::with_row("m1", false);
+    let mut reload = FakeReload::without_a_router();
+    let config_models: Vec<String> = Vec::new();
+    let dependencies = Dependencies {
+        store: &store,
+        store_model_in_db: true,
+        config_model_ids: &config_models,
+        catalog: None,
+        environment: None,
+        now: fixed_now(),
+    };
+
+    let failure = set_model_blocked_status(
+        &request("m1"),
+        &admin(),
+        BlockedState::Blocked,
+        &dependencies,
+        &mut reload,
+    )
+    .await
+    .unwrap_err();
+    let exception = proxy_failure(failure);
+
+    assert_eq!(exception.error_type, "internal_server_error");
+    assert_eq!(exception.code, "500");
+    assert!(
+        exception
+            .message
+            .starts_with("Model blocked was saved to the database, but ")
+    );
+    assert!(exception.message.contains("m1"));
+    assert_eq!(store.blocked("m1"), Some(true));
+    assert_eq!(store.write_count(), 1);
+}
+
 #[tokio::test]
 async fn database_not_connected() {
     let store = FakeStore {
         connected: false,
         rows: Mutex::new(BTreeMap::new()),
         writes: Mutex::new(Vec::new()),
-        find_error: None,
+        find_fails: false,
     };
     let mut reload = FakeReload::healthy("m1");
     let config_models: Vec<String> = Vec::new();
@@ -394,6 +456,7 @@ async fn database_not_connected() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -425,6 +488,7 @@ async fn storage_disabled_precedes_role() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -454,6 +518,7 @@ async fn admin_required() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -485,6 +550,7 @@ async fn config_model_refused() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -506,7 +572,7 @@ async fn config_model_refused() {
 
 #[tokio::test]
 async fn store_failure_is_internal() {
-    let store = FakeStore::failing_find("the database went away");
+    let store = FakeStore::failing_find();
     let mut reload = FakeReload::healthy("m1");
     let config_models: Vec<String> = Vec::new();
     let dependencies = Dependencies {
@@ -515,6 +581,7 @@ async fn store_failure_is_internal() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
 
     let failure = set_model_blocked_status(
@@ -530,7 +597,7 @@ async fn store_failure_is_internal() {
 
     assert_eq!(
         exception.message,
-        "Error updating model blocked status: the database went away"
+        "Error updating model blocked status: No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys"
     );
     assert_eq!(exception.error_type, "internal_server_error");
     assert_eq!(exception.code, "500");
@@ -548,6 +615,7 @@ async fn admin_user_id_defaults() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
     let service_account = Caller {
         user_id: None,
@@ -581,6 +649,7 @@ async fn empty_user_id_defaults() {
         config_model_ids: &config_models,
         catalog: None,
         environment: None,
+        now: fixed_now(),
     };
     let blank_caller = Caller {
         user_id: Some(""),
@@ -616,7 +685,7 @@ async fn environment_inactive_row_is_not_reported_missing() {
         connected: true,
         rows: Mutex::new(rows),
         writes: Mutex::new(Vec::new()),
-        find_error: None,
+        find_fails: false,
     };
     let mut reload = FakeReload::degraded();
     let config_models: Vec<String> = Vec::new();
@@ -626,6 +695,7 @@ async fn environment_inactive_row_is_not_reported_missing() {
         config_model_ids: &config_models,
         catalog: None,
         environment: Some("production"),
+        now: fixed_now(),
     };
 
     let updated = set_model_blocked_status(
@@ -642,13 +712,14 @@ async fn environment_inactive_row_is_not_reported_missing() {
     assert_eq!(store.blocked("m1"), Some(true));
 }
 
+// The route's Ok branch: UpdatedRow renders the 200 and the row body the caller receives.
 #[tokio::test]
 async fn success_answers_200_with_the_row_json() {
     let mut row = JsonObject::new();
     row.insert("model_id".to_owned(), Json::Text("m1".to_owned()));
     row.insert("blocked".to_owned(), Json::Bool(true));
 
-    let response = (StatusCode::OK, AxumJson(row.clone())).into_response();
+    let response = UpdatedRow::from(row.clone()).into_response();
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();

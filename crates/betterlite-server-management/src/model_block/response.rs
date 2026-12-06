@@ -3,9 +3,25 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 
 use super::error::{BlockFailure, DB_NOT_CONNECTED};
+
+// The row a successful block or unblock answers with: this route's response_model, which FastAPI renders as 200 and the row JSON.
+pub struct UpdatedRow(JsonObject);
+
+impl From<JsonObject> for UpdatedRow {
+    fn from(row: JsonObject) -> Self {
+        Self(row)
+    }
+}
+
+impl IntoResponse for UpdatedRow {
+    fn into_response(self) -> Response {
+        (StatusCode::OK, Json(self.0)).into_response()
+    }
+}
 
 #[derive(Serialize)]
 struct ErrorDetail<'detail> {

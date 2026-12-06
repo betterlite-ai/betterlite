@@ -1,24 +1,29 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::Payload;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
+use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_db::resource_rows::model::{ModelFields, ProxyModelTable};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
-use chrono::NaiveDateTime;
+use betterlite_server_base::audit_events::record::timestamp_text;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("{0}")]
-    Database(String),
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error(transparent)]
+    Table(#[from] TableError),
     #[error("the model row is gone before its blocked flag could be written")]
     MissingRow,
-    #[error("the stored model row could not be decoded: {0}")]
-    Row(String),
+    #[error(transparent)]
+    Row(#[from] ResourceRowsError),
 }
 
 // _ProxyModelTable.find_unique/update as _set_model_blocked_status uses them: the row as LiteLLM's row dump, or a store failure.
@@ -58,15 +63,8 @@ impl ModelBlockStore for RepositoryStore<'_, '_> {
     }
 
     async fn find_row(&self, model_id: &str) -> Result<Option<JsonObject>, StoreError> {
-        let table = self
-            .repository
-            .table()
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        let rows: Vec<ProxyModelTable> = table
-            .as_ref()
-            .find(KeyFilter::Equal(model_id))
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let table = self.repository.table()?;
+        let rows: Vec<ProxyModelTable> = table.as_ref().find(KeyFilter::Equal(model_id)).await?;
         Ok(rows.into_iter().next().map(row_object))
     }
 
@@ -87,20 +85,14 @@ impl ModelBlockStore for RepositoryStore<'_, '_> {
             "updated_at".to_owned(),
             JsonData::String(updated_at.to_owned()),
         );
-        let table = self
-            .repository
-            .table()
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        let updated = table
-            .update(RowWrite(data), model_id.to_owned())
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let table = self.repository.table()?;
+        let updated = table.update(RowWrite(data), model_id.to_owned()).await?;
         let Some(row) = updated else {
             return Err(StoreError::MissingRow);
         };
         ProxyModelTable::try_from(row)
             .map(row_object)
-            .map_err(|source| StoreError::Row(source.to_string()))
+            .map_err(StoreError::Row)
     }
 }
 
@@ -169,22 +161,11 @@ fn json_data(value: &JsonData) -> Json {
     }
 }
 
-// Python's isoformat: a T separator, six fraction digits only when microseconds are nonzero, and the offset with its colon when aware.
+// FastAPI's jsonable_encoder over the pydantic row: Python's isoformat, +00:00 for an aware UTC value and no suffix for a naive one.
 fn timestamp_json(value: Timestamp) -> Json {
     match value {
-        Timestamp::Aware(aware) => {
-            let text = format!("{}{}", isoformat(aware.naive_local()), aware.offset());
-            Json::Text(text)
-        }
-        Timestamp::Naive(naive) => Json::Text(isoformat(naive)),
-    }
-}
-
-fn isoformat(time: NaiveDateTime) -> String {
-    if time.and_utc().timestamp_subsec_micros() == 0 {
-        time.format("%Y-%m-%dT%H:%M:%S").to_string()
-    } else {
-        time.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+        Timestamp::Aware(aware) => Json::Text(timestamp_text(aware, "+00:00")),
+        Timestamp::Naive(naive) => Json::Text(timestamp_text(naive.and_utc().fixed_offset(), "")),
     }
 }
 

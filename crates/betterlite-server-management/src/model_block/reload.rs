@@ -17,7 +17,7 @@ pub trait WriteReload: Send {
 // This pod's clear_cache with no serving router in the route state yet, answering the empty outcome as proxy_server does with llm_router None.
 pub struct PodReload<'repository, 'db> {
     gate: Mutex<()>,
-    repository: Option<&'repository ModelRepository<'db>>,
+    repository: &'repository ModelRepository<'db>,
 }
 
 impl<'repository, 'db> PodReload<'repository, 'db> {
@@ -27,7 +27,7 @@ impl<'repository, 'db> PodReload<'repository, 'db> {
     pub const fn new(repository: &'repository ModelRepository<'db>) -> Self {
         Self {
             gate: Mutex::const_new(()),
-            repository: Some(repository),
+            repository,
         }
     }
 }
@@ -37,7 +37,7 @@ impl WriteReload for PodReload<'_, '_> {
     // clear_cache's None-router answer, exercised only through a real route and a live repository
     #[cfg_attr(test, mutants::skip)]
     async fn reload_after_write(&mut self) -> ReconcileOutcome {
-        clear_cache(&self.gate, None::<&mut ()>, self.repository).await
+        clear_cache(&self.gate, None::<&mut ()>, Some(self.repository)).await
     }
 }
 

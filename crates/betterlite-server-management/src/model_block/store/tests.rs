@@ -15,7 +15,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use chrono::{FixedOffset, NaiveDate, TimeZone as _};
+use chrono::{FixedOffset, NaiveDate, TimeZone as _, Utc};
 
 use super::{ModelBlockStore as _, RepositoryStore, StoreError, row_object};
 
@@ -86,8 +86,8 @@ async fn a_read_without_a_connection_is_a_store_error() {
     let models = model_repository(Some(client(&store, &store, &availability)));
     let rows = RepositoryStore::from(&models);
     match rows.find_row("m1").await {
-        Err(StoreError::Database(_)) => {}
-        other => panic!("expected a database store error, found {other:?}"),
+        Err(StoreError::Table(_)) => {}
+        other => panic!("expected a table store error, found {other:?}"),
     }
 }
 
@@ -101,8 +101,8 @@ async fn a_write_without_a_connection_is_a_store_error() {
         .update_blocked("m1", true, "admin-user", "2024-01-02T03:04:05")
         .await
     {
-        Err(StoreError::Database(_)) => {}
-        other => panic!("expected a database store error, found {other:?}"),
+        Err(StoreError::Table(_)) => {}
+        other => panic!("expected a table store error, found {other:?}"),
     }
 }
 
@@ -188,5 +188,25 @@ fn row_object_renders_python_timestamps() {
     assert_eq!(
         object.get("updated_at"),
         Some(&Json::Text("2024-06-07T08:09:10+01:00".to_owned()))
+    );
+}
+
+// FastAPI's isoformat prints an aware UTC value with +00:00; only the audit record's stored text uses Z.
+#[test]
+fn row_object_renders_utc_timestamps_with_the_python_offset() {
+    let utc = Utc
+        .with_ymd_and_hms(2024, 6, 7, 8, 9, 10)
+        .unwrap()
+        .fixed_offset();
+    let object = row_object(row_with(
+        Payload(BTreeMap::new()),
+        None,
+        Some(Timestamp::Aware(utc)),
+        None,
+    ));
+
+    assert_eq!(
+        object.get("created_at"),
+        Some(&Json::Text("2024-06-07T08:09:10+00:00".to_owned()))
     );
 }

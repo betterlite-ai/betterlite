@@ -3,7 +3,7 @@ use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use crate::model_reload::live_ids::live_model_ids_snapshot;
 // ast-grep-ignore: no-long-names
@@ -35,13 +35,14 @@ impl BlockedState {
     }
 }
 
-// Everything _set_model_blocked_status reads besides the request and caller: the row store, the flag, the config deployments and the reload verdict's liveness inputs.
+// Everything _set_model_blocked_status reads besides the request and caller: the row store, the flag, the config deployments, the reload verdict's liveness inputs and the clock.
 pub struct Dependencies<'deps> {
     pub store: &'deps dyn ModelBlockStore,
     pub store_model_in_db: bool,
     pub config_model_ids: &'deps [String],
     pub catalog: Option<&'deps CatalogHandle>,
     pub environment: Option<&'deps str>,
+    pub now: DateTime<Utc>,
 }
 
 pub async fn set_model_blocked_status(
@@ -108,7 +109,8 @@ async fn set_blocked(
         .user_id
         .filter(|user_id| !user_id.is_empty())
         .unwrap_or(LITELLM_PROXY_ADMIN_NAME);
-    let updated_at = Utc::now()
+    let updated_at = dependencies
+        .now
         .naive_utc()
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();

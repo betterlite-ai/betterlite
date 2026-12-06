@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
@@ -21,11 +20,12 @@ use betterlite_server_management::model_block::caller::Caller;
 use betterlite_server_management::model_block::error::BlockFailure;
 use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_block::request::BlockModelRequest;
-use betterlite_server_management::model_block::response::failure;
+use betterlite_server_management::model_block::response::{UpdatedRow, failure};
 use betterlite_server_management::model_block::service::{
     BlockedState, Dependencies, set_model_blocked_status,
 };
 use betterlite_server_management::model_block::store::RepositoryStore;
+use chrono::Utc;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -116,9 +116,10 @@ async fn block_or_unblock(
         config_model_ids: state.config_model_ids.as_slice(),
         catalog: None,
         environment: state.environment.as_deref(),
+        now: Utc::now(),
     };
     match set_model_blocked_status(&request, &caller, blocked, &dependencies, &mut reload).await {
-        Ok(row) => (StatusCode::OK, Json(row)).into_response(),
+        Ok(row) => UpdatedRow::from(row).into_response(),
         Err(error) => failure(error),
     }
 }
