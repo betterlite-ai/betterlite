@@ -39,11 +39,8 @@ pub struct CallbackLogsResponse {
 pub enum ReplayError {
     #[error(transparent)]
     Plan(#[from] ReplayTimeError),
-    #[error("the logging state could not be built: {source}")]
-    LoggingState {
-        #[source]
-        source: betterlite_logging::logging_state::LoggingStateError,
-    },
+    #[error("the logging state could not be built: {0}")]
+    LoggingState(#[source] betterlite_logging::logging_state::LoggingStateError),
     #[error("the replay target failed")]
     Target,
 }
@@ -136,8 +133,23 @@ impl CallbackReplayer {
         let report = FailureReport {
             exception: Arc::new(ExceptionFacts {
                 class_name: "Exception".to_owned(),
+                class: None,
                 message: Some(error_text),
-                ..ExceptionFacts::default()
+                code: None,
+                status_code: None,
+                response_status_code: None,
+                llm_provider: None,
+                category: None,
+                rate_limit_type: None,
+                budget_entity_type: None,
+                budget_entity_id: None,
+                budget_limit: None,
+                budget_spend: None,
+                proxy_type: None,
+                headers: None,
+                response_headers: None,
+                litellm_response_headers: None,
+                traceback_lines: Vec::new(),
             }),
             traceback: String::new(),
             start_time: Some(window.0),
@@ -179,10 +191,8 @@ impl ReplayTarget for CallbackReplayer {
             || Uuid::new_v4().to_string(),
             || Duration::ZERO,
         )
-        .map_err(|source| ReplayError::LoggingState { source })?;
-        for (name, value) in details {
-            state.model_call_details.insert(name, value);
-        }
+        .map_err(ReplayError::LoggingState)?;
+        state.model_call_details.extend(details);
         let mut context = CorrelationContext::default();
         let window = (start_time, end_time);
         match outcome {

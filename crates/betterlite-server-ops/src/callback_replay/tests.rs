@@ -475,9 +475,14 @@ fn maps_the_key_hash_into_both_metadata_names() {
         panic!("metadata must be an object");
     };
     assert_eq!(metadata.len(), 8);
-    for name in ["user_api_key", "user_api_key_hash"] {
-        assert_eq!(metadata.get(name), Some(&Json::Text("hash".to_owned())));
-    }
+    assert_eq!(
+        metadata.get("user_api_key"),
+        Some(&Json::Text("hash".to_owned()))
+    );
+    assert_eq!(
+        metadata.get("user_api_key_hash"),
+        Some(&Json::Text("hash".to_owned()))
+    );
     assert_eq!(
         metadata.get("user_api_key_alias"),
         Some(&Json::Text("alias".to_owned()))
@@ -567,9 +572,18 @@ fn missing_usage_counts_default_to_zero() {
     let Some(Json::Object(usage)) = body.get("usage") else {
         panic!("usage must be an object");
     };
-    for name in ["prompt_tokens", "completion_tokens", "total_tokens"] {
-        assert_eq!(usage.get(name), Some(&Json::Number(Number::from(0_u8))));
-    }
+    assert_eq!(
+        usage.get("prompt_tokens"),
+        Some(&Json::Number(Number::from(0_u8)))
+    );
+    assert_eq!(
+        usage.get("completion_tokens"),
+        Some(&Json::Number(Number::from(0_u8)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(Number::from(0_u8)))
+    );
 }
 
 #[test]

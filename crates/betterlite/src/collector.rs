@@ -29,7 +29,6 @@ use tracing::LevelFilter;
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 
-#[cfg(test)]
 mod tests;
 
 pub const COLLECTOR_JOB_ROLE: &str = "collector";
@@ -172,8 +171,7 @@ impl SpendEventHandler for PendingHandler {
 
 #[must_use]
 pub fn environment_log_level(environment: &BTreeMap<String, String>) -> Option<LevelFilter> {
-    let level = parse_level(environment.get("LITELLM_LOG")?).ok()?;
-    match level {
+    match parse_level(environment.get("LITELLM_LOG")?).ok()? {
         LogLevel::NotSet => None,
         LogLevel::Debug => Some(LevelFilter::DEBUG),
         LogLevel::Info => Some(LevelFilter::INFO),
@@ -250,19 +248,19 @@ impl CollectorBootstrap {
     }
 }
 
-#[cfg(unix)]
 pub async fn stop_signal() -> io::Result<()> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = interrupt.recv() => {}
+    #[cfg(unix)]
+    {
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        Ok(())
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-#[cfg_attr(test, mutants::skip)]
-pub async fn stop_signal() -> io::Result<()> {
-    tokio::signal::ctrl_c().await
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
+    }
 }

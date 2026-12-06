@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::os::unix::fs::FileTypeExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -10,6 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::collector::CollectorAddress;
 use betterlite_test_ports::reserved_port::ReservedPort;
+use rstest::rstest;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{oneshot, watch};
@@ -20,6 +21,7 @@ use super::server::{
     CollectorError, CollectorReport, ConsumerCore, Counters, SpendEventConsumer, SpendEventError,
     SpendEventHandler, serve_connection,
 };
+use crate::callback_replay::records::decode_callback_logs;
 
 #[derive(Default)]
 struct RecordingHandler {
@@ -142,6 +144,12 @@ async fn serve_duplex(
     (counts(&counters), handler.events())
 }
 
+async fn yield_to_the_reader() {
+    for _ in 0..16_u8 {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[test]
 fn decodes_a_newline_at_the_exact_limit() {
     let line = b"abcd\n";
@@ -201,9 +209,7 @@ async fn joins_a_line_split_across_reads() {
     let mut tasks = JoinSet::new();
     tasks.spawn(serve_connection(server, core, open, half_close_receiver));
     client.write_all(b"par").await.unwrap();
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-    }
+    yield_to_the_reader().await;
     assert_eq!(handler.events(), Vec::<Vec<u8>>::new());
     client.write_all(b"t\n").await.unwrap();
     client.shutdown().await.unwrap();
@@ -468,7 +474,7 @@ async fn serves_a_tcp_producer() {
 }
 
 #[test]
-fn replays_the_spend_ingress_corpus() {
+fn corpus_seeds_frame_at_short_limits() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/spend_ingress");
     let exact = std::fs::read(root.join("exact_limit.bin")).unwrap();
     assert!(matches!(
@@ -480,27 +486,19 @@ fn replays_the_spend_ingress_corpus() {
     assert_eq!(decode_collector_line(&split, 64), CollectorFrame::Split);
     let long = std::fs::read(root.join("over_limit.bin")).unwrap();
     assert_eq!(decode_collector_line(&long, 8), CollectorFrame::OverLimit);
-    let mut files: Vec<_> = std::fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    files.sort();
-    assert!(files.len() >= 10);
-    let mut valid = 0;
-    let mut invalid = 0;
-    for file in files {
-        let bytes = std::fs::read(&file).unwrap();
-        let line = match decode_collector_line(&bytes, MAX_EVENT_BYTES) {
-            CollectorFrame::Complete(line) => line,
-            CollectorFrame::Split => bytes.as_slice(),
-            CollectorFrame::OverLimit => continue,
-        };
-        if crate::callback_replay::records::decode_callback_logs(line).is_ok() {
-            valid += 1;
-        } else {
-            invalid += 1;
-        }
+}
+
+#[rstest]
+fn replays_the_spend_ingress_corpus(#[files("fuzz/corpus/spend_ingress/*")] path: PathBuf) {
+    let bytes = std::fs::read(&path).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    let line = match decode_collector_line(&bytes, MAX_EVENT_BYTES) {
+        CollectorFrame::Complete(line) => line,
+        CollectorFrame::Split => bytes.as_slice(),
+        CollectorFrame::OverLimit => return,
+    };
+    let decoded = decode_callback_logs(line);
+    if name.starts_with("valid_") || name.starts_with("invalid_") {
+        assert_eq!(decoded.is_ok(), name.starts_with("valid_"), "{name}");
     }
-    assert!(valid >= 3);
-    assert!(invalid >= 3);
 }

@@ -13,6 +13,7 @@ use betterlite_server_ops::collector::server::{
 };
 use clap::Parser as _;
 use clap::error::ErrorKind;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
@@ -59,26 +60,46 @@ struct StartupFailed;
 #[error("shutdown failed")]
 struct ShutdownFailed;
 
+fn startup_failure() -> LifecycleError {
+    LifecycleError::Startup {
+        source: Box::new(StartupFailed),
+    }
+}
+
+fn shutdown_failure() -> LifecycleError {
+    LifecycleError::Shutdown {
+        source: Box::new(ShutdownFailed),
+    }
+}
+
+impl RecordingLifecycle {
+    fn step(
+        &self,
+        call: &'static str,
+        failure: Option<LifecycleError>,
+    ) -> Result<(), LifecycleError> {
+        self.recorder.calls.lock().unwrap().push(call);
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
 #[async_trait]
 impl CollectorLifecycle for RecordingLifecycle {
     async fn startup(&mut self) -> Result<(), LifecycleError> {
-        self.recorder.calls.lock().unwrap().push("startup");
-        if self.recorder.fail_startup {
-            return Err(LifecycleError::Startup {
-                source: Box::new(StartupFailed),
-            });
-        }
-        Ok(())
+        self.step(
+            "startup",
+            self.recorder.fail_startup.then_some(startup_failure()),
+        )
     }
 
     async fn shutdown(&mut self) -> Result<(), LifecycleError> {
-        self.recorder.calls.lock().unwrap().push("shutdown");
-        if self.recorder.fail_shutdown {
-            return Err(LifecycleError::Shutdown {
-                source: Box::new(ShutdownFailed),
-            });
-        }
-        Ok(())
+        self.step(
+            "shutdown",
+            self.recorder.fail_shutdown.then_some(shutdown_failure()),
+        )
     }
 }
 
@@ -184,22 +205,21 @@ fn the_missing_config_error_is_a_missing_argument() {
     assert!(error.to_string().contains("--config <CONFIG>"));
 }
 
-#[test]
-fn every_recognized_log_level_becomes_a_filter() {
-    let expected = [
-        ("debug", Some(LevelFilter::DEBUG)),
-        ("INFO", Some(LevelFilter::INFO)),
-        ("warning", Some(LevelFilter::WARN)),
-        ("warn", Some(LevelFilter::WARN)),
-        ("error", Some(LevelFilter::ERROR)),
-        ("fatal", Some(LevelFilter::ERROR)),
-        ("critical", Some(LevelFilter::ERROR)),
-        ("NOTSET", None),
-    ];
-    for (raw, filter) in expected {
-        let level = environment_log_level(&environment(&[("LITELLM_LOG", raw)]));
-        assert_eq!(level, filter, "LITELLM_LOG={raw}");
-    }
+#[rstest]
+#[case::debug("debug", Some(LevelFilter::DEBUG))]
+#[case::info("INFO", Some(LevelFilter::INFO))]
+#[case::warning("warning", Some(LevelFilter::WARN))]
+#[case::warn("warn", Some(LevelFilter::WARN))]
+#[case::error("error", Some(LevelFilter::ERROR))]
+#[case::fatal("fatal", Some(LevelFilter::ERROR))]
+#[case::critical("critical", Some(LevelFilter::ERROR))]
+#[case::notset("NOTSET", None)]
+fn every_recognized_log_level_becomes_a_filter(
+    #[case] raw: &str,
+    #[case] filter: Option<LevelFilter>,
+) {
+    let level = environment_log_level(&environment(&[("LITELLM_LOG", raw)]));
+    assert_eq!(level, filter, "LITELLM_LOG={raw}");
 }
 
 #[test]
@@ -323,20 +343,20 @@ fn an_existing_database_url_is_kept_as_it_is() {
     );
 }
 
-#[test]
-fn token_authentication_skips_the_password_url() {
-    for flag in ["IAM_TOKEN_DB_AUTH", "AZURE_POSTGRESQL_AUTH"] {
-        let loaded = bootstrap_for(
-            &[
-                (flag, "true"),
-                ("DATABASE_HOST", "db.internal"),
-                ("DATABASE_USER", "proxy"),
-                ("DATABASE_NAME", "litellm"),
-            ],
-            "unix:///run/collector.sock",
-        );
-        assert!(loaded.writer_url.is_none(), "{flag}");
-    }
+#[rstest]
+#[case::iam("IAM_TOKEN_DB_AUTH")]
+#[case::azure("AZURE_POSTGRESQL_AUTH")]
+fn token_authentication_skips_the_password_url(#[case] flag: &str) {
+    let loaded = bootstrap_for(
+        &[
+            (flag, "true"),
+            ("DATABASE_HOST", "db.internal"),
+            ("DATABASE_USER", "proxy"),
+            ("DATABASE_NAME", "litellm"),
+        ],
+        "unix:///run/collector.sock",
+    );
+    assert!(loaded.writer_url.is_none(), "{flag}");
 }
 
 #[test]

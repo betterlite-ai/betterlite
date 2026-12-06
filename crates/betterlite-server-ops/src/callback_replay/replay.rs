@@ -53,11 +53,9 @@ pub fn plan_replay(
 ) -> Result<ReplayPlan, ReplayTimeError> {
     let payload = &record.standard_logging_payload;
     let model = text_field(payload.get("model"));
-    let configured_call_type = text_field(payload.get("call_type"));
-    let call_type = if configured_call_type.is_empty() {
-        DEFAULT_CALL_TYPE.to_owned()
-    } else {
-        configured_call_type
+    let call_type = match text_field(payload.get("call_type")) {
+        configured if configured.is_empty() => DEFAULT_CALL_TYPE.to_owned(),
+        configured => configured,
     };
     let init = replay_init(payload, &model, &call_type, clock)?;
     let start_time = resolve_time(&replay_time(payload.get("startTime")), clock)?;
@@ -86,7 +84,11 @@ fn replay_init(
     call_type: &str,
     clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
 ) -> Result<LoggingInit, ReplayTimeError> {
-    let litellm_call_id = call_id(payload);
+    let litellm_call_id = ["litellm_call_id", "id"]
+        .into_iter()
+        .map(|key| text_field(payload.get(key)))
+        .find(|id| !id.is_empty())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let init_start = resolve_time(&replay_time(payload.get("startTime")), clock)?;
     let messages = match payload.get("messages") {
         Some(Json::List(values)) => Messages::Values(values.clone()),
@@ -116,12 +118,12 @@ fn replay_init(
 // Python's _epoch_to_datetime: a number is a UTC epoch, a datetime is already resolved, anything else reads the clock.
 #[must_use]
 pub fn replay_time(value: Option<&Json>) -> ReplayTime {
-    match value {
-        Some(Json::Number(number)) => number
-            .as_f64()
-            .map_or(ReplayTime::Other, ReplayTime::Seconds),
-        _ => ReplayTime::Other,
-    }
+    let Some(Json::Number(number)) = value else {
+        return ReplayTime::Other;
+    };
+    number
+        .as_f64()
+        .map_or(ReplayTime::Other, ReplayTime::Seconds)
 }
 
 pub fn resolve_time(
@@ -164,14 +166,6 @@ fn text_field(value: Option<&Json>) -> String {
     }
 }
 
-fn call_id(payload: &IndexMap<String, Json>) -> String {
-    ["litellm_call_id", "id"]
-        .into_iter()
-        .map(|key| text_field(payload.get(key)))
-        .find(|id| !id.is_empty())
-        .unwrap_or_else(|| Uuid::new_v4().to_string())
-}
-
 fn seeded_details(
     payload: &IndexMap<String, Json>,
     model: &str,
@@ -180,28 +174,22 @@ fn seeded_details(
     let mut details = IndexMap::new();
     details.insert("model".to_owned(), Json::Text(model.to_owned()));
     details.insert("call_type".to_owned(), Json::Text(call_type.to_owned()));
+    let provider = payload.get("custom_llm_provider").cloned();
     details.insert(
         "custom_llm_provider".to_owned(),
-        payload
-            .get("custom_llm_provider")
-            .cloned()
-            .unwrap_or(Json::Null),
+        provider.unwrap_or(Json::Null),
     );
     details.insert("response_cost".to_owned(), response_cost(payload));
-    details.insert(
-        "standard_logging_object".to_owned(),
-        Json::Object(payload.clone()),
-    );
+    let standard_object = Json::Object(payload.clone());
+    details.insert("standard_logging_object".to_owned(), standard_object);
     let mut litellm_params = IndexMap::new();
     litellm_params.insert(
         "metadata".to_owned(),
         Json::Object(litellm_metadata(payload.get("metadata"))),
     );
     details.insert("litellm_params".to_owned(), Json::Object(litellm_params));
-    details.insert(
-        "cache_hit".to_owned(),
-        Json::Bool(matches!(payload.get("cache_hit"), Some(Json::Bool(true)))),
-    );
+    let cache_hit = matches!(payload.get("cache_hit"), Some(Json::Bool(true)));
+    details.insert("cache_hit".to_owned(), Json::Bool(cache_hit));
     details
 }
 

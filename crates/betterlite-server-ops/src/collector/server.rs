@@ -96,23 +96,24 @@ impl SpendEventConsumer {
     where
         Stop: Future<Output = ()>,
     {
-        let listener = bind(address).await?;
         let mut connections = JoinSet::new();
-        let mut shutdown = std::pin::pin!(stop);
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    match accepted {
-                        Ok(accepted) => self.spawn_accepted(accepted, &mut connections),
-                        Err(error) => {
-                            tracing::warn!(%error, "collector: accepting a producer failed");
+        {
+            let listener = bind(address).await?;
+            let mut shutdown = std::pin::pin!(stop);
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok(accepted) => self.spawn_accepted(accepted, &mut connections),
+                            Err(error) => {
+                                tracing::warn!(%error, "collector: accepting a producer failed");
+                            }
                         }
                     }
+                    () = &mut shutdown => break,
                 }
-                () = &mut shutdown => break,
             }
         }
-        drop(listener);
         let cut = self.drain(drain_timeout).await;
         let report = CollectorReport {
             received: self.counters.received.load(Ordering::Relaxed),
