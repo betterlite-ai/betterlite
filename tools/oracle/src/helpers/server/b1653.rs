@@ -1,4 +1,4 @@
-mod world;
+mod fixtures;
 
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use self::world::{World, context};
+use self::fixtures::harness::{World, context};
+use self::fixtures::records::audit_rows;
 
 const SETTINGS_PATH: &str = "/coordination_redis/settings";
 const TEST_PATH: &str = "/coordination_redis/settings/test";
@@ -125,7 +126,7 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "body": body,
         "stored": stored,
         "invalidated": world.invalidation.calls.load(Ordering::Relaxed),
-        "audit": world::audit_rows(&entries),
+        "audit": audit_rows(&entries),
         "probe": {
             "built": world.probe.counters.built.load(Ordering::Relaxed),
             "pinged": world.probe.counters.pinged.load(Ordering::Relaxed),
