@@ -130,14 +130,15 @@ impl GroupDatabase for ScriptedDatabase {
         &self,
         model_id: &str,
     ) -> impl Future<Output = Result<Option<DeploymentRow>, GroupDataError>> + Send {
-        if let Err(error) = self.check(FailingCall::DeploymentRead) {
-            return ready(Err(error));
-        }
-        ready(Ok(self
+        let found = self
             .deployments
             .iter()
             .find(|row| row.model_id == model_id)
-            .cloned()))
+            .cloned();
+        match self.check(FailingCall::DeploymentRead) {
+            Err(error) => ready(Err(error)),
+            Ok(()) => ready(Ok(found)),
+        }
     }
 
     fn update_model_info(
