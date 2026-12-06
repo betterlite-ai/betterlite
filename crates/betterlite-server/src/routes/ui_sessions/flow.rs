@@ -16,8 +16,8 @@ use super::error;
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
 
-// Starlette's delete_cookie("token") defaults: path /, max-age and expiry zero, SameSite=lax. Python 3.13
-// renders the zero expiry as the response time; the epoch date keeps this header deterministic.
+// Starlette's delete_cookie("token") defaults: path /, zero max-age and expiry, SameSite=lax; Python
+// renders a zero expiry as Thu, 01 Jan 1970 00:00:00 GMT, so this header is exactly the framework's.
 const CLEAR_SESSION_COOKIE: &str =
     "token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax";
 
