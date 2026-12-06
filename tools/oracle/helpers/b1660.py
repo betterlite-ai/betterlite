@@ -8,6 +8,7 @@ from typing import Final, Literal, Protocol, TypeAlias, TypedDict, TypeVar, over
 
 import httpx
 from fastapi import FastAPI, Request
+from litellm.caching.redis_cache import RedisCache
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.config_resolvers import SettingsStore
 from litellm.proxy.ui_crud_endpoints import proxy_setting_endpoints as route
@@ -144,7 +145,7 @@ class ProxyServer(ModuleType):
     user_api_key_cache: FakeCache | None = None
     store_model_in_db: bool = False
     create_config_audit_log: FakeAudit | None = None
-    redis_usage_cache: object | None = None
+    redis_usage_cache: RedisCache | None = None
 
 
 def stored_value(table: FakeTable) -> JsonValue:
