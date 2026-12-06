@@ -471,9 +471,11 @@ fn key_hash_record() -> AccessGroupRecord {
 
 fn alias_store(counters: Arc<Counters>) -> FakeNameStore {
     FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
         keys: BTreeMap::from([("hash-a".to_owned(), "alias-a".to_owned())]),
+        failure: Failure::None,
         counters,
-        ..FakeNameStore::default()
     }
 }
 
@@ -482,8 +484,9 @@ async fn key_hash_and_alias_projection() {
     let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
         groups: vec![key_hash_record()],
+        teams: Vec::new(),
+        failure: Failure::None,
         counters: Arc::clone(&counters),
-        ..FakeDatabase::default()
     };
     let state = read_state(Some(db), alias_store(Arc::clone(&counters)));
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
@@ -512,8 +515,11 @@ async fn key_hash_and_alias_projection() {
 async fn enrichment_failure_propagates(#[case] failure: Failure) {
     let base = database(vec![group("g1")], Vec::new());
     let names = FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
         failure,
-        ..FakeNameStore::default()
+        counters: Arc::new(Counters::default()),
     };
     let error = responses_for(&base, &display_names(names), &base.groups)
         .await
@@ -535,8 +541,10 @@ async fn enrichment_failure_propagates(#[case] failure: Failure) {
 
 fn failing_database(failure: Failure) -> FakeDatabase {
     FakeDatabase {
+        groups: Vec::new(),
+        teams: Vec::new(),
         failure,
-        ..FakeDatabase::default()
+        counters: Arc::new(Counters::default()),
     }
 }
 
@@ -554,8 +562,11 @@ async fn fails_with_internal(state: ReadState, uri: &str) {
 #[tokio::test]
 async fn database_failure_reaches_http() {
     let names = FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
         failure: Failure::Mcp,
-        ..FakeNameStore::default()
+        counters: Arc::new(Counters::default()),
     };
     let state = read_state(Some(database(vec![group("g1")], Vec::new())), names);
     fails_with_internal(state, "/v1/access_group").await;
@@ -842,7 +853,9 @@ async fn stored_group(database: &TestDatabase) -> AccessGroupRecord {
         .expect("the stored row exists")
 }
 
-async fn insert_typed_group(database: &TestDatabase) {
+#[tokio::test]
+async fn cache_typed_record() {
+    let database = TestDatabase::start().await;
     database
         .execute(
             r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "access_model_names", "access_mcp_server_ids", "access_agent_ids", "assigned_team_ids", "assigned_key_ids") VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
@@ -857,12 +870,6 @@ async fn insert_typed_group(database: &TestDatabase) {
             ],
         )
         .await;
-}
-
-#[tokio::test]
-async fn cache_typed_record() {
-    let database = TestDatabase::start().await;
-    insert_typed_group(&database).await;
     let record = stored_group(&database).await;
     let table = record_to_access_group_table(&record).expect("the row has every typed list");
     assert_eq!(table.access_model_names, vec!["m1"]);

@@ -76,10 +76,6 @@ fn error_detail(message: &str) -> Detail {
     )]))
 }
 
-fn detail_response(status: StatusCode, detail: Detail) -> Response {
-    (status, Json(DetailBody { detail })).into_response()
-}
-
 fn internal_response() -> Response {
     let body = InternalBody {
         error: InternalMessage {
@@ -94,22 +90,34 @@ fn internal_response() -> Response {
 impl IntoResponse for AccessGroupReadError {
     fn into_response(self) -> Response {
         match self {
-            Self::NotAllowed => detail_response(
+            Self::NotAllowed => (
                 StatusCode::FORBIDDEN,
-                error_detail(CommonProxyErrors::NotAllowedAccess.as_str()),
-            ),
-            Self::NotFound { access_group_id } => detail_response(
+                Json(DetailBody {
+                    detail: error_detail(CommonProxyErrors::NotAllowedAccess.as_str()),
+                }),
+            )
+                .into_response(),
+            Self::NotFound { access_group_id } => (
                 StatusCode::NOT_FOUND,
-                Detail::Text(format!("Access group '{access_group_id}' not found")),
-            ),
-            Self::DatabaseNotConnected => detail_response(
+                Json(DetailBody {
+                    detail: Detail::Text(format!("Access group '{access_group_id}' not found")),
+                }),
+            )
+                .into_response(),
+            Self::DatabaseNotConnected => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                error_detail(CommonProxyErrors::DbNotConnectedError.as_str()),
-            ),
-            Self::UnknownTeams { team_ids } => detail_response(
+                Json(DetailBody {
+                    detail: error_detail(CommonProxyErrors::DbNotConnectedError.as_str()),
+                }),
+            )
+                .into_response(),
+            Self::UnknownTeams { team_ids } => (
                 StatusCode::BAD_REQUEST,
-                Detail::Text(format!("Unknown team ids: {team_ids}")),
-            ),
+                Json(DetailBody {
+                    detail: Detail::Text(format!("Unknown team ids: {team_ids}")),
+                }),
+            )
+                .into_response(),
             Self::InvalidStoredRow { .. }
             | Self::Store(_)
             | Self::Names(_)

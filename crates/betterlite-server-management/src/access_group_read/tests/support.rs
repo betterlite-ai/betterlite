@@ -286,7 +286,8 @@ pub(crate) fn database(groups: Vec<AccessGroupRecord>, teams: Vec<TeamRecord>) -
     FakeDatabase {
         groups,
         teams,
-        ..FakeDatabase::default()
+        failure: Failure::None,
+        counters: Arc::new(Counters::default()),
     }
 }
 
