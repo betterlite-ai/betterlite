@@ -66,7 +66,7 @@ async fn call(input: &Input) -> HelperResult {
     let upload = upload_output(input, status, &mut body, temp.path())?;
     let snapshot = environment.lock().await.snapshot();
     let recorded = collect(&storage, &audit, &snapshot.values);
-    Ok(output(status, body, recorded, upload))
+    Ok(output(status, &body, &recorded, upload.as_ref()))
 }
 
 async fn exchange(
@@ -161,8 +161,10 @@ fn collect(storage: &Storage, audit: &Audit, values: &BTreeMap<String, String>) 
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let entries = audit.entries.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorded = entries
+    let recorded = audit
+        .entries
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|entry| {
             json!({
@@ -180,7 +182,7 @@ fn collect(storage: &Storage, audit: &Audit, values: &BTreeMap<String, String>) 
     }
 }
 
-fn output(status: u16, body: Value, recorded: Recorded, upload: Option<Value>) -> Value {
+fn output(status: u16, body: &Value, recorded: &Recorded, upload: Option<&Value>) -> Value {
     json!({
         "status": status,
         "body": body,
