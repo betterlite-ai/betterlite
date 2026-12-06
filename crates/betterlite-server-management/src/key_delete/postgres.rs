@@ -52,7 +52,7 @@ impl PostgresKeyDelete<'_> {
                 .try_get(0)
                 .map_err(backend)
                 .map_err(KeyDeleteError::Database)?;
-            keys.push(decode_row(&text)?);
+            keys.push(decode_token_record(text.as_bytes()).map_err(KeyDeleteError::Decode)?);
         }
         Ok(keys)
     }
@@ -198,8 +198,4 @@ impl KeyGroupSync for PostgresKeyGroups<'_> {
         .await
         .map_err(KeyDeleteError::GroupSync)
     }
-}
-
-fn decode_row(text: &str) -> Result<LiteLLMVerificationToken, KeyDeleteError> {
-    decode_token_record(text.as_bytes()).map_err(KeyDeleteError::Decode)
 }

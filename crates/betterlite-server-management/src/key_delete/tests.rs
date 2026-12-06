@@ -1,3 +1,4 @@
+#![cfg(test)]
 mod postgres;
 
 use std::collections::BTreeMap;
@@ -8,9 +9,7 @@ use betterlite_auth::auth_key_lookup::jwt::{
     JwtError, JwtMappingSource, jwt_key_mapping_cache_key,
 };
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_db::postgres_store::errors::DbError;
@@ -18,7 +17,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use secrecy::SecretString;
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::caller::{DeleteCaller, INTERNAL_JOBS_SERVICE_ACCOUNT_NAME};
+use super::caller::{DeleteCaller, INTERNAL_JOBS_API_KEY};
 use super::error::KeyDeleteError;
 use super::ports::{KeyDeleteTables, KeyGroupSync, KeyInvalidation};
 use super::response::DeletedKeys;
@@ -40,6 +39,17 @@ struct Journal {
     group_syncs: Vec<(String, Vec<String>)>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    Archive,
+    Delete,
+    NullDelete,
+    Evict,
+    Groups,
+}
+
 #[derive(Default)]
 struct Fake {
     found: Vec<LiteLLMVerificationToken>,
@@ -47,15 +57,23 @@ struct Fake {
     teams: BTreeMap<String, LiteLLMTeamTable>,
     mappings: Vec<JwtMappingRow>,
     no_database: bool,
-    archive_error: bool,
-    delete_error: bool,
-    null_delete: bool,
-    evict_error: bool,
-    group_error: bool,
+    fault: Fault,
     journal: Mutex<Journal>,
 }
 
 impl Fake {
+    fn new() -> Self {
+        Self {
+            found: Vec::new(),
+            by_alias: Vec::new(),
+            teams: BTreeMap::new(),
+            mappings: Vec::new(),
+            no_database: false,
+            fault: Fault::None,
+            journal: Mutex::new(Journal::default()),
+        }
+    }
+
     fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
         self.journal.lock().expect("the journal lock")
     }
@@ -99,7 +117,7 @@ impl KeyDeleteTables for Fake {
         _caller: &DeleteCaller,
         litellm_changed_by: Option<&str>,
     ) -> Result<(), KeyDeleteError> {
-        if self.archive_error {
+        if self.fault == Fault::Archive {
             return Err(KeyDeleteError::Archive(KeyArchiveError::InvalidTimestamp {
                 column: "deleted_at",
             }));
@@ -112,10 +130,10 @@ impl KeyDeleteTables for Fake {
     }
 
     async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
-        if self.delete_error {
+        if self.fault == Fault::Delete {
             return Err(KeyDeleteError::Database(DbError::NoDbConnected));
         }
-        if self.null_delete {
+        if self.fault == Fault::NullDelete {
             return Ok(None);
         }
         let mut journal = self.journal();
@@ -129,7 +147,7 @@ impl KeyDeleteTables for Fake {
         self.journal()
             .deleted_each
             .push(hashed_token.map(str::to_owned));
-        if self.delete_error {
+        if self.fault == Fault::Delete {
             return Err(KeyDeleteError::Database(DbError::NoDbConnected));
         }
         self.record("delete");
@@ -140,7 +158,7 @@ impl KeyDeleteTables for Fake {
 #[async_trait]
 impl KeyInvalidation for Fake {
     async fn evict_jwt_mappings(&self, cache_keys: &[String]) -> Result<(), KeyDeleteError> {
-        if self.evict_error {
+        if self.fault == Fault::Evict {
             return Err(KeyDeleteError::Database(DbError::NoDbConnected));
         }
         let mut journal = self.journal();
@@ -164,7 +182,7 @@ impl KeyGroupSync for Fake {
         key_token: &str,
         previous_access_group_ids: &[String],
     ) -> Result<(), KeyDeleteError> {
-        if self.group_error {
+        if self.fault == Fault::Groups {
             return Err(KeyDeleteError::GroupSync(KeySyncError::Database(
                 DbError::NoDbConnected,
             )));
@@ -210,21 +228,32 @@ fn admin() -> DeleteCaller {
     DeleteCaller {
         user_id: Some("admin".to_owned()),
         user_role: Some(UserRole::ProxyAdmin),
-        ..DeleteCaller::default()
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
     }
 }
 
 fn user(user_id: &str) -> DeleteCaller {
     DeleteCaller {
         user_id: Some(user_id.to_owned()),
-        ..DeleteCaller::default()
+        user_role: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
     }
 }
 
 fn internal_job() -> DeleteCaller {
     DeleteCaller {
-        api_key: Some(SecretString::from(INTERNAL_JOBS_SERVICE_ACCOUNT_NAME)),
-        ..DeleteCaller::default()
+        user_id: None,
+        user_role: None,
+        token: None,
+        api_key: Some(SecretString::from(INTERNAL_JOBS_API_KEY)),
+        metadata: None,
+        team_metadata: None,
     }
 }
 
@@ -329,7 +358,7 @@ async fn delete_keys_precede_aliases() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
         by_alias: vec![row("sk-b", Some("u"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(
@@ -364,7 +393,7 @@ async fn delete_empty_lists_422() {
 async fn delete_partial_missing_echo() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(&keys(&["sk-a", "sk-b"]), &admin(), None)
@@ -385,7 +414,7 @@ async fn delete_partial_missing_echo() {
 async fn delete_duplicates_echo() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(&keys(&["sk-a", "sk-a"]), &admin(), None)
@@ -403,7 +432,7 @@ async fn delete_aliases_echo() {
     let fake = Fake {
         by_alias: vec![row("sk-a", Some("u"), None, None)],
         found: vec![row("sk-a", Some("u"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(&aliases(&["first", "second"]), &admin(), None)
@@ -418,7 +447,7 @@ async fn delete_aliases_echo() {
 async fn delete_changed_by() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), Some("actor"))
@@ -428,31 +457,14 @@ async fn delete_changed_by() {
 }
 
 #[tokio::test]
-async fn delete_caller_from_auth() {
-    let fields = BTreeMap::from([
-        ("user_id".to_owned(), JsonData::String("leader".to_owned())),
-        (
-            "user_role".to_owned(),
-            JsonData::String("proxy_admin".to_owned()),
-        ),
-        ("token".to_owned(), JsonData::String("sk-caller".to_owned())),
-    ]);
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
-        .expect("the caller auth constructs from its fields");
-    let caller = DeleteCaller::from_auth(&auth).expect("the caller fields are read");
-    assert_eq!(caller.user_id.as_deref(), Some("leader"));
-    assert!(caller.is_proxy_admin());
-    assert!(caller.token.is_some());
-}
-
-#[tokio::test]
 async fn delete_caller_identity_and_event_caller() {
     let caller = DeleteCaller {
         user_id: Some("actor".to_owned()),
+        user_role: None,
         token: Some(SecretString::from("sk-token")),
         api_key: Some(SecretString::from("sk-api")),
         metadata: Some(serde_json::json!({"source": "test"})),
-        ..DeleteCaller::default()
+        team_metadata: None,
     };
     let identity = caller.identity();
     assert_eq!(identity.user_id.as_deref(), Some("actor"));
@@ -469,7 +481,7 @@ async fn delete_owner_partial_missing() {
             row("sk-a", Some("owner"), None, None),
             row("sk-b", Some("owner"), None, None),
         ],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(&keys(&["sk-a", "sk-b", "sk-missing"]), &user("owner"), None)
@@ -486,7 +498,7 @@ async fn delete_owner_partial_missing() {
 async fn delete_proxy_admin() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), Some("team-a"), None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let outcome = service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -500,7 +512,7 @@ async fn delete_proxy_admin() {
 async fn delete_internal_job() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), Some("team-a"), None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &internal_job(), None)
@@ -517,7 +529,7 @@ async fn delete_team_admin() {
             "team-a".to_owned(),
             team("team-a", &[(Some("leader"), "admin")]),
         )]),
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &user("leader"), None)
@@ -533,7 +545,7 @@ async fn delete_owner() {
             "team-a".to_owned(),
             team("team-a", &[(Some("leader"), "user")]),
         )]),
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &user("leader"), None)
@@ -545,7 +557,7 @@ async fn delete_owner() {
 async fn delete_null_owner_denied() {
     let fake = Fake {
         found: vec![row("sk-a", None, None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a"]), &user("someone"), None)
@@ -559,7 +571,7 @@ async fn delete_null_owner_denied() {
 async fn delete_missing_team_denied() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), Some("team-a"), None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a"]), &user("owner"), None)
@@ -576,7 +588,7 @@ async fn delete_foreign_aborts_all() {
             row("sk-a", Some("owner"), None, None),
             row("sk-b", Some("foreign"), None, None),
         ],
-        ..Fake::default()
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a", "sk-b"]), &user("owner"), None)
@@ -598,7 +610,7 @@ async fn delete_jwt_snapshot_before_cascade() {
             jwt_claim_name: "sub".to_owned(),
             jwt_claim_value: "claim".to_owned(),
         }],
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -624,7 +636,7 @@ async fn delete_admin_and_owner_results() {
             row("sk-a", Some("owner"), None, None),
             row("sk-b", Some("owner"), None, None),
         ],
-        ..Fake::default()
+        ..Fake::new()
     };
     let admin_outcome = service(&admin_fake)
         .delete(&keys(&["sk-a", "sk-b"]), &admin(), None)
@@ -640,7 +652,7 @@ async fn delete_admin_and_owner_results() {
     );
     let owner_fake = Fake {
         found: vec![row("sk-a", Some("owner"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let owner_outcome = service(&owner_fake)
         .delete(&keys(&["sk-a"]), &user("owner"), None)
@@ -657,7 +669,7 @@ async fn delete_admin_and_owner_results() {
 async fn delete_hash_and_double_hash_eviction() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &user("owner"), None)
@@ -674,7 +686,7 @@ async fn delete_hash_and_double_hash_eviction() {
 async fn delete_access_groups_last() {
     let fake = Fake {
         found: vec![row("sk-a", Some("owner"), None, Some(&["group-a"]))],
-        ..Fake::default()
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &user("owner"), None)
@@ -692,8 +704,8 @@ async fn delete_access_groups_last() {
 async fn archive_failure_keeps_live_keys() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        archive_error: true,
-        ..Fake::default()
+        fault: Fault::Archive,
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -708,8 +720,8 @@ async fn archive_failure_keeps_live_keys() {
 async fn delete_failure_retains_archive() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        delete_error: true,
-        ..Fake::default()
+        fault: Fault::Delete,
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -724,8 +736,8 @@ async fn delete_failure_retains_archive() {
 async fn mapping_eviction_failure_keeps_delete() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, Some(&["group-a"]))],
-        evict_error: true,
-        ..Fake::default()
+        fault: Fault::Evict,
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -741,8 +753,8 @@ async fn mapping_eviction_failure_keeps_delete() {
 async fn group_sync_failure_keeps_delete() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, Some(&["group-a"]))],
-        group_error: true,
-        ..Fake::default()
+        fault: Fault::Groups,
+        ..Fake::new()
     };
     service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -763,8 +775,8 @@ async fn delete_owner_failure_attempts_every_row() {
             row("sk-a", Some("owner"), None, None),
             row("sk-b", Some("owner"), None, None),
         ],
-        delete_error: true,
-        ..Fake::default()
+        fault: Fault::Delete,
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a", "sk-b"]), &user("owner"), None)
@@ -781,7 +793,7 @@ async fn delete_owner_failure_attempts_every_row() {
 async fn delete_no_database() {
     let fake = Fake {
         no_database: true,
-        ..Fake::default()
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)
@@ -808,7 +820,7 @@ async fn delete_missing_all() {
 async fn delete_denied_error_shape() {
     let fake = Fake {
         found: vec![row("sk-a", Some("foreign"), None, None)],
-        ..Fake::default()
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a"]), &user("owner"), None)
@@ -823,8 +835,8 @@ async fn delete_denied_error_shape() {
 async fn delete_null_result() {
     let fake = Fake {
         found: vec![row("sk-a", Some("u"), None, None)],
-        null_delete: true,
-        ..Fake::default()
+        fault: Fault::NullDelete,
+        ..Fake::new()
     };
     let error = service(&fake)
         .delete(&keys(&["sk-a"]), &admin(), None)

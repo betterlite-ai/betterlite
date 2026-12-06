@@ -44,8 +44,8 @@ pub(crate) struct KeyDeleteState {
 pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
     let settings = state.config.sections.auth_cache;
     let cache = Arc::new(gateway_cache(
-        Arc::new(memory()?),
-        Arc::new(memory()?),
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?),
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?),
         None,
         dual_settings(&settings),
         settings.management_object_ttl,
@@ -54,7 +54,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyDeleteState>> {
         auth: Arc::<KeyCache>::clone(&cache),
         usage: None,
         spend: Arc::new(DualCache::new(
-            Arc::new(memory()?),
+            Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?),
             None,
             dual_settings(&settings),
         )),
@@ -85,11 +85,6 @@ fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
         max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
         redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn memory() -> Option<LocalMemoryOps> {
-    LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()
 }
 
 #[cfg_attr(test, mutants::skip)]

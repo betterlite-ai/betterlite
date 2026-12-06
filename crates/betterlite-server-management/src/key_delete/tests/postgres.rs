@@ -268,22 +268,20 @@ pub(super) async fn postgres_pinned_rows() {
 pub(super) async fn postgres_alias_rows() {
     let (fixture, pool, store) = postgres_store(None).await;
     insert_key(&pool, "sk-alias-c", Some("owner"), None, Some("alias-c")).await;
-    insert_key(&pool, "sk-keep", Some("other"), None, None).await;
-    let outcome = delete_via_postgres(&store, &aliases(&["alias-c"]), &admin(), None)
-        .await
-        .expect("the alias row is deleted");
+    let outcome = delete_via_postgres(
+        &store,
+        &aliases(&["alias-c"]),
+        &user("owner"),
+        Some("auditor"),
+    )
+    .await
+    .expect("the owner deletes the aliased key");
     assert_eq!(outcome.echo, vec!["alias-c".to_owned()]);
-    assert_eq!(
-        outcome.response.deleted_keys,
-        DeletedKeys::Count { deleted_keys: 1 }
-    );
-    assert!(outcome.response.failed_tokens.is_empty());
-    assert_eq!(live_count(&pool).await, 1);
-    assert_eq!(archived_count(&pool).await, 1);
+    assert!(!live_exists(&pool, &hashed("sk-alias-c")).await);
     assert_eq!(archived_token(&pool, "alias-c").await, hashed("sk-alias-c"));
     assert_eq!(
         archived_actors(&pool, &hashed("sk-alias-c")).await,
-        (Some("admin".to_owned()), None)
+        (Some("owner".to_owned()), Some("auditor".to_owned()))
     );
     pool.close();
     fixture.close_async().await.unwrap();

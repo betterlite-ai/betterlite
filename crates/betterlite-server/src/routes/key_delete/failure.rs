@@ -3,19 +3,18 @@ use std::collections::BTreeMap;
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_management::key_delete::error::KeyDeleteError;
 
 use super::deps::KeyDeleteState;
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::api::proxy_endpoint_support::{CaughtException, HttpFailure, handle_exception_on_proxy};
 use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::{ErrorRequest, ProxyFailure, failure_facts};
+use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 
 const NULL_DELETE_PARAM: &str = "keys";
 
 pub(super) struct DeleteFailure {
-    exception: ProxyException,
+    pub(super) exception: ProxyException,
 }
 
 impl DeleteFailure {
@@ -33,11 +32,6 @@ impl DeleteFailure {
             });
             return Self::proxied(proxy, notices);
         }
-        Self::http(error.status_code(), &error.detail(), notices)
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn internal(error: &KeyDeleteError, notices: &BugReportNotices) -> Self {
         Self::http(error.status_code(), &error.detail(), notices)
     }
 
@@ -62,12 +56,6 @@ impl DeleteFailure {
                 None,
             ),
         }
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn facts(&self) -> ExceptionFacts {
-        let status = self.exception.code.parse::<u16>().ok();
-        failure_facts("ProxyException", self.exception.message.clone(), status)
     }
 }
 

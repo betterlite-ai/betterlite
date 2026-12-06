@@ -1,6 +1,7 @@
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 // ast-grep-ignore: no-long-names
 use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens;
+use betterlite_auth::user_roles::UserRole;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_server_base::management_admins::scope::{AdminCaller, is_team_admin};
@@ -74,7 +75,7 @@ impl KeyDeleteService<'_> {
         rows: &[LiteLLMVerificationToken],
         caller: &DeleteCaller,
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
-        if caller.is_proxy_admin() {
+        if caller.user_role == Some(UserRole::ProxyAdmin) {
             return Ok(rows.to_vec());
         }
         let mut authorized = Vec::with_capacity(rows.len());
@@ -93,7 +94,7 @@ impl KeyDeleteService<'_> {
         row: &LiteLLMVerificationToken,
         caller: &DeleteCaller,
     ) -> Result<bool, KeyDeleteError> {
-        if caller.is_proxy_admin() || caller.is_internal_job() {
+        if caller.user_role == Some(UserRole::ProxyAdmin) || caller.is_internal_job() {
             return Ok(true);
         }
         if let Some(team_id) = row.team_id.as_deref() {
@@ -102,7 +103,7 @@ impl KeyDeleteService<'_> {
             };
             let admin = AdminCaller {
                 user_id: caller.user_id.as_deref(),
-                proxy_admin: caller.is_proxy_admin(),
+                proxy_admin: caller.user_role == Some(UserRole::ProxyAdmin),
             };
             if is_team_admin(&admin, &team) {
                 return Ok(true);
@@ -129,7 +130,7 @@ impl KeyDeleteService<'_> {
         authorized: &[LiteLLMVerificationToken],
         caller: &DeleteCaller,
     ) -> Result<(DeletedKeys, Vec<String>), KeyDeleteError> {
-        if caller.is_proxy_admin() {
+        if caller.user_role == Some(UserRole::ProxyAdmin) {
             return self.delete_all(requested).await;
         }
         self.delete_each(requested, authorized).await
@@ -142,8 +143,7 @@ impl KeyDeleteService<'_> {
         let Some(count) = self.tables.delete_tokens(requested).await? else {
             return Err(KeyDeleteError::NullDeleteResult);
         };
-        // delete_data answers {"deleted_keys": count}, so a request of two or more tokens
-        // never finds any of them in that dict and all of them stay in failed_tokens
+        // delete_data answers a one-key dict, so two or more tokens all stay in failed_tokens
         let failed = if requested.len() == 1 {
             Vec::new()
         } else {
@@ -164,8 +164,7 @@ impl KeyDeleteService<'_> {
     ) -> Result<(DeletedKeys, Vec<String>), KeyDeleteError> {
         let mut deleted = Vec::with_capacity(authorized.len());
         let mut first_error = None;
-        // LiteLLM schedules every row's task before gathering them, so one failure never
-        // leaves a later row untouched
+        // every row's task is scheduled before the gather, so one failure leaves no row untouched
         for row in authorized {
             let token = row
                 .token

@@ -17,6 +17,7 @@ use super::deps::{KeyCache, KeyDeleteState};
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
+use crate::error_handlers::request::failure_facts;
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::wrapper::{
@@ -74,10 +75,14 @@ async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>
     let Ok(auth) = default_management_auth(incoming.source_key.as_ref()) else {
         return authentication_error(&AuthenticationFailure::Invalid);
     };
-    let caller = match DeleteCaller::from_auth(&auth) {
+    let caller = match serde_json::to_value(&auth)
+        .map_err(KeyDeleteError::Caller)
+        .and_then(|value| {
+            serde_json::from_value::<DeleteCaller>(value).map_err(KeyDeleteError::Caller)
+        }) {
         Ok(caller) => caller,
         Err(error) => {
-            let failure = DeleteFailure::internal(&error, &state.notices);
+            let failure = DeleteFailure::from_key_delete(error, &state.notices);
             let headers = &incoming.headers;
             return error_response(&state, &incoming.method, &incoming.path, headers, failure);
         }
@@ -100,9 +105,13 @@ async fn read_request(request: Request<Body>) -> Result<Incoming, Response> {
         Ok(body) => body,
         Err(error) => return Err(unprocessable(&error.to_string())),
     };
-    let request = match decode(&body) {
+    let value: JsonValue = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(error) => return Err(unprocessable(&error.to_string())),
+    };
+    let request = match KeyRequest::from_value(&value) {
         Ok(request) => request,
-        Err(message) => return Err(unprocessable(&message)),
+        Err(error) => return Err(unprocessable(&error.to_string())),
     };
     let Some(context) = context else {
         return Err(authentication_error(&AuthenticationFailure::Missing));
@@ -142,8 +151,13 @@ async fn invoke(
             .await
             .map_err(|error| {
                 let failure = DeleteFailure::from_key_delete(error, &state.notices);
+                let facts = failure_facts(
+                    "ProxyException",
+                    failure.exception.message.clone(),
+                    failure.exception.code.parse::<u16>().ok(),
+                );
                 ManagementFailure {
-                    exception: failure.facts(),
+                    exception: facts,
                     error: failure,
                 }
             })
@@ -177,12 +191,6 @@ fn management_deps<'deps>(
         default_auth: auth,
         clock: Arc::new(SystemClock),
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn decode(body: &[u8]) -> Result<KeyRequest, String> {
-    let value: JsonValue = serde_json::from_slice(body).map_err(|error| error.to_string())?;
-    KeyRequest::from_value(&value).map_err(|error| error.to_string())
 }
 
 #[cfg_attr(test, mutants::skip)]

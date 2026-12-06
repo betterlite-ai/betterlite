@@ -10,5 +10,8 @@ mod http;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    deps::build(state).map_or_else(Router::new, http::mount)
+    let Some(built) = deps::build(state) else {
+        return Router::new();
+    };
+    http::mount(built)
 }
