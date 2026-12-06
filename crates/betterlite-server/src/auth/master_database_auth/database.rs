@@ -25,6 +25,8 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{NaiveDateTime, Utc};
 use opentelemetry::trace::SpanContext;
 use secrecy::ExposeSecret as _;
+use tokio_postgres::Row;
+use tokio_postgres::types::{FromSql, ToSql};
 use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
@@ -114,28 +116,43 @@ impl KeySource for PostgresKeySource {
     }
 }
 
+// Both key reads open one session and ask one row; a driver error keeps its SQLSTATE and no row values.
+async fn query_row(
+    store: &PostgresStore,
+    statement: &str,
+    parameters: &[&(dyn ToSql + Sync)],
+) -> Result<Option<Row>, KeyReadError> {
+    let session = store
+        .session()
+        .await
+        .map_err(|error| KeyReadError::Database(fault(ErrorType::Connect, error.to_string())))?;
+    session
+        .query_opt(statement, parameters)
+        .await
+        .map_err(|driver| {
+            KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+        })
+}
+
+fn column<T>(row: &Row, index: usize) -> Result<T, KeyReadError>
+where
+    T: for<'column> FromSql<'column>,
+{
+    row.try_get(index).map_err(|driver| {
+        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+    })
+}
+
 // get_data's combined_view branch: the joined key row, before the deprecated-key hop.
 async fn combined_view(
     store: &PostgresStore,
     hashed_token: &str,
 ) -> Result<Option<CombinedKeyView>, KeyReadError> {
-    let session = store
-        .session()
-        .await
-        .map_err(|error| KeyReadError::Database(fault(ErrorType::Connect, error.to_string())))?;
     let hash = KeyHash::from(hashed_token);
-    let found = session
-        .query_opt(COMBINED_KEY_SQL, &[&hash])
-        .await
-        .map_err(|driver| {
-            KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-        })?;
-    let Some(row) = found else {
+    let Some(row) = query_row(store, COMBINED_KEY_SQL, &[&hash]).await? else {
         return Ok(None);
     };
-    let text: String = row.try_get(0).map_err(|driver| {
-        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-    })?;
+    let text: String = column(&row, 0)?;
     view_from_text(&text).map(Some)
 }
 
@@ -168,27 +185,13 @@ async fn deprecated_token(
     store: &PostgresStore,
     hashed_token: &str,
 ) -> Result<Option<DeprecatedToken>, KeyReadError> {
-    let session = store
-        .session()
-        .await
-        .map_err(|error| KeyReadError::Database(fault(ErrorType::Connect, error.to_string())))?;
     let hash = KeyHash::from(hashed_token);
     let now = Utc::now().naive_utc();
-    let found = session
-        .query_opt(DEPRECATED_KEY_SQL, &[&hash, &now])
-        .await
-        .map_err(|driver| {
-            KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-        })?;
-    let Some(row) = found else {
+    let Some(row) = query_row(store, DEPRECATED_KEY_SQL, &[&hash, &now]).await? else {
         return Ok(None);
     };
-    let active_token_id: Option<String> = row.try_get(0).map_err(|driver| {
-        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-    })?;
-    let revoke_at: Option<NaiveDateTime> = row.try_get(1).map_err(|driver| {
-        KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
-    })?;
+    let active_token_id: Option<String> = column(&row, 0)?;
+    let revoke_at: Option<NaiveDateTime> = column(&row, 1)?;
     DeprecatedToken::from_columns(active_token_id, revoke_at)
         .map(Some)
         .map_err(|error| KeyReadError::Database(fault(ErrorType::Data, error.to_string())))
