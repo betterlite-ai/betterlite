@@ -90,7 +90,8 @@ class ModelTable:
     def __init__(self, deployments: list[Deployment]) -> None:
         self.deployments = deployments
 
-    async def find_many(self) -> list[Deployment]:
+    async def find_many(self, **_options: JsonValue) -> list[Deployment]:
+        del _options
         return self.deployments
 
 
@@ -198,4 +199,6 @@ def answer_for(call: CallFields) -> Answer:
 
 
 def run(input_value: Input) -> list[Answer]:
-    return [answer_for(call) for call in input_value["calls"]]
+    return [
+        answer_for(call) for call in input_value["calls"]
+    ]
