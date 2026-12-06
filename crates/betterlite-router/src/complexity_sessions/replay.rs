@@ -45,8 +45,8 @@ where
     R: Rng + ?Sized,
 {
     let ask = newest_turn_ask_of(request.resolved, request.marker_pairs)?;
-    let keyword = ask.as_ref().and_then(|ask| {
-        matched_escalation_keyword(routing.turn_settings, routing.placement.tiers, &ask.text)
+    let keyword = ask.as_ref().and_then(|newest| {
+        matched_escalation_keyword(routing.turn_settings, routing.placement.tiers, &newest.text)
     });
     Replay {
         routing,
@@ -87,11 +87,14 @@ fn record_chosen_model(request_kwargs: &mut JsonMap, model: &str) {
 }
 
 // the replay response passes the same modality and health gates as a classified one
-async fn answer<R: Rng + ?Sized>(
+async fn answer<R>(
     replay: Replay<'_, '_, '_, R>,
     decision: RoutingDecision,
     params: JsonMap,
-) -> PreRoutingResponse {
+) -> PreRoutingResponse
+where
+    R: Rng + ?Sized,
+{
     let response = PreRoutingResponse {
         model: replay.routed_model,
         messages: replay

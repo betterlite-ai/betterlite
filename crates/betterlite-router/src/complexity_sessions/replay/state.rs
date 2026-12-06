@@ -46,7 +46,7 @@ pub(super) struct Replay<'request, 'deps, 'rng, R: Rng + ?Sized> {
     pub(super) original_tier: Option<Tier>,
 }
 
-impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
+impl<R: Rng + ?Sized> Replay<'_, '_, '_, R> {
     pub(super) async fn pin(mut self) -> Result<Option<PreRoutingResponse>, SessionError> {
         if !self.select()? {
             return Ok(None);
@@ -90,7 +90,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
 
     // the direct _pin_model_for_tier call an escalation makes, then the draw a replay keeps
     async fn hold(&mut self) -> Result<(), SessionError> {
-        self.pin_tier = self.chosen.tier.clone();
+        self.pin_tier.clone_from(&self.chosen.tier);
         self.session_model = match &self.pin_tier {
             Some(tier) if self.escalated => {
                 pinned_model_for_tier(
@@ -167,7 +167,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
             .transpose()?;
         self.plan_floored =
             matches!((&floored, &pinned_tier), (Some(floor), Some(tier)) if floor != tier);
-        self.floor_model = self.session_model.clone();
+        self.floor_model.clone_from(&self.session_model);
         if let (Some(tier), true) = (&floored, self.plan_floored) {
             self.floor_model = self.place(tier, None).await?;
         }
@@ -181,8 +181,8 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
 
     // the context window places the floor model's tier, and a move to another tier routes from the moved placement
     async fn context_route(&mut self) -> Result<(), SessionError> {
-        self.routed_model = self.floor_model.clone();
-        self.routed_tier = self.source_tier.clone();
+        self.routed_model.clone_from(&self.floor_model);
+        self.routed_tier.clone_from(&self.source_tier);
         let Some(tier) = self.source_tier.as_ref() else {
             return Ok(());
         };
@@ -206,7 +206,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         if placed.tier.name() == tier.name() {
             return Ok(());
         }
-        self.original_tier = self.source_tier.clone();
+        self.original_tier.clone_from(&self.source_tier);
         self.routed_model = self
             .place(&placed.tier, Some(placed.allowed_models.as_slice()))
             .await?;
