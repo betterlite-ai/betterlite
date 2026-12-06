@@ -10,7 +10,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 use tokio_postgres::NoTls;
 
-use crate::coordination_redis_routes::database::DatabaseGeneralSettings;
+use crate::coordination_redis_routes::database::{
+    DatabaseGeneralSettings, GeneralSettingsRows as _,
+};
 
 #[derive(clap::Parser)]
 struct Environment {

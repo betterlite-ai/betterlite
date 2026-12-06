@@ -4,7 +4,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::record::AuditLogRecord;
-use betterlite_server_base::audit_events::sink::AuditClock as _;
 use betterlite_server_management::audit::service::{AuditService, AuditSubmission};
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
@@ -51,20 +50,17 @@ impl CoordinationRedisAudit for QueuedCoordinationRedisAudit {
     fn submit(&self, entry: CoordinationRedisAuditEntry) -> AuditAdmission {
         let id = (self.service.new_id.as_ref())();
         let record = pending_record(&entry, self.service.clock.now(), id);
-        admission(self.service.try_submit(record))
-    }
-}
-
-// The source logs the audit through its own task and never waits; B065's queue admission reports the drop.
-fn admission(submission: AuditSubmission) -> AuditAdmission {
-    match submission {
-        AuditSubmission::Disabled => AuditAdmission::Disabled,
-        AuditSubmission::Accepted => AuditAdmission::Accepted,
-        AuditSubmission::Rejected(_) => AuditAdmission::Rejected,
+        // The source logs the audit through its own task and never waits; B065's queue admission reports the drop.
+        match self.service.try_submit(record) {
+            AuditSubmission::Disabled => AuditAdmission::Disabled,
+            AuditSubmission::Accepted => AuditAdmission::Accepted,
+            AuditSubmission::Rejected(_) => AuditAdmission::Rejected,
+        }
     }
 }
 
 // `litellm_changed_by or user_id or litellm_proxy_admin_name`, with no metadata opt-in for this route.
+#[must_use]
 pub fn pending_record(
     entry: &CoordinationRedisAuditEntry,
     now: DateTime<FixedOffset>,

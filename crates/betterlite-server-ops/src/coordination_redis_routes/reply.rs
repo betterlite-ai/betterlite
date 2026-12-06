@@ -91,6 +91,7 @@ pub fn decode_settings(
     })
 }
 
+#[must_use]
 pub fn object_detail(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -101,6 +102,7 @@ pub fn object_detail(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
+#[must_use]
 pub fn text_failure(message: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,

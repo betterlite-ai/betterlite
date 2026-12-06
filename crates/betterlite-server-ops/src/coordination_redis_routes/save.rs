@@ -71,11 +71,6 @@ async fn store_and_audit(
         .and_then(|row| row.get(COORDINATION_REDIS_KEY))
         .filter(|value| value.is_object())
         .cloned();
-    let action = if before.is_some() {
-        AuditAction::Updated
-    } else {
-        AuditAction::Created
-    };
     let row = merged_row(general, settings)?;
     database.write(&row).await.map_err(RouteError::Write)?;
     state
@@ -86,7 +81,6 @@ async fn store_and_audit(
     submit_audit(
         state,
         principal,
-        action,
         before.as_ref(),
         settings,
         litellm_changed_by,
@@ -110,7 +104,6 @@ fn merged_row(general: Option<JsonValue>, settings: &JsonValue) -> Result<JsonVa
 fn submit_audit(
     state: &CoordinationRedisRoutesState,
     principal: &Principal,
-    action: AuditAction,
     before: Option<&JsonValue>,
     after: &JsonValue,
     litellm_changed_by: Option<&str>,
@@ -118,6 +111,11 @@ fn submit_audit(
     if !state.audit.enabled() {
         return Ok(());
     }
+    let action = if before.is_some() {
+        AuditAction::Updated
+    } else {
+        AuditAction::Created
+    };
     let key = key_view(principal)?;
     let entry = CoordinationRedisAuditEntry {
         action,

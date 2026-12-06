@@ -42,6 +42,7 @@ pub enum RouteError {
 }
 
 impl RouteError {
+    #[must_use]
     pub fn from_validation(error: ValidationFailure) -> Self {
         match error {
             ValidationFailure::InvalidFields(fields) => Self::InvalidFields(fields),

@@ -532,14 +532,17 @@ impl Harness {
     }
 
     pub fn state(&self) -> CoordinationRedisRoutesState {
-        let settings: Arc<dyn CoordinationSettings> = Arc::clone(&self.settings);
-        let invalidation: Arc<dyn GeneralSettingsInvalidation> = Arc::clone(&self.invalidation);
-        let probe: Arc<dyn DisposableRedisFactory> = Arc::clone(&self.probe);
-        let audit: Arc<dyn CoordinationRedisAudit> = Arc::clone(&self.audit);
-        let database = self.database.as_ref().map(|database| {
-            let rows: Arc<dyn GeneralSettingsRows> = Arc::clone(database);
-            rows
-        });
+        let settings: Arc<dyn CoordinationSettings> = Arc::<FakeSettings>::clone(&self.settings);
+        let invalidation: Arc<dyn GeneralSettingsInvalidation> =
+            Arc::<FakeInvalidation>::clone(&self.invalidation);
+        let probe: Arc<dyn DisposableRedisFactory> = Arc::<FakeProbe>::clone(&self.probe);
+        let audit: Arc<dyn CoordinationRedisAudit> = Arc::<RecordingAudit>::clone(&self.audit);
+        let database = self
+            .database
+            .as_ref()
+            .map(|database| -> Arc<dyn GeneralSettingsRows> {
+                Arc::<FakeDatabase>::clone(database)
+            });
         CoordinationRedisRoutesState {
             settings,
             database,
