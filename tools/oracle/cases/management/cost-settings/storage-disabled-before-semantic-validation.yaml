@@ -49,6 +49,47 @@ call:
         store_model_in_db: true
         block_unpriced: false
         stored: {litellm_settings: {cost_margin_config: {global: 0.05}}}
+      - method: GET
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        reload_failure: the config could not be reloaded
+        stored: {litellm_settings: {cost_discount_config: {openai: 0.1}}}
+      - method: GET
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        reload_failure: the config could not be reloaded
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 0.5}
+        reload_failure: the config could not be reloaded
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 0.5}
+        save_failure: the config could not be saved
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: true}
+        save_failure: the config could not be saved
+        stored: {}
 env: {}
 compare:
   ignore: []
