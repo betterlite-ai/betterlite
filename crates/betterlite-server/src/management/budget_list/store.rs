@@ -1,3 +1,4 @@
+use std::num::TryFromIntError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -33,6 +34,8 @@ pub enum BudgetListError {
     Query(#[source] DbError),
     #[error("a budget value does not fit the database column type")]
     Unrepresentable,
+    #[error("a page bound does not fit the database integer range")]
+    PageBound(#[from] TryFromIntError),
 }
 
 impl From<tokio_postgres::Error> for BudgetListError {
@@ -101,8 +104,8 @@ fn page_statement(plan: &QueryPlan) -> Result<(String, Vec<BudgetBind>), BudgetL
         .into_iter()
         .map(BudgetBind::from_value)
         .collect::<Result<Vec<BudgetBind>, BudgetListError>>()?;
-    let limit = i64::try_from(plan.take).map_err(|_| BudgetListError::Unrepresentable)?;
-    let offset = i64::try_from(plan.skip).map_err(|_| BudgetListError::Unrepresentable)?;
+    let limit = i64::try_from(plan.take)?;
+    let offset = i64::try_from(plan.skip)?;
     let limit_index = rendered
         .len()
         .checked_add(1)

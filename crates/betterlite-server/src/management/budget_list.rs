@@ -11,6 +11,7 @@ use axum::response::IntoResponse as _;
 use axum::response::Response;
 use axum::routing::get;
 
+use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body;
@@ -23,7 +24,6 @@ use crate::management_guards::caller::caller_has_admin_view;
 use crate::state::ServerState;
 
 use self::execute::StoreExecutor;
-use self::item::BudgetListItem;
 use self::spec::budgets_list_spec;
 use self::spec::database_not_connected;
 use self::spec::internal_server_error;
@@ -48,8 +48,8 @@ pub struct BudgetListState {
 impl BudgetListState {
     #[must_use]
     pub fn for_server(server: &Arc<ServerState>) -> Self {
-        let store: Option<Arc<dyn BudgetListStore>> = crate::app::spend::cli_writer_store(server)
-            .map(|store| -> Arc<dyn BudgetListStore> {
+        let store: Option<Arc<dyn BudgetListStore>> =
+            cli_writer_store(server).map(|store| -> Arc<dyn BudgetListStore> {
                 Arc::new(PostgresBudgetListStore { store })
             });
         Self { store }

@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -24,29 +23,25 @@ impl StoreExecutor<'_> {
 }
 
 impl ListExecutor<BudgetListItem> for StoreExecutor<'_> {
-    fn count(&self, where_: &[Predicate]) -> impl Future<Output = u64> + Send {
-        async move {
-            match self.store.count(where_).await {
-                Ok(count) => count,
-                Err(error) => {
-                    self.record_failure(&error);
-                    0
-                }
+    async fn count(&self, where_: &[Predicate]) -> u64 {
+        match self.store.count(where_).await {
+            Ok(count) => count,
+            Err(error) => {
+                self.record_failure(&error);
+                0
             }
         }
     }
 
-    fn find_many(&self, plan: &QueryPlan) -> impl Future<Output = Vec<BudgetListItem>> + Send {
-        async move {
-            if self.failed.load(Ordering::SeqCst) {
-                return Vec::new();
-            }
-            match self.store.find_many(plan).await {
-                Ok(rows) => rows,
-                Err(error) => {
-                    self.record_failure(&error);
-                    Vec::new()
-                }
+    async fn find_many(&self, plan: &QueryPlan) -> Vec<BudgetListItem> {
+        if self.failed.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        match self.store.find_many(plan).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.record_failure(&error);
+                Vec::new()
             }
         }
     }

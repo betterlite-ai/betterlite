@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BudgetListItem {
     pub budget_id: String,
     #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
@@ -47,6 +47,6 @@ impl TryFrom<WireTimestamp> for NaiveDateTime {
     type Error = chrono::ParseError;
 
     fn try_from(value: WireTimestamp) -> Result<Self, Self::Error> {
-        NaiveDateTime::parse_from_str(&value.0, "%Y-%m-%dT%H:%M:%S%.f")
+        Self::parse_from_str(&value.0, "%Y-%m-%dT%H:%M:%S%.f")
     }
 }

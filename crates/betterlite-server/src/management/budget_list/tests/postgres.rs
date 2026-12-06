@@ -19,7 +19,7 @@ use crate::list_api::plan::types::Scope;
 
 use super::super::spec::budgets_list_spec;
 use super::super::store::BudgetListError;
-use super::super::store::BudgetListStore;
+use super::super::store::BudgetListStore as _;
 use super::super::store::PostgresBudgetListStore;
 
 const TABLES: &str = r#"
@@ -95,24 +95,30 @@ async fn page_selection_orders_by_created_at_desc_then_budget_id() {
     let budgets = budget_store(&store);
     let first = plan("page_size=2");
     assert_eq!(budgets.count(&first.where_).await.unwrap(), 3);
-    let rows = budgets.find_many(&first).await.unwrap();
-    let ids: Vec<&str> = rows.iter().map(|row| row.budget_id.as_str()).collect();
-    assert_eq!(ids, vec!["team-a", "team-b"]);
-    assert_eq!(rows[0].max_budget, Some("12.5".parse().unwrap()));
-    assert_eq!(rows[0].soft_budget, Some("2.75".parse().unwrap()));
-    assert_eq!(rows[0].budget_duration.as_deref(), Some("30d"));
-    assert_eq!(rows[1].max_budget, None);
-    assert_eq!(rows[1].tpm_limit, Some(60_000));
-    assert_eq!(rows[1].rpm_limit, Some(6_000));
-    assert_eq!(rows[1].tpd_limit, Some(90_000));
-    assert_eq!(rows[1].budget_reset_at, None);
-    assert_eq!(rows[1].created_at, at(3, 10, 0, 0));
+    let first_rows = budgets.find_many(&first).await.unwrap();
+    let first_ids: Vec<&str> = first_rows
+        .iter()
+        .map(|row| row.budget_id.as_str())
+        .collect();
+    assert_eq!(first_ids, vec!["team-a", "team-b"]);
+    assert_eq!(first_rows[0].max_budget, Some("12.5".parse().unwrap()));
+    assert_eq!(first_rows[0].soft_budget, Some("2.75".parse().unwrap()));
+    assert_eq!(first_rows[0].budget_duration.as_deref(), Some("30d"));
+    assert_eq!(first_rows[1].max_budget, None);
+    assert_eq!(first_rows[1].tpm_limit, Some(60_000));
+    assert_eq!(first_rows[1].rpm_limit, Some(6_000));
+    assert_eq!(first_rows[1].tpd_limit, Some(90_000));
+    assert_eq!(first_rows[1].budget_reset_at, None);
+    assert_eq!(first_rows[1].created_at, at(3, 10, 0, 0));
 
     let second = plan("page=2&page_size=2");
-    let rows = budgets.find_many(&second).await.unwrap();
-    let ids: Vec<&str> = rows.iter().map(|row| row.budget_id.as_str()).collect();
-    assert_eq!(ids, vec!["alpha"]);
-    assert_eq!(rows[0].created_at, at(1, 9, 30, 125_000));
+    let second_rows = budgets.find_many(&second).await.unwrap();
+    let second_ids: Vec<&str> = second_rows
+        .iter()
+        .map(|row| row.budget_id.as_str())
+        .collect();
+    assert_eq!(second_ids, vec!["alpha"]);
+    assert_eq!(second_rows[0].created_at, at(1, 9, 30, 125_000));
 
     let null_last = plan("sort=-max_budget");
     let null_rows = budgets.find_many(&null_last).await.unwrap();
@@ -134,20 +140,23 @@ async fn filters_and_search_bind_the_same_predicates_for_count_and_page() {
         "q=team&filter%5Bbudget_duration%5D%5Bin%5D=7d,30d&filter%5Bmax_budget%5D%5Bgte%5D=10",
     );
     assert_eq!(budgets.count(&filtered.where_).await.unwrap(), 1);
-    let rows = budgets.find_many(&filtered).await.unwrap();
-    let ids: Vec<&str> = rows.iter().map(|row| row.budget_id.as_str()).collect();
-    assert_eq!(ids, vec!["team-a"]);
+    let filtered_rows = budgets.find_many(&filtered).await.unwrap();
+    let filtered_ids: Vec<&str> = filtered_rows
+        .iter()
+        .map(|row| row.budget_id.as_str())
+        .collect();
+    assert_eq!(filtered_ids, vec!["team-a"]);
 
     let null_budgets = plan("filter%5Bmax_budget%5D%5Bis_null%5D=true");
     assert_eq!(budgets.count(&null_budgets.where_).await.unwrap(), 1);
-    let ids: Vec<String> = budgets
+    let null_ids: Vec<String> = budgets
         .find_many(&null_budgets)
         .await
         .unwrap()
         .into_iter()
         .map(|row| row.budget_id)
         .collect();
-    assert_eq!(ids, vec!["team-b"]);
+    assert_eq!(null_ids, vec!["team-b"]);
 
     let searched = plan("q=alp");
     assert_eq!(budgets.count(&searched.where_).await.unwrap(), 1);

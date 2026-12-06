@@ -123,9 +123,9 @@ fn internal_user() -> AuthContext {
     caller(&[])
 }
 
-fn app(store: Option<Arc<FakeStore>>) -> Router {
+fn app(fake: Option<Arc<FakeStore>>) -> Router {
     let store: Option<Arc<dyn BudgetListStore>> =
-        store.map(|fake| -> Arc<dyn BudgetListStore> { fake });
+        fake.map(|owned| -> Arc<dyn BudgetListStore> { owned });
     router(BudgetListState { store })
 }
 
@@ -569,7 +569,10 @@ fn item_serde_round_trips_python_isoformat() {
         text.contains(r#""updated_at":"2026-01-02T03:04:05""#),
         "{text}"
     );
+}
 
+#[test]
+fn item_serde_defaults_a_missing_reset_and_rejects_bad_timestamps() {
     let without_reset = r#"{
         "budget_id": "team-b",
         "budget_reset_at": null,
@@ -578,12 +581,11 @@ fn item_serde_round_trips_python_isoformat() {
     }"#;
     let null_reset: BudgetListItem = serde_json::from_str(without_reset).expect("a null reset");
     assert_eq!(null_reset.budget_reset_at, None);
-    assert!(
-        serde_json::from_str::<BudgetListItem>(
-            r#"{"budget_id":"x","created_at":"nope","updated_at":"2026-01-02T03:04:05"}"#
-        )
-        .is_err()
-    );
+    let refused = serde_json::from_str::<BudgetListItem>(
+        r#"{"budget_id":"x","created_at":"nope","updated_at":"2026-01-02T03:04:05"}"#,
+    )
+    .expect_err("a bad timestamp is rejected");
+    assert!(refused.is_data(), "{refused}");
 }
 
 #[tokio::test]
