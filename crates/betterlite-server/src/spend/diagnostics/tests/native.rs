@@ -53,6 +53,14 @@ INSERT INTO "LiteLLM_ErrorLogs" (id, "startTime", api_base, model_group, status_
     ('h', '2024-01-01 12:00:00', 'https://one', 'gpt-3.5', '429')
 "#;
 
+const ALL_END_USERS_ROWS_SQL: &str = r#"
+INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user) VALUES
+    ('r1', 'k', 1.0, '2024-01-01 10:00:00', 'alice'),
+    ('r2', 'k', 1.0, '2024-01-01 11:00:00', 'bob'),
+    ('r3', 'k', 1.0, '2024-01-01 12:00:00', 'alice'),
+    ('r4', 'k', 1.0, '2024-01-01 13:00:00', NULL)
+"#;
+
 const RESET_ROWS_SQL: &str = r#"
 INSERT INTO "LiteLLM_VerificationToken" (token, spend) VALUES ('k1', 10), ('k2', 20);
 INSERT INTO "LiteLLM_TeamTable" (team_id, spend) VALUES ('t1', 5);
@@ -161,6 +169,17 @@ async fn the_end_user_report_counts_only_the_window_and_the_exact_key() {
     assert_eq!(
         unrestricted[0].total_spend,
         Some("13".parse::<Decimal>().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn all_end_users_reads_each_distinct_value_once_including_null() {
+    let (_fixture, store) = database(ALL_END_USERS_ROWS_SQL).await;
+    let mut end_users = store.all_end_users().await.unwrap().unwrap();
+    end_users.sort();
+    assert_eq!(
+        end_users,
+        [None, Some("alice".to_owned()), Some("bob".to_owned())]
     );
 }
 

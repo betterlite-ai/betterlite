@@ -422,6 +422,21 @@ async fn the_end_user_routes_without_a_database_are_a_500_detail(
 }
 
 #[tokio::test]
+async fn a_body_over_two_kilobytes_is_read_the_same() {
+    let store = Arc::new(fake_store());
+    let body = format!("{{}}{}", " ".repeat(4096));
+    let reply = call(
+        Method::POST,
+        END_USERS_SPEND_PATH,
+        &body,
+        Some(&master_key()),
+        state(Some(&store), None, fixed_now()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn an_end_user_store_failure_is_the_internal_error() {
     let mut store = fake_store();
     store.failing = true;

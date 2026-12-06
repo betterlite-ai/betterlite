@@ -12,6 +12,7 @@ use crate::spend::diagnostics::query::{
     decode_end_users_body, decode_spend_diagnostics,
 };
 use crate::spend::diagnostics::refresh::{PostgresViewRefresh, REFRESH_TIMEOUT};
+use crate::spend::diagnostics::state::{Clock as _, SystemClock, production_state};
 
 #[test]
 fn the_refresh_timeout_is_lite_llms_six_thousand_seconds() {
@@ -103,6 +104,24 @@ fn the_refresh_connection_resolves_the_cli_database_url() {
     let absent =
         PostgresViewRefresh::from_settings(&settings, &empty, &SecretLookup::environment_only());
     assert!(absent.is_none());
+}
+
+#[test]
+fn the_system_clock_moves_with_the_wall_clock() {
+    let now = SystemClock.now();
+    assert!(now > Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap());
+}
+
+#[test]
+fn the_production_state_without_a_store_has_no_ports() {
+    let state = production_state(
+        None,
+        &DatabaseUrlSettings::default(),
+        &BTreeMap::new(),
+        &SecretLookup::environment_only(),
+    );
+    assert!(state.store.is_none());
+    assert!(state.refresh.is_none());
 }
 
 #[rstest]
