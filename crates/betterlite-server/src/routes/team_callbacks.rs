@@ -234,7 +234,7 @@ async fn callback_with_deps(
     auth: &UserAPIKeyAuth,
     team_id: &str,
     litellm_changed_by: Option<&str>,
-    operation: CallbackOperation<'_>,
+    operation: CallbackOperation,
 ) -> Result<CallbackReply, CallbackFailure> {
     let caller =
         CreateCaller::from_auth(auth).map_err(|error| CallbackFailure::internal(&error))?;
