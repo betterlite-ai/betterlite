@@ -20,9 +20,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - pointer: /budget_id
-      why: both sides mint a fresh uuid for the created budget row
-    - pointer: /litellm_budget_table/budget_id
-      why: both sides mint a fresh uuid for the created budget row
-    - pointer: /litellm_budget_table/created_at
-      why: the budget row is created at a different instant in each run
+    - pointer: /error/message
+      why: LiteLLM answers with the Prisma client's type error text, and only the status, type, param and code are behavior

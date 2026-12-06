@@ -9,6 +9,16 @@ deviations:
       later cache plugs in without touching the handlers.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L108-L124
   - what: >-
+      POST /customer/block returns 200 with {"blocked_users": [...]} for a non-empty user_ids list. The
+      pinned LiteLLM answers 500 after the upserts commit: FastAPI validates each Prisma row through
+      LiteLLM_EndUserTable, whose before-validator calls values.get("spend"), and a Prisma row has no get.
+    why: >-
+      The endpoint is unusable in the pinned tree and no working setup can rely on that 500; betterlite
+      returns the BlockUsersResponse its decorator declares. The task's block oracle cases run this same
+      handler through the hidden /end_user/block alias, which has no response model, and a Rust route test
+      pins the 200 on both paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/end_user.py#L29-L34
+  - what: >-
       On /end_user/block, a litellm_budget_table or object_permission relation that the database left
       unpopulated serializes as null. LiteLLM registers that hidden alias without a response_model, so it
       dumps the Prisma row instead of the typed customer row.
