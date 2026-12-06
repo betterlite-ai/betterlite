@@ -237,8 +237,7 @@ async def _dispatch(value: CaseInput) -> dict[str, JsonValue]:
     logger = logging.getLogger(LITELLM_LOGGER)
     previous_handlers = logger.handlers
     previous_level = logger.level
-    # LiteLLM routes records below WARNING to stdout, so its own handler would mix the debug
-    # lines into dispatch.py's JSON answer; only the recorder stays attached while the call runs
+    # LiteLLM's handler writes debug records to stdout, which would corrupt dispatch.py's JSON
     logger.handlers = [capture]
     logger.setLevel(logging.DEBUG)
     try:
