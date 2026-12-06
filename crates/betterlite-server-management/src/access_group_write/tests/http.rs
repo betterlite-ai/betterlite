@@ -545,7 +545,9 @@ async fn unique_race_mapping() {
 
     let initial = FakeState {
         groups: vec![seeded_group("g1", "math")],
-        ..FakeState::default()
+        teams: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
     };
     let (rename_status, rename_response, _) = call_with_script(
         script.clone(),

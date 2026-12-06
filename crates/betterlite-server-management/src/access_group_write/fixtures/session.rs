@@ -132,18 +132,19 @@ impl WriteSession for FakeSession<'_> {
         access_group_id: &str,
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
         let mut state = lock_state(self.state);
-        let Some(index) = state
+        let remaining = state.groups.len();
+        state
             .groups
-            .iter()
-            .position(|group| group.access_group_id == access_group_id)
-        else {
-            return ready(Err(AccessGroupWriteError::from(
-                AccessGroupStoreError::RecordNotFound,
-            )));
-        };
-        state.groups.remove(index);
+            .retain(|group| group.access_group_id != access_group_id);
+        let deleted = remaining != state.groups.len();
         drop(state);
-        ready(Ok(()))
+        if deleted {
+            ready(Ok(()))
+        } else {
+            ready(Err(AccessGroupWriteError::from(
+                AccessGroupStoreError::RecordNotFound,
+            )))
+        }
     }
 
     fn set_owner_groups(
