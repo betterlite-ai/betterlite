@@ -370,17 +370,13 @@ pub(super) struct FakeLog {
 
 #[derive(Default)]
 pub(super) struct LogState {
-    pub(super) records: Vec<Recorded>,
+    pub(super) successes: Vec<CallToolResult>,
+    pub(super) failures: Vec<CallFailure>,
     pub(super) suppresses: usize,
     pub(super) metadata: Vec<(StandardLoggingMcpToolCall, String)>,
     pub(super) rewrite: Option<Result<CallToolResult, LogError>>,
     pub(super) record_failure: Option<LogError>,
     pub(super) post_failures: Vec<PostFailure>,
-}
-
-pub(super) enum Recorded {
-    Success(CallToolResult),
-    Failure(CallFailure),
 }
 
 #[derive(Clone)]
@@ -406,37 +402,18 @@ impl FakeLog {
     }
 
     pub(super) fn success_records(&self) -> Vec<CallToolResult> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .records
-            .iter()
-            .filter_map(|record| match record {
-                Recorded::Success(result) => Some(result.clone()),
-                Recorded::Failure(_) => None,
-            })
-            .collect()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.successes.clone()
     }
 
     pub(super) fn failure_records(&self) -> Vec<CallFailure> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .records
-            .iter()
-            .filter_map(|record| match record {
-                Recorded::Failure(failure) => Some(failure.clone()),
-                Recorded::Success(_) => None,
-            })
-            .collect()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.failures.clone()
     }
 
     pub(super) fn record_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .records
-            .len()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.successes.len() + state.failures.len()
     }
 
     pub(super) fn suppresses(&self) -> usize {
@@ -500,10 +477,8 @@ impl ToolCallLog for FakeLog {
     ) -> Result<(), LogError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match record {
-            CallRecord::Success(result) => state.records.push(Recorded::Success(result.clone())),
-            CallRecord::Failure(failure) => {
-                state.records.push(Recorded::Failure(failure.clone()));
-            }
+            CallRecord::Success(result) => state.successes.push(result.clone()),
+            CallRecord::Failure(failure) => state.failures.push(failure.clone()),
         }
         state.record_failure.clone().map_or(Ok(()), Err)
     }
@@ -645,6 +620,10 @@ pub(super) struct Harness {
 
 impl Harness {
     pub(super) fn new(servers: Vec<MCPServer>) -> Self {
+        Self::build(servers)
+    }
+
+    fn build(servers: Vec<MCPServer>) -> Self {
         let events = Events::default();
         Self {
             routing: FakeRouting {
@@ -707,6 +686,12 @@ impl Harness {
             request_logger: None,
             header_context: &HEADER_CONTEXT,
         }
+    }
+}
+
+impl Default for Harness {
+    fn default() -> Self {
+        Self::build(Vec::new())
     }
 }
 

@@ -2,7 +2,7 @@ use std::error::Error as StdError;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::ToolCallResult;
-use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use thiserror::Error;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -80,15 +80,7 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     #[must_use]
     pub fn from_subject(error: SubjectError) -> Self {
         match error {
-            SubjectError::Challenge(exception) => Self::from_http(McpHttpError {
-                status: exception.status_code,
-                detail: JsonValue::String(exception.detail.clone()),
-                headers: exception
-                    .headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            }),
+            SubjectError::Challenge(exception) => Self::from_http(exception.into()),
             SubjectError::Auth(auth_error) => Self::internal("AuthError", auth_error.to_string()),
         }
     }
@@ -180,6 +172,16 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                 headers: Vec::new(),
             }),
             Self::Guardrail(_) | Self::Log(_) | Self::Cancelled => None,
+        }
+    }
+}
+
+impl From<HttpException> for McpHttpError {
+    fn from(exception: HttpException) -> Self {
+        Self {
+            status: exception.status_code,
+            detail: JsonValue::String(exception.detail),
+            headers: exception.headers.into_iter().collect(),
         }
     }
 }
