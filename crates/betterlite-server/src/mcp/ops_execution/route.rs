@@ -126,9 +126,9 @@ where
         .and_then(|id| allowed.iter().find(|server| server.fields.server_id == id))
         .cloned();
     let known_prefixes = all_prefixes(routing);
-    let name_is_prefixed = requested_server.is_some()
-        && name.contains(&policy.separator)
-        && is_tool_name_prefixed(&name, Some(&known_prefixes), &policy.separator);
+    let name_is_prefixed = requested_server.as_ref().is_some_and(|_requested| {
+        is_tool_name_prefixed(&name, Some(&known_prefixes), &policy.separator)
+    });
     let requested_unprefixed = requested_server.is_some() && !name_is_prefixed;
     let (first_call_target, first_call_tool_name) = first_call(
         routing,
