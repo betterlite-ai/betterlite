@@ -136,15 +136,4 @@ fn cipher(settings: &CipherSettings) -> DbCipher {
     }
 }
 
-// The route-match gate answers before this router, so both paths must be in its table
-#[cfg(test)]
-mod tests {
-    use crate::auth::route_match::admit;
-
-    #[test]
-    fn model_block_paths_admitted() {
-        for route in ["/model/block", "/model/unblock"] {
-            admit(route, "POST").unwrap();
-        }
-    }
-}
+mod tests;
