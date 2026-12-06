@@ -37,9 +37,9 @@ pub struct Settings {
 }
 
 // What every branch reads about the caller and the request, bundled to keep the entry points inside the argument budget.
-pub struct Request<'a> {
-    pub caller: &'a UserAPIKeyAuth,
-    pub query: &'a Query,
+pub struct Request<'caller> {
+    pub caller: &'caller UserAPIKeyAuth,
+    pub query: &'caller Query,
     pub settings: Settings,
 }
 
@@ -166,16 +166,16 @@ pub async fn by_id(
 ) -> Result<JsonObject, ModelInfoError> {
     require_loaded(loaded)?;
     require_database(request.query, effects)?;
-    let Some(row) = row else {
+    let Some(found) = row else {
         return Err(ModelInfoError::model_not_found(model_id));
     };
     if effects
-        .row_hidden_by_callbacks(request.caller, &row)
+        .row_hidden_by_callbacks(request.caller, &found)
         .await?
     {
         return Err(ModelInfoError::model_not_found(model_id));
     }
-    let enriched = effects.enrich(row).await?;
+    let enriched = effects.enrich(found).await?;
     let mut models = vec![translate_for_response(&enriched)];
     if effects.database_connected() {
         models = effects

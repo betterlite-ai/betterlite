@@ -148,8 +148,8 @@ fn config_params(params: &LiteLlmParams) -> JsonObject {
 }
 
 fn insert_number(fields: &mut JsonObject, key: &str, number: Option<Number>) {
-    if let Some(number) = number {
-        fields.insert(key.to_owned(), Json::Number(number));
+    if let Some(value) = number {
+        fields.insert(key.to_owned(), Json::Number(value));
     }
 }
 

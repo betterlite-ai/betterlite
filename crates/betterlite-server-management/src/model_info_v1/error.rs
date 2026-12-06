@@ -27,7 +27,7 @@ impl ModelInfoError {
     }
 
     #[must_use]
-    pub fn message(status: StatusCode, message: String) -> Self {
+    pub const fn message(status: StatusCode, message: String) -> Self {
         Self {
             status,
             detail: Json::Text(message),

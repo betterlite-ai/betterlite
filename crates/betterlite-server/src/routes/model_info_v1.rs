@@ -44,7 +44,12 @@ async fn model_info(
     };
     let auth = match default_management_auth(context.principal.source_key.0.as_ref()) {
         Ok(auth) => auth,
-        Err(error) => return error.into_response(),
+        Err(error) => {
+            return failure(ModelInfoError::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &error.to_string(),
+            ));
+        }
     };
     let (values, [include_team_models, healthy_only]) = match read_query(
         raw_query.as_deref(),
@@ -60,8 +65,12 @@ async fn model_info(
     };
     match answer(&world, &auth, &values, &query).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(error) => (error.status, Json(detail_body(error.detail))).into_response(),
+        Err(error) => failure(error),
     }
+}
+
+fn failure(error: ModelInfoError) -> Response {
+    (error.status, Json(detail_body(error.detail))).into_response()
 }
 
 // The litellm_model_id branch answers one deployment, every other call answers the listing; the user_model global has no betterlite counterpart.

@@ -118,8 +118,8 @@ async fn call(
         .uri(uri)
         .body(Body::empty())
         .expect("request");
-    if let Some(caller) = caller {
-        request.extensions_mut().insert(caller.clone());
+    if let Some(context) = caller {
+        request.extensions_mut().insert(context.clone());
     }
     let response = routes(state).oneshot(request).await.expect("response");
     let status = response.status();

@@ -10,6 +10,7 @@ pub struct RowFields<'row> {
     pub info: Option<&'row JsonObject>,
 }
 
+#[must_use]
 pub fn row_fields(row: &JsonObject) -> RowFields<'_> {
     let name = match row.get("model_name") {
         Some(Json::Text(name)) => Some(name.as_str()),
@@ -28,6 +29,7 @@ pub fn row_fields(row: &JsonObject) -> RowFields<'_> {
     RowFields { name, info }
 }
 
+#[must_use]
 pub fn info_text<'info>(info: &'info JsonObject, field: &str) -> Option<&'info str> {
     match info.get(field) {
         Some(Json::Text(value)) if !value.is_empty() => Some(value.as_str()),
@@ -84,7 +86,7 @@ pub(crate) fn model_access_groups(rows: &[JsonObject]) -> IndexMap<String, Vec<S
             if let Json::Text(group) = entry {
                 groups
                     .entry(group.clone())
-                    .or_insert_with(Vec::new)
+                    .or_default()
                     .push(name.to_owned());
             }
         }
@@ -100,8 +102,8 @@ pub(super) struct RowLookup<'rows> {
 fn row_serves(row: &JsonObject, model: &str, team_id: Option<&str>) -> bool {
     let fields = row_fields(row);
     let owner = fields.info.and_then(|info| info_text(info, "team_id"));
-    if let (Some(caller_team), Some(owner)) = (team_id, owner) {
-        return owner == caller_team
+    if let (Some(caller_team), Some(row_owner)) = (team_id, owner) {
+        return row_owner == caller_team
             && fields
                 .info
                 .and_then(|info| info_text(info, "team_public_model_name"))

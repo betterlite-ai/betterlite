@@ -129,8 +129,11 @@ fn key(models: &[&str], team_models: &[&str], role: Option<UserRole>) -> UserAPI
             ),
         );
     }
-    if let Some(role) = role {
-        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
+    if let Some(chosen_role) = role {
+        fields.insert(
+            "user_role".to_owned(),
+            JsonData::String(chosen_role.to_string()),
+        );
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
@@ -176,10 +179,10 @@ impl FakeEffects {
 }
 
 fn byok_kept(mut models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -> Vec<JsonObject> {
-    let Some(allowed) = allowed else {
+    let Some(keep) = allowed else {
         return models;
     };
-    models.retain(|model| !team_outside(model, allowed));
+    models.retain(|model| !team_outside(model, keep));
     models
 }
 
@@ -312,7 +315,11 @@ fn loaded() -> Loaded {
     }
 }
 
-fn request_of<'a>(caller: &'a UserAPIKeyAuth, query: &'a Query, settings: Settings) -> Request<'a> {
+fn request_of<'caller>(
+    caller: &'caller UserAPIKeyAuth,
+    query: &'caller Query,
+    settings: Settings,
+) -> Request<'caller> {
     Request {
         caller,
         query,
@@ -506,11 +513,11 @@ fn malformed_public_metadata() {
 #[test]
 fn internal_name_first() {
     let model = team_row("model_name_team-a_7", "7", "team-a", "public-model");
-    let internal_only: BTreeSet<String> = ["model_name_team-a_7".to_owned()].into_iter().collect();
+    let internal_only: BTreeSet<String> = BTreeSet::from(["model_name_team-a_7".to_owned()]);
     assert!(matches_allowed(&model, &internal_only));
-    let public_only: BTreeSet<String> = ["public-model".to_owned()].into_iter().collect();
+    let public_only: BTreeSet<String> = BTreeSet::from(["public-model".to_owned()]);
     assert!(matches_allowed(&model, &public_only));
-    let neither: BTreeSet<String> = ["something-else".to_owned()].into_iter().collect();
+    let neither: BTreeSet<String> = BTreeSet::from(["something-else".to_owned()]);
     assert!(!matches_allowed(&model, &neither));
 }
 
@@ -643,8 +650,8 @@ async fn id_hidden_by_callbacks() {
 #[tokio::test]
 async fn id_skips_health_and_discoverability() {
     let mut effects = FakeEffects::new();
-    effects.unhealthy = ["first".to_owned()].into_iter().collect();
-    effects.callback_hidden = ["first".to_owned()].into_iter().collect();
+    effects.unhealthy = BTreeSet::from(["first".to_owned()]);
+    effects.callback_hidden = BTreeSet::from(["first".to_owned()]);
     let hidden_row = row(
         "first",
         "a",
@@ -719,7 +726,7 @@ async fn unhealthy_names_hide_rows() {
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let mut effects = FakeEffects::new();
-    effects.unhealthy = ["first".to_owned()].into_iter().collect();
+    effects.unhealthy = BTreeSet::from(["first".to_owned()]);
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -742,7 +749,7 @@ async fn callback_hidden_names_hide_rows() {
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let mut effects = FakeEffects::new();
-    effects.callback_hidden = ["second".to_owned()].into_iter().collect();
+    effects.callback_hidden = BTreeSet::from(["second".to_owned()]);
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -822,7 +829,7 @@ async fn foreign_byok_rows_are_dropped() {
         row("own", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let mut effects = FakeEffects::new();
-    effects.byok_allowed = Some(["team-a".to_owned()].into_iter().collect());
+    effects.byok_allowed = Some(BTreeSet::from(["team-a".to_owned()]));
     let response = listing_with(
         models,
         &key(&[], &[], None),
