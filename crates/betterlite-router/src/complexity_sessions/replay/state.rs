@@ -179,8 +179,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         Ok(())
     }
 
-    // the context window offers a placement for the tier its floor model was drawn from, and a
-    // move to another tier records the original tier and routes from the moved placement's models
+    // the context window places the floor model's tier, and a move to another tier routes from the moved placement
     async fn context_route(&mut self) -> Result<(), SessionError> {
         self.routed_model = self.floor_model.clone();
         self.routed_tier = self.source_tier.clone();
