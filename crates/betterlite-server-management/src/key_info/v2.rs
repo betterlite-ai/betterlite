@@ -88,8 +88,8 @@ where
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned())
                 .filter(|text| !text.is_empty());
-            if let Some(text) = text {
-                tokens.push(text);
+            if let Some(alias_token) = text {
+                tokens.push(alias_token);
             }
         }
     }
