@@ -144,10 +144,9 @@ async fn run_flow(
     };
     let response = if service {
         let directory = team_directory(call.state);
-        let teams: Option<&dyn TeamDirectory> = match directory.as_ref() {
-            Some(repository) => Some(repository),
-            None => None,
-        };
+        let teams = directory
+            .as_ref()
+            .map(|repository| -> &dyn TeamDirectory { repository });
         generate_service_account_key(&effects, teams, &mut data, &route)
             .await
             .map_err(|error| management_failure(RouteError::Service(error)))?
