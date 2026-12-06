@@ -64,11 +64,7 @@ impl World {
                 current,
                 environment: Arc::clone(&environment),
             }),
-            database: if db {
-                Some(Arc::new(CaseDatabase::new(persisted)))
-            } else {
-                None
-            },
+            database: db.then(|| Arc::new(CaseDatabase::new(persisted))),
             invalidation: Arc::new(CountInvalidation {
                 calls: AtomicUsize::new(0),
             }),
