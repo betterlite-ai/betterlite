@@ -10,7 +10,6 @@ use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
 use betterlite_server_management::team_request_contracts::metadata::TeamMetadataFieldSchema;
@@ -99,24 +98,21 @@ where
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
     let handler = body(auth.clone());
-    wrap(
-        deps,
-        source_key.as_ref(),
-        None,
+    let call = ManagementCall {
         function_name,
+        request_kwargs: JsonObject::new(),
         data,
-        handler,
-    )
-    .await
+        user_api_key_dict: source_key.as_ref(),
+        parent_otel_span: None,
+        http_request: None,
+    };
+    wrap(deps, call, handler).await
 }
 
 // The wrapper call itself, generic over the transports so a test can inject the recording ones
 pub(crate) async fn wrap<'call, R, Alert, Span, Cache, Handler>(
     deps: ManagementDeps<'call, Alert, Span, Cache>,
-    source_key: Option<&'call UserAPIKeyAuth>,
-    parent_otel_span: Option<&'call LiveSpan>,
-    function_name: &'static str,
-    data: Option<&'call ManagementData<'call>>,
+    call: ManagementCall<'call>,
     handler: Handler,
 ) -> Result<R, TeamStateError>
 where
@@ -126,14 +122,6 @@ where
     Cache: ManagementCacheEviction + Sync,
     Handler: Future<Output = Result<R, TeamStateError>> + Send,
 {
-    let call = ManagementCall {
-        function_name,
-        request_kwargs: JsonObject::new(),
-        data,
-        user_api_key_dict: source_key,
-        parent_otel_span,
-        http_request: None,
-    };
     // the wrapper future is past clippy's size limit, so it lives on the heap here
     let wrapped =
         management_endpoint_wrapper(call, deps, async move { handler.await.map_err(failure) });

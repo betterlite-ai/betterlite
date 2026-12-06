@@ -32,7 +32,7 @@ pub(crate) async fn member_me(
     Path(team_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<TeamMemberInfoResponse>, TeamStateError> {
-    let identity = caller_identity(&caller)?;
+    let identity = caller_identity(caller.as_ref())?;
     let live = Arc::clone(&routes.live);
     let response = manage(caller, "team_member_me", None, move |_auth| async move {
         read_own_membership(
@@ -94,11 +94,8 @@ pub(crate) async fn available_teams(
 }
 
 // The UserAPIKeyAuth projection these handlers read: the caller's user_id and user_email
-fn caller_identity(caller: &Option<Extension<AuthContext>>) -> Result<Caller, TeamStateError> {
-    match caller
-        .as_ref()
-        .and_then(|extension| extension.0.principal.source_key.0.as_ref())
-    {
+fn caller_identity(caller: Option<&Extension<AuthContext>>) -> Result<Caller, TeamStateError> {
+    match caller.and_then(|extension| extension.0.principal.source_key.0.as_ref()) {
         Some(key) => Caller::from_auth(key),
         None => Ok(Caller::default()),
     }

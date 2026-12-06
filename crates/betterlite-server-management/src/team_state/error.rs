@@ -51,7 +51,7 @@ impl IntoResponse for TeamStateError {
 
 impl TeamStateError {
     #[must_use]
-    pub fn detail_error(status: StatusCode, message: String) -> Self {
+    pub const fn detail_error(status: StatusCode, message: String) -> Self {
         Self {
             status,
             body: TeamStateBody::DetailError {
@@ -61,7 +61,7 @@ impl TeamStateError {
     }
 
     #[must_use]
-    pub fn detail_text(status: StatusCode, message: String) -> Self {
+    pub const fn detail_text(status: StatusCode, message: String) -> Self {
         Self {
             status,
             body: TeamStateBody::DetailText { detail: message },

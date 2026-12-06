@@ -3,7 +3,7 @@
 use betterlite_server_management::team_state::error::TeamStateError;
 
 use crate::management_effects::data::ManagementData;
-use crate::management_effects::fixtures::harness::{Harness, actor_auth, parent_span};
+use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
 use crate::management_effects::fixtures::journal::Effect;
 
 use super::wrap;
@@ -17,10 +17,7 @@ async fn wrapper_evicts_after_alert_and_span() {
     let data = ManagementData::UpdateTeam("team-a");
     let result: Result<(), TeamStateError> = wrap(
         harness.deps(),
-        Some(&auth),
-        Some(&parent),
-        "block_team",
-        Some(&data),
+        call(Some(&data), Some(&auth), Some(&parent)),
         async { Ok::<(), TeamStateError>(()) },
     )
     .await;

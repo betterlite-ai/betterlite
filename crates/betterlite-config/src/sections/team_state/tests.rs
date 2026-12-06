@@ -79,15 +79,21 @@ fn empty_available_teams() {
     let error = failed(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams: everywhere\n",
     );
-    let ConfigError::Yaml { source } = error else {
+    let ConfigError::Yaml {
+        source: error_source,
+    } = error
+    else {
         panic!("a non-list available_teams fails the production config load");
     };
-    assert!(source.to_string().contains(AVAILABLE_TEAMS_PATH));
+    assert!(error_source.to_string().contains(AVAILABLE_TEAMS_PATH));
     let entry = failed(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams:\n      - team-alpha\n      - 7\n",
     );
-    let ConfigError::Yaml { source } = entry else {
+    let ConfigError::Yaml {
+        source: entry_source,
+    } = entry
+    else {
         panic!("a non-string entry fails the production config load");
     };
-    assert!(source.to_string().contains(AVAILABLE_TEAMS_PATH));
+    assert!(entry_source.to_string().contains(AVAILABLE_TEAMS_PATH));
 }

@@ -26,11 +26,11 @@ where
     let Some(configured) = request.available_teams else {
         return Ok(Vec::new());
     };
-    let user = reads
+    let Some(user) = reads
         .user(request.caller_user_id)
         .await
-        .map_err(|()| TeamStateError::internal())?;
-    let Some(user) = user else {
+        .map_err(|()| TeamStateError::internal())?
+    else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
             error::USER_NOT_FOUND.to_owned(),

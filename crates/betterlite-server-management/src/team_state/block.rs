@@ -38,11 +38,11 @@ where
             error::ACCESS_DENIED.to_owned(),
         ));
     }
-    let record = store
+    let Some(record) = store
         .set_blocked(team_id, blocked)
         .await
-        .map_err(|()| TeamStateError::internal())?;
-    let Some(record) = record else {
+        .map_err(|()| TeamStateError::internal())?
+    else {
         return Err(TeamStateError::internal());
     };
     Ok(TeamBlockResponse::from(record))

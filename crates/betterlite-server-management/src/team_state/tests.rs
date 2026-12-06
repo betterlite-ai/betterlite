@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -28,54 +29,51 @@ use crate::team_state::metadata::metadata_schema;
 use crate::team_state::ports::{AvailableReads, BlockStore, MemberMeReads};
 use crate::team_state::response::TeamBlockResponse;
 
+// Which read the fake fails, if any; one field keeps clippy's struct_excessive_bools off the fake
+#[derive(Clone, Copy, Debug, Default)]
+enum Fault {
+    #[default]
+    None,
+    Team,
+    Membership,
+    User,
+    Record,
+    Update,
+}
+
 #[derive(Default)]
 struct Fake {
     connected: bool,
     team: Option<LiteLLMTeamTableCachedObj>,
-    team_failure: bool,
     membership: Option<LiteLLMTeamMembership>,
-    membership_failure: bool,
     user_row: Option<LiteLLMUserTable>,
-    user_failure: bool,
     record: Option<LiteLLMTeamTable>,
-    record_failure: bool,
     updated: Option<LiteLLMTeamTable>,
-    update_failure: bool,
     teams: Vec<LiteLLMTeamTable>,
     calls: Mutex<Vec<String>>,
+    fault: Fault,
 }
 
 impl Fake {
     fn database() -> Self {
         Self {
             connected: true,
-            team: None,
-            team_failure: false,
-            membership: None,
-            membership_failure: false,
-            user_row: None,
-            user_failure: false,
-            record: None,
-            record_failure: false,
-            updated: None,
-            update_failure: false,
-            teams: Vec::new(),
-            calls: Mutex::new(Vec::new()),
+            ..Self::default()
         }
     }
 
     fn calls(&self) -> Vec<String> {
-        match self.calls.lock() {
-            Ok(calls) => calls.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn record_call(&self, call: String) {
-        match self.calls.lock() {
-            Ok(mut calls) => calls.push(call),
-            Err(poisoned) => poisoned.into_inner().push(call),
-        }
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
     }
 }
 
@@ -87,7 +85,7 @@ impl MemberMeReads for Fake {
 
     async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ()> {
         self.record_call(format!("team:{team_id}"));
-        if self.team_failure {
+        if matches!(self.fault, Fault::Team) {
             return Err(());
         }
         Ok(self.team.clone())
@@ -98,7 +96,7 @@ impl MemberMeReads for Fake {
         user_id: &str,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamMembership>, ()> {
-        if self.membership_failure {
+        if matches!(self.fault, Fault::Membership) {
             return Err(());
         }
         let key = format!("membership:{user_id}:{team_id}");
@@ -108,7 +106,7 @@ impl MemberMeReads for Fake {
 
     async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ()> {
         self.record_call(format!("user:{user_id}"));
-        if self.user_failure {
+        if matches!(self.fault, Fault::User) {
             return Err(());
         }
         Ok(self.user_row.clone())
@@ -123,7 +121,7 @@ impl BlockStore for Fake {
 
     async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ()> {
         self.record_call(format!("record:{team_id}"));
-        if self.record_failure {
+        if matches!(self.fault, Fault::Record) {
             return Err(());
         }
         Ok(self.record.clone())
@@ -135,10 +133,10 @@ impl BlockStore for Fake {
         blocked: bool,
     ) -> Result<Option<LiteLLMTeamTable>, ()> {
         self.record_call(format!("set_blocked:{team_id}:{blocked}"));
-        match self.update_failure {
-            true => Err(()),
-            false => Ok(self.updated.clone()),
+        if matches!(self.fault, Fault::Update) {
+            return Err(());
         }
+        Ok(self.updated.clone())
     }
 
     // B800's TeamAccess over a roster: a proxy admin, or an admin listed on this team
@@ -163,7 +161,7 @@ impl AvailableReads for Fake {
 
     async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ()> {
         self.record_call(format!("user:{}", user_id.unwrap_or_default()));
-        if self.user_failure {
+        if matches!(self.fault, Fault::User) {
             return Err(());
         }
         Ok(self.user_row.clone())
@@ -184,7 +182,7 @@ fn data<T>(value: &T) -> JsonData
 where
     T: Serialize + ?Sized,
 {
-    serde_json::to_value(value).unwrap()
+    serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
 }
 
 fn parse(text: &str) -> JsonData {
@@ -209,7 +207,7 @@ fn team_json(team_id: &str, alias: Option<&str>, members: &str) -> String {
 }
 
 fn auth(text: &str) -> UserAPIKeyAuth {
-    let fields: std::collections::BTreeMap<String, JsonData> = serde_json::from_str(text).unwrap();
+    let fields: BTreeMap<String, JsonData> = serde_json::from_str(text).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
@@ -274,6 +272,21 @@ async fn me_no_user_id_400() {
         )
     );
     assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn me_team_failure_404() {
+    let mut fake = Fake::database();
+    fake.fault = Fault::Team;
+    let error = member_me(&fake, member_request("team-a", Some("alice"), None))
+        .await
+        .unwrap_err();
+    assert_detail_error(
+        &error,
+        StatusCode::NOT_FOUND,
+        "Team doesn't exist in db. Team=team-a. Create team via `/team/new` call.",
+    );
+    assert_eq!(fake.calls(), ["team:team-a".to_owned()]);
 }
 
 #[tokio::test]
@@ -418,6 +431,45 @@ async fn me_membership_budget() {
 }
 
 #[tokio::test]
+async fn me_membership_failure_500() {
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.fault = Fault::Membership;
+    let error = member_me(&fake, member_request("team-a", Some("alice"), None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(fake.calls(), ["team:team-a".to_owned()]);
+}
+
+#[tokio::test]
+async fn me_user_failure_500() {
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.fault = Fault::User;
+    let error = member_me(&fake, member_request("team-a", Some("alice"), None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        fake.calls(),
+        [
+            "team:team-a".to_owned(),
+            "membership:alice:team-a".to_owned(),
+            "user:alice".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
 async fn me_missing_user_email() {
     let mut fake = Fake::database();
     fake.team = Some(cached(&team_json(
@@ -461,6 +513,16 @@ async fn block_missing_team_404() {
         StatusCode::NOT_FOUND,
         "Team not found, passed team_id=team-a",
     );
+    assert_eq!(fake.calls(), ["record:team-a".to_owned()]);
+}
+
+#[tokio::test]
+async fn block_record_failure_500() {
+    let mut fake = Fake::database();
+    fake.fault = Fault::Record;
+    let caller = auth(r#"{"user_id":"admin","user_role":"proxy_admin"}"#);
+    let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(fake.calls(), ["record:team-a".to_owned()]);
 }
 
@@ -514,6 +576,28 @@ async fn block_denied() {
     assert_eq!(
         fake.calls(),
         ["record:team-a".to_owned(), "allowed:member".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn block_update_failure_500() {
+    let mut fake = Fake::database();
+    fake.record = Some(row(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"team-admin","role":"admin"}]"#,
+    )));
+    fake.fault = Fault::Update;
+    let caller = auth(r#"{"user_id":"team-admin","user_role":"internal_user"}"#);
+    let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        fake.calls(),
+        [
+            "record:team-a".to_owned(),
+            "allowed:team-admin".to_owned(),
+            "set_blocked:team-a:true".to_owned()
+        ]
     );
 }
 
