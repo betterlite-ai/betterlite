@@ -146,7 +146,7 @@ async fn route_answers_400_for_an_unsafe_path() {
 #[tokio::test]
 async fn route_answers_400_for_a_guard_refusal() {
     let harness = dynamic_harness();
-    harness.guard.refuse("the address is blocked");
+    harness.guard.refuse();
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, body) = call(
         harness.router(),
@@ -160,7 +160,11 @@ async fn route_answers_400_for_a_guard_refusal() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body,
-        "{\"detail\":{\"error\":\"Invalid Langfuse host: the address is blocked\"}}"
+        concat!(
+            "{\"detail\":{\"error\":\"Invalid Langfuse host: URL targets a blocked address (127.0.0.1). ",
+            "If this is a legitimate internal service, add the host to ",
+            "`user_url_allowed_hosts` in litellm_settings.\"}}"
+        )
     );
     assert!(harness.relay.relay_calls().is_empty());
 }

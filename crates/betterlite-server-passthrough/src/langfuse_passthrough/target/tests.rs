@@ -1,10 +1,16 @@
 #![cfg(test)]
 
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
+use async_trait::async_trait;
 use axum::http::header::HOST;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_http::user_url::error::SsrfError;
+use betterlite_http::user_url::error::UserUrlError;
 use rstest::rstest;
 use url::Url;
 
@@ -15,12 +21,11 @@ use super::authorization_header;
 use super::build_target;
 use super::normalize_base;
 use super::validate_path;
-use crate::langfuse_passthrough::UrlGuardError;
 use crate::langfuse_passthrough::UrlGuardPort;
 
 #[derive(Default)]
 struct Guard {
-    answer: Mutex<Option<Result<(String, String), UrlGuardError>>>,
+    answer: Mutex<Option<Result<(String, String), UserUrlError>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -28,17 +33,17 @@ impl Guard {
     fn allow(&self, url: &str, host: &str) {
         self.answer
             .lock()
-            .expect("the guard answer lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .replace(Ok((url.to_owned(), host.to_owned())));
     }
 
-    fn refuse(&self, detail: &str) {
+    fn refuse(&self) {
         self.answer
             .lock()
-            .expect("the guard answer lock")
-            .replace(Err(UrlGuardError::Refused {
-                message: detail.to_owned(),
-            }));
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Err(UserUrlError::Ssrf(SsrfError::BlockedAddress {
+                address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            })));
     }
 
     fn call_log(&self) -> Vec<String> {
@@ -46,21 +51,18 @@ impl Guard {
     }
 }
 
+#[async_trait]
 impl UrlGuardPort for Guard {
-    fn validate_url(&self, url: &str) -> Result<(String, String), UrlGuardError> {
+    async fn validate_url(&self, url: &str) -> Result<(String, String), UserUrlError> {
         self.calls
             .lock()
-            .expect("the guard calls lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(url.to_owned());
         self.answer
             .lock()
-            .expect("the guard answer lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .unwrap_or_else(|| {
-                Err(UrlGuardError::Refused {
-                    message: "the guard was not expected".to_owned(),
-                })
-            })
+            .unwrap_or_else(|| Err(UserUrlError::Ssrf(SsrfError::NoHostname)))
     }
 }
 
@@ -152,8 +154,8 @@ fn base_url_reports_a_parse_error() {
     assert!(error.to_string().starts_with("Invalid Langfuse host: "));
 }
 
-#[test]
-fn target_replaces_the_base_path() {
+#[tokio::test]
+async fn target_replaces_the_base_path() {
     let guard = Guard::default();
     let target = build_target(
         "api/public/projects",
@@ -164,6 +166,7 @@ fn target_replaces_the_base_path() {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(target.url, "https://langfuse.internal/api/public/projects");
     assert!(target.headers.is_empty());
@@ -175,7 +178,8 @@ fn target_replaces_the_base_path() {
 #[case::caret("api/a^b", "https://langfuse.internal/api/a%5Eb")]
 #[case::decoded_question_mark("api/a%3Fb", "https://langfuse.internal/api/a%3Fb")]
 #[case::decoded_hash("api/a%23b", "https://langfuse.internal/api/a%23b")]
-fn target_quotes_the_path(#[case] endpoint: &str, #[case] expected: &str) {
+#[tokio::test]
+async fn target_quotes_the_path(#[case] endpoint: &str, #[case] expected: &str) {
     let guard = Guard::default();
     let target = build_target(
         endpoint,
@@ -186,12 +190,13 @@ fn target_quotes_the_path(#[case] endpoint: &str, #[case] expected: &str) {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(target.url, expected);
 }
 
-#[test]
-fn target_percent_encodes_the_decoded_path() {
+#[tokio::test]
+async fn target_percent_encodes_the_decoded_path() {
     let guard = Guard::default();
     let target = build_target(
         "api/public/projects x",
@@ -202,6 +207,7 @@ fn target_percent_encodes_the_decoded_path() {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(
         target.url,
@@ -209,8 +215,8 @@ fn target_percent_encodes_the_decoded_path() {
     );
 }
 
-#[test]
-fn target_uses_the_guarded_url_and_host_header_for_a_dynamic_host() {
+#[tokio::test]
+async fn target_uses_the_guarded_url_and_host_header_for_a_dynamic_host() {
     let guard = Guard::default();
     guard.allow("http://10.0.0.7/api/public", "langfuse.internal");
     let target = build_target(
@@ -222,6 +228,7 @@ fn target_uses_the_guarded_url_and_host_header_for_a_dynamic_host() {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(target.url, "http://10.0.0.7/api/public");
     assert_eq!(
@@ -239,8 +246,8 @@ fn target_uses_the_guarded_url_and_host_header_for_a_dynamic_host() {
     );
 }
 
-#[test]
-fn target_skips_the_guard_when_a_dynamic_host_is_not_supplied() {
+#[tokio::test]
+async fn target_skips_the_guard_when_a_dynamic_host_is_not_supplied() {
     let guard = Guard::default();
     let target = build_target(
         "api/public",
@@ -251,14 +258,15 @@ fn target_skips_the_guard_when_a_dynamic_host_is_not_supplied() {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(target.url, "http://langfuse.internal/api/public");
     assert!(target.headers.is_empty());
     assert!(guard.call_log().is_empty());
 }
 
-#[test]
-fn target_skips_the_guard_when_validation_is_off() {
+#[tokio::test]
+async fn target_skips_the_guard_when_validation_is_off() {
     let guard = Guard::default();
     let target = build_target(
         "api/public",
@@ -269,16 +277,17 @@ fn target_skips_the_guard_when_validation_is_off() {
         },
         &guard,
     )
+    .await
     .expect("the target builds");
     assert_eq!(target.url, "http://langfuse.internal/api/public");
     assert!(target.headers.is_empty());
     assert!(guard.call_log().is_empty());
 }
 
-#[test]
-fn target_reports_a_guard_refusal() {
+#[tokio::test]
+async fn target_reports_a_guard_refusal() {
     let guard = Guard::default();
-    guard.refuse("the address is blocked");
+    guard.refuse();
     let error = build_target(
         "api/public",
         "http://langfuse.internal",
@@ -288,15 +297,24 @@ fn target_reports_a_guard_refusal() {
         },
         &guard,
     )
+    .await
     .expect_err("the guard refuses");
     assert_eq!(
         error.to_string(),
-        "Invalid Langfuse host: the address is blocked"
+        concat!(
+            "Invalid Langfuse host: URL targets a blocked address (127.0.0.1). ",
+            "If this is a legitimate internal service, add the host to ",
+            "`user_url_allowed_hosts` in litellm_settings."
+        )
     );
+    assert!(matches!(
+        error,
+        TargetError::Rejected(UserUrlError::Ssrf(SsrfError::BlockedAddress { .. }))
+    ));
 }
 
-#[test]
-fn target_rejects_an_unsafe_path_before_the_guard_runs() {
+#[tokio::test]
+async fn target_rejects_an_unsafe_path_before_the_guard_runs() {
     let guard = Guard::default();
     let error = build_target(
         "../secret",
@@ -307,13 +325,14 @@ fn target_rejects_an_unsafe_path_before_the_guard_runs() {
         },
         &guard,
     )
+    .await
     .expect_err("the path is unsafe");
     assert!(matches!(error, TargetError::InvalidPath));
     assert!(guard.call_log().is_empty());
 }
 
-#[test]
-fn target_reports_a_base_that_does_not_parse() {
+#[tokio::test]
+async fn target_reports_a_base_that_does_not_parse() {
     let guard = Guard::default();
     let error = build_target(
         "api/public",
@@ -324,6 +343,7 @@ fn target_reports_a_base_that_does_not_parse() {
         },
         &guard,
     )
+    .await
     .expect_err("the host does not parse");
     assert!(matches!(error, TargetError::Parse { .. }));
 }

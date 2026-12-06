@@ -4,12 +4,12 @@ use axum::http::header::HOST;
 use axum::http::header::InvalidHeaderValue;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_http::user_url::error::UserUrlError;
 use percent_encoding::percent_decode_str;
 use thiserror::Error;
 use url::ParseError;
 use url::Url;
 
-use super::UrlGuardError;
 use super::UrlGuardPort;
 
 const NONE_TEXT: &str = "None";
@@ -38,11 +38,8 @@ pub enum TargetError {
         #[source]
         source: ParseError,
     },
-    #[error("Invalid Langfuse host: {source}")]
-    Rejected {
-        #[source]
-        source: UrlGuardError,
-    },
+    #[error("Invalid Langfuse host: {0}")]
+    Rejected(#[from] UserUrlError),
     #[error("Invalid Langfuse host")]
     InvalidHost,
     #[error("Langfuse host must not include credentials")]
@@ -54,7 +51,7 @@ pub enum TargetError {
 }
 
 // _build_langfuse_proxy_target: the checked path over the checked host, SSRF-checked only for a dynamic host
-pub fn build_target(
+pub async fn build_target(
     endpoint: &str,
     base: &str,
     policy: TargetPolicy,
@@ -66,9 +63,7 @@ pub fn build_target(
     url.set_path(&path.replace('%', "%25"));
     let mut headers = HeaderMap::new();
     let target = if policy.dynamic_host_supplied && policy.user_url_validation {
-        let (target, host_header) = guard
-            .validate_url(url.as_str())
-            .map_err(|source| TargetError::Rejected { source })?;
+        let (target, host_header) = guard.validate_url(url.as_str()).await?;
         let host = HeaderValue::from_str(&host_header).map_err(TargetError::HostHeader)?;
         headers.insert(HOST, host);
         target

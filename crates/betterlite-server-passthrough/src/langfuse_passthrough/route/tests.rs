@@ -4,8 +4,11 @@ mod answers;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -27,6 +30,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_exception::ProxyExceptionInit;
+use betterlite_http::user_url::error::SsrfError;
+use betterlite_http::user_url::error::UserUrlError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -40,7 +45,6 @@ use crate::langfuse_passthrough::LangfuseRelay;
 use crate::langfuse_passthrough::LangfuseRelayCall;
 use crate::langfuse_passthrough::LoggingSettingsPort;
 use crate::langfuse_passthrough::SecretPort;
-use crate::langfuse_passthrough::UrlGuardError;
 use crate::langfuse_passthrough::UrlGuardPort;
 
 #[derive(Deserialize)]
@@ -197,12 +201,12 @@ impl SecretPort for FakeSecrets {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         self.lookups
             .lock()
-            .expect("the secret lookups lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(name.to_owned());
         let failure = self
             .failure
             .lock()
-            .expect("the secret failure lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(detail) = failure {
             return Err(SecretLookupError::EnvironmentVariableMissing { name: detail });
@@ -210,7 +214,7 @@ impl SecretPort for FakeSecrets {
         Ok(self
             .values
             .lock()
-            .expect("the secret values lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .cloned()
             .flatten())
@@ -219,7 +223,7 @@ impl SecretPort for FakeSecrets {
 
 #[derive(Default)]
 struct FakeGuard {
-    answer: Mutex<Option<Result<(String, String), UrlGuardError>>>,
+    answer: Mutex<Option<Result<(String, String), UserUrlError>>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -227,17 +231,17 @@ impl FakeGuard {
     fn allow(&self, url: &str, host: &str) {
         self.answer
             .lock()
-            .expect("the guard answer lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .replace(Ok((url.to_owned(), host.to_owned())));
     }
 
-    fn refuse(&self, detail: &str) {
+    fn refuse(&self) {
         self.answer
             .lock()
-            .expect("the guard answer lock")
-            .replace(Err(UrlGuardError::Refused {
-                message: detail.to_owned(),
-            }));
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Err(UserUrlError::Ssrf(SsrfError::BlockedAddress {
+                address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            })));
     }
 
     fn call_log(&self) -> Vec<String> {
@@ -245,21 +249,18 @@ impl FakeGuard {
     }
 }
 
+#[async_trait]
 impl UrlGuardPort for FakeGuard {
-    fn validate_url(&self, url: &str) -> Result<(String, String), UrlGuardError> {
+    async fn validate_url(&self, url: &str) -> Result<(String, String), UserUrlError> {
         self.calls
             .lock()
-            .expect("the guard calls lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(url.to_owned());
         self.answer
             .lock()
-            .expect("the guard answer lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .unwrap_or_else(|| {
-                Err(UrlGuardError::Refused {
-                    message: "the guard was not expected".to_owned(),
-                })
-            })
+            .unwrap_or_else(|| Err(UserUrlError::Ssrf(SsrfError::NoHostname)))
     }
 }
 
@@ -439,6 +440,22 @@ async fn route_answers_method_not_allowed_for_another_method() {
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert!(body.is_empty());
+    assert!(harness.relay.relay_calls().is_empty());
+}
+
+#[rstest]
+#[case::bare_prefix("/langfuse")]
+#[case::trailing_slash("/langfuse/")]
+#[tokio::test]
+async fn route_answers_404_for_the_empty_prefix(#[case] uri: &str) {
+    let harness = Harness::default();
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, _) = call(
+        harness.router(),
+        request(Method::GET, uri, Some(&authorization)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(harness.relay.relay_calls().is_empty());
 }
 

@@ -14,9 +14,9 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_http::user_url::error::UserUrlError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
-use thiserror::Error;
 
 // the proxy key check, user_api_key_auth, called with the Bearer key the Langfuse Basic header carried
 #[async_trait]
@@ -38,16 +38,10 @@ pub trait SecretPort: Send + Sync {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError>;
 }
 
-// validate_url's refusal, typed so a caller can match it instead of reading text
-#[derive(Clone, Debug, Error)]
-pub enum UrlGuardError {
-    #[error("{message}")]
-    Refused { message: String },
-}
-
-// validate_url under user_url_validation: the URL to call and its Host header, or the refusal
+// validate_url under user_url_validation: the URL to call and its Host header, or B5082's typed refusal
+#[async_trait]
 pub trait UrlGuardPort: Send + Sync {
-    fn validate_url(&self, url: &str) -> Result<(String, String), UrlGuardError>;
+    async fn validate_url(&self, url: &str) -> Result<(String, String), UserUrlError>;
 }
 
 pub struct LangfuseRelayCall<'call> {

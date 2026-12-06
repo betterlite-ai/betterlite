@@ -56,7 +56,7 @@ async fn handle(
 ) -> Result<Response, LangfuseError> {
     let auth = authenticate(deps, request).await?;
     let settings = request_settings(deps, &auth)?;
-    let built = target_with_headers(deps, endpoint, &settings)?;
+    let built = target_with_headers(deps, endpoint, &settings).await?;
     let query = query_params(request.uri().query());
     deps.relay
         .relay(LangfuseRelayCall {
@@ -108,7 +108,7 @@ fn request_settings(
     })
 }
 
-fn target_with_headers(
+async fn target_with_headers(
     deps: &LangfuseDeps,
     endpoint: &str,
     settings: &RequestSettings,
@@ -122,6 +122,7 @@ fn target_with_headers(
         },
         deps.url_guard.as_ref(),
     )
+    .await
     .map_err(|error| LangfuseError::Target(Box::new(error)))?;
     let authorization = target::authorization_header(
         settings.keys.public_key.as_deref(),

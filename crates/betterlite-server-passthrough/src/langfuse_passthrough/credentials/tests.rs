@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use rstest::rstest;
@@ -47,7 +48,7 @@ impl SecretPort for FakeSecrets {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
         self.lookups
             .lock()
-            .expect("the secret lookups lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(name.to_owned());
         if let Some(detail) = self.failure.as_deref() {
             return Err(SecretLookupError::EnvironmentVariableMissing {
