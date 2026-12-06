@@ -114,7 +114,10 @@ async fn handle(
     }
 }
 
-fn respond<T: Serialize>(result: Result<T, UpdateError>) -> Response {
+fn respond<T>(result: Result<T, UpdateError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(error) => failure(&error),

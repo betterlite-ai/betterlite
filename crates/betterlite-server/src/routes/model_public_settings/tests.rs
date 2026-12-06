@@ -80,12 +80,12 @@ async fn invoke(
     auth: Option<AuthContext>,
     body: &'static [u8],
 ) -> Response {
-    handle(
+    Box::pin(handle(
         State(Arc::clone(settings)),
         Extension(operation),
         auth.map(Extension),
         Bytes::from_static(body),
-    )
+    ))
     .await
 }
 

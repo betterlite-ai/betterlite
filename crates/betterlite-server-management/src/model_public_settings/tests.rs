@@ -48,7 +48,7 @@ impl MemoryStore {
     }
 
     fn stored_section(&self) -> BTreeMap<String, JsonData> {
-        let Some(JsonData::Object(fields)) = self.stored().expect("a saved section") else {
+        let JsonData::Object(fields) = self.stored().expect("a saved section") else {
             panic!("the section is not an object");
         };
         fields

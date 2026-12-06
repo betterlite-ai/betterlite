@@ -4,12 +4,10 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
+use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
 
-fn load_from(
-    source: &str,
-    environment: &[(&str, &str)],
-) -> Result<crate::sections::model_public_settings::Settings, ConfigError> {
+fn load_from(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup = environment
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -20,7 +18,7 @@ fn load_from(
         .model_public_settings)
 }
 
-fn load(source: &str) -> Result<crate::sections::model_public_settings::Settings, ConfigError> {
+fn load(source: &str) -> Result<Settings, ConfigError> {
     load_from(source, &[])
 }
 
