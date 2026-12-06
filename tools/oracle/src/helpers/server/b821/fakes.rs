@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 
 use betterlite_server_management::access_group_read::database::AccessGroupReadDatabase;
 use betterlite_server_management::access_group_read::protocols::error::AccessGroupStoreError;
@@ -15,28 +16,30 @@ pub(super) struct FakeDatabase {
 }
 
 impl AccessGroupReadDatabase for FakeDatabase {
-    async fn list_newest_first(&self) -> Result<Vec<AccessGroupRecord>, AccessGroupStoreError> {
+    fn list_newest_first(
+        &self,
+    ) -> impl Future<Output = Result<Vec<AccessGroupRecord>, AccessGroupStoreError>> + Send {
         let mut groups = self.groups.clone();
         groups.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-        Ok(groups)
+        ready(Ok(groups))
     }
 
-    async fn find_by_id(
+    fn find_by_id(
         &self,
         access_group_id: &str,
-    ) -> Result<Option<AccessGroupRecord>, AccessGroupStoreError> {
-        Ok(self
+    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupStoreError>> + Send {
+        ready(Ok(self
             .groups
             .iter()
             .find(|group| group.access_group_id == access_group_id)
-            .cloned())
+            .cloned()))
     }
 
-    async fn find_teams(
+    fn find_teams(
         &self,
         filter: &TeamWhere,
-    ) -> Result<Vec<TeamRecord>, AccessGroupStoreError> {
-        match filter {
+    ) -> impl Future<Output = Result<Vec<TeamRecord>, AccessGroupStoreError>> + Send {
+        ready(match filter {
             TeamWhere::CarryingAnyOrIdIn { groups, ids } => Ok(self
                 .teams
                 .iter()
@@ -53,7 +56,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
             TeamWhere::IdIn(_) | TeamWhere::CarryingAny(_) => {
                 Err(AccessGroupStoreError::RecordNotFound)
             }
-        }
+        })
     }
 }
 
@@ -68,14 +71,14 @@ pub(super) struct FakeNameStore {
 // Every batch answers from its own map; only the category differs
 macro_rules! name_batch {
     ($method:ident, $field:ident) => {
-        async fn $method(
+        fn $method(
             &self,
             ids: BTreeSet<String>,
-        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-            Ok(ids
+        ) -> impl Future<Output = Result<BTreeMap<String, String>, DisplayNameError>> + Send {
+            ready(Ok(ids
                 .iter()
                 .filter_map(|id| self.$field.get(id).map(|name| (id.clone(), name.clone())))
-                .collect())
+                .collect()))
         }
     };
 }

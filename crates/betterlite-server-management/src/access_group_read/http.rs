@@ -5,7 +5,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_server_base::auth_context::AuthContext;
 
@@ -43,20 +43,26 @@ where
 fn admitted<Database, Names>(
     state: &AccessGroupReadState<Database, Names>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<&Database, Response>
+) -> Result<&Database, Box<Response>>
 where
     Database: AccessGroupReadDatabase + 'static,
 {
     let Some(Extension(context)) = caller else {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
+        return Err(Box::new(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        ));
     };
     if let Err(error) = require_admin_view(&context.principal) {
-        return Err(error.into_response());
+        return Err(Box::new(error.into_response()));
     }
-    match state.database.as_ref() {
-        Some(database) => Ok(database),
-        None => Err(AccessGroupReadError::DatabaseNotConnected.into_response()),
-    }
+    state.database.as_ref().map_or_else(
+        || {
+            Err(Box::new(
+                AccessGroupReadError::DatabaseNotConnected.into_response(),
+            ))
+        },
+        Ok,
+    )
 }
 
 async fn list_groups<Database, Names>(
@@ -69,7 +75,7 @@ where
 {
     let database = match admitted(&state, caller) {
         Ok(database) => database,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let records = match database.list_newest_first().await {
         Ok(records) => records,
@@ -92,16 +98,16 @@ where
 {
     let database = match admitted(&state, caller) {
         Ok(database) => database,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let record = match database.find_by_id(&access_group_id).await {
         Ok(record) => record,
         Err(error) => return AccessGroupReadError::Store(error).into_response(),
     };
-    let Some(record) = record else {
+    let Some(found) = record else {
         return AccessGroupReadError::NotFound { access_group_id }.into_response();
     };
-    let mut responses = match responses_for(database, &state.names, from_ref(&record)).await {
+    let mut responses = match responses_for(database, &state.names, from_ref(&found)).await {
         Ok(responses) => responses,
         Err(error) => return error.into_response(),
     };

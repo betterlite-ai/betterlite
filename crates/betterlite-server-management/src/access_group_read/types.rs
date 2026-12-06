@@ -103,10 +103,10 @@ fn optional_text(
     value: Option<&Json>,
     field: &str,
 ) -> Result<Option<String>, AccessGroupRequestError> {
-    let Some(value) = value else {
+    let Some(given) = value else {
         return Ok(None);
     };
-    match value {
+    match given {
         Json::Null => Ok(None),
         Json::Text(text) => Ok(Some(text.clone())),
         Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
@@ -119,13 +119,13 @@ fn optional_text_list(
     value: Option<&Json>,
     field: &str,
 ) -> Result<Option<Vec<String>>, AccessGroupRequestError> {
-    let Some(value) = value else {
+    let Some(given) = value else {
         return Ok(None);
     };
-    if let Json::Null = value {
+    if matches!(given, Json::Null) {
         return Ok(None);
     }
-    let Json::List(items) = value else {
+    let Json::List(items) = given else {
         return Err(validation(field, "list of strings"));
     };
     let mut names = Vec::with_capacity(items.len());

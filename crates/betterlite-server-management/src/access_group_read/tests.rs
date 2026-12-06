@@ -10,6 +10,7 @@ use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use axum::body::to_bytes;
 use axum::response::IntoResponse as _;
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -26,7 +27,7 @@ use crate::access_group_read::cache::{cache_access_group_record, record_to_acces
 use crate::access_group_read::database::{AccessGroupReadDatabase as _, PostgresAccessGroupRead};
 use crate::access_group_read::error::AccessGroupReadError;
 use crate::access_group_read::guard::require_proxy_admin;
-use crate::access_group_read::names::{DisplayNames, GroupDisplayNames};
+use crate::access_group_read::names::{DisplayNames, GroupDisplayNames as _};
 use crate::access_group_read::projection::{
     ResourceNames, attached_team_ids_by_group, record_to_response,
 };
@@ -138,19 +139,19 @@ async fn list_order_and_empty() {
         .map(|row| text_of(field(row, "access_group_id")))
         .collect();
     assert_eq!(order, vec!["g2", "g1"]);
-    let (status, alias_body) = call(
+    let (alias_status, alias_body) = call(
         Arc::clone(&state),
         "/v1/unified_access_group",
         &caller("proxy_admin"),
     )
     .await;
-    assert_eq!(status, 200);
+    assert_eq!(alias_status, 200);
     assert_eq!(alias_body, body);
 
     let empty = read_state(Some(FakeDatabase::default()), FakeNameStore::default());
-    let (status, body) = call(empty, "/v1/access_group", &caller("proxy_admin")).await;
-    assert_eq!(status, 200);
-    assert_eq!(body, Json::List(Vec::new()));
+    let (empty_status, empty_body) = call(empty, "/v1/access_group", &caller("proxy_admin")).await;
+    assert_eq!(empty_status, 200);
+    assert_eq!(empty_body, Json::List(Vec::new()));
 }
 
 #[rstest]
@@ -162,24 +163,25 @@ async fn missing_group(#[case] missing: &str) {
         Some(database(vec![group("g1")], Vec::new())),
         FakeNameStore::default(),
     );
-    let (status, body) = call(Arc::clone(&state), missing, &caller("proxy_admin")).await;
-    assert_eq!(status, 404, "{missing}");
+    let (missing_status, missing_body) =
+        call(Arc::clone(&state), missing, &caller("proxy_admin")).await;
+    assert_eq!(missing_status, 404, "{missing}");
     assert_eq!(
-        field(&body, "detail"),
+        field(&missing_body, "detail"),
         &Json::Text("Access group 'missing' not found".to_owned())
     );
-    let (status, body) = call(
+    let (found_status, found_body) = call(
         Arc::clone(&state),
         "/v1/access_group/g1",
         &caller("proxy_admin"),
     )
     .await;
-    assert_eq!(status, 200);
-    assert_eq!(body, fixture(G1_BODY));
-    let (status, aliased) =
+    assert_eq!(found_status, 200);
+    assert_eq!(found_body, fixture(G1_BODY));
+    let (aliased_status, aliased) =
         call(state, "/v1/unified_access_group/g1", &caller("proxy_admin")).await;
-    assert_eq!(status, 200);
-    assert_eq!(aliased, body);
+    assert_eq!(aliased_status, 200);
+    assert_eq!(aliased, found_body);
 }
 
 fn mirror_record() -> AccessGroupRecord {
@@ -510,7 +512,16 @@ async fn key_hash_and_alias_projection() {
 #[case::keys(Failure::Keys)]
 #[tokio::test]
 async fn enrichment_failure_propagates(#[case] failure: Failure) {
-    let base = database(vec![group("g1")], Vec::new());
+    let mut record = group("g1");
+    match failure {
+        Failure::Mcp => record.access_mcp_server_ids = Some(vec!["m1".to_owned()]),
+        Failure::Agents => record.access_agent_ids = Some(vec!["a1".to_owned()]),
+        Failure::Keys => record.assigned_key_ids = Some(vec!["k1".to_owned()]),
+        Failure::None | Failure::List | Failure::Find | Failure::Teams => {
+            panic!("the case names a display-name batch")
+        }
+    }
+    let base = database(vec![record], Vec::new());
     let names = FakeNameStore {
         mcp: BTreeMap::new(),
         agents: BTreeMap::new(),
@@ -526,14 +537,14 @@ async fn enrichment_failure_propagates(#[case] failure: Failure) {
         failure: Failure::Teams,
         ..database(vec![group("g1")], Vec::new())
     };
-    let error = responses_for(
+    let team_error = responses_for(
         &failing,
         &display_names(FakeNameStore::default()),
         &failing.groups,
     )
     .await
     .expect_err("the failing team read is reported");
-    assert!(matches!(error, AccessGroupReadError::Store(_)));
+    assert!(matches!(team_error, AccessGroupReadError::Store(_)));
 }
 
 fn failing_database(failure: Failure) -> FakeDatabase {
@@ -563,7 +574,9 @@ async fn database_failure_reaches_http() {
         failure: Failure::Mcp,
         counters: Arc::new(Counters::default()),
     };
-    let state = read_state(Some(database(vec![group("g1")], Vec::new())), names);
+    let mut record = group("g1");
+    record.access_mcp_server_ids = Some(vec!["m1".to_owned()]);
+    let state = read_state(Some(database(vec![record], Vec::new())), names);
     fails_with_internal(state, "/v1/access_group").await;
     fails_with_internal(
         read_state(
@@ -655,7 +668,12 @@ fn request_shape_rejects_wrong_types() {
     let wrong_name =
         serde_json::from_str::<AccessGroupCreateRequest>(r#"{"access_group_name": 3}"#)
             .unwrap_err();
-    assert!(wrong_name.to_string().contains("access_group_name"));
+    assert!(
+        wrong_name
+            .to_string()
+            .starts_with("invalid type: integer `3`, expected a string"),
+        "{wrong_name}"
+    );
 }
 
 #[rstest]
@@ -793,7 +811,7 @@ async fn unknown_teams_is_a_bad_request() {
         .expect_err("the missing ids are reported");
     let response = error.into_response();
     assert_eq!(response.status().as_u16(), 400);
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the body reads");
     let body = serde_json::from_slice::<Json>(&bytes).expect("the body is JSON");

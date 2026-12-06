@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -95,36 +96,38 @@ fn teams_matching(teams: &[TeamRecord], filter: &TeamWhere) -> Vec<TeamRecord> {
 }
 
 impl AccessGroupReadDatabase for FakeDatabase {
-    async fn list_newest_first(&self) -> Result<Vec<AccessGroupRecord>, AccessGroupStoreError> {
+    fn list_newest_first(
+        &self,
+    ) -> impl Future<Output = Result<Vec<AccessGroupRecord>, AccessGroupStoreError>> + Send {
         self.counters.list.fetch_add(1, Ordering::SeqCst);
         if self.failure == Failure::List {
-            return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
+            return ready(Err(AccessGroupStoreError::Database(DbError::NoDbConnected)));
         }
-        Ok(self.groups.clone())
+        ready(Ok(self.groups.clone()))
     }
 
-    async fn find_by_id(
+    fn find_by_id(
         &self,
         access_group_id: &str,
-    ) -> Result<Option<AccessGroupRecord>, AccessGroupStoreError> {
+    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupStoreError>> + Send {
         self.counters.find.fetch_add(1, Ordering::SeqCst);
         if self.failure == Failure::Find {
-            return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
+            return ready(Err(AccessGroupStoreError::Database(DbError::NoDbConnected)));
         }
-        Ok(self
+        ready(Ok(self
             .groups
             .iter()
             .find(|group| group.access_group_id == access_group_id)
-            .cloned())
+            .cloned()))
     }
 
-    async fn find_teams(&self, filter: &TeamWhere) -> TeamRows {
+    fn find_teams(&self, filter: &TeamWhere) -> impl Future<Output = TeamRows> + Send {
         self.counters.teams.fetch_add(1, Ordering::SeqCst);
         *self.counters.team_filter.lock().expect("team filter") = Some(filter.clone());
         if self.failure == Failure::Teams {
-            return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
+            return ready(Err(AccessGroupStoreError::Database(DbError::NoDbConnected)));
         }
-        Ok(teams_matching(&self.teams, filter))
+        ready(Ok(teams_matching(&self.teams, filter)))
     }
 }
 
@@ -140,19 +143,19 @@ pub(crate) struct FakeNameStore {
 // Every batch counts its call and answers from its own map; only the category differs
 macro_rules! name_batch {
     ($method:ident, $field:ident, $counter:ident, $ids:ident, $fail:ident, $message:literal) => {
-        async fn $method(
+        fn $method(
             &self,
             ids: BTreeSet<String>,
-        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+        ) -> impl Future<Output = Result<BTreeMap<String, String>, DisplayNameError>> + Send {
             self.counters.$counter.fetch_add(1, Ordering::SeqCst);
             *self.counters.$ids.lock().expect($message) = ids.iter().cloned().collect();
             if self.failure == Failure::$fail {
-                return Err(DisplayNameError::Database(DbError::NoDbConnected));
+                return ready(Err(DisplayNameError::Database(DbError::NoDbConnected)));
             }
-            Ok(ids
+            ready(Ok(ids
                 .iter()
                 .filter_map(|id| self.$field.get(id).map(|name| (id.clone(), name.clone())))
-                .collect())
+                .collect()))
         }
     };
 }
@@ -238,24 +241,27 @@ pub(crate) struct FakeTeamTable {
 }
 
 impl TeamTable for FakeTeamTable {
-    async fn find(&self, _team_id: &str) -> Result<Option<TeamRecord>, AccessGroupStoreError> {
-        Err(AccessGroupStoreError::RecordNotFound)
+    fn find(
+        &self,
+        _team_id: &str,
+    ) -> impl Future<Output = Result<Option<TeamRecord>, AccessGroupStoreError>> + Send {
+        ready(Err(AccessGroupStoreError::RecordNotFound))
     }
 
-    async fn find_many(&self, filter: &TeamWhere) -> TeamRows {
+    fn find_many(&self, filter: &TeamWhere) -> impl Future<Output = TeamRows> + Send {
         self.filters
             .lock()
             .expect("team filters")
             .push(filter.clone());
-        Ok(teams_matching(&self.teams, filter))
+        ready(Ok(teams_matching(&self.teams, filter)))
     }
 
-    async fn set_access_group_ids(
+    fn set_access_group_ids(
         &self,
         _team_id: &str,
         _ids: &[String],
-    ) -> Result<(), AccessGroupStoreError> {
-        Err(AccessGroupStoreError::RecordNotFound)
+    ) -> impl Future<Output = Result<(), AccessGroupStoreError>> + Send {
+        ready(Err(AccessGroupStoreError::RecordNotFound))
     }
 }
 
@@ -266,19 +272,19 @@ pub(crate) struct RecordingCache {
 }
 
 impl AccessGroupRecordCache for RecordingCache {
-    async fn cache_access_group(
+    fn cache_access_group(
         &self,
         access_group_id: &str,
         table: &AccessGroupTable,
-    ) -> Result<(), InvalidationError> {
+    ) -> impl Future<Output = Result<(), InvalidationError>> + Send {
         if self.fail {
-            return Err(InvalidationError::Timestamp(Decimal::from(1)));
+            return ready(Err(InvalidationError::Timestamp(Decimal::from(1))));
         }
         self.calls
             .lock()
             .expect("cache calls")
             .push((access_group_id.to_owned(), table.clone()));
-        Ok(())
+        ready(Ok(()))
     }
 }
 

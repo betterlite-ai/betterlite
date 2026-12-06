@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) calls: Vec<Call>,
 }
 
