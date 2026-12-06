@@ -149,12 +149,8 @@ async def resolved_step(
     if scope.organization_ids is not None:
         organization_ids = list[JsonValue](scope.organization_ids)
     # LiteLLM stores the metadata in a MappingProxyType, which pydantic's JsonValue refuses.
-    metadata: JsonValue = JSON.validate_python(
-        {
-            organization_id: dict(alias)
-            for organization_id, alias in scope.organization_metadata.items()
-        }
-    )
+    plain_metadata = dict(scope.organization_metadata)
+    metadata: JsonValue = JSON.validate_python(plain_metadata)
     payload: dict[str, JsonValue] = {
         "organization_ids": organization_ids,
         "metadata": metadata,
