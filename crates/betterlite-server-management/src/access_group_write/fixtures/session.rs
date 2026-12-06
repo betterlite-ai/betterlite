@@ -3,13 +3,18 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::records::{
-    AccessGroupChanges, AccessGroupRecord, FieldWrite, NewAccessGroup,
+    AccessGroupChanges, AccessGroupRecord, FieldWrite, KeyRecord, NewAccessGroup, TeamRecord,
 };
+use crate::access_group_read::protocols::tables::TeamWhere;
 
+use crate::access_group_write::effects::{MemberTarget, MembershipDirection};
 use crate::access_group_write::error::AccessGroupWriteError;
-use crate::access_group_write::session::WriteSession;
+use crate::access_group_write::session::{WriteSession, without_group};
 
-use super::session_reads::carries;
+use super::session_reads::{
+    GroupKey, apply_memberships, assign, carries, group_where, keys_carrying, teams_matching,
+    unknown_teams,
+};
 use super::state::{CREATED_AT, FakeScript, FakeState, NEW_GROUP_ID, UPDATED_AT, pinned};
 
 pub(super) fn lock_state(state: &Mutex<FakeState>) -> MutexGuard<'_, FakeState> {
@@ -25,6 +30,47 @@ pub struct FakeSession<'state> {
 }
 
 impl WriteSession for FakeSession<'_> {
+    fn find_by_id(
+        &self,
+        access_group_id: &str,
+    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupWriteError>> + Send {
+        let key = GroupKey::Id(access_group_id);
+        ready(Ok(group_where(&lock_state(self.state), key)))
+    }
+
+    fn find_by_name(
+        &self,
+        access_group_name: &str,
+    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupWriteError>> + Send {
+        let key = GroupKey::Name(access_group_name);
+        ready(Ok(group_where(&lock_state(self.state), key)))
+    }
+
+    fn require_teams_exist(
+        &self,
+        team_ids: &[String],
+    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
+        let missing = unknown_teams(&lock_state(self.state), team_ids);
+        ready(match missing {
+            Some(team_ids) => Err(AccessGroupWriteError::UnknownTeams { team_ids }),
+            None => Ok(()),
+        })
+    }
+
+    fn find_teams(
+        &self,
+        filter: &TeamWhere,
+    ) -> impl Future<Output = Result<Vec<TeamRecord>, AccessGroupWriteError>> + Send {
+        ready(Ok(teams_matching(&lock_state(self.state), filter)))
+    }
+
+    fn find_keys_carrying(
+        &self,
+        access_group_id: &str,
+    ) -> impl Future<Output = Result<Vec<KeyRecord>, AccessGroupWriteError>> + Send {
+        ready(Ok(keys_carrying(&lock_state(self.state), access_group_id)))
+    }
+
     fn create_group(
         &self,
         new: &NewAccessGroup,
@@ -74,31 +120,7 @@ impl WriteSession for FakeSession<'_> {
             )));
         };
         let mut record = existing.clone();
-        if let Some(name) = &changes.access_group_name {
-            record.access_group_name = name.clone();
-        }
-        match &changes.description {
-            FieldWrite::Unchanged => {}
-            FieldWrite::Null => record.description = None,
-            FieldWrite::Set(text) => record.description = Some(text.clone()),
-        }
-        if let Some(list) = &changes.access_model_names {
-            record.access_model_names = Some(list.clone());
-        }
-        if let Some(list) = &changes.access_mcp_server_ids {
-            record.access_mcp_server_ids = Some(list.clone());
-        }
-        if let Some(list) = &changes.access_agent_ids {
-            record.access_agent_ids = Some(list.clone());
-        }
-        if let Some(list) = &changes.assigned_team_ids {
-            record.assigned_team_ids = Some(list.clone());
-        }
-        if let Some(list) = &changes.assigned_key_ids {
-            record.assigned_key_ids = Some(list.clone());
-        }
-        record.updated_by = changes.updated_by.clone();
-        record.updated_at = pinned(UPDATED_AT);
+        apply_changes(&mut record, changes);
         if let Some(slot) = state.groups.get_mut(index) {
             *slot = record.clone();
         }
@@ -123,103 +145,34 @@ impl WriteSession for FakeSession<'_> {
         ready(Ok(()))
     }
 
-    fn set_team_groups(
+    fn set_owner_groups(
         &self,
-        team_id: &str,
+        target: MemberTarget,
+        owner: &str,
         ids: &[String],
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
         let mut state = lock_state(self.state);
-        let Some(team) = state.teams.iter_mut().find(|team| team.team_id == team_id) else {
-            return ready(Err(AccessGroupWriteError::from(
-                AccessGroupStoreError::RecordNotFound,
-            )));
+        let assigned = match target {
+            MemberTarget::Team => assign(&mut state.teams, owner, ids),
+            MemberTarget::Key => assign(&mut state.keys, owner, ids),
         };
-        team.access_group_ids = Some(ids.to_vec());
-        ready(Ok(()))
+        ready(assigned)
     }
 
-    fn set_key_groups(
+    fn change_membership(
         &self,
-        token: &str,
-        ids: &[String],
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
-        let mut state = lock_state(self.state);
-        let Some(key) = state.keys.iter_mut().find(|key| key.token == token) else {
-            return ready(Err(AccessGroupWriteError::from(
-                AccessGroupStoreError::RecordNotFound,
-            )));
-        };
-        key.access_group_ids = Some(ids.to_vec());
-        ready(Ok(()))
-    }
-
-    fn add_teams(
-        &self,
+        target: MemberTarget,
+        direction: MembershipDirection,
         access_group_id: &str,
         ids: &[String],
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
         let mut state = lock_state(self.state);
-        for team_id in ids {
-            let Some(team) = state.teams.iter_mut().find(|team| &team.team_id == team_id) else {
-                continue;
-            };
-            if let Some(groups) = groups_with_added(team.access_group_ids.clone(), access_group_id)
-            {
-                team.access_group_ids = Some(groups);
+        match target {
+            MemberTarget::Team => {
+                apply_memberships(&mut state.teams, ids, access_group_id, direction);
             }
-        }
-        ready(Ok(()))
-    }
-
-    fn remove_teams(
-        &self,
-        access_group_id: &str,
-        ids: &[String],
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
-        let mut state = lock_state(self.state);
-        for team_id in ids {
-            let Some(team) = state.teams.iter_mut().find(|team| &team.team_id == team_id) else {
-                continue;
-            };
-            if let Some(groups) =
-                groups_with_removed(team.access_group_ids.clone(), access_group_id)
-            {
-                team.access_group_ids = Some(groups);
-            }
-        }
-        ready(Ok(()))
-    }
-
-    fn add_keys(
-        &self,
-        access_group_id: &str,
-        ids: &[String],
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
-        let mut state = lock_state(self.state);
-        for token in ids {
-            let Some(key) = state.keys.iter_mut().find(|key| &key.token == token) else {
-                continue;
-            };
-            if let Some(groups) = groups_with_added(key.access_group_ids.clone(), access_group_id) {
-                key.access_group_ids = Some(groups);
-            }
-        }
-        ready(Ok(()))
-    }
-
-    fn remove_keys(
-        &self,
-        access_group_id: &str,
-        ids: &[String],
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
-        let mut state = lock_state(self.state);
-        for token in ids {
-            let Some(key) = state.keys.iter_mut().find(|key| &key.token == token) else {
-                continue;
-            };
-            if let Some(groups) = groups_with_removed(key.access_group_ids.clone(), access_group_id)
-            {
-                key.access_group_ids = Some(groups);
+            MemberTarget::Key => {
+                apply_memberships(&mut state.keys, ids, access_group_id, direction);
             }
         }
         ready(Ok(()))
@@ -230,54 +183,46 @@ impl WriteSession for FakeSession<'_> {
         access_group_id: &str,
     ) -> impl Future<Output = Result<Vec<String>, AccessGroupWriteError>> + Send {
         let mut state = lock_state(self.state);
-        let carrying: Vec<String> = state
-            .agents
-            .iter()
-            .filter(|agent| carries(&agent.access_group_ids, access_group_id))
-            .map(|agent| agent.agent_id.clone())
-            .collect();
-        for agent_id in &carrying {
-            let Some(agent) = state
-                .agents
-                .iter_mut()
-                .find(|agent| &agent.agent_id == agent_id)
-            else {
+        let mut detached = Vec::new();
+        for agent in &mut state.agents {
+            if !carries(&agent.access_group_ids, access_group_id) {
                 continue;
-            };
+            }
+            detached.push(agent.agent_id.clone());
             agent.access_group_ids = Some(without_group(
                 agent.access_group_ids.as_deref(),
                 access_group_id,
             ));
         }
-        ready(Ok(carrying))
+        ready(Ok(detached))
     }
 }
 
-fn without_group(groups: Option<&[String]>, access_group_id: &str) -> Vec<String> {
-    groups
-        .unwrap_or_default()
-        .iter()
-        .filter(|id| id.as_str() != access_group_id)
-        .cloned()
-        .collect()
-}
-
-fn groups_with_added(existing: Option<Vec<String>>, access_group_id: &str) -> Option<Vec<String>> {
-    let mut groups = existing.unwrap_or_default();
-    if groups.iter().any(|id| id.as_str() == access_group_id) {
-        return None;
+// The columns a PUT moves before the row is stored, in LiteLLM's exclude_unset order
+fn apply_changes(record: &mut AccessGroupRecord, changes: &AccessGroupChanges) {
+    if let Some(name) = &changes.access_group_name {
+        record.access_group_name = name.clone();
     }
-    groups.push(access_group_id.to_owned());
-    Some(groups)
-}
-
-fn groups_with_removed(
-    existing: Option<Vec<String>>,
-    access_group_id: &str,
-) -> Option<Vec<String>> {
-    let groups = existing?;
-    if !groups.iter().any(|id| id.as_str() == access_group_id) {
-        return None;
+    match &changes.description {
+        FieldWrite::Unchanged => {}
+        FieldWrite::Null => record.description = None,
+        FieldWrite::Set(text) => record.description = Some(text.clone()),
     }
-    Some(without_group(Some(&groups), access_group_id))
+    if let Some(list) = &changes.access_model_names {
+        record.access_model_names = Some(list.clone());
+    }
+    if let Some(list) = &changes.access_mcp_server_ids {
+        record.access_mcp_server_ids = Some(list.clone());
+    }
+    if let Some(list) = &changes.access_agent_ids {
+        record.access_agent_ids = Some(list.clone());
+    }
+    if let Some(list) = &changes.assigned_team_ids {
+        record.assigned_team_ids = Some(list.clone());
+    }
+    if let Some(list) = &changes.assigned_key_ids {
+        record.assigned_key_ids = Some(list.clone());
+    }
+    record.updated_by = changes.updated_by.clone();
+    record.updated_at = pinned(UPDATED_AT);
 }

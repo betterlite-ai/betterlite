@@ -1,6 +1,8 @@
 from collections.abc import Sequence
 from typing import Final, TypedDict
 
+from litellm.types.access_group import AccessGroupCreateRequest
+
 from .wire import (
     AgentPayload,
     AgentRow,
@@ -8,6 +10,7 @@ from .wire import (
     GroupRow,
     KeyPayload,
     KeyRow,
+    McpRow,
     TeamPayload,
     TeamRow,
 )
@@ -204,20 +207,24 @@ class McpRecord:
         self.server_name = row.get("server_name")
 
 
-def created_row(data: GroupCreate) -> GroupRow:
+def created_row(
+    request: AccessGroupCreateRequest,
+    created_by: str | None,
+    updated_by: str | None,
+) -> GroupRow:
     return GroupRow(
         access_group_id=CREATED_ID,
-        access_group_name=data["access_group_name"],
-        description=data["description"],
-        access_model_names=data["access_model_names"],
-        access_mcp_server_ids=data["access_mcp_server_ids"],
-        access_agent_ids=data["access_agent_ids"],
-        assigned_team_ids=data["assigned_team_ids"],
-        assigned_key_ids=data["assigned_key_ids"],
+        access_group_name=request.access_group_name,
+        description=request.description,
+        access_model_names=request.access_model_names or [],
+        access_mcp_server_ids=request.access_mcp_server_ids or [],
+        access_agent_ids=request.access_agent_ids or [],
+        assigned_team_ids=request.assigned_team_ids or [],
+        assigned_key_ids=request.assigned_key_ids or [],
         created_at=CREATED_AT,
-        created_by=data["created_by"],
+        created_by=created_by,
         updated_at=CREATED_AT,
-        updated_by=data["updated_by"],
+        updated_by=updated_by,
     )
 
 

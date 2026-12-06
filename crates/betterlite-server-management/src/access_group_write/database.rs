@@ -12,8 +12,8 @@ use crate::access_group_read::protocols::tables::{
 };
 use crate::access_group_read::types::{AccessGroupCreateRequest, AccessGroupUpdateRequest};
 
-use super::effects::{MembershipDirection, PostCommitEffects, TransactionEffects};
-use super::error::{AccessGroupWriteError, map_unique_conflict};
+use super::effects::{MemberTarget, MembershipDirection, PostCommitEffects, TransactionEffects};
+use super::error::AccessGroupWriteError;
 use super::pipeline::{self, UpdateOutcome};
 use super::session::PgSession;
 
@@ -61,34 +61,29 @@ where
             .transaction()
             .await
             .map_err(AccessGroupStoreError::from)?;
-        let record = {
-            let tables = PgAccessGroupTables {
-                client: &transaction,
-            };
-            let session = PgSession {
-                tables: &tables,
-                effects: &self.effects,
-            };
-            match pipeline::create(&session, request, actor).await {
-                Ok(record) => record,
-                Err(error) => {
-                    return Err(map_unique_conflict(error, &request.access_group_name));
-                }
-            }
+        let tables = PgAccessGroupTables {
+            client: &transaction,
         };
+        let session = PgSession {
+            tables: &tables,
+            effects: &self.effects,
+        };
+        let record = pipeline::create(&session, request, actor).await?;
         transaction
             .commit()
             .await
             .map_err(AccessGroupStoreError::from)?;
 
         self.effects.cache_group(&record).await?;
+        let group_id = record.access_group_id.as_str();
+        let add = MembershipDirection::Add;
         let team_ids = request.assigned_team_ids.clone().unwrap_or_default();
-        self.effects
-            .patch_team_caches(&team_ids, &record.access_group_id, MembershipDirection::Add)
-            .await?;
         let key_ids = request.assigned_key_ids.clone().unwrap_or_default();
         self.effects
-            .patch_key_caches(&key_ids, &record.access_group_id, MembershipDirection::Add)
+            .patch_caches(MemberTarget::Team, &team_ids, group_id, add)
+            .await?;
+        self.effects
+            .patch_caches(MemberTarget::Key, &key_ids, group_id, add)
             .await?;
         Ok(record)
     }
@@ -108,22 +103,14 @@ where
             .transaction()
             .await
             .map_err(AccessGroupStoreError::from)?;
-        let outcome = {
-            let tables = PgAccessGroupTables {
-                client: &transaction,
-            };
-            let session = PgSession {
-                tables: &tables,
-                effects: &self.effects,
-            };
-            match pipeline::update(&session, access_group_id, request, actor).await {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    let name = request.access_group_name.clone().unwrap_or_default();
-                    return Err(map_unique_conflict(error, &name));
-                }
-            }
+        let tables = PgAccessGroupTables {
+            client: &transaction,
         };
+        let session = PgSession {
+            tables: &tables,
+            effects: &self.effects,
+        };
+        let outcome = pipeline::update(&session, access_group_id, request, actor).await?;
         transaction
             .commit()
             .await
@@ -144,16 +131,14 @@ where
             .transaction()
             .await
             .map_err(AccessGroupStoreError::from)?;
-        let outcome = {
-            let tables = PgAccessGroupTables {
-                client: &transaction,
-            };
-            let session = PgSession {
-                tables: &tables,
-                effects: &self.effects,
-            };
-            pipeline::delete(&session, access_group_id).await?
+        let tables = PgAccessGroupTables {
+            client: &transaction,
         };
+        let session = PgSession {
+            tables: &tables,
+            effects: &self.effects,
+        };
+        let outcome = pipeline::delete(&session, access_group_id).await?;
         transaction
             .commit()
             .await
@@ -163,20 +148,15 @@ where
         self.effects
             .detach_registry(&outcome.detached_agent_ids, access_group_id)
             .await?;
-        self.effects
-            .patch_team_caches(
-                &outcome.affected_team_ids,
-                access_group_id,
-                MembershipDirection::Remove,
-            )
-            .await?;
-        self.effects
-            .patch_key_caches(
-                &outcome.affected_key_tokens,
-                access_group_id,
-                MembershipDirection::Remove,
-            )
-            .await?;
+        let remove = MembershipDirection::Remove;
+        for (target, ids) in [
+            (MemberTarget::Team, &outcome.affected_team_ids),
+            (MemberTarget::Key, &outcome.affected_key_tokens),
+        ] {
+            self.effects
+                .patch_caches(target, ids, access_group_id, remove)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -191,28 +171,32 @@ where
         access_group_id: &str,
     ) -> Result<(), AccessGroupWriteError> {
         self.effects
-            .patch_team_caches(
+            .patch_caches(
+                MemberTarget::Team,
                 &outcome.teams_to_add,
                 access_group_id,
                 MembershipDirection::Add,
             )
             .await?;
         self.effects
-            .patch_team_caches(
+            .patch_caches(
+                MemberTarget::Team,
                 &outcome.teams_to_remove,
                 access_group_id,
                 MembershipDirection::Remove,
             )
             .await?;
         self.effects
-            .patch_key_caches(
+            .patch_caches(
+                MemberTarget::Key,
                 &outcome.keys_to_add,
                 access_group_id,
                 MembershipDirection::Add,
             )
             .await?;
         self.effects
-            .patch_key_caches(
+            .patch_caches(
+                MemberTarget::Key,
                 &outcome.keys_to_remove,
                 access_group_id,
                 MembershipDirection::Remove,

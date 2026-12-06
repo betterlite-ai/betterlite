@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, ready};
 
 use deadpool_postgres::GenericClient;
 
@@ -13,38 +13,19 @@ pub enum MembershipDirection {
     Remove,
 }
 
-// B2340's five transaction-scoped effects, run on the caller's transaction through its table view
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberTarget {
+    Team,
+    Key,
+}
+
+// B2340's transaction-scoped effects, run on the caller's transaction through its table view
 pub trait TransactionEffects: Send + Sync {
-    fn add_teams<C>(
+    fn change_membership<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
-        ids: &[String],
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send
-    where
-        C: GenericClient + Sync;
-
-    fn remove_teams<C>(
-        &self,
-        tx: &PgAccessGroupTables<'_, C>,
-        ids: &[String],
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send
-    where
-        C: GenericClient + Sync;
-
-    fn add_keys<C>(
-        &self,
-        tx: &PgAccessGroupTables<'_, C>,
-        ids: &[String],
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send
-    where
-        C: GenericClient + Sync;
-
-    fn remove_keys<C>(
-        &self,
-        tx: &PgAccessGroupTables<'_, C>,
+        target: MemberTarget,
+        direction: MembershipDirection,
         ids: &[String],
         access_group_id: &str,
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send
@@ -60,36 +41,37 @@ pub trait TransactionEffects: Send + Sync {
         C: GenericClient + Sync;
 }
 
-// The effects that run after the transaction committed: the group cache, B819's invalidation,
-// B2340's registry detachment and the four team/key cache patches, in the handlers' order
+// The effects after commit, in the handlers' order; an empty cache or registry leaves them as no-ops
 pub trait PostCommitEffects: Send + Sync {
     fn cache_group(
         &self,
-        record: &AccessGroupRecord,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send;
+        _record: &AccessGroupRecord,
+    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
+        ready(Ok(()))
+    }
 
     fn invalidate_group(
         &self,
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send;
+        _access_group_id: &str,
+    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
+        ready(Ok(()))
+    }
 
     fn detach_registry(
         &self,
-        agent_ids: &[String],
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send;
+        _agent_ids: &[String],
+        _access_group_id: &str,
+    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
+        ready(Ok(()))
+    }
 
-    fn patch_team_caches(
+    fn patch_caches(
         &self,
-        ids: &[String],
-        access_group_id: &str,
-        direction: MembershipDirection,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send;
-
-    fn patch_key_caches(
-        &self,
-        ids: &[String],
-        access_group_id: &str,
-        direction: MembershipDirection,
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send;
+        _target: MemberTarget,
+        _ids: &[String],
+        _access_group_id: &str,
+        _direction: MembershipDirection,
+    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
+        ready(Ok(()))
+    }
 }

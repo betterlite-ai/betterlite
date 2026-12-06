@@ -12,7 +12,8 @@ use betterlite_models::decisions::Json as DecisionJson;
 use serde::Serialize;
 use thiserror::Error;
 
-use super::protocols::error::AccessGroupStoreError;
+use crate::access_group_read::error::AccessGroupReadError;
+use crate::access_group_read::protocols::error::AccessGroupStoreError;
 
 const MAX_CHAIN_LINKS: usize = 32;
 
@@ -43,6 +44,25 @@ impl AccessGroupWriteError {
     }
 }
 
+// The read layer's failures a write transaction can meet; only the two the write path names keep their shape
+pub(super) fn from_read_error(error: AccessGroupReadError) -> AccessGroupWriteError {
+    match error {
+        AccessGroupReadError::UnknownTeams { team_ids } => {
+            AccessGroupWriteError::UnknownTeams { team_ids }
+        }
+        AccessGroupReadError::Store(error) => AccessGroupWriteError::Store(error),
+        error @ (AccessGroupReadError::NotFound { .. }
+        | AccessGroupReadError::NotAllowed
+        | AccessGroupReadError::DatabaseNotConnected
+        | AccessGroupReadError::InvalidStoredRow { .. }
+        | AccessGroupReadError::Names(_)
+        | AccessGroupReadError::Cache(_)
+        | AccessGroupReadError::MissingResponse) => {
+            AccessGroupWriteError::internal(error.to_string())
+        }
+    }
+}
+
 // LiteLLM's catch accepts any exception whose text names a unique constraint, whichever layer raised it
 pub fn is_unique_conflict(error: &AccessGroupWriteError) -> bool {
     walk_chain(error, |text| {
@@ -61,8 +81,7 @@ fn is_record_not_found(error: &AccessGroupWriteError) -> bool {
     })
 }
 
-// B872's infrastructure predicate: only a database error can name a transport fault, and
-// thiserror's transparent variants hide the store error from the source chain
+// B872's infrastructure predicate finds the transport fault through thiserror's transparent variants
 fn is_infrastructure(error: &AccessGroupWriteError) -> bool {
     let AccessGroupWriteError::Store(AccessGroupStoreError::Database(db)) = error else {
         return false;

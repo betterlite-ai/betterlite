@@ -43,15 +43,15 @@ where
     Names: GroupDisplayNames + 'static,
 {
     Router::new()
-        .route(LIST_PATH, post(create_group::<Database, Names>))
-        .route(UNIFIED_LIST_PATH, post(create_group::<Database, Names>))
+        .route(LIST_PATH, post(write_group::<Database, Names>))
+        .route(UNIFIED_LIST_PATH, post(write_group::<Database, Names>))
         .route(
             GROUP_PATH,
-            put(update_group::<Database, Names>).delete(delete_group::<Database, Names>),
+            put(write_group::<Database, Names>).delete(delete_group::<Database, Names>),
         )
         .route(
             UNIFIED_GROUP_PATH,
-            put(update_group::<Database, Names>).delete(delete_group::<Database, Names>),
+            put(write_group::<Database, Names>).delete(delete_group::<Database, Names>),
         )
         .with_state(state)
 }
@@ -60,19 +60,15 @@ where
 fn admitted<'state, Database, Names>(
     state: &'state AccessGroupWriteState<Database, Names>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<(&'state Database, AuthContext), Box<Response>> {
+) -> Result<(&'state Database, AuthContext), Response> {
     let Some(Extension(context)) = caller else {
-        return Err(Box::new(
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-        ));
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
     };
     if let Err(error) = require_proxy_admin(&context.principal) {
-        return Err(Box::new(error.into_response()));
+        return Err(error.into_response());
     }
     let Some(database) = state.database.as_ref() else {
-        return Err(Box::new(
-            AccessGroupReadError::DatabaseNotConnected.into_response(),
-        ));
+        return Err(AccessGroupReadError::DatabaseNotConnected.into_response());
     };
     Ok((database, context))
 }
@@ -97,18 +93,11 @@ fn unprocessable(message: String) -> Response {
         .into_response()
 }
 
-fn decode_create(body: &[u8]) -> Result<AccessGroupCreateRequest, Response> {
-    serde_json::from_slice(body).map_err(|error| unprocessable(error.to_string()))
-}
-
 fn decode_update(body: &[u8]) -> Result<AccessGroupUpdateRequest, Response> {
     let value: RequestJson =
         serde_json::from_slice(body).map_err(|error| unprocessable(error.to_string()))?;
-    AccessGroupUpdateRequest::from_value(&value).map_err(request_error)
-}
-
-fn request_error(error: AccessGroupRequestError) -> Response {
-    unprocessable(error.to_string())
+    AccessGroupUpdateRequest::from_value(&value)
+        .map_err(|error: AccessGroupRequestError| unprocessable(error.to_string()))
 }
 
 async fn respond_with_record<Database, Names>(
@@ -131,78 +120,54 @@ where
     (status, Json(response)).into_response()
 }
 
-async fn create_group<Database, Names>(
+// POST with no id creates and PUT with one updates; LiteLLM's paths pick the same split
+async fn write_group<Database, Names>(
     State(state): State<Arc<AccessGroupWriteState<Database, Names>>>,
     caller: Option<Extension<AuthContext>>,
+    access_group_id: Option<Path<String>>,
     body: Bytes,
-) -> Response
+) -> Result<Response, Response>
 where
     Database: AccessGroupWriteDatabase + AccessGroupReadDatabase + 'static,
     Names: GroupDisplayNames + 'static,
 {
-    let (database, context) = match admitted(&state, caller) {
-        Ok(admitted) => admitted,
-        Err(response) => return *response,
-    };
-    let request = match decode_create(&body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let actor = match actor_of(&context) {
-        Ok(actor) => actor,
-        Err(error) => return create_response(error),
-    };
-    let record = match database.create(&request, actor).await {
-        Ok(record) => record,
-        Err(error) => return create_response(error),
-    };
-    respond_with_record(database, &state.names, record, StatusCode::CREATED).await
-}
-
-async fn update_group<Database, Names>(
-    State(state): State<Arc<AccessGroupWriteState<Database, Names>>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(access_group_id): Path<String>,
-    body: Bytes,
-) -> Response
-where
-    Database: AccessGroupWriteDatabase + AccessGroupReadDatabase + 'static,
-    Names: GroupDisplayNames + 'static,
-{
-    let (database, context) = match admitted(&state, caller) {
-        Ok(admitted) => admitted,
-        Err(response) => return *response,
-    };
-    let request = match decode_update(&body) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let actor = match actor_of(&context) {
-        Ok(actor) => actor,
-        Err(error) => return create_response(error),
-    };
-    let record = match database.update(&access_group_id, &request, actor).await {
-        Ok(record) => record,
-        Err(error) => return create_response(error),
-    };
-    respond_with_record(database, &state.names, record, StatusCode::OK).await
+    let (database, context) = admitted(&state, caller)?;
+    match access_group_id {
+        Some(Path(access_group_id)) => {
+            let request = decode_update(&body)?;
+            let actor = actor_of(&context).map_err(create_response)?;
+            let record = database
+                .update(&access_group_id, &request, actor)
+                .await
+                .map_err(create_response)?;
+            Ok(respond_with_record(database, &state.names, record, StatusCode::OK).await)
+        }
+        None => {
+            let request: AccessGroupCreateRequest =
+                serde_json::from_slice(&body).map_err(|error| unprocessable(error.to_string()))?;
+            let actor = actor_of(&context).map_err(create_response)?;
+            let record = database
+                .create(&request, actor)
+                .await
+                .map_err(create_response)?;
+            Ok(respond_with_record(database, &state.names, record, StatusCode::CREATED).await)
+        }
+    }
 }
 
 async fn delete_group<Database, Names>(
     State(state): State<Arc<AccessGroupWriteState<Database, Names>>>,
     caller: Option<Extension<AuthContext>>,
     Path(access_group_id): Path<String>,
-) -> Response
+) -> Result<Response, Response>
 where
     Database: AccessGroupWriteDatabase + AccessGroupReadDatabase + 'static,
     Names: GroupDisplayNames + 'static,
 {
-    let (database, _context) = match admitted(&state, caller) {
-        Ok(admitted) => admitted,
-        Err(response) => return *response,
-    };
-    match database.delete(&access_group_id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => delete_response(error, &access_group_id),
-    }
+    let (database, _context) = admitted(&state, caller)?;
+    database
+        .delete(&access_group_id)
+        .await
+        .map_err(|error| delete_response(error, &access_group_id))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

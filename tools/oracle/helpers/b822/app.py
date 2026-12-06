@@ -46,7 +46,3 @@ class WriteApp(FastAPI):
 
     def answer(self) -> UserAPIKeyAuth:
         return self.caller
-
-
-def app_for(caller: UserAPIKeyAuth) -> FastAPI:
-    return WriteApp(caller)

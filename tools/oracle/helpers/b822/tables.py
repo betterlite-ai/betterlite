@@ -1,3 +1,5 @@
+from litellm.types.access_group import AccessGroupCreateRequest
+
 from .records import (
     AgentById,
     AgentFindManyWhere,
@@ -40,7 +42,8 @@ class GroupTable:
         return None
 
     async def create(self, *, data: GroupCreate) -> GroupRecord:
-        record = GroupRecord(created_row(data))
+        request = AccessGroupCreateRequest.model_validate(data)
+        record = GroupRecord(created_row(request, data["created_by"], data["updated_by"]))
         self.rows.append(record)
         return record
 

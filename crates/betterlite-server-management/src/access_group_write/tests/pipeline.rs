@@ -8,6 +8,7 @@ use crate::access_group_write::fixtures::state::{
     FakeScript, FakeState, seeded_agent, seeded_group, seeded_key, seeded_team,
 };
 use crate::access_group_write::pipeline as write_pipeline;
+use crate::access_group_write::session::MemberRow;
 
 use super::support::fixture;
 
@@ -15,22 +16,10 @@ fn update_request(text: &str) -> AccessGroupUpdateRequest {
     AccessGroupUpdateRequest::from_value(&fixture(text)).expect("the update request parses")
 }
 
-fn team_carries(state: &FakeState, team_id: &str, access_group_id: &str) -> bool {
-    state
-        .teams
-        .iter()
-        .find(|team| team.team_id == team_id)
-        .and_then(|team| team.access_group_ids.as_deref())
-        .unwrap_or_default()
-        .contains(&access_group_id.to_owned())
-}
-
-fn key_carries(state: &FakeState, token: &str, access_group_id: &str) -> bool {
-    state
-        .keys
-        .iter()
-        .find(|key| key.token == token)
-        .and_then(|key| key.access_group_ids.as_deref())
+fn carries<T: MemberRow>(rows: &[T], row_id: &str, access_group_id: &str) -> bool {
+    rows.iter()
+        .find(|row| row.owner() == row_id)
+        .and_then(|row| row.groups().as_deref())
         .unwrap_or_default()
         .contains(&access_group_id.to_owned())
 }
@@ -65,10 +54,10 @@ async fn repaired_team_delta_vs_stored_key_delta() {
     assert_eq!(outcome.record.updated_by.as_deref(), Some("editor"));
 
     let state = state.lock().expect("the fake state");
-    assert!(team_carries(&state, "t1", "g1"));
-    assert!(!team_carries(&state, "t2", "g1"));
-    assert!(key_carries(&state, "k1", "g1"));
-    assert!(key_carries(&state, "k2", "g1"));
+    assert!(carries(&state.teams, "t1", "g1"));
+    assert!(!carries(&state.teams, "t2", "g1"));
+    assert!(carries(&state.keys, "k1", "g1"));
+    assert!(carries(&state.keys, "k2", "g1"));
     let stored = state
         .groups
         .iter()
@@ -102,8 +91,8 @@ async fn unchanged_assignment_no_heal() {
     assert_eq!(outcome.record.description.as_deref(), Some("note"));
 
     let state = state.lock().expect("the fake state");
-    assert!(team_carries(&state, "t2", "g1"));
-    assert!(key_carries(&state, "k2", "g1"));
+    assert!(carries(&state.teams, "t2", "g1"));
+    assert!(carries(&state.keys, "k2", "g1"));
     let stored = state
         .groups
         .iter()
@@ -118,7 +107,9 @@ async fn unchanged_assignment_no_heal() {
 async fn null_name_is_rejected_before_the_row_writes() {
     let state = Mutex::new(FakeState {
         groups: vec![seeded_group("g1", "math")],
-        ..FakeState::default()
+        teams: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
     });
     let script = FakeScript::default();
     let session = FakeSession {
@@ -173,8 +164,8 @@ async fn delete_outcome_lists_every_affected_row() {
     );
     let state = state.lock().expect("the fake state");
     assert!(state.groups.is_empty());
-    assert!(!team_carries(&state, "t1", "g1"));
-    assert!(!team_carries(&state, "t2", "g1"));
-    assert!(!key_carries(&state, "k1", "g1"));
-    assert!(!key_carries(&state, "k2", "g1"));
+    assert!(!carries(&state.teams, "t1", "g1"));
+    assert!(!carries(&state.teams, "t2", "g1"));
+    assert!(!carries(&state.keys, "k1", "g1"));
+    assert!(!carries(&state.keys, "k2", "g1"));
 }

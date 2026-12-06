@@ -1,89 +1,65 @@
-use std::future::{Future, ready};
+use std::collections::BTreeSet;
 
+use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::records::{AccessGroupRecord, KeyRecord, TeamRecord};
 use crate::access_group_read::protocols::tables::TeamWhere;
 
+use crate::access_group_write::effects::MembershipDirection;
 use crate::access_group_write::error::AccessGroupWriteError;
-use crate::access_group_write::session::WriteSession;
+use crate::access_group_write::session::MemberRow;
 
-use super::session::{FakeSession, lock_state};
+use super::state::FakeState;
 
-// The lookup half of the fake session, split from the writes so each file stays small
-impl WriteSession for FakeSession<'_> {
-    fn find_by_id(
-        &self,
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupWriteError>> + Send {
-        let state = lock_state(self.state);
-        let found = state
-            .groups
-            .iter()
-            .find(|group| group.access_group_id == access_group_id)
-            .cloned();
-        ready(Ok(found))
-    }
+#[derive(Clone, Copy)]
+pub(super) enum GroupKey<'key> {
+    Id(&'key str),
+    Name(&'key str),
+}
 
-    fn find_by_name(
-        &self,
-        access_group_name: &str,
-    ) -> impl Future<Output = Result<Option<AccessGroupRecord>, AccessGroupWriteError>> + Send {
-        let state = lock_state(self.state);
-        let found = state
-            .groups
-            .iter()
-            .find(|group| group.access_group_name == access_group_name)
-            .cloned();
-        ready(Ok(found))
-    }
+pub(super) fn group_where(state: &FakeState, key: GroupKey<'_>) -> Option<AccessGroupRecord> {
+    state
+        .groups
+        .iter()
+        .find(|group| match key {
+            GroupKey::Id(access_group_id) => group.access_group_id == access_group_id,
+            GroupKey::Name(access_group_name) => group.access_group_name == access_group_name,
+        })
+        .cloned()
+}
 
-    fn require_teams_exist(
-        &self,
-        team_ids: &[String],
-    ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
-        if team_ids.is_empty() {
-            return ready(Ok(()));
+pub(super) fn unknown_teams(state: &FakeState, team_ids: &[String]) -> Option<String> {
+    let known: BTreeSet<&str> = state
+        .teams
+        .iter()
+        .map(|team| team.team_id.as_str())
+        .collect();
+    let mut missing: BTreeSet<&str> = BTreeSet::new();
+    for team_id in team_ids {
+        if !known.contains(team_id.as_str()) {
+            missing.insert(team_id.as_str());
         }
-        let state = lock_state(self.state);
-        let missing: Vec<&str> = team_ids
-            .iter()
-            .filter(|team_id| !state.teams.iter().any(|team| &team.team_id == *team_id))
-            .map(String::as_str)
-            .collect();
-        if missing.is_empty() {
-            return ready(Ok(()));
-        }
-        ready(Err(AccessGroupWriteError::UnknownTeams {
-            team_ids: sorted_join(missing),
-        }))
     }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(missing.into_iter().collect::<Vec<&str>>().join(", "))
+}
 
-    fn find_teams(
-        &self,
-        filter: &TeamWhere,
-    ) -> impl Future<Output = Result<Vec<TeamRecord>, AccessGroupWriteError>> + Send {
-        let state = lock_state(self.state);
-        let found = state
-            .teams
-            .iter()
-            .filter(|team| team_matches(team, filter))
-            .cloned()
-            .collect();
-        ready(Ok(found))
-    }
+pub(super) fn teams_matching(state: &FakeState, filter: &TeamWhere) -> Vec<TeamRecord> {
+    state
+        .teams
+        .iter()
+        .filter(|team| team_matches(team, filter))
+        .cloned()
+        .collect()
+}
 
-    fn find_keys_carrying(
-        &self,
-        access_group_id: &str,
-    ) -> impl Future<Output = Result<Vec<KeyRecord>, AccessGroupWriteError>> + Send {
-        let state = lock_state(self.state);
-        let found = state
-            .keys
-            .iter()
-            .filter(|key| carries(&key.access_group_ids, access_group_id))
-            .cloned()
-            .collect();
-        ready(Ok(found))
-    }
+pub(super) fn keys_carrying(state: &FakeState, access_group_id: &str) -> Vec<KeyRecord> {
+    let carrying = state
+        .keys
+        .iter()
+        .filter(|key| carries(&key.access_group_ids, access_group_id));
+    carrying.cloned().collect()
 }
 
 pub(super) fn team_matches(team: &TeamRecord, filter: &TeamWhere) -> bool {
@@ -109,8 +85,67 @@ pub(super) fn carries(groups: &Option<Vec<String>>, access_group_id: &str) -> bo
         .any(|id| id.as_str() == access_group_id)
 }
 
-fn sorted_join(missing: Vec<&str>) -> String {
-    let mut sorted = missing;
-    sorted.sort_unstable();
-    sorted.join(", ")
+// The write side of the fake's membership rows; the production delete path only reads them
+trait SetGroups {
+    fn set_groups(&mut self, groups: Option<Vec<String>>);
+}
+
+impl SetGroups for TeamRecord {
+    fn set_groups(&mut self, groups: Option<Vec<String>>) {
+        self.access_group_ids = groups;
+    }
+}
+
+impl SetGroups for KeyRecord {
+    fn set_groups(&mut self, groups: Option<Vec<String>>) {
+        self.access_group_ids = groups;
+    }
+}
+
+pub(super) fn assign<T: MemberRow + SetGroups>(
+    rows: &mut [T],
+    owner: &str,
+    ids: &[String],
+) -> Result<(), AccessGroupWriteError> {
+    let Some(row) = rows.iter_mut().find(|row| row.owner() == owner) else {
+        return Err(AccessGroupWriteError::from(
+            AccessGroupStoreError::RecordNotFound,
+        ));
+    };
+    row.set_groups(Some(ids.to_vec()));
+    Ok(())
+}
+
+pub(super) fn apply_memberships<T: MemberRow + SetGroups>(
+    rows: &mut [T],
+    ids: &[String],
+    access_group_id: &str,
+    direction: MembershipDirection,
+) {
+    for row_id in ids {
+        if let Some(row) = rows.iter_mut().find(|row| row.owner() == row_id) {
+            row.set_groups(updated_groups(
+                row.groups().clone(),
+                access_group_id,
+                direction,
+            ));
+        }
+    }
+}
+
+fn updated_groups(
+    existing: Option<Vec<String>>,
+    access_group_id: &str,
+    direction: MembershipDirection,
+) -> Option<Vec<String>> {
+    let mut groups = existing.unwrap_or_default();
+    let present = groups.iter().any(|id| id.as_str() == access_group_id);
+    match (direction, present) {
+        (MembershipDirection::Add, false) => groups.push(access_group_id.to_owned()),
+        (MembershipDirection::Remove, true) => {
+            groups.retain(|id| id.as_str() != access_group_id);
+        }
+        (MembershipDirection::Add, true) | (MembershipDirection::Remove, false) => return None,
+    }
+    Some(groups)
 }

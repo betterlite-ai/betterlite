@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from pydantic import JsonValue, TypeAdapter
 
-from .app import app_for
+from .app import WriteApp
 from .store import PROXY, FakeDb, FakePrisma, tables_of
 from .wire import Answer, Call, Caller, Input
 
@@ -40,7 +40,7 @@ def path_for(call: Call) -> str:
 
 
 def ask(caller: UserAPIKeyAuth, call: Call, url: str, db: FakeDb) -> Answer:
-    client = TestClient(app_for(caller), raise_server_exceptions=False)
+    client = TestClient(WriteApp(caller), raise_server_exceptions=False)
     body = call.get("body")
     method = METHODS[call["route"]]
     response = (

@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 
@@ -45,15 +47,26 @@ async fn create_null_defaults_and_actor() {
     assert_eq!(status, 201);
     assert_eq!(text_of(field(&response, "access_group_id")), NEW_GROUP_ID);
     assert_eq!(field(&response, "description"), &Json::Null);
-    for name in [
-        "access_model_names",
-        "access_mcp_server_ids",
-        "access_agent_ids",
-        "assigned_team_ids",
-        "assigned_key_ids",
-    ] {
-        assert_eq!(field(&response, name), &Json::List(Vec::new()), "{name}");
-    }
+    assert_eq!(
+        field(&response, "access_model_names"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(&response, "access_mcp_server_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(&response, "access_agent_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(&response, "assigned_team_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(&response, "assigned_key_ids"),
+        &Json::List(Vec::new())
+    );
     assert_eq!(text_of(field(&response, "created_by")), "caller");
     assert_eq!(text_of(field(&response, "updated_by")), "caller");
     assert_eq!(text_of(field(&response, "created_at")), CREATED_AT);
@@ -74,7 +87,9 @@ async fn create_null_defaults_and_actor() {
 async fn duplicate_name_409() {
     let database = FakeDatabase::new(FakeState {
         groups: vec![seeded_group("g1", "math")],
-        ..FakeState::default()
+        teams: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
     });
     let state = write_state(Some(database.clone()), NameStore::default());
     let (status, response) = call(
@@ -99,7 +114,9 @@ async fn duplicate_name_409() {
 async fn unknown_team_rolls_back() {
     let database = FakeDatabase::new(FakeState {
         teams: vec![seeded_team("t1", Some("One"), &[])],
-        ..FakeState::default()
+        groups: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
     });
     let state = write_state(Some(database.clone()), NameStore::default());
     let (status, response) = call(
@@ -128,7 +145,9 @@ async fn unknown_team_rolls_back() {
 async fn unknown_key_retained() {
     let database = FakeDatabase::new(FakeState {
         keys: vec![seeded_key("k1", &[])],
-        ..FakeState::default()
+        groups: Vec::new(),
+        teams: Vec::new(),
+        agents: Vec::new(),
     });
     let state = write_state(Some(database.clone()), NameStore::default());
     let (status, response) = call(
@@ -178,13 +197,15 @@ async fn create_commit_cache_response_order() {
 async fn post_commit_cache_failure_keeps_the_committed_row() {
     let script = FakeScript {
         fail_post_commit: Some(PostCommitStep::CacheGroup),
-        ..FakeScript::default()
+        fail_create_with: None,
+        fail_update_with: None,
     };
     let database = FakeDatabase::with_script(
         FakeState {
             teams: vec![seeded_team("t1", Some("One"), &[])],
             keys: vec![seeded_key("k1", &[])],
-            ..FakeState::default()
+            groups: Vec::new(),
+            agents: Vec::new(),
         },
         script,
     );
@@ -216,11 +237,15 @@ async fn post_commit_cache_failure_keeps_the_committed_row() {
 async fn post_commit_response_failure() {
     let database = FakeDatabase::new(FakeState {
         keys: vec![seeded_key("k1", &[])],
-        ..FakeState::default()
+        groups: Vec::new(),
+        teams: Vec::new(),
+        agents: Vec::new(),
     });
     let names = NameStore {
         failure: NameFailure::Keys,
-        ..NameStore::default()
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
     };
     let state = write_state(Some(database.clone()), names);
     let (status, response) = call(
@@ -373,7 +398,8 @@ async fn update_effect_order() {
 
     let script = FakeScript {
         fail_post_commit: Some(PostCommitStep::TeamsRemove),
-        ..FakeScript::default()
+        fail_create_with: None,
+        fail_update_with: None,
     };
     let failing = FakeDatabase::with_script(state_of(), script);
     let state = write_state(Some(failing.clone()), NameStore::default());
@@ -414,7 +440,8 @@ async fn unique_race_mapping() {
         fail_create_with: Some(
             "Unique constraint failed on the fields: (`access_group_name`)".to_owned(),
         ),
-        ..FakeScript::default()
+        fail_update_with: None,
+        fail_post_commit: None,
     };
     let database = FakeDatabase::with_script(FakeState::default(), script);
     let state = write_state(Some(database.clone()), NameStore::default());
@@ -435,12 +462,15 @@ async fn unique_race_mapping() {
 
     let script = FakeScript {
         fail_update_with: Some("P2002".to_owned()),
-        ..FakeScript::default()
+        fail_create_with: None,
+        fail_post_commit: None,
     };
     let database = FakeDatabase::with_script(
         FakeState {
             groups: vec![seeded_group("g1", "math")],
-            ..FakeState::default()
+            teams: Vec::new(),
+            keys: Vec::new(),
+            agents: Vec::new(),
         },
         script,
     );
@@ -461,12 +491,15 @@ async fn unique_race_mapping() {
 
     let script = FakeScript {
         fail_update_with: Some("P2002".to_owned()),
-        ..FakeScript::default()
+        fail_create_with: None,
+        fail_post_commit: None,
     };
     let database = FakeDatabase::with_script(
         FakeState {
             groups: vec![seeded_group("g1", "math")],
-            ..FakeState::default()
+            teams: Vec::new(),
+            keys: Vec::new(),
+            agents: Vec::new(),
         },
         script,
     );
@@ -542,7 +575,8 @@ async fn delete_agent_then_group() {
     let database = FakeDatabase::new(FakeState {
         groups: vec![seeded_group("g1", "math")],
         agents: vec![seeded_agent("a1", &["g1"]), seeded_agent("a2", &["other"])],
-        ..FakeState::default()
+        teams: Vec::new(),
+        keys: Vec::new(),
     });
     let state = write_state(Some(database.clone()), NameStore::default());
     let (status, _) = call(state, "DELETE", &member_uri("g1"), Some(&admin()), "").await;
@@ -593,7 +627,8 @@ async fn delete_post_commit_effect_order() {
 
     let script = FakeScript {
         fail_post_commit: Some(PostCommitStep::Registry),
-        ..FakeScript::default()
+        fail_create_with: None,
+        fail_update_with: None,
     };
     let failing = FakeDatabase::with_script(state_of(), script);
     let state = write_state(Some(failing.clone()), NameStore::default());
