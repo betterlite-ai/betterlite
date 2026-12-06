@@ -11,8 +11,19 @@ from litellm.proxy.common_utils import callback_utils
 from litellm.proxy.management_endpoints import team_callback_endpoints as endpoints
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from .fakes import FakePrisma, FakeTable, ProxyServer, Recorder, install_fakes, team_model
-from .models import PROXY_MODULE, ErrorOut, Input, Step, StepResult
+from .fakes import (
+    ErrorOut,
+    FakePrisma,
+    FakeTable,
+    Input,
+    PROXY_MODULE,
+    ProxyServer,
+    Recorder,
+    Step,
+    StepResult,
+    install_fakes,
+    team_model,
+)
 
 SALT_KEY_ENV: Final = "LITELLM_SALT_KEY"
 SALT_KEY: Final = "b1211-salt"
@@ -20,11 +31,10 @@ ENCRYPTED_PREFIX: Final = "litellm_enc::"
 
 JSON: Final = TypeAdapter(JsonValue)
 DECRYPT = cast("Callable[[JsonValue], JsonValue]", callback_utils.decrypt_callback_vars)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L729
-DISABLE = cast("Callable[..., Awaitable[JsonValue]]", endpoints.disable_team_logging)  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L586
-GET_CALLBACKS = cast("Callable[..., Awaitable[JsonValue]]", endpoints.get_team_callbacks)  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L725
+DISABLE = cast("Callable[..., Awaitable[JsonValue]]", endpoints.disable_team_logging)  # type: ignore[misc, explicit-any]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L586
+GET_CALLBACKS = cast("Callable[..., Awaitable[JsonValue]]", endpoints.get_team_callbacks)  # type: ignore[misc, explicit-any]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L725
 
 
-# the HTTPException fields read by attribute, since its detail is typed Any
 class RaisedHttp(BaseModel):
     status_code: int
     detail: dict[str, str] | str
@@ -56,32 +66,6 @@ async def call_endpoint(step: Step, caller: UserAPIKeyAuth) -> JsonValue:
     return await GET_CALLBACKS(None, step["team_id"], user_api_key_dict=caller)
 
 
-def http_error(raised: HTTPException) -> ErrorOut:
-    view = RaisedHttp.model_validate(raised, from_attributes=True)
-    return {
-        "kind": "detail",
-        "status": view.status_code,
-        "detail": JSON.validate_python(view.detail),
-        "message": None,
-        "error_type": None,
-        "param": None,
-        "code": None,
-    }
-
-
-def proxy_error(raised: ProxyException) -> ErrorOut:
-    view = RaisedProxy.model_validate(raised, from_attributes=True)
-    return {
-        "kind": "proxy",
-        "status": int(view.code),
-        "detail": None,
-        "message": view.message,
-        "error_type": view.type,
-        "param": view.param,
-        "code": view.code,
-    }
-
-
 def written_view(recorder: Recorder) -> tuple[JsonValue, bool]:
     if not recorder.written:
         return None, False
@@ -105,7 +89,9 @@ def step_result(recorder: Recorder, value: JsonValue, error: ErrorOut | None) ->
 def run_step(step: Step, proxy: ProxyServer) -> StepResult:
     recorder = Recorder()
     team = team_model(step)
-    table = FakeTable(step["team"], recorder, step["update_failure"], missing=step["update_missing"])
+    table = FakeTable(
+        step["team"], recorder, step["update_failure"], missing=step["update_missing"]
+    )
     proxy.prisma_client = FakePrisma(team, step["find_failure"]) if step["database"] else None
     proxy.proxy_logging_obj = None
     proxy.user_api_key_cache = None
@@ -118,9 +104,29 @@ def run_step(step: Step, proxy: ProxyServer) -> StepResult:
     try:
         value = asyncio.run(call_endpoint(step, caller))
     except HTTPException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L701-L707
-        return step_result(recorder, None, http_error(raised))
+        view = RaisedHttp.model_validate(raised, from_attributes=True)
+        detail: ErrorOut = {
+            "kind": "detail",
+            "status": view.status_code,
+            "detail": JSON.validate_python(view.detail),
+            "message": None,
+            "error_type": None,
+            "param": None,
+            "code": None,
+        }
+        return step_result(recorder, None, detail)
     except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
-        return step_result(recorder, None, proxy_error(raised))
+        proxy_view = RaisedProxy.model_validate(raised, from_attributes=True)
+        envelope: ErrorOut = {
+            "kind": "proxy",
+            "status": int(proxy_view.code),
+            "detail": None,
+            "message": proxy_view.message,
+            "error_type": proxy_view.type,
+            "param": proxy_view.param,
+            "code": proxy_view.code,
+        }
+        return step_result(recorder, None, envelope)
     return step_result(recorder, value, None)
 
 

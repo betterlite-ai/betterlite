@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from types import ModuleType, SimpleNamespace
-from typing import Final, cast
+from typing import Final, Literal, TypedDict, cast
 
 from fastapi import HTTPException
 from litellm.models.team import LiteLLM_TeamTable
@@ -10,21 +10,79 @@ from litellm.proxy.management.teams.access import TeamAccess
 from litellm.proxy.management_endpoints import team_callback_endpoints as endpoints
 from pydantic import JsonValue, TypeAdapter
 
-from .models import Failure, Step, TeamCase
+PROXY_MODULE = "litellm.proxy.proxy_server"
+
+UserRole = Literal[
+    "proxy_admin",
+    "proxy_admin_viewer",
+    "org_admin",
+    "internal_user",
+    "internal_user_viewer",
+    "team",
+    "customer",
+]
+Failure = Literal["http", "proxy", "runtime"]
+
+
+class CallerCase(TypedDict):
+    user_id: str | None
+    user_role: UserRole | None
+    api_key: str | None
+
+
+class MemberCase(TypedDict):
+    user_id: str | None
+    user_email: str | None
+    role: Literal["admin", "user"]
+
+
+class TeamCase(TypedDict):
+    team_id: str
+    organization_id: str | None
+    metadata: JsonValue
+    members_with_roles: list[MemberCase]
+
+
+class Step(TypedDict):
+    function: Literal["disable", "get"]
+    team_id: str
+    caller: CallerCase
+    team: TeamCase | None
+    database: bool
+    find_failure: Failure | None
+    update_failure: Failure | None
+    update_missing: bool
+    changed_by: str | None
+    stored_encrypted: bool
+    org_admin: bool
+
+
+class Input(TypedDict):
+    steps: list[Step]
+
+
+class ErrorOut(TypedDict):
+    kind: Literal["detail", "proxy"]
+    status: int | None
+    detail: JsonValue
+    message: str | None
+    error_type: str | None
+    param: str | None
+    code: str | None
+
+
+class StepResult(TypedDict):
+    value: JsonValue
+    error: ErrorOut | None
+    written: JsonValue
+    written_encrypted: bool
+    wrote: bool
+    refreshed: bool
+
 
 ENCRYPT = cast("Callable[[JsonValue], JsonValue]", callback_utils.encrypt_callback_vars)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L717
 TEAM: Final = TypeAdapter(LiteLLM_TeamTable)
 JSON: Final = TypeAdapter(JsonValue)
-
-
-# the proxy_server the endpoints import their database handle and cache handles from
-class ProxyServer(ModuleType):
-    master_key: str | None = None
-    premium_user: bool = False
-    litellm_proxy_admin_name: str | None = None
-    prisma_client: object | None = None
-    proxy_logging_obj: None = None
-    user_api_key_cache: None = None
 
 
 class Recorder:
@@ -38,7 +96,8 @@ class Recorder:
 
 def raise_if(failure: Failure | None) -> None:
     if failure == "http":
-        raise HTTPException(status_code=418, detail={"error": "teapot"})
+        detail: dict[str, str] = {"error": "teapot"}
+        raise HTTPException(status_code=418, detail=detail)
     if failure == "proxy":
         raise ProxyException(message="proxy says no", type="proxy_error", param="p", code=409)
     if failure == "runtime":
@@ -48,13 +107,23 @@ def raise_if(failure: Failure | None) -> None:
 class FakePrisma:
     def __init__(self, team: LiteLLM_TeamTable | None, failure: Failure | None) -> None:
         self.team = team
-        self.failure = failure
+        self.failure: Failure | None = failure
         self.requested: str = ""
 
     async def get_data(self, *, team_id: str, **_ignored: JsonValue) -> LiteLLM_TeamTable | None:
         self.requested = team_id
         raise_if(self.failure)
         return self.team
+
+
+# the proxy_server the endpoints import their database handle and cache handles from
+class ProxyServer(ModuleType):
+    master_key: str | None = None
+    premium_user: bool = False
+    litellm_proxy_admin_name: str | None = None
+    prisma_client: FakePrisma | None = None
+    proxy_logging_obj: None = None
+    user_api_key_cache: None = None
 
 
 class FakeTable:
@@ -68,7 +137,7 @@ class FakeTable:
     ) -> None:
         self.case = case
         self.recorder = recorder
-        self.failure = failure
+        self.failure: Failure | None = failure
         self.missing = missing
 
     async def update(
@@ -125,18 +194,20 @@ class AccessFactory:
 
 
 def team_row(case: TeamCase, metadata: JsonValue) -> LiteLLM_TeamTable:
-    members = [
-        {"user_id": member["user_id"], "user_email": member["user_email"], "role": member["role"]}
-        for member in case["members_with_roles"]
-    ]
-    return TEAM.validate_python(
-        {
-            "team_id": case["team_id"],
-            "organization_id": case["organization_id"],
-            "metadata": metadata,
-            "members_with_roles": members,
-        }
-    )
+    payload: JsonValue = {
+        "team_id": case["team_id"],
+        "organization_id": case["organization_id"],
+        "metadata": metadata,
+        "members_with_roles": [
+            {
+                "user_id": member["user_id"],
+                "user_email": member["user_email"],
+                "role": member["role"],
+            }
+            for member in case["members_with_roles"]
+        ],
+    }
+    return TEAM.validate_python(payload)
 
 
 def team_model(step: Step) -> LiteLLM_TeamTable | None:
@@ -149,6 +220,6 @@ def team_model(step: Step) -> LiteLLM_TeamTable | None:
 
 def install_fakes(step: Step, recorder: Recorder, table: FakeTable) -> None:
     access = TeamAccess(org_roles=FakeOrgRoles(is_admin=step["org_admin"]))
-    endpoints.get_team_access = AccessFactory(access)  # type: ignore[attr-defined,assignment,misc]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L633
-    endpoints.TeamRepository = RepositoryFactory(table)  # type: ignore[attr-defined,assignment,misc]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L657
-    endpoints._refresh_cached_team = RefreshRecorder(recorder)  # type: ignore[attr-defined,assignment,misc]  # noqa: SLF001  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L674
+    endpoints.get_team_access = AccessFactory(access)  # type: ignore[attr-defined]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L633
+    endpoints.TeamRepository = RepositoryFactory(table)  # type: ignore[attr-defined,assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L657
+    endpoints._refresh_cached_team = RefreshRecorder(recorder)  # type: ignore[attr-defined,assignment]  # noqa: SLF001  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L674
