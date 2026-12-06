@@ -124,7 +124,9 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
         team_id: call.team_id.clone(),
     };
     let store_ref: &dyn AliasStore = &store;
-    let response = runtime()?.block_on(run_aliases(Some(store_ref), &scope, &caller, params))?;
+    let response = runtime()?
+        .block_on(run_aliases(Some(store_ref), &scope, &caller, params))
+        .map_err(|error| *error)?;
     Ok(json!({
         "value": serde_json::to_value(&response)?,
         "error": null,
