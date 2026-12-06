@@ -49,7 +49,7 @@ pub enum ReplayTime {
 // CallbackLogsReplayer._build_logging_obj and replay(): the three separate conversion points read the clock again.
 pub fn plan_replay(
     record: &CallbackLogRecord,
-    clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
+    clock: &mut (dyn FnMut() -> DateTime<FixedOffset> + Send),
 ) -> Result<ReplayPlan, ReplayTimeError> {
     let payload = &record.standard_logging_payload;
     let model = text_field(payload.get("model"));
@@ -82,7 +82,7 @@ fn replay_init(
     payload: &IndexMap<String, Json>,
     model: &str,
     call_type: &str,
-    clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
+    clock: &mut (dyn FnMut() -> DateTime<FixedOffset> + Send),
 ) -> Result<LoggingInit, ReplayTimeError> {
     let litellm_call_id = ["litellm_call_id", "id"]
         .into_iter()
@@ -128,7 +128,7 @@ pub fn replay_time(value: Option<&Json>) -> ReplayTime {
 
 pub fn resolve_time(
     value: &ReplayTime,
-    clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
+    clock: &mut (dyn FnMut() -> DateTime<FixedOffset> + Send),
 ) -> Result<DateTime<FixedOffset>, ReplayTimeError> {
     match value {
         ReplayTime::Seconds(seconds) => epoch_to_datetime(*seconds),

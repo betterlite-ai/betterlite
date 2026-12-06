@@ -50,12 +50,12 @@ pub trait ReplayTarget: Send + Sync {
     async fn replay(&self, plan: ReplayPlan) -> Result<(), ReplayError>;
 }
 
-// The batch is sequential and a failed record never aborts the rest, as CallbackLogsReplayer.replay_batch does.
+// The batch is sequential, a failed record never aborts the rest, and the clock is Send so a handler's future stays Send.
 #[must_use]
 pub async fn replay_batch(
     target: &dyn ReplayTarget,
     records: &[CallbackLogRecord],
-    clock: &mut dyn FnMut() -> DateTime<FixedOffset>,
+    clock: &mut (dyn FnMut() -> DateTime<FixedOffset> + Send),
 ) -> CallbackLogsResponse {
     let mut processed = 0_usize;
     let mut failures = Vec::new();
