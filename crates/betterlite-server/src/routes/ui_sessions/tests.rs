@@ -35,6 +35,7 @@ use super::error;
 use super::flow::{change_password, logout};
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::{empty_config, state_for};
 
 struct EmptyPasswords;
 
@@ -261,8 +262,8 @@ async fn unavailable_envelope_keeps_classification() {
 // The owned router mounts both endpoints without a database, so each answers its own error rather than axum's 404.
 #[tokio::test]
 async fn owned_endpoints_are_registered() {
-    let config = crate::routes::tests::empty_config();
-    let server = crate::routes::tests::state_for(&config);
+    let config = empty_config();
+    let server = state_for(&config);
     let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
     let application = super::routes(&server).layer(Extension(context(&caller)));
     let logout = application
