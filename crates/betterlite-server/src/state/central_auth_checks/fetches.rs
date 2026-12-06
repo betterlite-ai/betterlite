@@ -12,7 +12,6 @@ use betterlite_auth::auth_model_budgets::global_spend::{
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_org_lookup::project::get_project_object;
 use betterlite_auth::auth_prefetch::rows::CachedProject;
-use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
@@ -64,9 +63,25 @@ pub(crate) fn failure(
     }
 }
 
-// the team slot keeps the lookup's error so _token_can_vouch_for_team can read its variant
-pub(crate) fn team_failure(error: TeamLookupError) -> TeamSlotFailure {
-    TeamSlotFailure::Lookup(Box::new(error))
+// get_user_object(user_id_upsert=False): the lookup is by id alone, and the request's upsert switch rides along
+fn user_lookup(request: UserFetch<'_>) -> UserLookupRequest<'_> {
+    UserLookupRequest {
+        user_id: Some(request.user_id),
+        sso_user_id: None,
+        user_email: None,
+        user_id_upsert: request.upsert,
+        check_db_only: None,
+    }
+}
+
+// _safe_fetch's swallowed lookup: an error without an HTTP status keeps its text and nothing else
+fn swallowed<Answer, Failure: std::fmt::Display>(
+    answer: Result<Answer, Failure>,
+) -> Result<Answer, SlotFailure> {
+    match answer {
+        Ok(value) => Ok(value),
+        Err(error) => Err(failure(error.to_string(), None, None)),
+    }
 }
 
 fn http_exception(message: String, status: u16) -> ProxyException {
@@ -101,7 +116,7 @@ impl CentralFetches for ProductionFetches {
         };
         match get_team_object(&self.team_lookup, request).await {
             Ok(team) => Ok(Some(team)),
-            Err(error) => Err(team_failure(error)),
+            Err(error) => Err(TeamSlotFailure::Lookup(Box::new(error))),
         }
     }
 
@@ -109,17 +124,7 @@ impl CentralFetches for ProductionFetches {
         let Some(users) = self.users.as_deref() else {
             return Ok(None);
         };
-        let lookup = UserLookupRequest {
-            user_id: Some(request.user_id),
-            sso_user_id: None,
-            user_email: None,
-            user_id_upsert: request.upsert,
-            check_db_only: None,
-        };
-        users
-            .get_user_object(lookup)
-            .await
-            .map_err(|error| failure(error.to_string(), None, None))
+        swallowed(users.get_user_object(user_lookup(request)).await)
     }
 
     async fn project(&self, project_id: &str) -> Result<Option<CachedProject>, SlotFailure> {
@@ -132,10 +137,15 @@ impl CentralFetches for ProductionFetches {
         &self,
         request: EndUserFetch<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, SlotFailure> {
-        let (Some(rows), Some(store)) = (
-            self.end_users.rows.as_deref(),
-            self.end_users.store.as_deref(),
-        ) else {
+        let lookup = EndUserRequest {
+            end_user_id: Some(request.end_user_id),
+            key_end_user_budget_id: request.key_end_user_budget_id,
+            token_end_user_max_budget: request.token_end_user_max_budget,
+        };
+        let Some(rows) = self.end_users.rows.as_deref() else {
+            return Ok(None);
+        };
+        let Some(store) = self.end_users.store.as_deref() else {
             return Ok(None);
         };
         let objects = EndUserObjects {
@@ -146,15 +156,7 @@ impl CentralFetches for ProductionFetches {
             store,
             max_end_user_budget_id: self.end_users.max_end_user_budget_id.as_deref(),
         };
-        let lookup = EndUserRequest {
-            end_user_id: Some(request.end_user_id),
-            key_end_user_budget_id: request.key_end_user_budget_id,
-            token_end_user_max_budget: request.token_end_user_max_budget,
-        };
-        objects
-            .get_end_user_object(&lookup)
-            .await
-            .map_err(|error| failure(error.to_string(), None, None))
+        swallowed(objects.get_end_user_object(&lookup).await)
     }
 
     async fn global_spend(&self, token: &str) -> Result<Option<Decimal>, SlotFailure> {

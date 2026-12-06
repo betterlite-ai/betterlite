@@ -36,9 +36,19 @@ fn call_info(alert: &ProxyBudgetAlert) -> CallInfo {
     CallInfo {
         spend: alert.spend,
         max_budget: Some(alert.max_budget),
+        soft_budget: None,
         token: Some(alert.token.clone()),
+        customer_id: None,
         user_id: Some(alert.admin_name.clone()),
+        team_id: None,
+        team_alias: None,
+        organization_id: None,
+        user_email: None,
+        key_alias: None,
+        projected_exceeded_date: None,
+        projected_spend: None,
         event_group: EntityType::Proxy,
-        ..Default::default()
+        alert_emails: None,
+        max_budget_alert_emails: None,
     }
 }

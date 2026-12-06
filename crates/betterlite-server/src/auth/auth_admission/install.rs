@@ -24,6 +24,7 @@ use tokio_util::task::TaskTracker;
 
 use super::names::ProductionNames;
 use super::rule::AuthAdmissionRule;
+use crate::app::spend::cli_writer_store;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_context_sources::rewrite::{Markers, RewriteRule};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
@@ -58,7 +59,11 @@ pub(crate) async fn install_rule(
         .get::<TaskTracker>()
         .cloned()
         .unwrap_or_default();
-    let Some(ports) = state.central_auth_checks.ports(&state, &tasks) else {
+    let Some(ports) =
+        state
+            .central_auth_checks
+            .install(&state, cli_writer_store(&state).as_ref(), &tasks)
+    else {
         // a cache the ports need could not be built: refuse rather than skip admission
         return Err(StageFailure::Unhandled);
     };

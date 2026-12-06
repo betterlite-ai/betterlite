@@ -60,7 +60,7 @@ enum Installed {
 // the resolver and the settings it is built from, kept out of the slot's public flags
 pub struct Validation {
     installed: Mutex<Installed>,
-    settings: ResolverSettings,
+    pub(crate) settings: ResolverSettings,
 }
 
 // B10050's extraction settings, the B1218 validation flag and the resolver the proxy builds from them
@@ -95,12 +95,6 @@ impl Slot {
                 },
             },
         }
-    }
-
-    // the settings the central slots reuse, without exposing the installed resolver
-    #[must_use]
-    pub(crate) fn resolver_settings(&self) -> &ResolverSettings {
-        &self.validation.settings
     }
 
     // the first request that needs validation builds the resolver once, and every later request shares it

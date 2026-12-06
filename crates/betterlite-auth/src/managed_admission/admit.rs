@@ -8,7 +8,7 @@ use crate::agent_registry::AgentRegistryApi as _;
 use crate::identity::{AgentIdentityFailure, FailureCode};
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-use super::error::{AdmissionError, MANAGED_POLICY_REQUIRES_DATABASE};
+use super::error::{AdmissionError, MANAGED_POLICY_NO_DATABASE};
 use super::ports::AdmissionStore;
 
 mod tests;
@@ -50,7 +50,7 @@ fn without_database(
     if context.is_some() || managed {
         return Err(AdmissionError::from(AgentIdentityFailure {
             code: FailureCode::PolicyUnavailable,
-            message: String::from(MANAGED_POLICY_REQUIRES_DATABASE),
+            message: String::from(MANAGED_POLICY_NO_DATABASE),
         }));
     }
     Ok(())

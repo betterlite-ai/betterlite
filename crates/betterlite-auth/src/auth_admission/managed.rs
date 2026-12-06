@@ -10,7 +10,7 @@ use crate::auth_admission::error::{
 use crate::auth_admission::input::SharedModelResolver;
 use crate::auth_admission::ports::ManagedAdmission;
 use crate::auth_errors::conversion::AuthFailure;
-use crate::managed_admission::error::MANAGED_POLICY_REQUIRES_DATABASE;
+use crate::managed_admission::error::MANAGED_POLICY_NO_DATABASE;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 pub const BILLABLE_METHODS: [&str; 4] = [
@@ -28,15 +28,11 @@ pub async fn admit_actor(
     if auth.view.token.agent_id.is_none() {
         return Ok(());
     }
-    let Some(port) = port else {
-        return Err(Box::new(http_failure(
-            MANAGED_POLICY_REQUIRES_DATABASE.to_owned(),
-            POLICY_UNAVAILABLE_STATUS,
-        )));
-    };
-    port.admit(auth)
-        .await
-        .map_err(|error| Box::new(http_failure(error.detail, error.status)))
+    let port = require_port(port)?;
+    match port.admit(auth).await {
+        Ok(()) => Ok(()),
+        Err(error) => Err(Box::new(http_failure(error.detail, error.status))),
+    }
 }
 
 pub fn managed_route_gate(
@@ -114,13 +110,21 @@ pub async fn prepare_invocation(
     billable: bool,
     port: Option<&dyn ManagedAdmission>,
 ) -> Result<(), Box<AuthFailure>> {
-    let Some(port) = port else {
-        return Err(Box::new(http_failure(
-            MANAGED_POLICY_REQUIRES_DATABASE.to_owned(),
-            POLICY_UNAVAILABLE_STATUS,
-        )));
-    };
+    let port = require_port(port)?;
     port.prepare(auth, target_name, billable)
         .await
         .map_err(|error| Box::new(http_failure(error.detail, error.status)))
+}
+
+// the managed slot stays empty until B8544 fills it; without it no caller can be told from a managed one
+fn require_port(
+    port: Option<&dyn ManagedAdmission>,
+) -> Result<&dyn ManagedAdmission, Box<AuthFailure>> {
+    match port {
+        Some(port) => Ok(port),
+        None => Err(Box::new(http_failure(
+            MANAGED_POLICY_NO_DATABASE.to_owned(),
+            POLICY_UNAVAILABLE_STATUS,
+        ))),
+    }
 }

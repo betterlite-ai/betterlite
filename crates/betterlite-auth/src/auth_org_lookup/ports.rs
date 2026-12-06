@@ -12,6 +12,7 @@ use crate::auth_read::table::AuthReadError;
 // a table read the deadline adapter refused or the database answered with
 pub type StoreFailure = Box<AuthReadError<Infallible>>;
 pub type StoreAnswer<Answer> = Result<Answer, StoreFailure>;
+type CacheAnswer = Result<(), AuthCacheError>;
 
 // async_get_cache and async_set_cache over B733, for the two management objects this module reads
 #[async_trait]
@@ -66,12 +67,7 @@ where
             .map_err(AuthCacheError::from)
     }
 
-    async fn write_org(
-        &self,
-        key: &str,
-        org: &OrganizationTable,
-        ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_org(&self, key: &str, org: &OrganizationTable, ttl: f64) -> CacheAnswer {
         self.cache
             .async_set(Some(key), org, write_options(ttl))
             .await
@@ -84,12 +80,7 @@ where
             .map_err(AuthCacheError::from)
     }
 
-    async fn write_project(
-        &self,
-        key: &str,
-        project: &CachedProject,
-        ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_project(&self, key: &str, project: &CachedProject, ttl: f64) -> CacheAnswer {
         self.cache
             .async_set(Some(key), project, write_options(ttl))
             .await

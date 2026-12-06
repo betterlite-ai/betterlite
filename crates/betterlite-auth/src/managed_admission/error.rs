@@ -5,7 +5,7 @@ use crate::agent_identity::error::AgentIdentityError;
 use crate::identity::AgentIdentityFailure;
 
 // raise_identity_failure's policy_unavailable message, shared by every place that answers without a store
-pub const MANAGED_POLICY_REQUIRES_DATABASE: &str = "Managed agent policy requires a database";
+pub const MANAGED_POLICY_NO_DATABASE: &str = "Managed agent policy requires a database";
 
 // LiteLLM's raise_identity_failure turns a failure into a status and a string detail; the caller writes the HTTP answer
 #[derive(Clone, Debug, Eq, Error, PartialEq)]

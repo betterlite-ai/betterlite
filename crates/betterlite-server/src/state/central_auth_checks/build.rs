@@ -58,7 +58,7 @@ pub(super) fn build(
     store: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
 ) -> Option<CentralPorts> {
-    let settings = state.end_user_identity.resolver_settings();
+    let settings = &state.end_user_identity.validation.settings;
     let cache = production_cache(&settings.cache)?;
     let deadline_seconds = settings.deadline_seconds;
     let team_lookup = team_lookup(state, store, &cache, settings, tasks)?;
@@ -135,7 +135,7 @@ fn team_lookup(
         store: Arc::new(DatabaseTeamStore {
             reader: store.as_ref().clone(),
             writer: store.as_ref().clone(),
-            availability: Arc::new(availability()),
+            availability: Arc::new(Availability::default()),
             default_deadline_seconds: settings.deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
@@ -199,7 +199,7 @@ fn permission_store(
         table: Arc::new(PermissionTable {
             reader: store.as_ref().clone(),
             writer: store.as_ref().clone(),
-            availability: Arc::new(availability()),
+            availability: Arc::new(Availability::default()),
             use_writer: false,
         }),
         context: ReadContext {
@@ -224,7 +224,7 @@ fn org_lookup(
         Arc::new(DatabaseOrgStore {
             reader: store.as_ref().clone(),
             writer: store.as_ref().clone(),
-            availability: Arc::new(availability()),
+            availability: Arc::new(Availability::default()),
             default_deadline_seconds: deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
@@ -235,10 +235,6 @@ fn org_lookup(
         cache: org_cache,
         in_memory_ttl: state.config.sections.auth_org_lookup.in_memory_ttl,
     })
-}
-
-fn availability() -> Availability {
-    Availability::default()
 }
 
 fn tracker() -> DbLookupStallTracker<SystemClock> {

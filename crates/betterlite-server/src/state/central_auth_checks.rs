@@ -13,7 +13,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use self::build::build;
-use crate::app::spend::cli_writer_store;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
@@ -60,21 +59,6 @@ impl Slot {
             installed: Mutex::new(Installed::Unbuilt),
             alerts: Arc::new(Mutex::new(None)),
         }
-    }
-
-    // the alerting proxy the global-spend sink forwards to; the proxy composition that owns it calls this once
-    pub fn set_alerts(&self, alerts: Arc<ProxyAlerts>) {
-        *self.alerts.lock().unwrap_or_else(PoisonError::into_inner) = Some(alerts);
-    }
-
-    // the first request that needs the ports builds them once; a failed build refuses instead of skipping admission
-    #[must_use]
-    pub fn ports(
-        &self,
-        state: &Arc<ServerState>,
-        tasks: &TaskTracker,
-    ) -> Option<Arc<CentralPorts>> {
-        self.install(state, cli_writer_store(state).as_ref(), tasks)
     }
 
     // the builder takes the store as an argument so a test never reads the process DATABASE_URL

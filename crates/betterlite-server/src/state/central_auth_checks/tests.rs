@@ -15,7 +15,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
-use super::fetches::{failure, team_failure};
+use super::fetches::failure;
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -79,7 +79,7 @@ async fn fetch_failure_keeps_each_slot_variant() {
     };
     assert_eq!(exception.message, "budget exceeded");
 
-    let lookup = team_failure(TeamLookupError::NoDatabase);
+    let lookup = TeamSlotFailure::Lookup(Box::new(TeamLookupError::NoDatabase));
     assert!(matches!(lookup, TeamSlotFailure::Lookup(_)));
 }
 
