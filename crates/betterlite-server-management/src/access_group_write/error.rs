@@ -125,10 +125,6 @@ struct InternalMessage {
     error_type: &'static str,
 }
 
-fn text_body(status: StatusCode, detail: String) -> Response {
-    (status, Json(DetailBody { detail })).into_response()
-}
-
 fn internal_response() -> Response {
     let body = InternalBody {
         error: InternalMessage {
@@ -143,18 +139,27 @@ fn internal_response() -> Response {
 #[must_use]
 pub fn create_response(error: AccessGroupWriteError) -> Response {
     match error {
-        AccessGroupWriteError::DuplicateName { access_group_name } => text_body(
+        AccessGroupWriteError::DuplicateName { access_group_name } => (
             StatusCode::CONFLICT,
-            format!("Access group '{access_group_name}' already exists"),
-        ),
-        AccessGroupWriteError::NotFound { access_group_id } => text_body(
+            Json(DetailBody {
+                detail: format!("Access group '{access_group_name}' already exists"),
+            }),
+        )
+            .into_response(),
+        AccessGroupWriteError::NotFound { access_group_id } => (
             StatusCode::NOT_FOUND,
-            format!("Access group '{access_group_id}' not found"),
-        ),
-        AccessGroupWriteError::UnknownTeams { team_ids } => text_body(
+            Json(DetailBody {
+                detail: format!("Access group '{access_group_id}' not found"),
+            }),
+        )
+            .into_response(),
+        AccessGroupWriteError::UnknownTeams { team_ids } => (
             StatusCode::BAD_REQUEST,
-            format!("Unknown team ids: {team_ids}"),
-        ),
+            Json(DetailBody {
+                detail: format!("Unknown team ids: {team_ids}"),
+            }),
+        )
+            .into_response(),
         AccessGroupWriteError::Store(_)
         | AccessGroupWriteError::Cache(_)
         | AccessGroupWriteError::Internal { .. } => internal_response(),
@@ -165,21 +170,30 @@ pub fn create_response(error: AccessGroupWriteError) -> Response {
 #[must_use]
 pub fn delete_response(error: AccessGroupWriteError, access_group_id: &str) -> Response {
     if is_infrastructure(&error) {
-        return text_body(
+        return (
             StatusCode::SERVICE_UNAVAILABLE,
-            CommonProxyErrors::DbNotConnectedError.as_str().to_owned(),
-        );
+            Json(DetailBody {
+                detail: CommonProxyErrors::DbNotConnectedError.as_str().to_owned(),
+            }),
+        )
+            .into_response();
     }
     if is_record_not_found(&error) {
-        return text_body(
+        return (
             StatusCode::NOT_FOUND,
-            format!("Access group '{access_group_id}' not found"),
-        );
+            Json(DetailBody {
+                detail: format!("Access group '{access_group_id}' not found"),
+            }),
+        )
+            .into_response();
     }
-    text_body(
+    (
         StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to delete access group. Please try again.".to_owned(),
+        Json(DetailBody {
+            detail: "Failed to delete access group. Please try again.".to_owned(),
+        }),
     )
+        .into_response()
 }
 
 pub(super) fn map_unique_conflict(
