@@ -24,9 +24,7 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::end_user_registry::EndUserRegistry;
-use betterlite_auth::membership_load::rows::DatabaseTeamMembership;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
-use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_cache::backend::memory::MemoryCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
@@ -84,7 +82,7 @@ pub(super) fn build(
         max_end_user_budget_id: state.end_user_identity.max_end_user_budget_id.clone(),
         cache,
     };
-    let fetches = fetches(state, slot, store, tasks, &parts)?;
+    let fetches = fetches(state, slot, store, tasks, &parts);
     Some(CentralPorts {
         fetches,
         org: parts.org,
@@ -101,7 +99,7 @@ pub(super) fn build(
         }),
         metadata: Arc::new(CoreMetadata),
         counters: Arc::<SpendCounterScope>::clone(&state.virtual_key_auth.counters),
-        memberships: memberships(store, parts.deadline_seconds, tasks),
+        member_checks: memberships::member_checks(store, parts.deadline_seconds, tasks),
     })
 }
 
@@ -111,46 +109,25 @@ fn fetches(
     store: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
     parts: &BuildParts,
-) -> Option<Arc<dyn CentralFetches>> {
-    let registry = Arc::new(EndUserRegistry::new(
-        state.config.sections.end_user_registry.clone(),
-    ));
-    let global_spend = match store {
-        Some(writer) => Some(global_spend(slot, writer, parts.deadline_seconds, tasks)?),
-        None => None,
-    };
-    Some(Arc::new(ProductionFetches {
+) -> Arc<dyn CentralFetches> {
+    let global_spend =
+        store.and_then(|writer| global_spend(slot, writer, parts.deadline_seconds, tasks));
+    Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&parts.team_lookup),
         users: Some(Arc::clone(&parts.users)),
         org: Arc::clone(&parts.org),
         end_users: EndUserRows {
             rows: parts.rows.clone(),
             cache: Arc::clone(&parts.cache),
-            registry,
+            registry: Arc::new(EndUserRegistry::new(
+                state.config.sections.end_user_registry.clone(),
+            )),
             store: store.cloned(),
             max_end_user_budget_id: parts.max_end_user_budget_id.clone(),
         },
         global_spend,
         max_budget: state.auth_model_budgets.settings.max_budget,
-    }))
-}
-
-// get_team_membership over the same store, read only inside common_checks and the key model check
-fn memberships(
-    store: Option<&Arc<PostgresStore>>,
-    deadline_seconds: f64,
-    tasks: &TaskTracker,
-) -> Option<Arc<dyn MembershipSource>> {
-    let writer = store?;
-    let rows = DatabaseTeamMembership {
-        reader: Arc::clone(writer),
-        writer: Arc::clone(writer),
-        availability: Arc::new(Availability::default()),
-        default_deadline_seconds: deadline_seconds,
-        tracker: Arc::new(tracker()),
-        tasks: tasks.clone(),
-    };
-    Some(Arc::new(memberships::MembershipRows(rows)))
+    })
 }
 
 fn team_lookup(

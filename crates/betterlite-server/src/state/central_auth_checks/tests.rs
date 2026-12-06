@@ -56,7 +56,7 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
     let spend = ports.fetches.global_spend("sk-token").await;
     assert!(matches!(spend, Ok(None)));
     assert!(ports.team_lookup.database.is_none());
-    assert!(ports.memberships.is_none());
+    assert!(ports.member_checks.memberships.is_none());
 }
 
 // the production end-user port reads the request's id and, without a database, passes it through
@@ -194,7 +194,7 @@ async fn fetches_read_seeded_rows() {
         .install(&state, || Some(Arc::clone(&store)), &tasks)
         .expect("the shared ports build over the fixture store");
     assert_seeded_rows(&ports).await;
-    assert!(ports.memberships.is_some());
+    assert!(ports.member_checks.memberships.is_some());
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
 }

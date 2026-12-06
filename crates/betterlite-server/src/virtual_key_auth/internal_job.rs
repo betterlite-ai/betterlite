@@ -222,10 +222,8 @@ async fn admit_job(
 }
 
 fn key_hash(auth: &UserAPIKeyAuth) -> SecretString {
-    key_identity(auth).token_hash.map_or_else(
-        || SecretString::from(String::new()),
-        |hash| SecretString::from(hash.to_owned()),
-    )
+    let hash = key_identity(auth).token_hash.unwrap_or_default();
+    SecretString::from(hash.to_owned())
 }
 
 fn denied(request_data: JsonObject, source: AuthFailure) -> InternalJobError {

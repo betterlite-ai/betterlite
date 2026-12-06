@@ -144,14 +144,12 @@ pub(crate) fn seal_and_route(
 
 // LiteLLM's api_key_header: the raw Authorization text, empty when the caller sent none
 pub(super) fn raw_authorization(request: &Request<Body>) -> SecretString {
-    SecretString::from(
-        request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned(),
-    )
+    let authorization = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    SecretString::from(authorization.to_owned())
 }
 
 // an OAuth2 or JWT caller skips the stage loop, so its admission stage runs here with the rule installed

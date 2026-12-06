@@ -32,7 +32,6 @@ use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageI
 use crate::auth::auth_tenant_budgets::TenantBudgetRule;
 use crate::auth::current_spend::spend_failure_exception;
 use crate::auth::model_grant_intersection::GrantRule;
-use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 
@@ -144,10 +143,7 @@ impl ProductionPolicy {
             provider: None,
             global_model_aliases: BTreeMap::new(),
             team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
-            teams: Arc::new(TeamBudgetRule {
-                memberships: self.ports.memberships.clone(),
-                ..TeamBudgetRule::default()
-            }),
+            teams: Arc::clone(&self.ports.member_checks),
             tenant: self.tenant_rule(),
             grant: Arc::new(GrantRule::default()),
             agent_access: None,
@@ -207,13 +203,8 @@ fn common_failure(error: CommonChecksError) -> CentralChecksError {
 fn unchecked_team_budget(token: &UserAPIKeyAuth) -> Result<(), CentralChecksError> {
     match team_obj_from_token(token) {
         Ok(team) => {
-            if team
-                .team
-                .fields
-                .model_max_budget
-                .0
-                .is_some_and(|budget| !budget.is_empty())
-            {
+            let model_max_budget = team.team.fields.model_max_budget.0;
+            if model_max_budget.is_some_and(|budget| !budget.is_empty()) {
                 return Err(unverifiable());
             }
             Ok(())

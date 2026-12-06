@@ -7,13 +7,13 @@ use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::central_auth_checks::input::{
     CounterBatch, EndUserIdResolution, PreAuthMetadata,
 };
-use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use self::build::build;
+use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -33,8 +33,8 @@ pub struct CentralPorts {
     pub default_budget: Arc<dyn KeyDefaultBudgetSource>,
     pub metadata: Arc<dyn PreAuthMetadata>,
     pub counters: Arc<dyn CounterBatch>,
-    // the member rows common_checks and the key model check read; absent without a store, as the stage's Unconfigured source is
-    pub memberships: Option<Arc<dyn MembershipSource>>,
+    // the rule common_checks and the key model check carry, over the member rows source; without a store its memberships stay unset
+    pub member_checks: Arc<TeamBudgetRule>,
 }
 
 #[derive(Default)]

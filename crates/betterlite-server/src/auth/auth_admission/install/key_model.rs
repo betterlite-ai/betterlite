@@ -9,7 +9,6 @@ use crate::auth::auth_context_sources::model_stage_input;
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::auth_request_models::resolve;
 use crate::auth::entity_model_access::EntityModelRule;
-use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::fetches::now;
@@ -44,10 +43,7 @@ pub(super) fn install_key_model_rule(
         global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
         teams: Some(Arc::clone(&ports.team_lookup)),
         projects: Some(Arc::clone(&ports.org)),
-        member_checks: Arc::new(TeamBudgetRule {
-            memberships: ports.memberships.clone(),
-            ..TeamBudgetRule::default()
-        }),
+        member_checks: Arc::clone(&ports.member_checks),
         now,
     }));
     Ok(())
