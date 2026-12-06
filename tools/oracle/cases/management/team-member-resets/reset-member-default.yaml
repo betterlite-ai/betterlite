@@ -3,7 +3,7 @@ name: team-member-resets-reset-member-default
 call:
   b809:
     endpoint: budget
-    caller: {user_id: admin, user_role: PROXY_ADMIN}
+    caller: {user_id: admin, user_role: proxy_admin}
     team_id: t1
     user_id: u1
     team: {member_budget_id: b_default}

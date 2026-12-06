@@ -3,7 +3,7 @@ name: team-member-resets-own-budget-allowed
 call:
   b809:
     endpoint: budget
-    caller: {user_id: u1, user_role: INTERNAL_USER}
+    caller: {user_id: u1, user_role: internal_user}
     team_id: t1
     user_id: u1
     team: {}
@@ -11,7 +11,7 @@ call:
 calls:
   - b809:
       endpoint: spend
-      caller: {user_id: u1, user_role: INTERNAL_USER}
+      caller: {user_id: u1, user_role: internal_user}
       team_id: t1
       user_id: u1
       team: {}
