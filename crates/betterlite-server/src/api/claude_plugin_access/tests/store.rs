@@ -143,9 +143,10 @@ fn sorted_names(rows: &[StoredMarketplacePlugin]) -> Vec<String> {
 #[tokio::test]
 async fn store_lists_what_each_filter_allows() {
     let (fixture, pool, store) = database().await;
-    for seed in seeds() {
-        insert(&pool, &seed).await;
-    }
+    let [alpha, beta, gamma] = seeds();
+    insert(&pool, &alpha).await;
+    insert(&pool, &beta).await;
+    insert(&pool, &gamma).await;
     let mut all = store.list(&ALL_FILTER).await.expect("the plugin rows");
     all.sort_by_key(|row| row.name.clone());
     assert_eq!(all, expected_rows());

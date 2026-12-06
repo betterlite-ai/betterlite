@@ -50,7 +50,26 @@ async fn market(
         }
         match plugin_row(row, &state.limits) {
             Ok(entry) => plugins.push(entry),
-            Err(error) => warn_skipped(&identity.name, &error),
+            Err(error) => match error {
+                ClaudePluginAccessDecodeError::TooLarge { observed, limit } => tracing::warn!(
+                    plugin = %identity.name,
+                    observed = %observed,
+                    limit = %limit,
+                    "Plugin manifest is over the size limit, skipping"
+                ),
+                ClaudePluginAccessDecodeError::Invalid { .. } => {
+                    tracing::warn!(
+                        plugin = %identity.name,
+                        "Plugin has invalid manifest JSON, skipping"
+                    );
+                }
+                ClaudePluginAccessDecodeError::Shape(_) => {
+                    tracing::warn!(
+                        plugin = %identity.name,
+                        "Plugin has no source field, skipping"
+                    );
+                }
+            },
         }
     }
     Ok(ClaudePluginAccessInput { caller, plugins }.run())
@@ -83,21 +102,4 @@ fn plugin_row(
         enabled,
         manifest,
     })
-}
-
-fn warn_skipped(name: &str, error: &ClaudePluginAccessDecodeError) {
-    match error {
-        ClaudePluginAccessDecodeError::TooLarge { observed, limit } => tracing::warn!(
-            plugin = name,
-            observed = %observed,
-            limit = %limit,
-            "Plugin manifest is over the size limit, skipping"
-        ),
-        ClaudePluginAccessDecodeError::Invalid { .. } => {
-            tracing::warn!(plugin = name, "Plugin has invalid manifest JSON, skipping");
-        }
-        ClaudePluginAccessDecodeError::Shape(_) => {
-            tracing::warn!(plugin = name, "Plugin has no source field, skipping");
-        }
-    }
 }

@@ -27,12 +27,12 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::auth::{MarketplaceKeyAuth, caller_from};
+use super::auth::{MarketplaceKeyAuth, caller_from, production_key_auth};
 use super::error::ClaudePluginAccessError;
 use super::store::{ClaudePluginAccessStore, StoredMarketplacePlugin};
 use super::{
-    ClaudePluginAccessState, MARKETPLACE_PATH, decode_claude_plugin_access, marketplace_key_auth,
-    mount, wire,
+    ClaudePluginAccessState, MARKETPLACE_PATH, database_store, decode_claude_plugin_access, mount,
+    wire,
 };
 use crate::routes::router;
 use crate::routes::tests::state_for;
@@ -343,7 +343,7 @@ async fn marketplace_enabled_plugins(
 ) {
     let store = marketplace_store();
     let key_auth = match key {
-        Some("oracle-master") => marketplace_key_auth(&state_with_master("oracle-master")),
+        Some("oracle-master") => production_key_auth(&state_with_master("oracle-master")),
         Some(_) => fake_key_auth(Some(granted_caller(KEY_GRANTED))),
         None => fake_key_auth(None),
     };
@@ -368,7 +368,7 @@ async fn unrecognized_key_is_rejected_before_the_catalog_is_read() {
     let store = marketplace_store();
     let reply = call(
         &store,
-        marketplace_key_auth(&state_with_master("oracle-master")),
+        production_key_auth(&state_with_master("oracle-master")),
         "/claude-code/marketplace.json?key=sk-not-the-master",
     )
     .await;
@@ -414,6 +414,17 @@ async fn empty_catalog_is_served() {
     let reply = call(&store, fake_key_auth(None), "/claude-code/marketplace.json").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.text, catalog_body(&[]));
+}
+
+#[test]
+fn a_configured_database_gives_the_store() {
+    let state = state_for(&config(
+        "general_settings:\n  database_url: postgresql://user:pass@127.0.0.1:5432/db?sslmode=disable\n",
+    ));
+    assert!(
+        database_store(&state).is_some(),
+        "a configured database URL gives the real store"
+    );
 }
 
 #[tokio::test]

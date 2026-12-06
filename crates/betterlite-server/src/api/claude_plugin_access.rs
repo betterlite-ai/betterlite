@@ -1,4 +1,4 @@
-mod auth;
+pub(crate) mod auth;
 mod error;
 mod flow;
 mod store;
@@ -22,7 +22,7 @@ use thiserror::Error;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
-use self::auth::{MarketplaceKeyAuth, production_key_auth};
+use self::auth::MarketplaceKeyAuth;
 use self::store::{ClaudePluginAccessStore, PostgresPluginAccessStore};
 
 pub(crate) const MARKETPLACE_PATH: &str = "/claude-code/marketplace.json";
@@ -68,10 +68,6 @@ pub(crate) fn database_store(state: &Arc<ServerState>) -> Option<Arc<dyn ClaudeP
     let store: Arc<dyn ClaudePluginAccessStore> =
         Arc::new(PostgresPluginAccessStore::new(cli_writer_store(state)?));
     Some(store)
-}
-
-pub(crate) fn marketplace_key_auth(state: &Arc<ServerState>) -> Arc<dyn MarketplaceKeyAuth> {
-    production_key_auth(state)
 }
 
 // json.loads(plugin.manifest_json or "{}") at get_marketplace: empty bytes are the empty manifest

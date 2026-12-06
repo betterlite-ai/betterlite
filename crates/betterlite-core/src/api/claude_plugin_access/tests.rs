@@ -82,14 +82,13 @@ fn run(caller_input: Option<PluginCaller>) -> super::ClaudePluginAccessResult {
     .run()
 }
 
-fn serialize(catalog: &super::MarketplaceCatalog) -> String {
-    serde_json::to_string(catalog).expect("the catalog serializes")
-}
-
 #[test]
 fn public_catalog_holds_enabled_plugins() {
     let result = run(None);
-    assert_eq!(serialize(&result.catalog), PUBLIC_CATALOG);
+    assert_eq!(
+        serde_json::to_string(&result.catalog).expect("the catalog serializes"),
+        PUBLIC_CATALOG
+    );
     assert_eq!(
         result.skipped,
         vec![SkippedMarketplacePlugin {
@@ -106,7 +105,10 @@ fn admin_sees_disabled_plugins() {
         team_object_permission: None,
     };
     let result = run(Some(admin));
-    assert_eq!(serialize(&result.catalog), ADMIN_CATALOG);
+    assert_eq!(
+        serde_json::to_string(&result.catalog).expect("the catalog serializes"),
+        ADMIN_CATALOG
+    );
     assert_eq!(result.catalog.plugins.len(), 3);
 }
 
@@ -116,7 +118,10 @@ fn granted_key_sees_its_disabled_plugin() {
         skills: Some(vec!["plugin-beta".to_owned()]),
     }));
     let result = run(Some(granted));
-    assert_eq!(serialize(&result.catalog), GRANTED_CATALOG);
+    assert_eq!(
+        serde_json::to_string(&result.catalog).expect("the catalog serializes"),
+        GRANTED_CATALOG
+    );
     assert_eq!(
         result
             .catalog

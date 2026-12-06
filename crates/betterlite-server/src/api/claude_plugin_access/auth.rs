@@ -23,7 +23,7 @@ pub(crate) trait MarketplaceKeyAuth: Send + Sync {
     async fn caller(&self, key: &str) -> Result<Option<PluginCaller>, ClaudePluginAccessError>;
 }
 
-pub(super) fn production_key_auth(state: &Arc<ServerState>) -> Arc<dyn MarketplaceKeyAuth> {
+pub(crate) fn production_key_auth(state: &Arc<ServerState>) -> Arc<dyn MarketplaceKeyAuth> {
     Arc::new(ConfiguredKeyAuth {
         state: Arc::clone(state),
     })

@@ -72,7 +72,7 @@ impl ClaudePluginAccessStore for PostgresPluginAccessStore {
         } else {
             session.query(ALL_SQL, &[]).await
         }
-        .map_err(stored_error)?;
+        .map_err(|source| TableError::Database(backend(source)))?;
         rows.iter().map(decode_row).collect()
     }
 }
@@ -88,15 +88,12 @@ fn granted_names(filter: &PluginWhere) -> Vec<String> {
 }
 
 fn decode_row(row: &Row) -> Result<StoredMarketplacePlugin, TableError> {
+    let fail = |source| TableError::Database(backend(source));
     Ok(StoredMarketplacePlugin {
-        name: row.try_get("name").map_err(stored_error)?,
-        version: row.try_get("version").map_err(stored_error)?,
-        description: row.try_get("description").map_err(stored_error)?,
-        manifest_json: row.try_get("manifest_json").map_err(stored_error)?,
-        enabled: row.try_get("enabled").map_err(stored_error)?,
+        name: row.try_get("name").map_err(fail)?,
+        version: row.try_get("version").map_err(fail)?,
+        description: row.try_get("description").map_err(fail)?,
+        manifest_json: row.try_get("manifest_json").map_err(fail)?,
+        enabled: row.try_get("enabled").map_err(fail)?,
     })
-}
-
-fn stored_error(source: tokio_postgres::Error) -> TableError {
-    TableError::Database(backend(source))
 }
