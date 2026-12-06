@@ -86,6 +86,7 @@ impl SettingsStore for FakeStore {
             .lock()
             .map_err(|_poison| StoreError::Disconnected)?;
         *guard = Some(value);
+        drop(guard);
         Ok(())
     }
 }
