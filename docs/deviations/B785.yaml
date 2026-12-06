@@ -1,7 +1,7 @@
 task: B785
 deviations:
   - what: >-
-      An internal-user, team or org-admin virtual key that calls either route is refused 401 auth_error by betterlite's shared auth stage with the message "Only a proxy admin can call <route>. Your role=<role>. Your user_id=<id>"; LiteLLM's own route check raises the bare exception "Only proxy admin can be used to generate, delete, update info for new keys/users/teams. Route=<route>. Your role=<role>. Your user_id=<id>", which its auth exception handler turns into the same 401 auth_error envelope.
+      An internal-user, team or org-admin virtual key that calls either route is refused 401 auth_error by betterlite's shared auth stage with the message "Only a proxy admin can call <route>. Your role=<role>. Your user_id=<masked id>"; LiteLLM's own route check raises the bare exception "Only proxy admin can be used to generate, delete, update info for new keys/users/teams. Route=<route>. Your role=<role>. Your user_id=<masked id>", which its auth exception handler turns into the same 401 auth_error envelope.
     why: >-
       Status, type auth_error, param "None" and code "401" match; the wording belongs to the shared auth stage (B052/B756/B2326), and the handler this task owns answers its own 403 detail.error for every caller that reaches it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L234-L257
@@ -9,7 +9,7 @@ deviations:
       A proxy_admin_viewer POST to /credentials/migrate-encryption is refused by betterlite's auth policy with the shared ProxyException envelope (error.message/type/param/code); LiteLLM's route check answers 403 with a string detail, "user not allowed to access this route, role= proxy_admin_viewer. Trying to access: /credentials/migrate-encryption". A viewer GET passes both policies and reaches the handler, which answers the same 403 detail.error in both implementations.
     why: >-
       The auth policy is the shared B052/B756/B2326 stage and its envelope is used by every route it protects; the handler's own 403 is exact, and the master-admin-only oracle case pins it for the viewer GET.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L891-L939
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L941-L951
   - what: >-
       A wrong-method request that reaches routing is answered by betterlite's axum router with a 405 and an empty body, where LiteLLM answers 405 with {"detail":"Method Not Allowed"}; a wrong-method request without a valid key is refused 401 by betterlite's auth stage before routing, where FastAPI's method check answers 405 before running dependencies.
     why: >-
