@@ -13,12 +13,13 @@ use crate::proxy_request_contracts::budget::BudgetNewRequest;
 
 use super::error::CustomerCreateError;
 
-pub struct BudgetContext<'a> {
-    pub settings: &'a BudgetResetSettings,
-    pub timezone: &'a TimeZoneDatabase,
+pub struct BudgetContext<'context> {
+    pub settings: &'context BudgetResetSettings,
+    pub timezone: &'context TimeZoneDatabase,
     pub now: DateTime<Utc>,
 }
 
+#[derive(Debug)]
 pub struct BudgetPlan {
     pub data: BTreeMap<String, JsonData>,
 }
@@ -28,6 +29,34 @@ pub fn new_budget_request(
     budget: &BudgetNewRequest,
     context: &BudgetContext<'_>,
 ) -> Result<Option<BudgetPlan>, CustomerCreateError> {
+    let mut data = budget_fields(budget)?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let duration = budget.budget_duration.as_deref();
+    validate_budget_duration(
+        duration,
+        StatusCode::BAD_REQUEST,
+        context.settings,
+        ResetClocks {
+            reset_now: context.now,
+            calendar_now: context.now,
+            calendar_timezone: None,
+        },
+        context.timezone,
+    )?;
+    if budget.budget_reset_at.is_none()
+        && let Some(offset) = duration
+    {
+        data.insert("budget_reset_at".to_owned(), reset_value(offset, context)?);
+    }
+    Ok(Some(BudgetPlan { data }))
+}
+
+// The fields a customer budget carries: every non-null value, including zero amounts and an empty model map.
+fn budget_fields(
+    budget: &BudgetNewRequest,
+) -> Result<BTreeMap<String, JsonData>, CustomerCreateError> {
     let mut data = BTreeMap::new();
     insert_optional(&mut data, "soft_budget", budget.soft_budget.as_ref())?;
     insert_optional(&mut data, "max_budget", budget.max_budget.as_ref())?;
@@ -54,30 +83,7 @@ pub fn new_budget_request(
         "budget_reset_at",
         budget.budget_reset_at.as_ref(),
     )?;
-    if data.is_empty() {
-        return Ok(None);
-    }
-    let duration = budget.budget_duration.as_deref();
-    validate_budget_duration(
-        duration,
-        StatusCode::BAD_REQUEST,
-        context.settings,
-        ResetClocks {
-            reset_now: context.now,
-            calendar_now: context.now,
-            calendar_timezone: None,
-        },
-        context.timezone,
-    )?;
-    if budget.budget_reset_at.is_none()
-        && let Some(duration) = duration
-    {
-        data.insert(
-            "budget_reset_at".to_owned(),
-            reset_value(duration, context)?,
-        );
-    }
-    Ok(Some(BudgetPlan { data }))
+    Ok(data)
 }
 
 // The customer budget stores utcnow plus the parsed offset, not a calendar-aligned reset.
@@ -104,10 +110,10 @@ pub fn insert_optional<T>(
 where
     T: serde::Serialize,
 {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return Ok(());
     };
-    let encoded = serde_json::to_value(value).map_err(CustomerCreateError::Encoding)?;
+    let encoded = serde_json::to_value(present).map_err(CustomerCreateError::Encoding)?;
     data.insert(
         name.to_owned(),
         serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)?,

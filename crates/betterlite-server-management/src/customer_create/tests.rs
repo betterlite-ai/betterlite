@@ -25,7 +25,7 @@ use self::support::{
 };
 use super::budget::new_budget_request;
 use super::cache::end_user_cache_keys;
-use super::error::{BlockError, CustomerCreateError};
+use super::error::{BlockError, CustomerCreateError, StoreError};
 use super::permissions::{
     DbObjectPermissionUpdates, ObjectPermissionUpdates, apply_customer_permission,
 };

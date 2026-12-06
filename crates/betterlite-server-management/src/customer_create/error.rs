@@ -25,7 +25,7 @@ pub enum StoreError {
 impl StoreError {
     // LiteLLM keys the duplicate answer on the user_id uniqueness text; the adapter keeps the SQLSTATE instead.
     #[must_use]
-    pub fn is_duplicate_user_id(&self) -> bool {
+    pub const fn is_duplicate_user_id(&self) -> bool {
         match self {
             Self::Table(TableError::Database(error)) => is_unique_violation(error),
             Self::Table(_)
@@ -38,7 +38,7 @@ impl StoreError {
     }
 
     #[must_use]
-    pub fn database_error(&self) -> Option<&DbError> {
+    pub const fn database_error(&self) -> Option<&DbError> {
         match self {
             Self::Table(TableError::Database(error)) => Some(error),
             Self::Table(_)

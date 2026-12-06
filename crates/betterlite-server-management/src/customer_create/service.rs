@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::slice;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -15,15 +16,15 @@ use super::store::{CustomerStore, permission_value};
 
 pub const UNBLOCK_EFFECT: &str = "Blocked user check was never set. This call has no effect.";
 
-pub struct RouterModels<'a> {
+pub struct RouterModels<'names> {
     pub configured: bool,
-    pub names: &'a [String],
+    pub names: &'names [String],
 }
 
-pub struct CreateContext<'a> {
-    pub caller_id: Option<&'a str>,
-    pub router: RouterModels<'a>,
-    pub budget: BudgetContext<'a>,
+pub struct CreateContext<'context> {
+    pub caller_id: Option<&'context str>,
+    pub router: RouterModels<'context>,
+    pub budget: BudgetContext<'context>,
 }
 
 // The write order LiteLLM uses: default model, budget, customer columns, B816, insert, then cache eviction.
@@ -47,7 +48,7 @@ pub async fn create_customer(
     store.set_object_permission(&mut data).await?;
     warn_residue(&mut data);
     let customer = create_end_user(request, store, data).await?;
-    let keys = end_user_cache_keys(&[request.user_id.clone()]);
+    let keys = end_user_cache_keys(slice::from_ref(&request.user_id));
     cache.evict(&keys).await?;
     Ok(customer)
 }
@@ -81,17 +82,17 @@ fn check_default_model(
     model: Option<&str>,
     router: &RouterModels<'_>,
 ) -> Result<(), CustomerCreateError> {
-    let Some(model) = model else {
+    let Some(requested) = model else {
         return Ok(());
     };
     if !router.configured {
         return Err(CustomerCreateError::NoRouter);
     }
-    if router.names.iter().any(|name| name == model) {
+    if router.names.iter().any(|name| name == requested) {
         return Ok(());
     }
     Err(CustomerCreateError::UnknownDefaultModel {
-        model: model.to_owned(),
+        model: requested.to_owned(),
         names: router.names.to_vec(),
     })
 }
