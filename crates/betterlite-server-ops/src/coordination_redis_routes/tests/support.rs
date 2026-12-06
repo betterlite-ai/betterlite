@@ -56,6 +56,11 @@ pub fn events(timeline: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
         .clone()
 }
 
+fn bump_counter(counter: &Mutex<u32>) {
+    let mut count = counter.lock().unwrap_or_else(PoisonError::into_inner);
+    *count = count.saturating_add(1);
+}
+
 #[derive(Clone)]
 pub enum ValidationPlan {
     Accept,
@@ -303,10 +308,7 @@ pub struct FakeInvalidation {
 impl GeneralSettingsInvalidation for FakeInvalidation {
     async fn invalidate(&self) -> Result<(), SettingsFailure> {
         record(&self.timeline, "invalidate");
-        {
-            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            *calls = calls.saturating_add(1);
-        }
+        bump_counter(&self.calls);
         if self.fail {
             return Err(SettingsFailure::Database(
                 "the invalidation failed".to_owned(),
@@ -342,10 +344,7 @@ impl DisposableRedisFactory for FakeProbe {
         &self,
         params: &CoordinationRedisParams,
     ) -> Result<Arc<dyn DisposableRedis>, ProbeFailure> {
-        {
-            let mut count = self.builds.lock().unwrap_or_else(PoisonError::into_inner);
-            *count = count.saturating_add(1);
-        }
+        bump_counter(&self.builds);
         self.built
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -378,13 +377,7 @@ impl DisposableRedis for FakeRedis {
     }
 
     async fn disconnect(&self) -> Result<(), ProbeFailure> {
-        {
-            let mut count = self
-                .disconnects
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *count = count.saturating_add(1);
-        }
+        bump_counter(&self.disconnects);
         Ok(())
     }
 }
