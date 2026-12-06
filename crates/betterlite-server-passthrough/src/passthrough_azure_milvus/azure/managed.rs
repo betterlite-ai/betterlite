@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::Request;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_models::identity::provider_id::ProviderId;
 
 use super::AzureIndexPart;
-use crate::passthrough_azure_milvus::{AzureMilvusDeps, DetailBody, VectorProvider, store_params};
+use crate::passthrough_azure_milvus::{
+    AzureMilvusDeps, VectorProvider, access_response, store_params,
+};
 use crate::passthrough_openai_routes::helpers::internal_error;
 use crate::passthrough_openai_routes::{OpenAiPassThroughArgs, openai_pass_through};
 
@@ -39,15 +39,7 @@ pub(super) async fn azure_index_part(call: AzureIndexPart<'_>) -> Response {
         &call.request,
         call.key,
     ) {
-        let status =
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return (
-            status,
-            Json(DetailBody {
-                detail: &error.detail,
-            }),
-        )
-            .into_response();
+        return access_response(&error);
     }
     let Some(index) = call.deps.registry.index_by_name(call.name) else {
         return internal_error(&format!("Vector store index not found for {}", call.name));
@@ -59,15 +51,7 @@ pub(super) async fn azure_index_part(call: AzureIndexPart<'_>) -> Response {
         ));
     };
     if let Err(error) = call.deps.access.assert_store_access(&store, call.key).await {
-        let status =
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return (
-            status,
-            Json(DetailBody {
-                detail: &error.detail,
-            }),
-        )
-            .into_response();
+        return access_response(&error);
     }
     azure_openai_forward(AzureForward {
         deps: call.deps,

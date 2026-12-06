@@ -7,7 +7,10 @@ use betterlite_core::api::request_body::JsonObject;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_models::decisions::Json as DecisionJson;
 
-use super::{AzureMilvusDeps, DetailBody, VectorProvider, body_error_response, store_params};
+use super::{
+    AzureMilvusDeps, DetailBody, VectorProvider, VectorStoreIndex, access_response,
+    body_error_response, store_params,
+};
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
@@ -113,6 +116,21 @@ async fn milvus_target(
     body: &mut JsonObject,
     key: &UserAPIKeyAuth,
 ) -> Result<ManagedVectorStore, Box<Response>> {
+    let index = milvus_index_record(deps, collection, request, key)?;
+    let vector_store_name = index.vector_store_name;
+    let renamed =
+        serde_json::to_value(DecisionJson::Text(index.vector_store_index)).unwrap_or_default();
+    body.insert("collectionName".to_owned(), renamed);
+    deps.body.set_parsed_body(request, body);
+    milvus_store_record(deps, &vector_store_name, key).await
+}
+
+fn milvus_index_record(
+    deps: &AzureMilvusDeps,
+    collection: &str,
+    request: &Request,
+    key: &UserAPIKeyAuth,
+) -> Result<VectorStoreIndex, Box<Response>> {
     if !deps.registry.has_index_registry() || !deps.registry.has_store_registry() {
         return Err(Box::new(internal_error(MISSING_MILVUS_REGISTRIES)));
     }
@@ -132,45 +150,28 @@ async fn milvus_target(
         deps.access
             .check_index_endpoint(VectorProvider::Milvus, collection, request, key)
     {
-        let status =
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return Err(Box::new(
-            (
-                status,
-                Json(DetailBody {
-                    detail: &error.detail,
-                }),
-            )
-                .into_response(),
-        ));
+        return Err(Box::new(access_response(&error)));
     }
     let Some(index) = deps.registry.index_by_name(collection) else {
         return Err(Box::new(internal_error(&format!(
             "Vector store index not found for {collection}"
         ))));
     };
-    let renamed =
-        serde_json::to_value(DecisionJson::Text(index.vector_store_index)).unwrap_or_default();
-    body.insert("collectionName".to_owned(), renamed);
-    deps.body.set_parsed_body(request, body);
-    let Some(store) = deps.registry.store_by_name(&index.vector_store_name) else {
+    Ok(index)
+}
+
+async fn milvus_store_record(
+    deps: &AzureMilvusDeps,
+    vector_store_name: &str,
+    key: &UserAPIKeyAuth,
+) -> Result<ManagedVectorStore, Box<Response>> {
+    let Some(store) = deps.registry.store_by_name(vector_store_name) else {
         return Err(Box::new(internal_error(&format!(
-            "Vector store not found for {}",
-            index.vector_store_name
+            "Vector store not found for {vector_store_name}"
         ))));
     };
     if let Err(error) = deps.access.assert_store_access(&store, key).await {
-        let status =
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return Err(Box::new(
-            (
-                status,
-                Json(DetailBody {
-                    detail: &error.detail,
-                }),
-            )
-                .into_response(),
-        ));
+        return Err(Box::new(access_response(&error)));
     }
     Ok(store)
 }

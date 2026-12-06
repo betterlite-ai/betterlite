@@ -10,7 +10,7 @@ use betterlite_core::api::request_body::{JsonObject, MediaTypeKind, classify_med
 use serde::Serialize;
 
 use super::{
-    AzureMilvusDeps, AzureRelayCall, AzureRouterPort, DetailBody, VectorRegistryPort,
+    AzureMilvusDeps, AzureRelayCall, AzureRouterPort, VectorRegistryPort, access_response,
     body_error_response,
 };
 
@@ -56,6 +56,16 @@ struct AzureRelay<'call> {
     key: &'call UserAPIKeyAuth,
 }
 
+struct AzurePartRoute<'call> {
+    deps: &'call AzureMilvusDeps,
+    router: &'call dyn AzureRouterPort,
+    part: AzurePart<'call>,
+    endpoint: &'call str,
+    request: Request,
+    response: Response,
+    key: &'call UserAPIKeyAuth,
+}
+
 pub async fn azure_proxy_route(
     endpoint: &str,
     incoming: Request,
@@ -63,48 +73,66 @@ pub async fn azure_proxy_route(
     key: &UserAPIKeyAuth,
     deps: &AzureMilvusDeps,
 ) -> Response {
-    if is_azure_index_create(incoming.method().as_str(), endpoint)
-        && let Err(error) = deps.access.assert_admin_for_index_create(key)
-    {
-        let status =
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        return (
-            status,
-            Json(DetailBody {
-                detail: &error.detail,
-            }),
-        )
-            .into_response();
+    if let Some(refusal) = index_create_refusal(incoming.method().as_str(), endpoint, key, deps) {
+        return refusal;
     }
     if let Some(router) = deps.router.as_deref()
         && let Some(part) = find_azure_part(router, deps.registry.as_ref(), endpoint)
     {
-        match part.kind {
-            AzurePartKind::RouterModel => {
-                return azure_router_part(AzureRouterPart {
-                    deps,
-                    router,
-                    name: part.name,
-                    endpoint,
-                    request: incoming,
-                    key,
-                })
-                .await;
-            }
-            AzurePartKind::Index => {
-                return managed::azure_index_part(AzureIndexPart {
-                    deps,
-                    name: part.name,
-                    endpoint,
-                    request: incoming,
-                    response: unanswered,
-                    key,
-                })
-                .await;
-            }
-        }
+        return azure_part_route(AzurePartRoute {
+            deps,
+            router,
+            part,
+            endpoint,
+            request: incoming,
+            response: unanswered,
+            key,
+        })
+        .await;
     }
     azure_continue(endpoint, incoming, unanswered, key, deps).await
+}
+
+fn index_create_refusal(
+    method: &str,
+    endpoint: &str,
+    key: &UserAPIKeyAuth,
+    deps: &AzureMilvusDeps,
+) -> Option<Response> {
+    if !is_azure_index_create(method, endpoint) {
+        return None;
+    }
+    let Err(error) = deps.access.assert_admin_for_index_create(key) else {
+        return None;
+    };
+    Some(access_response(&error))
+}
+
+async fn azure_part_route(route: AzurePartRoute<'_>) -> Response {
+    match route.part.kind {
+        AzurePartKind::RouterModel => {
+            azure_router_part(AzureRouterPart {
+                deps: route.deps,
+                router: route.router,
+                name: route.part.name,
+                endpoint: route.endpoint,
+                request: route.request,
+                key: route.key,
+            })
+            .await
+        }
+        AzurePartKind::Index => {
+            managed::azure_index_part(AzureIndexPart {
+                deps: route.deps,
+                name: route.part.name,
+                endpoint: route.endpoint,
+                request: route.request,
+                response: route.response,
+                key: route.key,
+            })
+            .await
+        }
+    }
 }
 
 async fn azure_continue(

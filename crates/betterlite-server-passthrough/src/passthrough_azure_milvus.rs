@@ -215,6 +215,18 @@ fn body_error_response(error: &BodyError) -> Response {
     (status, Json(body)).into_response()
 }
 
+// an HTTPException from a vector store access check answers with its status and detail
+fn access_response(error: &AccessError) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (
+        status,
+        Json(DetailBody {
+            detail: &error.detail,
+        }),
+    )
+        .into_response()
+}
+
 // json.loads of the stored litellm_params: its fields, or none when the column holds no object
 fn store_params(store: &ManagedVectorStore) -> VectorStoreParams {
     let Some(params) = store.0.litellm_params.as_ref() else {
