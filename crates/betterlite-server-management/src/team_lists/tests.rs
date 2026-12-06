@@ -494,6 +494,18 @@ async fn legacy_explicit_self_scope() {
         .await
         .unwrap();
     assert_eq!(legacy_ids(&own_rows), vec!["outside".to_owned()]);
+    // an empty user id is falsy and adds no roster restriction
+    let blank = LegacyParams {
+        user_id: Some(String::new()),
+        organization_id: None,
+    };
+    let blank_rows = list_team(&users, &admin(), fixture.client(), &blank)
+        .await
+        .unwrap();
+    assert_eq!(
+        legacy_ids(&blank_rows),
+        vec!["outside".to_owned(), "shared".to_owned()]
+    );
     // an ordinary user naming another user gets no explicit scope
     let foreign = LegacyParams {
         user_id: Some("u1".to_owned()),

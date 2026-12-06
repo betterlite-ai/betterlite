@@ -48,21 +48,18 @@ pub async fn ui_view_teams(
 // Prisma's contains with mode insensitive, added only for a truthy filter; both entries AND
 fn ui_where(params: &UiParams) -> TeamListWhereClause {
     let mut clause = TeamListWhereClause::new();
-    if let Some(team_id) = params.team_id.as_deref().filter(|value| !value.is_empty()) {
-        clause.push(TeamListWhere::ContainsInsensitive(
-            TeamListColumn::TeamId,
-            team_id.to_owned(),
-        ));
-    }
-    if let Some(team_alias) = params
-        .team_alias
-        .as_deref()
-        .filter(|value| !value.is_empty())
-    {
-        clause.push(TeamListWhere::ContainsInsensitive(
-            TeamListColumn::TeamAlias,
-            team_alias.to_owned(),
-        ));
+    let filters = [
+        (TeamListColumn::TeamId, params.team_id.as_deref()),
+        (TeamListColumn::TeamAlias, params.team_alias.as_deref()),
+    ];
+    for (column, filter) in filters {
+        let Some(value) = filter else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        clause.push(TeamListWhere::ContainsInsensitive(column, value.to_owned()));
     }
     clause
 }

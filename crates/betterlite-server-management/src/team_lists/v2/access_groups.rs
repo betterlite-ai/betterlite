@@ -18,13 +18,7 @@ pub(super) async fn enrich_access_groups(
     let mut wanted = Vec::new();
     for entry in teams.iter() {
         if let TeamListEntry::Enriched(item) = entry
-            && let Some(ids) = item
-                .team
-                .fields
-                .base
-                .access_group_ids
-                .as_deref()
-                .filter(|ids| !ids.is_empty())
+            && let Some(ids) = item.team.fields.base.access_group_ids.as_deref()
         {
             wanted.extend(ids.iter().cloned());
         }
@@ -37,16 +31,12 @@ pub(super) async fn enrich_access_groups(
         let TeamListEntry::Enriched(item) = entry else {
             continue;
         };
-        let Some(ids) = item
-            .team
-            .fields
-            .base
-            .access_group_ids
-            .as_deref()
-            .filter(|ids| !ids.is_empty())
-        else {
+        let Some(ids) = item.team.fields.base.access_group_ids.as_deref() else {
             continue;
         };
+        if ids.is_empty() {
+            continue;
+        }
         let resources = AccessGroupResources::union(ids.iter().filter_map(|id| groups.get(id)));
         item.access_group_models = Some(resources.models);
         item.access_group_mcp_server_ids = Some(resources.mcp_server_ids);

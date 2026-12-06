@@ -188,16 +188,16 @@ fn roster_filter(records: Vec<TeamRecord>, user_id: Option<&str>) -> Vec<TeamRec
 }
 
 fn roster_has_member(record: &TeamRecord, user_id: &str) -> bool {
-    match record.fields.get("members_with_roles") {
-        Some(JsonData::Array(members)) if !members.is_empty() => members.iter().any(|member| {
-            matches!(
-                member,
-                JsonData::Object(fields)
-                    if matches!(fields.get("user_id"), Some(JsonData::String(id)) if id == user_id)
-            )
-        }),
-        Some(_) | None => false,
-    }
+    let Some(JsonData::Array(members)) = record.fields.get("members_with_roles") else {
+        return false;
+    };
+    members.iter().any(|member| {
+        matches!(
+            member,
+            JsonData::Object(fields)
+                if matches!(fields.get("user_id"), Some(JsonData::String(id)) if id == user_id)
+        )
+    })
 }
 
 fn team_id_of(record: &TeamRecord) -> Option<String> {
