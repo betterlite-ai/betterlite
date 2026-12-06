@@ -98,12 +98,12 @@ enum CallbackOperation {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let users = state.auth_key_validation.user_lookup(state, None);
-    let access = match users {
-        Some(lookup) => Arc::new(TeamAccess::from(lookup)),
-        None => Arc::new(TeamAccess {
+    let access = Arc::new(users.map_or_else(
+        || TeamAccess {
             org_roles: Arc::new(DenyAllOrgRoles),
-        }),
-    };
+        },
+        TeamAccess::from,
+    ));
     let audit_store = store.as_ref().map_or_else(
         || PostgresStore { pool: None },
         |writer| writer.as_ref().clone(),
@@ -144,18 +144,18 @@ async fn callback_handler(
     let changed_by = header_text(&headers, CHANGED_BY_HEADER);
     let operation = match operation_of(callback_name, &body) {
         Ok(operation) => operation,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let function_name = match route {
         CallbackRoute::Add => ADD_FUNCTION,
         CallbackRoute::Delete => DELETE_FUNCTION,
     };
-    let outcome = manage(
+    let outcome = Box::pin(manage(
         function_name,
         source_key.as_ref(),
         &auth,
         callback_with_deps(&state, &auth, &team_id, changed_by.as_deref(), operation),
-    )
+    ))
     .await;
     match outcome {
         Ok(reply) => Json(reply).into_response(),
@@ -164,15 +164,18 @@ async fn callback_handler(
 }
 
 // The add body is parsed only after the caller is authenticated
-fn operation_of(captured: Option<String>, body: &Bytes) -> Result<CallbackOperation, Response> {
+fn operation_of(
+    captured: Option<String>,
+    body: &Bytes,
+) -> Result<CallbackOperation, Box<Response>> {
     let Some(callback_name) = captured else {
         let payload = match decode_body::<WireJson>(body) {
             Ok(payload) => payload,
-            Err(error) => return Err(error.into_response()),
+            Err(error) => return Err(Box::new(error.into_response())),
         };
         let data = match AddTeamCallback::from_value(&payload) {
             Ok(data) => data,
-            Err(error) => return Err(validation_response(&error)),
+            Err(error) => return Err(Box::new(validation_response(&error))),
         };
         return Ok(CallbackOperation::Add(data));
     };

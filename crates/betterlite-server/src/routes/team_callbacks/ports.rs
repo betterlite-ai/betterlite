@@ -75,7 +75,7 @@ pub(super) fn path_capture(params: &RawPathParams) -> (String, Option<String>, C
     let mut callback_name = None;
     for (name, value) in params {
         match name {
-            "team_id" => team_id = value.to_owned(),
+            "team_id" => value.clone_into(&mut team_id),
             "callback_name" => callback_name = Some(value.to_owned()),
             _ => {}
         }
