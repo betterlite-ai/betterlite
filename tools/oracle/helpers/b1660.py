@@ -72,14 +72,14 @@ class FakePrisma:
 
 class CacheApi(Protocol):
     async def async_set_cache(
-        self, value: dict[str, JsonValue], ttl: int, **_kwargs: JsonValue
-    ) -> None: ...
+        self, value: dict[str, JsonValue], ttl: int, **_kwargs: JsonValue) -> None: ...
 
 
 class FakeCache(CacheApi):
     def __init__(self) -> None:
         self.calls: list[JsonValue] = []
 
+    @override
     async def async_set_cache(
         self, value: dict[str, JsonValue], ttl: int, **_kwargs: JsonValue) -> None:
         self.calls.append({"settings": value, "ttl": float(ttl)})
@@ -95,9 +95,7 @@ class FakeAudit:
         self.calls: list[JsonValue] = []
 
     async def __call__(
-        self,
-        before_value: dict[str, JsonValue],
-        after_value: dict[str, JsonValue],
+        self, before_value: dict[str, JsonValue], after_value: dict[str, JsonValue],
         **_kwargs: JsonValue,
     ) -> None:
         self.calls.append({"before": before_value, "after": after_value})
