@@ -56,7 +56,10 @@ fn state() -> TeamInfoState {
     }
 }
 
-pub(super) async fn body_json<T: DeserializeOwned>(response: Response) -> T {
+pub(super) async fn body_json<T>(response: Response) -> T
+where
+    T: DeserializeOwned,
+{
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body reads");

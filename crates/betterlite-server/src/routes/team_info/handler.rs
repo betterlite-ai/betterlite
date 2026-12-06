@@ -145,12 +145,12 @@ async fn run(
         .server
         .auth_key_validation
         .user_lookup(&state.server, None);
-    let access = match lookup {
-        Some(users) => TeamAccess::from(users),
-        None => TeamAccess {
+    let access = lookup.map_or_else(
+        || TeamAccess {
             org_roles: Arc::new(NoOrgRoles),
         },
-    };
+        TeamAccess::from,
+    );
     let database = state.store.as_deref().map(|store| PostgresTeamInfoStore {
         store,
         availability: &state.availability,

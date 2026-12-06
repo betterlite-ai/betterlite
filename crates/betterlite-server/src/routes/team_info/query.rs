@@ -6,12 +6,13 @@ use axum::response::{IntoResponse as _, Response};
 use serde::Serialize;
 
 // The two query parameters team_info declares; key_limit is FastAPI's int with gt=0.
+#[derive(Debug)]
 pub(crate) struct TeamInfoQuery {
     pub team_id: Option<String>,
     pub key_limit: Option<i64>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct QueryFailure {
     kind: &'static str,
     message: &'static str,

@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::team_access::access::OrgRoles as _;
 use betterlite_server_management::team_info::error::TeamInfoError;
-use betterlite_server_management::team_info::response::MemberBudgetSource;
+use betterlite_server_management::team_info::response::{
+    MemberBudgetSource, TeamBudgetPolicy as _,
+};
 
 use super::super::tests::{ErrorEnvelope, body_json};
 use super::{NoOrgRoles, SpendBudgetPolicy, error_response, status_from_code};
