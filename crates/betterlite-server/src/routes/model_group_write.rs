@@ -105,10 +105,16 @@ async fn create_route(
     State(state): State<Arc<GroupWriteState>>,
     Json(request): Json<NewModelGroupRequest>,
 ) -> Response {
-    let database = state.database();
     let reload = ServingReload { gate: &state.gate };
-    let result = create_model_group(&request, database.as_ref(), state.name_check(), &reload).await;
-    write_response(result)
+    write_response(
+        create_model_group(
+            &request,
+            state.database().as_ref(),
+            state.name_check(),
+            &reload,
+        )
+        .await,
+    )
 }
 async fn update_route(
     State(state): State<Arc<GroupWriteState>>,
@@ -116,26 +122,21 @@ async fn update_route(
     Json(request): Json<UpdateModelGroupRequest>,
 ) -> Response {
     let database = state.database();
+    let names = state.name_check();
     let reload = ServingReload { gate: &state.gate };
-    let result = update_access_group(
-        &access_group,
-        &request,
-        database.as_ref(),
-        state.name_check(),
-        &reload,
-    )
-    .await;
+    let result =
+        update_access_group(&access_group, &request, database.as_ref(), names, &reload).await;
     write_response(result)
 }
 async fn delete_route(
     State(state): State<Arc<GroupWriteState>>,
     Path(access_group): Path<String>,
 ) -> Response {
-    let database = state.database();
     let reload = ServingReload { gate: &state.gate };
     let cache = AbsentAuthCache;
-    let result = delete_access_group(&access_group, database.as_ref(), &cache, &reload).await;
-    write_response(result)
+    write_response(
+        delete_access_group(&access_group, state.database().as_ref(), &cache, &reload).await,
+    )
 }
 fn write_response<Body>(result: Result<Body, WriteFailure>) -> Response
 where

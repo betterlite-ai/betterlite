@@ -46,16 +46,6 @@ fn create_request(
     }
 }
 
-fn update_request(
-    model_names: Option<Vec<&str>>,
-    model_ids: Option<Vec<&str>>,
-) -> UpdateModelGroupRequest {
-    UpdateModelGroupRequest {
-        model_names: model_names.map(|values| values.into_iter().map(str::to_owned).collect()),
-        model_ids: model_ids.map(|values| values.into_iter().map(str::to_owned).collect()),
-    }
-}
-
 #[test]
 fn database_is_built_from_the_writer_store() {
     let state = write_state(Some(PostgresStore { pool: None }));
@@ -92,7 +82,10 @@ async fn missing_store_answers_database_not_connected() {
     let update = update_route(
         State(Arc::clone(&state)),
         Path("alpha".to_owned()),
-        Json(update_request(None, Some(vec!["d1"]))),
+        Json(UpdateModelGroupRequest {
+            model_names: None,
+            model_ids: Some(vec!["d1".to_owned()]),
+        }),
     )
     .await;
     assert_eq!(update.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -144,7 +137,10 @@ async fn validation_answers_before_the_store_is_read() {
     let update = update_route(
         State(state),
         Path("alpha".to_owned()),
-        Json(update_request(None, None)),
+        Json(UpdateModelGroupRequest {
+            model_names: None,
+            model_ids: None,
+        }),
     )
     .await;
     assert_eq!(update.status(), StatusCode::INTERNAL_SERVER_ERROR);

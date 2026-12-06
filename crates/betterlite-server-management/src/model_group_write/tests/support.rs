@@ -150,14 +150,20 @@ pub(crate) fn new_request(
     }
 }
 
+impl From<NewModelGroupRequest> for UpdateModelGroupRequest {
+    fn from(request: NewModelGroupRequest) -> Self {
+        Self {
+            model_names: request.model_names,
+            model_ids: request.model_ids,
+        }
+    }
+}
+
 pub(crate) fn update_request(
     model_names: Option<&[&str]>,
     model_ids: Option<&[&str]>,
 ) -> UpdateModelGroupRequest {
-    UpdateModelGroupRequest {
-        model_names: model_names.map(names),
-        model_ids: model_ids.map(names),
-    }
+    UpdateModelGroupRequest::from(new_request("", model_names, model_ids))
 }
 
 pub(crate) fn access_groups(row: &DeploymentRow) -> Vec<String> {

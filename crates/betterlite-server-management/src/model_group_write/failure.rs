@@ -27,6 +27,12 @@ impl Operation {
         }
     }
 }
+fn internal_failure(message: String) -> WriteFailure {
+    WriteFailure::Answer(HttpFailure {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message,
+    })
+}
 // The main try block: an HTTPException passes through unchanged, while any other exception is logged and wrapped as this handler's 500.
 pub(crate) fn operation_error(
     operation: Operation,
@@ -42,10 +48,8 @@ pub(crate) fn operation_error(
                 access_group,
                 other
             );
-            WriteFailure::Answer(HttpFailure {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                message: format!("Failed to {} access group: {}", operation.verb(), other),
-            })
+            let reason = format!("Failed to {} access group: {}", operation.verb(), other);
+            internal_failure(reason)
         }
     }
 }
@@ -53,9 +57,6 @@ pub(crate) fn operation_error(
 pub(crate) fn existence_error(error: GroupDataError) -> WriteFailure {
     match error {
         GroupDataError::Http(failure) => WriteFailure::Answer(failure),
-        other => WriteFailure::Answer(HttpFailure {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: format!("Failed to check access group existence: {other}"),
-        }),
+        other => internal_failure(format!("Failed to check access group existence: {other}")),
     }
 }
