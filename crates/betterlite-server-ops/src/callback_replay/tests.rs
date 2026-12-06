@@ -29,6 +29,7 @@ use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
+use rstest::rstest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -465,8 +466,16 @@ fn a_missing_or_zero_cost_and_cache_hit_take_their_defaults() {
     );
 }
 
-#[test]
-fn maps_the_key_hash_into_both_metadata_names() {
+#[rstest]
+#[case::user_api_key("user_api_key", Json::Text("hash".to_owned()))]
+#[case::user_api_key_hash("user_api_key_hash", Json::Text("hash".to_owned()))]
+#[case::user_api_key_alias("user_api_key_alias", Json::Text("alias".to_owned()))]
+#[case::user_api_key_user_id("user_api_key_user_id", Json::Text("user".to_owned()))]
+#[case::user_api_key_team_id("user_api_key_team_id", Json::Text("team".to_owned()))]
+#[case::user_api_key_org_id("user_api_key_org_id", Json::Text("org".to_owned()))]
+#[case::user_api_key_end_user_id("user_api_key_end_user_id", Json::Text("end".to_owned()))]
+#[case::spend_logs_metadata("spend_logs_metadata", Json::Object(IndexMap::from([("run".to_owned(), Json::Text("r1".to_owned()))])))]
+fn maps_the_key_hash_into_both_metadata_names(#[case] key: &str, #[case] expected: Json) {
     let payload = r#"{"metadata":{"user_api_key_hash":"hash","user_api_key_alias":"alias","user_api_key_user_id":"user","user_api_key_team_id":"team","user_api_key_org_id":"org","user_api_key_end_user_id":"end","spend_logs_metadata":{"run":"r1"}}}"#;
     let record = only_record(&one_record("success", payload));
     let mut clock = counting_clock(0);
@@ -478,22 +487,7 @@ fn maps_the_key_hash_into_both_metadata_names() {
         panic!("metadata must be an object");
     };
     assert_eq!(metadata.len(), 8);
-    for (key, value) in [
-        ("user_api_key", "hash"),
-        ("user_api_key_hash", "hash"),
-        ("user_api_key_alias", "alias"),
-        ("user_api_key_user_id", "user"),
-        ("user_api_key_team_id", "team"),
-        ("user_api_key_org_id", "org"),
-        ("user_api_key_end_user_id", "end"),
-    ] {
-        assert_eq!(metadata.get(key), Some(&Json::Text(value.to_owned())));
-    }
-    let spend_logs = IndexMap::from([("run".to_owned(), Json::Text("r1".to_owned()))]);
-    assert_eq!(
-        metadata.get("spend_logs_metadata"),
-        Some(&Json::Object(spend_logs))
-    );
+    assert_eq!(metadata.get(key), Some(&expected));
 }
 
 #[test]
