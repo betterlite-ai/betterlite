@@ -21,7 +21,7 @@ use crate::ui_settings_state::record::UiSettings;
 
 use super::decode::{allowlisted, decode_stored_row, list_repr, validation_issue};
 use super::error::UiSettingsRouteError;
-use super::ports::FlagRef;
+use super::ports::{FlagRef, UiSettingsStore};
 use super::state::UiSettingsRoutesState;
 use super::wire::{UPDATE_MESSAGE, UPDATE_STATUS, UpdateUiSettingsResponse};
 
@@ -59,7 +59,7 @@ pub async fn patch_response(
     if caller.user_role != PROXY_ADMIN_ROLE {
         return Err(UiSettingsRouteError::Forbidden);
     }
-    let Some(store) = state.store.as_deref() else {
+    let Some(store): Option<&dyn UiSettingsStore> = state.store.as_deref() else {
         return Err(UiSettingsRouteError::NoDatabase);
     };
     if !state.config.store_model_in_db() {

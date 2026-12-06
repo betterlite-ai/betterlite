@@ -15,4 +15,7 @@ deviations:
   - what: A malformed PATCH body answers 422 with FastAPI's json_invalid issue, but its loc position points at the offending character or the end of an unfinished document, where Python's json module points at the start of an invalid literal or unterminated string, or at a trailing comma.
     why: betterlite decodes the body with serde_json and derives the position from its line and column instead of running Python's json scanner; the position only describes the rejected input.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1823-L1830
+  - what: A patch with several invalid fields reports the first rejected field only; pydantic's 422 lists every invalid field.
+    why: B1659's UiSettings::validate stops at the first rejected field, in pydantic's field order, and yields one issue.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1874-L1877
 kept_bugs: []
