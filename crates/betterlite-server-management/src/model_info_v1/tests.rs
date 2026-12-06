@@ -9,9 +9,9 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use serde_json::{Value, json};
+use serde_json::Number;
 
-use super::error::ModelInfoError;
+use super::error::{MODEL_LIST_MISSING, ROUTER_MISSING};
 use super::pipeline::{
     Effects, Loaded, Query, Settings, by_id, list, model_access_groups, proxy_model_names,
     user_model,
@@ -20,30 +20,103 @@ use super::public_name::{
     deployment_matches_allowed_model_names, translate_model_name_for_response,
 };
 
-fn object(value: Value) -> JsonObject {
-    serde_json::from_value(value).unwrap()
+fn object(entries: Vec<(&str, Json)>) -> JsonObject {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect()
 }
 
-fn value(rows: &JsonObject) -> Value {
-    serde_json::to_value(rows).unwrap()
+fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
 }
 
-fn row(name: &str, id: &str, params: Value, info: Value) -> JsonObject {
-    object(json!({
-        "model_name": name,
-        "litellm_params": params,
-        "model_info": merge_id(id, info),
-    }))
+fn model_params(model: &str) -> Vec<(&'static str, Json)> {
+    vec![("model", text(model))]
 }
 
-fn merge_id(id: &str, info: Value) -> Value {
-    match info {
-        Value::Object(mut fields) => {
-            fields.insert("id".to_owned(), Value::String(id.to_owned()));
-            Value::Object(fields)
+fn row(name: &str, id: &str, params: Vec<(&str, Json)>, info: Vec<(&str, Json)>) -> JsonObject {
+    let mut model_info = object(info);
+    model_info.insert("id".to_owned(), text(id));
+    object(vec![
+        ("model_name", text(name)),
+        ("litellm_params", Json::Object(object(params))),
+        ("model_info", Json::Object(model_info)),
+    ])
+}
+
+fn team_row(name: &str, id: &str, team: &str, public: &str) -> JsonObject {
+    row(
+        name,
+        id,
+        model_params("openai/gpt-4o"),
+        vec![
+            ("team_id", text(team)),
+            ("team_public_model_name", text(public)),
+        ],
+    )
+}
+
+fn fields_of(row: &Json) -> &JsonObject {
+    match row {
+        Json::Object(fields) => fields,
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+            panic!("row object");
         }
-        other => other,
     }
+}
+
+fn object_field<'fields>(fields: &'fields JsonObject, field: &str) -> &'fields JsonObject {
+    match fields.get(field) {
+        Some(Json::Object(inner)) => inner,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("{field} object");
+        }
+    }
+}
+
+fn data_rows(response: &JsonObject) -> &[Json] {
+    match response.get("data") {
+        Some(Json::List(rows)) => rows,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+            panic!("data list");
+        }
+    }
+}
+
+fn data_object(response: &JsonObject) -> &JsonObject {
+    match response.get("data") {
+        Some(Json::Object(fields)) => fields,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("data object");
+        }
+    }
+}
+
+fn row_name(row: &Json) -> Option<&str> {
+    match fields_of(row).get("model_name") {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    }
+}
+
+fn names(response: &JsonObject) -> Vec<String> {
+    data_rows(response)
+        .iter()
+        .map(|row| row_name(row).unwrap_or("").to_owned())
+        .collect()
+}
+
+fn translated_name(model: &JsonObject) -> Option<Json> {
+    translate_model_name_for_response(model)
+        .get("model_name")
+        .cloned()
 }
 
 fn key(models: &[&str], team_models: &[&str], role: Option<UserRole>) -> UserAPIKeyAuth {
@@ -77,16 +150,26 @@ fn key(models: &[&str], team_models: &[&str], role: Option<UserRole>) -> UserAPI
 }
 
 #[derive(Default)]
-struct FakeEffects {
-    database: bool,
+struct ScopeStub {
     annotate: bool,
     drop_unannotated: bool,
+}
+
+#[derive(Default)]
+struct RedactStub {
+    scrub_secrets: bool,
+}
+
+#[derive(Default)]
+struct FakeEffects {
+    scope: ScopeStub,
+    redact: RedactStub,
+    database: bool,
+    row_hidden: bool,
     unhealthy: BTreeSet<String>,
     callback_hidden: BTreeSet<String>,
-    row_hidden: bool,
     byok_allowed: Option<BTreeSet<String>>,
     team_kept: Option<Vec<String>>,
-    redact_secrets: bool,
 }
 
 fn scrub(deployment: &mut JsonObject) {
@@ -100,7 +183,7 @@ fn scrub(deployment: &mut JsonObject) {
 #[async_trait]
 impl Effects for FakeEffects {
     async fn enrich(&self, mut model: JsonObject) -> Result<JsonObject, ModelInfoError> {
-        if self.redact_secrets {
+        if self.redact.scrub_secrets {
             scrub(&mut model);
         }
         Ok(model)
@@ -112,17 +195,16 @@ impl Effects for FakeEffects {
         _caller: &UserAPIKeyAuth,
         visible_only: bool,
     ) -> Result<Vec<JsonObject>, ModelInfoError> {
-        if self.annotate {
+        if self.scope.annotate {
             for model in &mut models {
-                let info = match model.get_mut("model_info") {
-                    Some(Json::Object(fields)) => fields,
-                    _ => continue,
+                let Some(Json::Object(info)) = model.get_mut("model_info") else {
+                    continue;
                 };
                 info.insert("direct_access".to_owned(), Json::Bool(true));
                 info.insert("access_via_team_ids".to_owned(), Json::List(Vec::new()));
             }
         }
-        if visible_only && self.drop_unannotated {
+        if visible_only && self.scope.drop_unannotated {
             models.retain(|model| {
                 matches!(
                     model.get("model_info"),
@@ -143,14 +225,22 @@ impl Effects for FakeEffects {
         };
         Ok(models
             .into_iter()
-            .filter(|model| {
-                let Some(Json::Object(info)) = model.get("model_info") else {
-                    return true;
-                };
-                match info.get("team_id") {
+            .filter(|model| match model.get("model_info") {
+                Some(Json::Object(info)) => match info.get("team_id") {
                     Some(Json::Text(team)) => allowed.contains(team),
-                    _ => true,
-                }
+                    None
+                    | Some(
+                        Json::Null
+                        | Json::Bool(_)
+                        | Json::Number(_)
+                        | Json::List(_)
+                        | Json::Object(_),
+                    ) => true,
+                },
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+                ) => true,
             })
             .collect())
     }
@@ -168,7 +258,10 @@ impl Effects for FakeEffects {
             .into_iter()
             .filter(|model| match model.get("model_name") {
                 Some(Json::Text(name)) => kept.contains(name),
-                _ => false,
+                None
+                | Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+                ) => false,
             })
             .collect())
     }
@@ -213,52 +306,46 @@ fn loaded() -> Loaded {
     }
 }
 
-fn names(response: &JsonObject) -> Vec<String> {
-    let data = response.get("data").unwrap();
-    let Json::List(rows) = data else {
-        panic!("the list branch answers a data list");
-    };
-    rows.iter()
-        .map(|row| match row {
-            Json::Object(fields) => match fields.get("model_name") {
-                Some(Json::Text(name)) => name.clone(),
-                _ => String::new(),
-            },
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-                String::new()
-            }
-        })
-        .collect()
-}
-
-async fn listing(models: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> JsonObject {
+async fn listing_with(
+    models: Vec<JsonObject>,
+    caller: &UserAPIKeyAuth,
+    query: &Query,
+    settings: Settings,
+    effects: &FakeEffects,
+) -> JsonObject {
     list(
         loaded(),
         models,
         Vec::new(),
+        caller,
+        query,
+        settings,
+        effects,
+    )
+    .await
+    .unwrap()
+}
+
+async fn listing(models: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> JsonObject {
+    listing_with(
+        models,
         caller,
         &Query::default(),
         Settings::default(),
         &FakeEffects::default(),
     )
     .await
-    .unwrap()
 }
 
 #[tokio::test]
 async fn v1_info() {
     let models = vec![
-        row(
-            "first",
-            "id-1",
-            json!({"model": "openai/gpt-4o"}),
-            json!({}),
-        ),
+        row("first", "id-1", model_params("openai/gpt-4o"), Vec::new()),
         row(
             "second",
             "id-2",
-            json!({"model": "openai/gpt-4o-mini"}),
-            json!({}),
+            model_params("openai/gpt-4o-mini"),
+            Vec::new(),
         ),
     ];
     let response = listing(models, &key(&[], &[], None)).await;
@@ -269,53 +356,34 @@ async fn v1_info() {
 #[tokio::test]
 async fn team_public_name() {
     let models = vec![
-        row(
-            "model_name_team-a_7",
-            "7",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"team_id": "team-a", "team_public_model_name": "public-model"}),
-        ),
-        row(
-            "plain",
-            "8",
-            json!({"model": "openai/gpt-4o-mini"}),
-            json!({}),
-        ),
+        team_row("model_name_team-a_7", "7", "team-a", "public-model"),
+        row("plain", "8", model_params("openai/gpt-4o-mini"), Vec::new()),
     ];
     let response = listing(models, &key(&[], &[], None)).await;
     assert_eq!(names(&response), vec!["public-model", "plain"]);
-    let Json::List(rows) = response.get("data").unwrap() else {
-        panic!("data list");
-    };
-    let Json::Object(first) = &rows[0] else {
-        panic!("row object");
-    };
-    assert_eq!(
-        first.get("model_name"),
-        Some(&Json::Text("public-model".to_owned()))
-    );
+    let first = fields_of(&data_rows(&response)[0]);
+    assert_eq!(first.get("model_name"), Some(&text("public-model")));
 }
 
 #[tokio::test]
 async fn key_model_allowlist() {
     let models = vec![
-        row("allowed", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("other", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("allowed", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("other", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let caller = key(&["allowed"], &[], None);
-    let response = listing(models, &caller).await;
+    let response = listing(models, &key(&["allowed"], &[], None)).await;
     assert_eq!(names(&response), vec!["allowed"]);
 }
 
 #[tokio::test]
 async fn wildcard_expansion() {
     let models = vec![
-        row("openai/*", "w", json!({"model": "openai/*"}), json!({})),
+        row("openai/*", "w", model_params("openai/*"), Vec::new()),
         row(
             "openai/gpt-4o",
             "a",
-            json!({"model": "openai/gpt-4o"}),
-            json!({}),
+            model_params("openai/gpt-4o"),
+            Vec::new(),
         ),
     ];
     let response = listing(models, &key(&[], &[], None)).await;
@@ -327,35 +395,27 @@ async fn wildcard_expansion() {
 #[tokio::test]
 async fn db_deployment() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let effects = FakeEffects {
         database: true,
-        annotate: true,
+        scope: ScopeStub {
+            annotate: true,
+            ..ScopeStub::default()
+        },
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query::default(),
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
-    let Json::List(rows) = response.get("data").unwrap() else {
-        panic!("data list");
-    };
-    for given in rows {
-        let Json::Object(fields) = given else {
-            panic!("row object");
-        };
-        let Some(Json::Object(info)) = fields.get("model_info") else {
-            panic!("model_info object");
-        };
+    .await;
+    for given in data_rows(&response) {
+        let info = object_field(fields_of(given), "model_info");
         assert_eq!(info.get("direct_access"), Some(&Json::Bool(true)));
     }
 }
@@ -365,119 +425,87 @@ async fn secret_free_model_info() {
     let models = vec![row(
         "secretive",
         "a",
-        json!({"model": "openai/gpt-4o", "api_key": "sk-secret", "api_base": "https://example.com"}),
-        json!({}),
+        vec![
+            ("model", text("openai/gpt-4o")),
+            ("api_key", text("sk-secret")),
+            ("api_base", text("https://example.com")),
+        ],
+        Vec::new(),
     )];
     let effects = FakeEffects {
-        redact_secrets: true,
+        redact: RedactStub {
+            scrub_secrets: true,
+        },
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query::default(),
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
-    let Json::List(rows) = response.get("data").unwrap() else {
-        panic!("data list");
-    };
-    let Json::Object(fields) = &rows[0] else {
-        panic!("row object");
-    };
-    let Some(Json::Object(params)) = fields.get("litellm_params") else {
-        panic!("litellm_params object");
-    };
+    .await;
+    let params = object_field(fields_of(&data_rows(&response)[0]), "litellm_params");
     assert!(params.get("api_key").is_none());
-    assert_eq!(
-        params.get("api_base"),
-        Some(&Json::Text("https://example.com".to_owned()))
-    );
+    assert_eq!(params.get("api_base"), Some(&text("https://example.com")));
 }
 
 #[test]
 fn public_name_no_mutation() {
-    let original = row(
-        "model_name_team-a_7",
-        "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_id": "team-a", "team_public_model_name": "public-model"}),
-    );
-    let before = value(&original);
+    let original = team_row("model_name_team-a_7", "7", "team-a", "public-model");
+    let snapshot = original.clone();
     let translated = translate_model_name_for_response(&original);
-    assert_eq!(value(&original), before);
-    assert_eq!(
-        translated.get("model_name"),
-        Some(&Json::Text("public-model".to_owned()))
-    );
+    assert_eq!(original, snapshot);
+    assert_eq!(translated.get("model_name"), Some(&text("public-model")));
 }
 
 #[test]
 fn public_name_prefix_gate() {
-    let model = row(
-        "some_other_name",
-        "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_id": "team-a", "team_public_model_name": "public-model"}),
-    );
-    let translated = translate_model_name_for_response(&model);
-    assert_eq!(
-        translated.get("model_name"),
-        Some(&Json::Text("some_other_name".to_owned()))
-    );
+    let model = team_row("some_other_name", "7", "team-a", "public-model");
+    assert_eq!(translated_name(&model), Some(text("some_other_name")));
 }
 
 #[test]
 fn malformed_public_metadata() {
-    let non_object = object(json!({"model_name": "model_name_team-a_7", "model_info": "nope"}));
+    let non_object = object(vec![
+        ("model_name", text("model_name_team-a_7")),
+        ("model_info", text("nope")),
+    ]);
     assert_eq!(
-        translate_model_name_for_response(&non_object).get("model_name"),
-        Some(&Json::Text("model_name_team-a_7".to_owned()))
+        translated_name(&non_object),
+        Some(text("model_name_team-a_7"))
     );
     let missing_team = row(
         "model_name_team-a_7",
         "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_public_model_name": "public-model"}),
+        model_params("openai/gpt-4o"),
+        vec![("team_public_model_name", text("public-model"))],
     );
     assert_eq!(
-        translate_model_name_for_response(&missing_team).get("model_name"),
-        Some(&Json::Text("model_name_team-a_7".to_owned()))
+        translated_name(&missing_team),
+        Some(text("model_name_team-a_7"))
     );
-    let empty_team = row(
-        "model_name__7",
-        "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_id": "", "team_public_model_name": "public-model"}),
-    );
-    assert_eq!(
-        translate_model_name_for_response(&empty_team).get("model_name"),
-        Some(&Json::Text("model_name__7".to_owned()))
-    );
+    let empty_team = team_row("model_name__7", "7", "", "public-model");
+    assert_eq!(translated_name(&empty_team), Some(text("model_name__7")));
     let public_not_text = row(
         "model_name_team-a_7",
         "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_id": "team-a", "team_public_model_name": 7}),
+        model_params("openai/gpt-4o"),
+        vec![
+            ("team_id", text("team-a")),
+            ("team_public_model_name", Json::Number(Number::from(7_u8))),
+        ],
     );
     assert_eq!(
-        translate_model_name_for_response(&public_not_text).get("model_name"),
-        Some(&Json::Text("model_name_team-a_7".to_owned()))
+        translated_name(&public_not_text),
+        Some(text("model_name_team-a_7"))
     );
 }
 
 #[test]
 fn internal_name_first() {
-    let model = row(
-        "model_name_team-a_7",
-        "7",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"team_id": "team-a", "team_public_model_name": "public-model"}),
-    );
+    let model = team_row("model_name_team-a_7", "7", "team-a", "public-model");
     let internal_only: BTreeSet<String> = ["model_name_team-a_7".to_owned()].into_iter().collect();
     assert!(deployment_matches_allowed_model_names(
         &model,
@@ -503,12 +531,9 @@ async fn model_list_missing() {
     .await
     .unwrap_err();
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-    let Value::Object(detail) = serde_json::to_value(&error.detail).unwrap() else {
-        panic!("detail object");
-    };
     assert_eq!(
-        detail.get("error"),
-        Some(&Value::String(super::error::MODEL_LIST_MISSING.to_owned()))
+        error.detail,
+        Json::Object(object(vec![("error", text(MODEL_LIST_MISSING))]))
     );
 }
 
@@ -530,59 +555,49 @@ async fn router_missing() {
     .unwrap_err();
     assert_eq!(
         error.detail,
-        Json::Object(
-            [(
-                "error".to_owned(),
-                Json::Text(super::error::ROUTER_MISSING.to_owned()),
-            )]
-            .into_iter()
-            .collect()
-        )
+        Json::Object(object(vec![("error", text(ROUTER_MISSING))]))
     );
 }
 
-#[tokio::test]
-async fn database_required_for_team_options() {
-    let caller = key(&[], &[], None);
-    let row = row("first", "a", json!({"model": "openai/gpt-4o"}), json!({}));
-    for query in [
-        Query {
-            include_team_models: true,
-            ..Query::default()
-        },
-        Query {
-            team_id: Some("team-a".to_owned()),
-            ..Query::default()
-        },
-    ] {
-        let error = list(
-            loaded(),
-            vec![row.clone()],
-            Vec::new(),
-            &caller,
-            &query,
-            Settings::default(),
-            &FakeEffects::default(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-    }
-    let blank = Query {
-        team_id: Some("   ".to_owned()),
-        ..Query::default()
-    };
-    let response = list(
+async fn assert_database_required(query: Query) {
+    let error = list(
         loaded(),
-        vec![row],
+        vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
         Vec::new(),
-        &caller,
-        &blank,
+        &key(&[], &[], None),
+        &query,
         Settings::default(),
         &FakeEffects::default(),
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn database_required_for_team_options() {
+    assert_database_required(Query {
+        include_team_models: true,
+        ..Query::default()
+    })
+    .await;
+    assert_database_required(Query {
+        team_id: Some("team-a".to_owned()),
+        ..Query::default()
+    })
+    .await;
+    let blank = Query {
+        team_id: Some("   ".to_owned()),
+        ..Query::default()
+    };
+    let response = listing_with(
+        vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
+        &key(&[], &[], None),
+        &blank,
+        Settings::default(),
+        &FakeEffects::default(),
+    )
+    .await;
     assert_eq!(names(&response), vec!["first"]);
 }
 
@@ -601,14 +616,10 @@ async fn id_not_found() {
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
-        Json::Object(
-            [(
-                "error".to_owned(),
-                Json::Text("Model id = missing-id not found on litellm proxy".to_owned()),
-            )]
-            .into_iter()
-            .collect()
-        )
+        Json::Object(object(vec![(
+            "error",
+            text("Model id = missing-id not found on litellm proxy"),
+        )]))
     );
 }
 
@@ -620,12 +631,7 @@ async fn id_hidden_by_callbacks() {
     };
     let error = by_id(
         loaded(),
-        Some(row(
-            "first",
-            "a",
-            json!({"model": "openai/gpt-4o"}),
-            json!({}),
-        )),
+        Some(row("first", "a", model_params("openai/gpt-4o"), Vec::new())),
         "a",
         &key(&[], &[], None),
         &Query::default(),
@@ -646,8 +652,8 @@ async fn id_skips_health_and_discoverability() {
     let hidden_row = row(
         "first",
         "a",
-        json!({"model": "openai/gpt-4o"}),
-        json!({"discoverable": false}),
+        model_params("openai/gpt-4o"),
+        vec![("discoverable", Json::Bool(false))],
     );
     let response = by_id(
         loaded(),
@@ -667,8 +673,8 @@ async fn id_skips_health_and_discoverability() {
 
 #[tokio::test]
 async fn aliases_keep_order() {
-    let model = row("primary", "a", json!({"model": "openai/gpt-4o"}), json!({}));
-    let alias = row("alias", "a", json!({"model": "openai/gpt-4o"}), json!({}));
+    let model = row("primary", "a", model_params("openai/gpt-4o"), Vec::new());
+    let alias = row("alias", "a", model_params("openai/gpt-4o"), Vec::new());
     let response = list(
         loaded(),
         vec![model],
@@ -686,8 +692,8 @@ async fn aliases_keep_order() {
 #[tokio::test]
 async fn empty_grants_unrestricted() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let response = listing(models, &key(&[], &[], None)).await;
     assert_eq!(names(&response), vec!["first", "second"]);
@@ -696,13 +702,11 @@ async fn empty_grants_unrestricted() {
 #[tokio::test]
 async fn infer_setting_restricted_grants_win() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&["first"], &[], None),
         &Query::default(),
         Settings {
@@ -710,25 +714,22 @@ async fn infer_setting_restricted_grants_win() {
         },
         &FakeEffects::default(),
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(names(&response), vec!["first"]);
 }
 
 #[tokio::test]
 async fn unhealthy_names_hide_rows() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let effects = FakeEffects {
         unhealthy: ["first".to_owned()].into_iter().collect(),
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query {
             healthy_only: true,
@@ -737,32 +738,28 @@ async fn unhealthy_names_hide_rows() {
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(names(&response), vec!["second"]);
 }
 
 #[tokio::test]
 async fn callback_hidden_names_hide_rows() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let effects = FakeEffects {
         callback_hidden: ["second".to_owned()].into_iter().collect(),
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query::default(),
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(names(&response), vec!["first"]);
 }
 
@@ -772,33 +769,30 @@ async fn discoverable_false_hides_rows_from_callers_but_not_admins() {
         row(
             "first",
             "a",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"discoverable": false}),
+            model_params("openai/gpt-4o"),
+            vec![("discoverable", Json::Bool(false))],
         ),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let response = listing(models.clone(), &key(&[], &[], None)).await;
-    assert_eq!(names(&response), vec!["second"]);
-    let admin = key(&[], &[], Some(UserRole::ProxyAdmin));
-    let response = listing(models, &admin).await;
-    assert_eq!(names(&response), vec!["first", "second"]);
+    let caller_response = listing(models.clone(), &key(&[], &[], None)).await;
+    assert_eq!(names(&caller_response), vec!["second"]);
+    let admin_response = listing(models, &key(&[], &[], Some(UserRole::ProxyAdmin))).await;
+    assert_eq!(names(&admin_response), vec!["first", "second"]);
 }
 
 #[tokio::test]
 async fn team_filter_keeps_only_its_names() {
     let models = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row("second", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let effects = FakeEffects {
         database: true,
         team_kept: Some(vec!["second".to_owned()]),
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query {
             team_id: Some(" team-a ".to_owned()),
@@ -807,27 +801,19 @@ async fn team_filter_keeps_only_its_names() {
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(names(&response), vec!["second"]);
 }
 
 #[tokio::test]
 async fn team_filter_without_a_match_answers_empty() {
-    let models = vec![row(
-        "first",
-        "a",
-        json!({"model": "openai/gpt-4o"}),
-        json!({}),
-    )];
+    let models = vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())];
     let effects = FakeEffects {
         database: true,
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query {
             team_id: Some("team-a".to_owned()),
@@ -836,37 +822,28 @@ async fn team_filter_without_a_match_answers_empty() {
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(names(&response).is_empty());
 }
 
 #[tokio::test]
 async fn foreign_byok_rows_are_dropped() {
     let models = vec![
-        row(
-            "foreign",
-            "a",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"team_id": "team-b", "team_public_model_name": "shared"}),
-        ),
-        row("own", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        team_row("foreign", "a", "team-b", "shared"),
+        row("own", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     let effects = FakeEffects {
         byok_allowed: Some(["team-a".to_owned()].into_iter().collect()),
         ..FakeEffects::default()
     };
-    let response = list(
-        loaded(),
+    let response = listing_with(
         models,
-        Vec::new(),
         &key(&[], &[], None),
         &Query::default(),
         Settings::default(),
         &effects,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(names(&response), vec!["own"]);
 }
 
@@ -880,35 +857,21 @@ async fn user_model_answers_before_router_checks() {
     )
     .await
     .unwrap();
-    let Json::Object(fields) = response.get("data").unwrap() else {
-        panic!("user model object");
-    };
-    assert_eq!(fields.get("model_name"), Some(&Json::Text("*".to_owned())));
-    let Some(Json::Object(params)) = fields.get("litellm_params") else {
-        panic!("litellm_params object");
-    };
-    assert_eq!(
-        params.get("model"),
-        Some(&Json::Text("unknown-model".to_owned()))
-    );
-    let Some(Json::Object(info)) = fields.get("model_info") else {
-        panic!("model_info object");
-    };
-    assert_eq!(info.get("id"), Some(&Json::Text("fixed-id".to_owned())));
+    let data = data_object(&response);
+    assert_eq!(data.get("model_name"), Some(&text("*")));
+    let params = object_field(data, "litellm_params");
+    assert_eq!(params.get("model"), Some(&text("unknown-model")));
+    let info = object_field(data, "model_info");
+    assert_eq!(info.get("id"), Some(&text("fixed-id")));
     assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
 }
 
 #[test]
 fn proxy_names_skip_team_rows_and_keep_order() {
     let rows = vec![
-        row("first", "a", json!({"model": "openai/gpt-4o"}), json!({})),
-        row(
-            "model_name_team-a_7",
-            "7",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"team_id": "team-a", "team_public_model_name": "public-model"}),
-        ),
-        row("first", "b", json!({"model": "openai/gpt-4o"}), json!({})),
+        row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
+        team_row("model_name_team-a_7", "7", "team-a", "public-model"),
+        row("first", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
     assert_eq!(proxy_model_names(&rows), vec!["first"]);
 }
@@ -919,14 +882,17 @@ fn access_groups_read_model_info() {
         row(
             "first",
             "a",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"access_groups": ["group-a", "group-b"]}),
+            model_params("openai/gpt-4o"),
+            vec![(
+                "access_groups",
+                Json::List(vec![text("group-a"), text("group-b")]),
+            )],
         ),
         row(
             "second",
             "b",
-            json!({"model": "openai/gpt-4o"}),
-            json!({"access_groups": ["group-a"]}),
+            model_params("openai/gpt-4o"),
+            vec![("access_groups", Json::List(vec![text("group-a")]))],
         ),
     ];
     let groups = model_access_groups(&rows);
