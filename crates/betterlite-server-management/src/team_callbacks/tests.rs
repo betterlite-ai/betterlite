@@ -942,4 +942,30 @@ fn delete_missing_update_row404() {
     );
 }
 
+#[test]
+fn facts_name_each_exception_and_its_status() {
+    let http = CallbackFailure::Http(HttpFailure {
+        status: StatusCode::BAD_REQUEST,
+        detail: ErrorDetail::Error {
+            error: "bad input".to_owned(),
+        },
+    });
+    let facts = http.facts();
+    assert_eq!(facts.class_name, "HTTPException");
+    assert_eq!(facts.message.as_deref(), Some("bad input"));
+    assert_eq!(facts.status_code, Some(400));
+    assert_eq!(facts.response_status_code, Some(400));
+    let proxy = CallbackFailure::Proxy {
+        message: "duplicate".to_owned(),
+    };
+    assert_eq!(proxy.facts().class_name, "ProxyException");
+    assert_eq!(proxy.facts().status_code, Some(400));
+    let internal = CallbackFailure::Internal {
+        message: "boom".to_owned(),
+        param: "None".to_owned(),
+    };
+    assert_eq!(internal.facts().class_name, "Exception");
+    assert_eq!(internal.facts().status_code, None);
+}
+
 mod cases;
