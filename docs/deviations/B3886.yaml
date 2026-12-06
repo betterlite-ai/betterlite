@@ -1,0 +1,15 @@
+task: B3886
+deviations:
+  - what: "GET /metrics and every path under it answer the scrape directly, where Starlette's mount first answers 307 to /metrics/."
+    why: "Scrapers follow the redirect, so the answer they end up with is the same, one round trip sooner."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L4590
+  - what: "Every /metrics request is authenticated, including one that carries Connection: Upgrade and Upgrade: websocket headers. LiteLLM passes every non-http scope through without auth."
+    why: "The ASGI scope type is set by the server, but the Upgrade headers come from the client, and the scrape app answers them as a plain GET; keying the skip on those headers would let a caller read the metrics without a key."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L45-L48
+  - what: "The body the metrics authenticator reads is bounded by the configured request size limit or the 16 MiB default JSON cap, where LiteLLM buffers the ASGI receive messages with no limit. A larger body is refused before authentication and answers the middleware's 401 shape."
+    why: "Rule bounded-inputs forbids an unbounded read on a public gateway; a scrape sends no body, so no working scraper reaches the limit."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L52-L62
+  - what: "The metrics route check compares the raw percent-encoded request path, where get_route_path reads the decoded path uvicorn puts in the ASGI scope. /metrics%2Fcpu is not authenticated here and answers the app's 404."
+    why: "Axum matches and exposes uri().path() undecoded, the same raw-path rule B8643 records for route matching; the path reaches no scrape either way."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L22-L24
+kept_bugs: []
