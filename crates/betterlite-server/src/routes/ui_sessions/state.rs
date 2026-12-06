@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,8 +9,8 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackFuture,
-    AuditCallbackRegistry, AuditLogCallback, AuditTaskSpawner,
+    AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry,
+    AuditLogCallback, TrackerSpawner,
 };
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
@@ -28,6 +29,7 @@ use betterlite_server_management::ui_sessions::ports::{
 };
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
 use betterlite_server_management::ui_sessions::revoke::Revocation;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
@@ -103,10 +105,7 @@ impl UiSessionState {
 }
 
 // B899's construction: one HIBP client for the router; a failure leaves the check failing open.
-fn breach_checker(
-    environment: &std::collections::BTreeMap<String, String>,
-    enabled: bool,
-) -> Option<BreachChecker> {
+fn breach_checker(environment: &BTreeMap<String, String>, enabled: bool) -> Option<BreachChecker> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
         .inspect_err(|error| {
             tracing::warn!("HIBP client: the proxy environment is invalid: {error}")
@@ -135,7 +134,9 @@ fn audit_sink(state: &Arc<ServerState>) -> AuditEventSink {
         }),
         callbacks: Arc::new(AuditCallbackDispatcher::new(
             Arc::new(UnregisteredAuditCallbacks),
-            Arc::new(TokioAuditSpawner),
+            Arc::new(TrackerSpawner {
+                tasks: TaskTracker::new(),
+            }),
         )),
         repository: Arc::new(LazyAuditRepository { store }),
         clock: Arc::new(SystemAuditClock),
@@ -180,13 +181,5 @@ impl AuditCallbackRegistry for UnregisteredAuditCallbacks {
         _params: &JsonValue,
     ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
         Err(AuditCallbackError::Failed)
-    }
-}
-
-struct TokioAuditSpawner;
-
-impl AuditTaskSpawner for TokioAuditSpawner {
-    fn spawn(&self, task: AuditCallbackFuture) {
-        tokio::spawn(task);
     }
 }

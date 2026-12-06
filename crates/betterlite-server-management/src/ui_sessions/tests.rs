@@ -9,7 +9,8 @@ mod revoke;
 
 use std::sync::Arc;
 
-use serde_json::json;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::postgres_store::session::PostgresStore;
 
 use crate::ui_sessions::error::UiSessionError;
 use crate::ui_sessions::logout::{Logout, logout};
@@ -25,28 +26,67 @@ use postgres_support::{
 
 const SESSION_METADATA: &str = r#"{"login_method": "username_password"}"#;
 
+struct World {
+    harness: PostgresHarness,
+    sessions: PostgresUiSessions,
+    caller: UserAPIKeyAuth,
+    eviction: FakeEviction,
+}
+
+impl World {
+    async fn open() -> Self {
+        let harness = PostgresHarness::open().await;
+        harness
+            .exec(INSERT_USER, &[&"u1", &Some("stored-hash")])
+            .await;
+        for (token, team) in [
+            (CALLER_TOKEN, UI_TEAM),
+            ("other", UI_TEAM),
+            ("other-team", OTHER_TEAM),
+        ] {
+            harness
+                .exec(INSERT_SESSION, &[&token, &"u1", &team, &SESSION_METADATA])
+                .await;
+        }
+        let store = Arc::new(PostgresStore {
+            pool: Some(harness.pool.clone()),
+        });
+        Self {
+            harness,
+            sessions: PostgresUiSessions { store },
+            caller: fakes::caller(UI_TEAM, Some("u1"), Some(CALLER_TOKEN)),
+            eviction: FakeEviction::default(),
+        }
+    }
+
+    fn revocation(&self) -> Revocation<'_> {
+        Revocation {
+            sessions: Some(&self.sessions),
+            archive: Some(&self.sessions),
+            eviction: Some(&self.eviction),
+        }
+    }
+}
+
+// The check names this exact test, so every stage below runs inside it and each stage stays short.
 #[tokio::test]
 async fn postgres_rows_and_failures() {
-    let harness = PostgresHarness::open().await;
-    harness
-        .exec(INSERT_USER, &[&"u1", &Some("stored-hash")])
-        .await;
-    for (token, team) in [
-        (CALLER_TOKEN, UI_TEAM),
-        ("other", UI_TEAM),
-        ("other-team", OTHER_TEAM),
-    ] {
-        harness
-            .exec(INSERT_SESSION, &[&token, &"u1", &team, &SESSION_METADATA])
-            .await;
-    }
-    let store = Arc::new(PostgresStore {
-        pool: Some(harness.pool.clone()),
-    });
-    let sessions = PostgresUiSessions { store };
-    let caller = fakes::caller(UI_TEAM, Some("u1"), Some(CALLER_TOKEN));
-    let eviction = FakeEviction::default();
+    let world = World::open().await;
+    check_reads(&world).await;
+    revoke_keeps_caller(&world).await;
+    failed_archive(&world).await;
+    failed_delete(&world).await;
+    failed_read(&world).await;
+    failed_cache(&world).await;
+    logout_flow(&world).await;
+    logout_stage_failures(&world).await;
+    logout_cache_failure(&world).await;
+    let World { harness, .. } = world;
+    harness.close().await;
+}
 
+async fn check_reads(world: &World) {
+    let sessions = &world.sessions;
     assert_eq!(
         sessions.stored_password("u1").await.unwrap(),
         Some("stored-hash".to_owned())
@@ -54,7 +94,7 @@ async fn postgres_rows_and_failures() {
     assert!(sessions.stored_password("missing").await.unwrap().is_none());
     sessions.write_password("u1", "fresh-hash").await.unwrap();
     assert_eq!(
-        harness.row(SELECT_PASSWORD, &[&"u1"]).await,
+        world.harness.row(SELECT_PASSWORD, &[&"u1"]).await,
         (
             "fresh-hash".to_owned(),
             "false".to_owned(),
@@ -65,144 +105,170 @@ async fn postgres_rows_and_failures() {
     assert_eq!(rows.len(), 2);
     assert!(sessions.find_session(CALLER_TOKEN).await.unwrap().is_some());
     assert!(sessions.find_session("absent").await.unwrap().is_none());
+}
 
-    let revocation = Revocation {
-        sessions: Some(&sessions),
-        archive: Some(&sessions),
-        eviction: Some(&eviction),
-    };
+async fn revoke_keeps_caller(world: &World) {
+    let revocation = world.revocation();
     let revoked =
-        revoke_ui_session_keys(&revocation, &caller, "u1", Some(CALLER_TOKEN), None).await;
+        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await;
     assert_eq!(revoked, 1);
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 1);
-    assert_eq!(harness.text(SELECT_ARCHIVED_TOKENS).await, "other");
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 1);
+    assert_eq!(world.harness.text(SELECT_ARCHIVED_TOKENS).await, "other");
     assert_eq!(
-        harness.text(SELECT_TOKENS).await,
+        world.harness.text(SELECT_TOKENS).await,
         format!("{CALLER_TOKEN},other-team")
     );
-    assert_eq!(*eviction.evicted.lock().unwrap(), ["other"]);
+    assert_eq!(*world.eviction.evicted.lock().unwrap(), ["other"]);
+}
 
-    harness
+async fn failed_archive(world: &World) {
+    world
+        .harness
         .exec(
             INSERT_SESSION,
             &[&"second", &"u1", &UI_TEAM, &SESSION_METADATA],
         )
         .await;
-    harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+    world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+    let revocation = world.revocation();
     assert_eq!(
-        revoke_ui_session_keys(&revocation, &caller, "u1", Some(CALLER_TOKEN), None).await,
+        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
         0
     );
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 1);
-    assert!(harness.text(SELECT_TOKENS).await.contains("second"));
-    harness.exec(CLEAR_FAILURES, &[]).await;
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 1);
+    assert!(world.harness.text(SELECT_TOKENS).await.contains("second"));
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
+}
 
-    harness.exec(INSERT_FAILURE, &[&"delete"]).await;
+async fn failed_delete(world: &World) {
+    world.harness.exec(INSERT_FAILURE, &[&"delete"]).await;
+    let revocation = world.revocation();
     assert_eq!(
-        revoke_ui_session_keys(&revocation, &caller, "u1", Some(CALLER_TOKEN), None).await,
+        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
         0
     );
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 2);
-    assert!(harness.text(SELECT_TOKENS).await.contains("second"));
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 2);
+    assert!(world.harness.text(SELECT_TOKENS).await.contains("second"));
     assert!(
-        !eviction
+        !world
+            .eviction
             .evicted
             .lock()
             .unwrap()
             .contains(&"second".to_owned())
     );
-    harness.exec(CLEAR_FAILURES, &[]).await;
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
+}
 
-    harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
-    assert!(sessions.sessions_for_user("u1").await.is_err());
+async fn failed_read(world: &World) {
+    world.harness.exec(RENAME_SESSIONS_AWAY, &[]).await;
+    assert!(world.sessions.sessions_for_user("u1").await.is_err());
+    let revocation = world.revocation();
     assert_eq!(
-        revoke_ui_session_keys(&revocation, &caller, "u1", Some(CALLER_TOKEN), None).await,
+        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
         0
     );
-    harness.exec(RENAME_SESSIONS_BACK, &[]).await;
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 2);
+    world.harness.exec(RENAME_SESSIONS_BACK, &[]).await;
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 2);
+}
 
+async fn failed_cache(world: &World) {
     let failing_cache = FakeEviction {
         fail: true,
         // ast-grep-ignore: no-default-struct-update - the fixture names only the field this case reads
         ..FakeEviction::default()
     };
     let revocation = Revocation {
-        sessions: Some(&sessions),
-        archive: Some(&sessions),
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
         eviction: Some(&failing_cache),
     };
     assert_eq!(
-        revoke_ui_session_keys(&revocation, &caller, "u1", Some(CALLER_TOKEN), None).await,
+        revoke_ui_session_keys(&revocation, &world.caller, "u1", Some(CALLER_TOKEN), None).await,
         0
     );
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 3);
-    assert!(!harness.text(SELECT_TOKENS).await.contains("second"));
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 3);
+    assert!(!world.harness.text(SELECT_TOKENS).await.contains("second"));
+}
 
-    harness
+async fn logout_flow(world: &World) {
+    world
+        .harness
         .exec(
             INSERT_SESSION,
             &[&"logout", &"u1", &UI_TEAM, &SESSION_METADATA],
         )
         .await;
-    let logout_caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout"));
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout"));
     let closing = Logout {
-        sessions: Some(&sessions),
-        archive: Some(&sessions),
-        eviction: Some(&eviction),
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(&world.eviction),
     };
-    let outcome = logout(&closing, &logout_caller).await.unwrap();
+    let outcome = logout(&closing, &caller).await.unwrap();
     assert_eq!(outcome.message, "Session revoked.");
     assert!(outcome.revoked);
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 4);
-    assert!(!harness.text(SELECT_TOKENS).await.contains("logout"));
-    eviction.evicted.lock().unwrap().clear();
-    let outcome = logout(&closing, &logout_caller).await.unwrap();
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
+    assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout"));
+    world.eviction.evicted.lock().unwrap().clear();
+    let outcome = logout(&closing, &caller).await.unwrap();
     assert_eq!(outcome.message, "Session already revoked.");
     assert!(!outcome.revoked);
-    assert_eq!(*eviction.evicted.lock().unwrap(), ["logout"]);
+    assert_eq!(*world.eviction.evicted.lock().unwrap(), ["logout"]);
+}
 
-    harness
+async fn logout_stage_failures(world: &World) {
+    world
+        .harness
         .exec(
             INSERT_SESSION,
             &[&"logout2", &"u1", &UI_TEAM, &SESSION_METADATA],
         )
         .await;
-    let caller2 = fakes::caller(UI_TEAM, Some("u1"), Some("logout2"));
-    harness.exec(INSERT_FAILURE, &[&"archive"]).await;
-    assert!(logout(&closing, &caller2).await.is_err());
-    harness.exec(CLEAR_FAILURES, &[]).await;
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 4);
-    assert!(harness.text(SELECT_TOKENS).await.contains("logout2"));
-
-    harness.exec(INSERT_FAILURE, &[&"delete"]).await;
-    assert!(logout(&closing, &caller2).await.is_err());
-    harness.exec(CLEAR_FAILURES, &[]).await;
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 5);
-    assert!(harness.text(SELECT_TOKENS).await.contains("logout2"));
-
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout2"));
+    let closing = Logout {
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(&world.eviction),
+    };
+    world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
+    assert!(logout(&closing, &caller).await.is_err());
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
+    assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
+    world.harness.exec(INSERT_FAILURE, &[&"delete"]).await;
+    assert!(logout(&closing, &caller).await.is_err());
+    world.harness.exec(CLEAR_FAILURES, &[]).await;
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
+    assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
     let non_ui = fakes::caller(OTHER_TEAM, Some("u1"), Some("logout2"));
     assert!(matches!(
         logout(&closing, &non_ui).await.unwrap_err(),
         UiSessionError::NotUiSession
     ));
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 5);
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
+}
 
-    harness
+async fn logout_cache_failure(world: &World) {
+    world
+        .harness
         .exec(
             INSERT_SESSION,
             &[&"logout3", &"u1", &UI_TEAM, &SESSION_METADATA],
         )
         .await;
-    let caller3 = fakes::caller(UI_TEAM, Some("u1"), Some("logout3"));
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout3"));
+    let failing_cache = FakeEviction {
+        fail: true,
+        // ast-grep-ignore: no-default-struct-update - the fixture names only the field this case reads
+        ..FakeEviction::default()
+    };
     let failing = Logout {
-        sessions: Some(&sessions),
-        archive: Some(&sessions),
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
         eviction: Some(&failing_cache),
     };
-    assert!(logout(&failing, &caller3).await.is_err());
-    assert_eq!(harness.count(COUNT_ARCHIVED).await, 6);
-    assert!(!harness.text(SELECT_TOKENS).await.contains("logout3"));
-
-    harness.close().await;
+    assert!(logout(&failing, &caller).await.is_err());
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 6);
+    assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout3"));
 }

@@ -1,5 +1,9 @@
+use std::slice::from_ref;
+
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
+use secrecy::ExposeSecret as _;
 
 use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, SessionEviction, UiSessionRows};
@@ -30,10 +34,14 @@ pub async fn logout(
         return Err(UiSessionError::DatabaseNotConnected);
     };
     let fields = CallerFields::from_auth(caller)?;
-    if !fields.is_ui_session() {
+    if fields.team_id.as_deref() != Some(UI_TEAM_ID) {
         return Err(UiSessionError::NotUiSession);
     }
-    let Some(hashed_token) = fields.hashed_token() else {
+    let Some(hashed_token) = fields
+        .token
+        .as_ref()
+        .map(|token| token.expose_secret().to_owned())
+    else {
         return Ok(LogoutOutcome {
             message: ALREADY_REVOKED,
             revoked: false,
@@ -42,7 +50,7 @@ pub async fn logout(
     let Some(row) = sessions.find_session(&hashed_token).await? else {
         // A missing row is already revoked, but its cached object still has to go.
         if let Some(eviction) = logout.eviction {
-            eviction.evict(std::slice::from_ref(&hashed_token)).await?;
+            eviction.evict(from_ref(&hashed_token)).await?;
         }
         return Ok(LogoutOutcome {
             message: ALREADY_REVOKED,
@@ -69,7 +77,7 @@ async fn clear_existing_session(
         ))
     })?;
     archive
-        .archive(std::slice::from_ref(row), &fields.identity(), None)
+        .archive(from_ref(row), &fields.identity(), None)
         .await?;
     sessions.delete_sessions(&[hashed_token.to_owned()]).await?;
     if let Some(eviction) = logout.eviction {

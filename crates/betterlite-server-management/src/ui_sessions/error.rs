@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::fmt;
 
 use betterlite_db::database_availability::projection::ServiceUnavailable;
@@ -12,11 +13,11 @@ pub struct StoreError {
     outage: bool,
     unavailable: Option<ServiceUnavailable>,
     message: String,
-    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    source: Option<Box<dyn Error + Send + Sync>>,
 }
 
 impl StoreError {
-    pub fn new(error: impl std::error::Error + Send + Sync + 'static, outage: bool) -> Self {
+    pub fn new(error: impl Error + Send + Sync + 'static, outage: bool) -> Self {
         Self {
             outage,
             unavailable: None,
@@ -39,16 +40,6 @@ impl StoreError {
         self.unavailable = Some(unavailable);
         self
     }
-
-    #[must_use]
-    pub fn unavailable(&self) -> Option<&ServiceUnavailable> {
-        self.unavailable.as_ref()
-    }
-
-    #[must_use]
-    pub const fn is_outage(&self) -> bool {
-        self.outage
-    }
 }
 
 impl fmt::Display for StoreError {
@@ -57,11 +48,11 @@ impl fmt::Display for StoreError {
     }
 }
 
-impl std::error::Error for StoreError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl Error for StoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         self.source
             .as_ref()
-            .map(|source| source.as_ref() as &(dyn std::error::Error + 'static))
+            .map(|source| source.as_ref() as &(dyn Error + 'static))
     }
 }
 
@@ -114,7 +105,7 @@ impl UiSessionError {
         match self {
             Self::DatabaseNotConnected | Self::InvalidMetadata | Self::Caller(_) => 500,
             Self::Store(error) => {
-                if error.is_outage() {
+                if error.outage {
                     503
                 } else {
                     500
@@ -134,7 +125,7 @@ impl UiSessionError {
     #[must_use]
     pub fn unavailable(&self) -> Option<&ServiceUnavailable> {
         match self {
-            Self::Store(error) => error.unavailable(),
+            Self::Store(error) => error.unavailable.as_ref(),
             Self::DatabaseNotConnected
             | Self::NotPasswordSession
             | Self::NotUiSession

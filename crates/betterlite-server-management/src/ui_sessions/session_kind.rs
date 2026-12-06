@@ -2,7 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 use super::error::UiSessionError;
@@ -45,14 +45,9 @@ impl CallerFields {
         }
     }
 
-    #[must_use]
-    pub fn is_ui_session(&self) -> bool {
-        self.team_id.as_deref() == Some(UI_TEAM_ID)
-    }
-
     // _is_password_login_session: the team first, then the dict validator, which fails into the outer 500.
     pub fn is_password_login_session(&self) -> Result<bool, UiSessionError> {
-        if !self.is_ui_session() {
+        if self.team_id.as_deref() != Some(UI_TEAM_ID) {
             return Ok(false);
         }
         let Some(JsonValue::Object(fields)) = &self.metadata else {
@@ -62,12 +57,5 @@ impl CallerFields {
             fields.get(LOGIN_METHOD_FIELD),
             Some(JsonValue::String(method)) if method == PASSWORD_LOGIN_METHOD
         ))
-    }
-
-    #[must_use]
-    pub fn hashed_token(&self) -> Option<String> {
-        self.token
-            .as_ref()
-            .map(|token| token.expose_secret().to_owned())
     }
 }

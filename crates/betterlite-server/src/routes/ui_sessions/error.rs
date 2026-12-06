@@ -15,11 +15,14 @@ pub(crate) fn response(error: UiSessionError) -> Response {
         return unavailable_response(unavailable);
     }
     if let Some(detail) = error.detail_error() {
-        return detail_response(http_status(error.status_code()), detail);
+        let status =
+            StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return detail_response(status, detail);
     }
     match &error {
         UiSessionError::Password(policy) => {
-            let status = http_status(PASSWORD_STATUS);
+            let status =
+                StatusCode::from_u16(PASSWORD_STATUS).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let body = ProxyBody {
                 error: ProxyError {
                     message: policy.to_string(),
@@ -79,7 +82,8 @@ fn internal_response() -> Response {
 }
 
 fn unavailable_response(unavailable: &ServiceUnavailable) -> Response {
-    let status = http_status(unavailable.status);
+    let status =
+        StatusCode::from_u16(unavailable.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = ProxyBody {
         error: ProxyError {
             message: unavailable.message.clone(),
@@ -89,11 +93,6 @@ fn unavailable_response(unavailable: &ServiceUnavailable) -> Response {
         },
     };
     (status, Json(body)).into_response()
-}
-
-fn http_status(code: u16) -> StatusCode {
-    let status = StatusCode::from_u16(code);
-    status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 #[derive(Serialize)]

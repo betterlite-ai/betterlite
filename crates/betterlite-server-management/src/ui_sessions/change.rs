@@ -48,11 +48,15 @@ pub async fn change_password(
     verify_new_password(deps, request, &stored).await?;
     let hash = deps.hasher.hash(&request.new_password).await?;
     passwords.write_password(&user_id, &hash).await?;
+    let keep_token = fields
+        .token
+        .as_ref()
+        .map(|token| token.expose_secret().to_owned());
     revoke_ui_session_keys(
         &deps.revocation,
         caller,
         &user_id,
-        fields.hashed_token().as_deref(),
+        keep_token.as_deref(),
         None,
     )
     .await;

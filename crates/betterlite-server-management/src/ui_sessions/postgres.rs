@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::error::Error;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -6,7 +7,7 @@ use betterlite_db::database_availability::chain::{Chain, Failure, Origin};
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::{DbError as Fault, ErrorType};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::key_repository::decode::{TokenDecodeError, decode_token_record};
+use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
@@ -96,7 +97,7 @@ impl UiSessionRows for PostgresUiSessions {
             .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
         decode_token_record(text.as_bytes())
             .map(Some)
-            .map_err(decode_failure)
+            .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))
     }
 
     async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
@@ -147,18 +148,17 @@ fn decode_rows(
         let text: String = row
             .try_get(0)
             .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-        sessions.push(decode_token_record(text.as_bytes()).map_err(decode_failure)?);
+        sessions.push(
+            decode_token_record(text.as_bytes())
+                .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))?,
+        );
     }
     Ok(sessions)
 }
 
-fn decode_failure(error: TokenDecodeError) -> UiSessionError {
-    UiSessionError::Store(StoreError::new(error, false))
-}
-
 fn store_failure<E>(error: DbError<E>) -> UiSessionError
 where
-    E: std::error::Error + Send + Sync + 'static,
+    E: Error + Send + Sync + 'static,
 {
     let chain = outage_chain(&error);
     let outage = chain.is_some();
