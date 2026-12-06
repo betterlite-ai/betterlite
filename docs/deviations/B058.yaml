@@ -1,0 +1,22 @@
+task: B058
+deviations:
+  - what: >-
+      The organization daily activity route is served to every authenticated caller, whatever their LiteLLM
+      license. LiteLLM mounts the whole organization router behind _enterprise_license_required, which answers 403
+      with "Organizations are only available for LiteLLM Enterprise users." unless proxy_server.premium_user is set.
+    why: >-
+      betterlite has no licensing subsystem, so there is no premium flag to read. The oracle cases mark the LiteLLM
+      side premium through native_feature_eligibility so the scope behavior can be compared; the license answer
+      itself belongs to the licensing work, not to this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L111
+  - what: >-
+      A repository or activity read that fails ends in betterlite's standard 500 envelope
+      {"error": {"message": "Internal server error", "type": "internal_server_error", "param": "None", "code": "500"}}.
+      LiteLLM catches every exception from get_daily_activity and answers 500 with
+      {"detail": {"error": "Failed to fetch analytics: <exception text>"}}.
+    why: >-
+      The LiteLLM body would put the database driver's exception text, and through it SQL and connection detail,
+      into the client's response. betterlite logs the failure and returns its shared 500 body instead; the status
+      code, the 400 date-range answer and the 403 refusal keep LiteLLM's shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L966-L970
+kept_bugs: []
