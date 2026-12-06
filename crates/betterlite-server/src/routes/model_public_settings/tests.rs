@@ -149,6 +149,32 @@ async fn useful_links_success_response() {
     );
 }
 
+// LiteLLM's request model is required and forbids unknown fields, so FastAPI answers 422 first
+#[tokio::test]
+async fn make_public_body_errors_get_422() {
+    let settings = service(Arc::new(Store::default()), true);
+    let missing = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
+        b"{}",
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        &*body_of(missing).await,
+        br#"{"detail":[{"type":"missing","loc":["body","model_groups"],"msg":"Field required"}]}"#
+    );
+    let extra = invoke(
+        &settings,
+        Operation::PublicGroups,
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
+        br#"{"model_groups":["gpt-4o"],"extra":1}"#,
+    )
+    .await;
+    assert_eq!(extra.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 #[tokio::test]
 async fn forbidden_caller_gets_403() {
     let settings = service(Arc::new(Store::default()), true);
