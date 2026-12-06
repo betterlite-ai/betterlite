@@ -29,7 +29,8 @@ deviations:
       A logo request whose content type carries no usable multipart boundary, whose body has no
       file part, or whose file part is not found within the first 32 parts answers 400 with
       detail "Invalid multipart form data."; FastAPI answers 422 for a body without the required
-      file field.
+      file field, and it parses that body before the handler's role check, so a malformed request
+      from a non-admin answers 422 there and 403 here.
     why: >-
       This crate decodes the multipart body itself (the oracle's B900 harness and betterlite-server's
       request-form decoder are not reachable from betterlite-server-management), and a request

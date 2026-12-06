@@ -11,7 +11,7 @@ use super::support::{
 };
 use crate::ui_theme_routes::UPLOADS_DIRECTORY;
 use crate::ui_theme_routes::error::INVALID_FILE_TYPE;
-use crate::ui_theme_routes::logo::UPLOAD_MESSAGE;
+use crate::ui_theme_routes::logo::{MAX_REQUEST_BYTES, UPLOAD_MESSAGE};
 use crate::ui_theme_routes::uploads_directory;
 
 const FIVE_MIB: usize = 5_242_880;
@@ -201,6 +201,23 @@ async fn reports_a_disk_failure() {
     assert_eq!(
         body,
         json!({"error": {"message": "Internal server error", "type": "internal_server_error"}})
+    );
+}
+
+#[tokio::test]
+async fn rejects_a_body_over_the_request_cap() {
+    let harness = harness(setup(json!({})));
+    let body = vec![b'x'; MAX_REQUEST_BYTES.saturating_add(1)];
+    let request = upload_with_type(
+        "multipart/form-data; boundary=testboundary",
+        body,
+        Some("proxy_admin"),
+    );
+    let (status, response) = send(harness.keyed.clone(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response,
+        json!({"detail": "File size too large. Maximum size is 5MB."})
     );
 }
 
