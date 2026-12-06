@@ -128,8 +128,8 @@ async fn postgres_store(extra: Option<&str>) -> (PostgresFixture, Pool, Postgres
         .url
         .map(SecretString::from);
     let mut statements = vec![BASELINE.to_owned(), DELETED_TOKENS.to_owned()];
-    if let Some(extra) = extra {
-        statements.push(extra.to_owned());
+    if let Some(extra_sql) = extra {
+        statements.push(extra_sql.to_owned());
     }
     let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
         .resolve()
@@ -204,8 +204,8 @@ async fn archived_actors(pool: &Pool, token: &str) -> (Option<String>, Option<St
 async fn set_failure(pool: &Pool, stage: Option<&str>) {
     let client = pool.get().await.unwrap();
     client.execute(CLEAR_FAILURES, &[]).await.unwrap();
-    if let Some(stage) = stage {
-        client.execute(INSERT_FAILURE, &[&stage]).await.unwrap();
+    if let Some(selected) = stage {
+        client.execute(INSERT_FAILURE, &[&selected]).await.unwrap();
     }
 }
 
@@ -244,6 +244,13 @@ pub(super) async fn postgres_pinned_rows() {
     )
     .await
     .expect("the pinned rows are deleted");
+    assert_pinned_response(&outcome);
+    assert_pinned_storage(&pool).await;
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+fn assert_pinned_response(outcome: &DeleteOutcome) {
     assert_eq!(
         outcome.response.deleted_keys,
         DeletedKeys::Count { deleted_keys: 2 }
@@ -252,17 +259,18 @@ pub(super) async fn postgres_pinned_rows() {
         outcome.response.failed_tokens,
         vec![hashed("sk-pin-a"), hashed("sk-pin-b")]
     );
-    assert_eq!(live_count(&pool).await, 1);
-    assert!(live_exists(&pool, &hashed("sk-keep")).await);
-    assert!(!live_exists(&pool, &hashed("sk-pin-a")).await);
-    assert_eq!(archived_count(&pool).await, 2);
-    assert_eq!(archived_token(&pool, "alias-a").await, hashed("sk-pin-a"));
+}
+
+async fn assert_pinned_storage(pool: &Pool) {
+    assert_eq!(live_count(pool).await, 1);
+    assert!(live_exists(pool, &hashed("sk-keep")).await);
+    assert!(!live_exists(pool, &hashed("sk-pin-a")).await);
+    assert_eq!(archived_count(pool).await, 2);
+    assert_eq!(archived_token(pool, "alias-a").await, hashed("sk-pin-a"));
     assert_eq!(
-        archived_actors(&pool, &hashed("sk-pin-a")).await,
+        archived_actors(pool, &hashed("sk-pin-a")).await,
         (Some("admin".to_owned()), Some("actor".to_owned()))
     );
-    pool.close();
-    fixture.close_async().await.unwrap();
 }
 
 pub(super) async fn postgres_alias_rows() {
@@ -313,22 +321,30 @@ pub(super) async fn postgres_failure_effects() {
     let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
     insert_key(&pool, "sk-fail", Some("owner"), None, None).await;
     let token = hashed("sk-fail");
-    set_failure(&pool, Some("archive")).await;
-    let archive_error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
-        .await
-        .expect_err("the archive insert is refused");
-    assert!(matches!(archive_error, KeyDeleteError::Archive(_)));
-    assert!(live_exists(&pool, &token).await);
-    assert_eq!(archived_count(&pool).await, 0);
-    set_failure(&pool, Some("key-delete")).await;
-    let delete_error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
-        .await
-        .expect_err("the delete statement is refused");
-    assert!(matches!(delete_error, KeyDeleteError::Database(_)));
-    assert!(live_exists(&pool, &token).await);
-    assert_eq!(archived_count(&pool).await, 1);
+    assert_archive_refused(&pool, &store, &token).await;
+    assert_delete_refused(&pool, &store, &token).await;
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+async fn assert_archive_refused(pool: &Pool, store: &PostgresStore, token: &str) {
+    set_failure(pool, Some("archive")).await;
+    let error = delete_via_postgres(store, &keys(&["sk-fail"]), &admin(), None)
+        .await
+        .expect_err("the archive insert is refused");
+    assert!(matches!(error, KeyDeleteError::Archive(_)));
+    assert!(live_exists(pool, token).await);
+    assert_eq!(archived_count(pool).await, 0);
+}
+
+async fn assert_delete_refused(pool: &Pool, store: &PostgresStore, token: &str) {
+    set_failure(pool, Some("key-delete")).await;
+    let error = delete_via_postgres(store, &keys(&["sk-fail"]), &admin(), None)
+        .await
+        .expect_err("the delete statement is refused");
+    assert!(matches!(error, KeyDeleteError::Table(_)));
+    assert!(live_exists(pool, token).await);
+    assert_eq!(archived_count(pool).await, 1);
 }
 
 pub(super) async fn postgres_archive_precedes_delete() {

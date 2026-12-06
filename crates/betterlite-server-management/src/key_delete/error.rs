@@ -1,9 +1,12 @@
-use std::error::Error;
+use std::convert::Infallible;
 
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
+use betterlite_db::key_repository::TokenRepositoryError;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::table_ops::TableOpsError;
+use betterlite_db::team_repository::repository::TeamQueryError;
 
 use crate::access_group_sync::key::KeySyncError;
 use crate::key_archive::KeyArchiveError;
@@ -22,14 +25,18 @@ pub enum KeyDeleteError {
     InvalidRequest,
     #[error("the caller fields could not be read")]
     Caller(#[source] serde_json::Error),
-    #[error("the key rows could not be read")]
+    #[error("the database call failed")]
     Database(#[source] DbError),
     #[error("the key row did not decode")]
     Decode(#[source] TokenDecodeError),
+    #[error("the key rows could not be read")]
+    Read(#[source] TokenRepositoryError<Infallible>),
+    #[error("the key rows could not be deleted")]
+    Table(#[source] TableOpsError<Infallible>),
     #[error("the key rows could not be archived")]
     Archive(#[source] KeyArchiveError),
     #[error("the team could not be read")]
-    Team(#[source] Box<dyn Error + Send + Sync>),
+    Team(#[source] TeamQueryError),
     #[error("the JWT key mapping cache keys could not be read")]
     Jwt(#[source] JwtError),
     #[error("the cache eviction failed")]
@@ -51,6 +58,8 @@ impl KeyDeleteError {
             | Self::Caller(_)
             | Self::Database(_)
             | Self::Decode(_)
+            | Self::Read(_)
+            | Self::Table(_)
             | Self::Archive(_)
             | Self::Team(_)
             | Self::Jwt(_)
@@ -71,6 +80,8 @@ impl KeyDeleteError {
             | Self::Caller(_)
             | Self::Database(_)
             | Self::Decode(_)
+            | Self::Read(_)
+            | Self::Table(_)
             | Self::Archive(_)
             | Self::Team(_)
             | Self::Jwt(_)

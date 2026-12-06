@@ -1,4 +1,5 @@
 pub mod caller;
+mod client;
 pub mod error;
 pub mod ports;
 pub mod postgres;

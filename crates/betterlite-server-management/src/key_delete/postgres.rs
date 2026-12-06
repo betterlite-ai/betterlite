@@ -2,15 +2,20 @@ use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_hash::KeyHash;
+use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::table_ops::deletes::TableDeletes as _;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use tokio_postgres::types::ToSql;
+use secrecy::SecretString;
 
 use super::caller::DeleteCaller;
+use super::client::{PostgresKeyDeleteClient, TokenTableOps};
 use super::error::KeyDeleteError;
 use super::ports::{KeyDeleteTables, KeyGroupSync, KeyInvalidation};
 use crate::access_group_sync::key::postgres::PostgresKeyMembership;
@@ -19,31 +24,45 @@ use crate::key_archive::clock::ArchiveClock;
 // ast-grep-ignore: no-long-names
 use crate::key_archive::persist_deleted_verification_tokens;
 
-const FIND_TOKENS_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."token" = ANY($1::TEXT[])"#;
 const FIND_ALIASES_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."key_alias" = ANY($1::TEXT[])"#;
-const DELETE_TOKENS_SQL: &str =
-    r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = ANY($1::TEXT[]) RETURNING "token""#;
-const DELETE_ONE_SQL: &str =
-    r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = $1 RETURNING "token""#;
 
 pub struct PostgresKeyDelete<'deps> {
     pub store: &'deps PostgresStore,
     pub clock: &'deps dyn ArchiveClock,
 }
 
-impl PostgresKeyDelete<'_> {
-    async fn token_rows(
+#[async_trait]
+impl KeyDeleteTables for PostgresKeyDelete<'_> {
+    async fn find_by_tokens(
         &self,
-        sql: &str,
-        parameters: &[&(dyn ToSql + Sync)],
+        hashed_tokens: &[String],
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
+        let client = PostgresKeyDeleteClient { store: self.store };
+        let repository = VerificationTokenRepository {
+            database: Some(WriterPinnedClient::Writer(&client)),
+        };
+        let keys = hashed_tokens
+            .iter()
+            .map(|token| KeyHash::from(token.as_str()))
+            .collect();
+        repository
+            .find_many_in(keys)
+            .await
+            .map_err(KeyDeleteError::Read)
+    }
+
+    async fn find_by_aliases(
+        &self,
+        key_aliases: &[String],
+    ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
+        // the typed token filters compare one value, so only the alias list keeps its statement
         let client = self
             .store
             .session()
             .await
             .map_err(KeyDeleteError::Database)?;
         let rows = client
-            .query(sql, parameters)
+            .query(FIND_ALIASES_SQL, &[&key_aliases])
             .await
             .map_err(backend)
             .map_err(KeyDeleteError::Database)?;
@@ -57,23 +76,6 @@ impl PostgresKeyDelete<'_> {
         }
         Ok(keys)
     }
-}
-
-#[async_trait]
-impl KeyDeleteTables for PostgresKeyDelete<'_> {
-    async fn find_by_tokens(
-        &self,
-        hashed_tokens: &[String],
-    ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
-        self.token_rows(FIND_TOKENS_SQL, &[&hashed_tokens]).await
-    }
-
-    async fn find_by_aliases(
-        &self,
-        key_aliases: &[String],
-    ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
-        self.token_rows(FIND_ALIASES_SQL, &[&key_aliases]).await
-    }
 
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
         let repository = TeamRepository {
@@ -86,7 +88,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         repository
             .find_by_id(team_id)
             .await
-            .map_err(|source| KeyDeleteError::Team(Box::new(source)))
+            .map_err(KeyDeleteError::Team)
     }
 
     async fn archive(
@@ -114,30 +116,30 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     }
 
     async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
-        let client = self
-            .store
-            .session()
+        let tables = TokenTableOps::new(self.store);
+        let tokens: Vec<SecretString> = hashed_tokens
+            .iter()
+            .map(|token| SecretString::from(token.as_str()))
+            .collect();
+        let deleted = tables
+            .operations()
+            .delete_keys(&tokens, None)
             .await
-            .map_err(KeyDeleteError::Database)?;
-        let deleted = client
-            .execute(DELETE_TOKENS_SQL, &[&hashed_tokens])
-            .await
-            .map_err(backend)
-            .map_err(KeyDeleteError::Database)?;
+            .map_err(KeyDeleteError::Table)?;
         Ok(Some(deleted))
     }
 
     async fn delete_token(&self, hashed_token: Option<&str>) -> Result<(), KeyDeleteError> {
-        let client = self
-            .store
-            .session()
+        let Some(token) = hashed_token else {
+            return Ok(());
+        };
+        let tables = TokenTableOps::new(self.store);
+        let tokens = [SecretString::from(token)];
+        tables
+            .operations()
+            .delete_keys(&tokens, None)
             .await
-            .map_err(KeyDeleteError::Database)?;
-        client
-            .execute(DELETE_ONE_SQL, &[&hashed_token])
-            .await
-            .map_err(backend)
-            .map_err(KeyDeleteError::Database)?;
+            .map_err(KeyDeleteError::Table)?;
         Ok(())
     }
 }
