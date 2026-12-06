@@ -27,6 +27,7 @@ use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::tool_spend::RetryPause;
 use deadpool_postgres::Pool;
 use secrecy::SecretString;
+use tokio::time::sleep;
 
 use crate::team_limits::memberships::all_team_memberships;
 use crate::team_list_query::read::access_group_resources;
@@ -216,7 +217,7 @@ struct NoPause;
 
 impl RetryPause for NoPause {
     fn pause(&self, delay: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(tokio::time::sleep(delay))
+        Box::pin(sleep(delay))
     }
 }
 

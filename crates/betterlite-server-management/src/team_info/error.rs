@@ -36,7 +36,7 @@ where
     #[error(transparent)]
     Usage(#[from] SpendReadError<CacheError>),
     #[error(transparent)]
-    Proxy(ProxyException),
+    Proxy(Box<ProxyException>),
 }
 
 // The status and message the outer except's ProxyException and B865's facts both read.
@@ -91,7 +91,7 @@ where
     #[must_use]
     pub fn into_proxy_exception(self) -> ProxyException {
         if let Self::Proxy(exception) = self {
-            return exception;
+            return *exception;
         }
         if let Self::Membership(MembershipError::Access(error)) = &self {
             if let Some(exception) = error.proxy_exception() {

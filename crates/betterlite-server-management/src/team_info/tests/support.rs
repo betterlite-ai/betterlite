@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
@@ -19,9 +19,11 @@ use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::error::TeamAccessError;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
+use serde::Deserialize;
 
 use crate::team_fields::rows::GeneralSettingsMap;
 use crate::team_info::error::TeamInfoError;
+use crate::team_info::response::table::TeamInfoTeamTable;
 use crate::team_info::response::{MemberBudgetSource, TeamBudgetPolicy, TeamInfoResponse};
 use crate::team_info::source::{TeamInfoStore, TeamInfoStoreError, UserRow};
 use crate::team_info::{NoSpendCache, TeamInfoRequest, team_info};
@@ -114,14 +116,14 @@ impl FakeStore {
     pub(super) fn calls(&self) -> Vec<StoreCall> {
         self.calls
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn record(&self, call: StoreCall) {
         self.calls
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(call);
     }
 }
@@ -204,7 +206,7 @@ impl OrgRolesFake {
     pub(super) fn lookups(&self) -> Vec<(String, String)> {
         self.lookups
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
@@ -218,7 +220,7 @@ impl OrgRoles for OrgRolesFake {
     ) -> Result<bool, TeamAccessError> {
         self.lookups
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push((user_id.to_owned(), organization_id.to_owned()));
         Ok(self
             .admins
@@ -227,7 +229,8 @@ impl OrgRoles for OrgRolesFake {
 }
 
 pub(super) fn access(roles: &Arc<OrgRolesFake>) -> TeamAccess {
-    let org_roles: Arc<dyn OrgRoles> = Arc::clone(roles);
+    let concrete = Arc::clone(roles);
+    let org_roles: Arc<dyn OrgRoles> = concrete;
     TeamAccess { org_roles }
 }
 
@@ -263,33 +266,29 @@ impl TeamBudgetPolicy for FixturePolicy {
     }
 }
 
+// The caller, its access port and B801's setting view, bundled so run and run_store stay under five
+// parameters. Copy keeps it cheap to pass into both.
+#[derive(Clone, Copy)]
+pub(super) struct Call<'call> {
+    pub(super) auth: &'call UserAPIKeyAuth,
+    pub(super) access: &'call TeamAccess,
+    pub(super) settings: &'call GeneralSettingsMap,
+}
+
 pub(super) async fn run(
     store: Option<&FakeStore>,
     team_id: Option<&str>,
     key_limit: Option<i64>,
-    caller: &UserAPIKeyAuth,
-    access: &TeamAccess,
-    settings: &GeneralSettingsMap,
+    call: Call<'_>,
 ) -> Result<TeamInfoResponse, TeamInfoError<Infallible>> {
-    run_store(
-        store,
-        team_id,
-        key_limit,
-        caller,
-        access,
-        settings,
-        None::<&NoSpendCache>,
-    )
-    .await
+    run_store(store, team_id, key_limit, call, None::<&NoSpendCache>).await
 }
 
 pub(super) async fn run_store<Store, Cache>(
     store: Option<&Store>,
     team_id: Option<&str>,
     key_limit: Option<i64>,
-    caller: &UserAPIKeyAuth,
-    access: &TeamAccess,
-    settings: &GeneralSettingsMap,
+    call: Call<'_>,
     cache: Option<&Cache>,
 ) -> Result<TeamInfoResponse, TeamInfoError<Cache::Error>>
 where
@@ -306,13 +305,175 @@ where
     let request = TeamInfoRequest {
         team_id,
         key_limit,
-        caller,
-        access,
-        general_settings: settings,
+        caller: call.auth,
+        access: call.access,
+        general_settings: call.settings,
         budget_policy: &policy,
         runtime,
     };
     team_info(request, store, cache).await
+}
+
+// The limits the handler asked B8397 for, in call order.
+pub(super) fn key_read_limits(store: &FakeStore, team_id: &str) -> Vec<Option<i64>> {
+    store
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            StoreCall::Keys(read_team, limit) => {
+                assert_eq!(
+                    read_team, team_id,
+                    "the key read targets the requested team"
+                );
+                Some(limit)
+            }
+            StoreCall::Team(_)
+            | StoreCall::Memberships(_)
+            | StoreCall::Budget(_)
+            | StoreCall::Users(_)
+            | StoreCall::AccessGroups(_) => None,
+        })
+        .collect()
+}
+
+// The wire shape of a key row: the columns key_collection_projection compares after serializing.
+#[derive(Deserialize)]
+pub(super) struct SerializedKey {
+    pub(super) token: Option<String>,
+    pub(super) user_id: Option<String>,
+    pub(super) team_id: Option<String>,
+    pub(super) budget_id: Option<String>,
+}
+
+pub(super) fn serialized_keys(keys: &[LiteLLMVerificationToken]) -> Vec<SerializedKey> {
+    keys.iter()
+        .map(|key| {
+            let text = serde_json::to_string(key).expect("the key row serializes");
+            serde_json::from_str(&text).expect("the serialized key row is JSON")
+        })
+        .collect()
+}
+
+pub(super) fn member_triples(
+    info: &TeamInfoTeamTable,
+) -> Vec<(Option<&str>, Option<&str>, Option<&str>)> {
+    info.base
+        .members_with_roles
+        .iter()
+        .map(|member| {
+            (
+                member.user_id.as_deref(),
+                member.user_email.as_deref(),
+                member.user_alias.as_deref(),
+            )
+        })
+        .collect()
+}
+
+// The user ids each hydration query bound, in call order.
+pub(super) fn user_calls(store: &FakeStore) -> Vec<Vec<String>> {
+    store
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            StoreCall::Users(ids) => Some(ids),
+            StoreCall::Team(_)
+            | StoreCall::Keys(_, _)
+            | StoreCall::Memberships(_)
+            | StoreCall::Budget(_)
+            | StoreCall::AccessGroups(_) => None,
+        })
+        .collect()
+}
+
+pub(super) fn access_group_detail_ids(info: &TeamInfoTeamTable) -> Vec<&str> {
+    info.extra
+        .access_group_details
+        .as_ref()
+        .expect("the details are resolved")
+        .iter()
+        .map(|detail| detail.access_group_id.as_str())
+        .collect()
+}
+
+pub(super) fn groups_fixture() -> BTreeMap<String, AccessGroupTable> {
+    BTreeMap::from([
+        (
+            String::from("g1"),
+            group(
+                r#"{"access_group_id":"g1","access_group_name":"one","access_model_names":["m1","m2"],"access_mcp_server_ids":["s1"],"access_agent_ids":["a1","a2"]}"#,
+            ),
+        ),
+        (
+            String::from("g2"),
+            group(
+                r#"{"access_group_id":"g2","access_group_name":"two","access_model_names":["m2","m3"],"access_mcp_server_ids":["s2"],"access_agent_ids":["a1"]}"#,
+            ),
+        ),
+    ])
+}
+
+// One default-budget case: the seeded metadata and budget row, then what the response must show.
+pub(super) struct BudgetScenario {
+    pub(super) metadata: &'static str,
+    pub(super) fixture_budget: Option<&'static str>,
+    pub(super) budget_fails: bool,
+    pub(super) expected_table: Option<&'static str>,
+    pub(super) expected_lookups: &'static [&'static str],
+    pub(super) expected_source: MemberBudgetSource,
+}
+
+pub(super) fn budget_store(scenario: &BudgetScenario) -> FakeStore {
+    let mut budgets = BTreeMap::new();
+    if let Some(budget_id) = scenario.fixture_budget {
+        budgets.insert(
+            budget_id.to_owned(),
+            budget(&format!(
+                r#"{{"budget_id":"{budget_id}","created_at":"2024-01-01T00:00:00Z"}}"#
+            )),
+        );
+    }
+    let mut store = FakeStore::new(Some(data(&format!(
+        r#"{{"team_id":"t1","metadata":{}}}"#,
+        scenario.metadata
+    ))));
+    store.budgets = budgets;
+    store.budget_fails = scenario.budget_fails;
+    store.memberships = vec![membership(r#"{"user_id":"u1","team_id":"t1"}"#)];
+    store
+}
+
+pub(super) fn budget_table_id(response: &TeamInfoResponse) -> Option<&str> {
+    response
+        .team_info
+        .extra
+        .team_member_budget_table
+        .as_ref()
+        .and_then(|table| table.budget.budget_id.as_deref())
+}
+
+// The budget ids the one default-budget lookup asked for, in call order.
+pub(super) fn budget_lookups(store: &FakeStore) -> Vec<String> {
+    store
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            StoreCall::Budget(budget_id) => Some(budget_id),
+            StoreCall::Team(_)
+            | StoreCall::Keys(_, _)
+            | StoreCall::Memberships(_)
+            | StoreCall::Users(_)
+            | StoreCall::AccessGroups(_) => None,
+        })
+        .collect()
+}
+
+pub(super) fn budget_memberships() -> Vec<LiteLLMTeamMembership> {
+    vec![
+        membership(r#"{"user_id":"u1","team_id":"t1"}"#),
+        membership(r#"{"user_id":"u2","team_id":"t1","budget_id":"b1"}"#),
+        membership(r#"{"user_id":"u3","team_id":"t1","budget_id":"custom"}"#),
+    ]
 }
 
 pub(super) struct FixedSpends {

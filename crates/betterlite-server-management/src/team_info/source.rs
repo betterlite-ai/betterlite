@@ -23,7 +23,7 @@ pub const DATABASE_NOT_CONNECTED: &str = "Database not connected. Connect a data
 #[derive(Debug, Clone)]
 pub struct TeamRow {
     pub team: LiteLLMTeamTable,
-    organization: Option<JsonData>,
+    pub organization: Option<JsonData>,
 }
 
 #[derive(Debug, thiserror::Error)]

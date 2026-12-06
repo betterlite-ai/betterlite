@@ -31,9 +31,9 @@ pub struct TeamAccessGroupModelGrant {
     pub agent_ids: Vec<String>,
 }
 
-// LiteLLM_TeamTable with the eight TeamInfoResponseObjectTeamTable fields, flattened over the base.
+// The TeamBase columns of LiteLLM's team row, with the roster projected to TeamInfoMember.
 #[derive(Debug, Clone, Serialize)]
-pub struct TeamInfoTeamTable {
+pub struct TeamInfoTeamBase {
     pub team_alias: Option<String>,
     pub team_id: String,
     pub organization_id: Option<String>,
@@ -56,6 +56,43 @@ pub struct TeamInfoTeamTable {
     pub router_settings: Option<BTreeMap<String, JsonData>>,
     pub access_group_ids: Option<Vec<String>>,
     pub default_team_member_models: Option<Vec<String>>,
+}
+
+impl TeamInfoTeamBase {
+    #[must_use]
+    fn new(base: TeamBase<String>) -> Self {
+        Self {
+            team_alias: base.team_alias,
+            team_id: base.team_id,
+            organization_id: base.organization_id,
+            admins: base.admins,
+            members: base.members,
+            members_with_roles: base
+                .members_with_roles
+                .into_iter()
+                .map(TeamInfoMember::from_member)
+                .collect(),
+            team_member_permissions: base.team_member_permissions,
+            metadata: base.metadata,
+            tpm_limit: base.tpm_limit,
+            rpm_limit: base.rpm_limit,
+            tpd_limit: base.tpd_limit,
+            max_budget: base.max_budget,
+            soft_budget: base.soft_budget,
+            budget_duration: base.budget_duration,
+            budget_limits: base.budget_limits,
+            models: base.models,
+            blocked: base.blocked,
+            router_settings: base.router_settings,
+            access_group_ids: base.access_group_ids,
+            default_team_member_models: base.default_team_member_models,
+        }
+    }
+}
+
+// The remaining team columns plus the eight TeamInfoResponseObjectTeamTable fields, flattened.
+#[derive(Debug, Clone, Serialize)]
+pub struct TeamInfoTeamExtra {
     #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize")]
     pub spend: Option<Decimal>,
     pub max_parallel_requests: Option<i64>,
@@ -80,84 +117,23 @@ pub struct TeamInfoTeamTable {
     pub caller_edit_access: TeamEditAccess,
 }
 
-impl TeamInfoTeamTable {
+impl TeamInfoTeamExtra {
     #[must_use]
-    pub fn new(team: LiteLLMTeamTable) -> Self {
-        let TeamFields {
-            base,
-            spend,
-            max_parallel_requests,
-            budget_reset_at,
-            model_id,
-            model_spend,
-            model_max_budget,
-            policies,
-            allow_team_guardrail_config,
-            litellm_model_table,
-            object_permission,
-            object_permission_id,
-            updated_at,
-            created_at,
-        } = team.fields;
-        let TeamBase {
-            team_alias,
-            team_id,
-            organization_id,
-            admins,
-            members,
-            members_with_roles,
-            team_member_permissions,
-            metadata,
-            tpm_limit,
-            rpm_limit,
-            tpd_limit,
-            max_budget,
-            soft_budget,
-            budget_duration,
-            budget_limits,
-            models,
-            blocked,
-            router_settings,
-            access_group_ids,
-            default_team_member_models,
-        } = base;
+    fn new(fields: TeamFields) -> Self {
         Self {
-            team_alias,
-            team_id,
-            organization_id,
-            admins,
-            members,
-            members_with_roles: members_with_roles
-                .into_iter()
-                .map(TeamInfoMember::from_member)
-                .collect(),
-            team_member_permissions,
-            metadata,
-            tpm_limit,
-            rpm_limit,
-            tpd_limit,
-            max_budget,
-            soft_budget,
-            budget_duration,
-            budget_limits,
-            models,
-            blocked,
-            router_settings,
-            access_group_ids,
-            default_team_member_models,
-            spend,
-            max_parallel_requests,
-            budget_reset_at,
-            model_id,
-            model_spend,
-            model_max_budget,
-            policies,
-            allow_team_guardrail_config,
-            litellm_model_table,
-            object_permission,
-            object_permission_id,
-            updated_at,
-            created_at,
+            spend: fields.spend,
+            max_parallel_requests: fields.max_parallel_requests,
+            budget_reset_at: fields.budget_reset_at,
+            model_id: fields.model_id,
+            model_spend: fields.model_spend,
+            model_max_budget: fields.model_max_budget,
+            policies: fields.policies,
+            allow_team_guardrail_config: fields.allow_team_guardrail_config,
+            litellm_model_table: fields.litellm_model_table,
+            object_permission: fields.object_permission,
+            object_permission_id: fields.object_permission_id,
+            updated_at: fields.updated_at,
+            created_at: fields.created_at,
             team_member_budget_table: None,
             access_group_models: None,
             access_group_mcp_server_ids: None,
@@ -168,11 +144,33 @@ impl TeamInfoTeamTable {
             caller_edit_access: TeamEditAccess::None,
         }
     }
+}
+
+// LiteLLM_TeamTable with the eight TeamInfoResponseObjectTeamTable fields, flattened over the base.
+#[derive(Debug, Clone, Serialize)]
+pub struct TeamInfoTeamTable {
+    #[serde(flatten)]
+    pub base: TeamInfoTeamBase,
+    #[serde(flatten)]
+    pub extra: TeamInfoTeamExtra,
+}
+
+impl TeamInfoTeamTable {
+    #[must_use]
+    pub fn new(team: LiteLLMTeamTable) -> Self {
+        let fields = team.fields;
+        let base = TeamInfoTeamBase::new(fields.base.clone());
+        Self {
+            base,
+            extra: TeamInfoTeamExtra::new(fields),
+        }
+    }
 
     // The sorted unique ids the one hydration query binds, or none when every member is email-only.
     #[must_use]
     pub fn hydration_ids(&self) -> Vec<String> {
         let ids: BTreeSet<String> = self
+            .base
             .members_with_roles
             .iter()
             .filter_map(|member| member.user_id.clone())
@@ -185,7 +183,7 @@ impl TeamInfoTeamTable {
             .iter()
             .map(|row| (row.user_id.as_str(), row))
             .collect();
-        for member in &mut self.members_with_roles {
+        for member in &mut self.base.members_with_roles {
             let Some(row) = member
                 .user_id
                 .as_deref()
@@ -211,14 +209,11 @@ impl TeamInfoTeamTable {
         groups: &BTreeMap<String, AccessGroupTable>,
     ) {
         let mut seen = BTreeSet::new();
-        let mut resolved = Vec::new();
-        for id in ids {
-            if seen.insert(id.as_str()) {
-                if let Some(group) = groups.get(id) {
-                    resolved.push(group);
-                }
-            }
-        }
+        let resolved: Vec<&AccessGroupTable> = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .filter_map(|id| groups.get(id.as_str()))
+            .collect();
         let mut models = BTreeSet::new();
         let mut servers = BTreeSet::new();
         let mut agents = BTreeSet::new();
@@ -227,10 +222,10 @@ impl TeamInfoTeamTable {
             servers.extend(group.access_mcp_server_ids.iter().cloned());
             agents.extend(group.access_agent_ids.iter().cloned());
         }
-        self.access_group_models = Some(models.into_iter().collect());
-        self.access_group_mcp_server_ids = Some(servers.into_iter().collect());
-        self.access_group_agent_ids = Some(agents.into_iter().collect());
-        self.access_group_details = Some(
+        self.extra.access_group_models = Some(models.into_iter().collect());
+        self.extra.access_group_mcp_server_ids = Some(servers.into_iter().collect());
+        self.extra.access_group_agent_ids = Some(agents.into_iter().collect());
+        self.extra.access_group_details = Some(
             resolved
                 .into_iter()
                 .map(|group| TeamAccessGroupModelGrant {

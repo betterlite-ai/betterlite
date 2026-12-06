@@ -11,6 +11,7 @@ pub(crate) struct TeamInfoQuery {
     pub key_limit: Option<i64>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct QueryFailure {
     kind: &'static str,
     message: &'static str,

@@ -121,19 +121,25 @@ where
             NoEffects,
             NoEffects,
         >(call, deps, async move {
-            body(body_auth).await.map_err(|error| {
-                let exception = error.facts();
-                ManagementFailure { exception, error }
-            })
+            body(body_auth).await.map_err(to_management_failure)
         });
         Box::pin(wrapped).await
     })
 }
 
+fn to_management_failure(
+    error: TeamInfoError<Infallible>,
+) -> ManagementFailure<TeamInfoError<Infallible>> {
+    ManagementFailure {
+        exception: error.facts(),
+        error,
+    }
+}
+
 async fn run(
-    state: Arc<TeamInfoState>,
-    query: TeamInfoQuery,
-    caller: UserAPIKeyAuth,
+    state: &TeamInfoState,
+    query: &TeamInfoQuery,
+    caller: &UserAPIKeyAuth,
 ) -> Result<TeamInfoResponse, TeamInfoError<Infallible>> {
     let lookup = state
         .server
@@ -159,7 +165,7 @@ async fn run(
     let request = TeamInfoRequest {
         team_id: query.team_id.as_deref(),
         key_limit: query.key_limit,
-        caller: &caller,
+        caller,
         access: &access,
         general_settings: &state.general_settings,
         budget_policy: &policy,
@@ -178,7 +184,7 @@ pub(crate) async fn team_info(
         Err(failure) => return query::failure(failure),
     };
     let outcome = manage(caller, "team_info", move |auth| async move {
-        run(state, parsed, auth).await
+        run(&state, &parsed, &auth).await
     })
     .await;
     match outcome {

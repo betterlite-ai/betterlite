@@ -6,14 +6,44 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::extract::{RawQuery, State};
 use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use rstest::rstest;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
 use crate::routes::tests::{empty_config, state_for};
 
 use super::{TeamInfoState, handler, query, routes};
+
+#[derive(Deserialize)]
+pub(super) struct ErrorEnvelope {
+    pub(super) error: ErrorFields,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ErrorFields {
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+    pub(super) code: String,
+    pub(super) param: String,
+    pub(super) message: String,
+}
+
+#[derive(Deserialize)]
+struct ValidationEnvelope {
+    detail: Vec<ValidationIssue>,
+}
+
+#[derive(Deserialize)]
+struct ValidationIssue {
+    #[serde(rename = "type")]
+    kind: String,
+    loc: Vec<String>,
+    msg: String,
+}
 
 fn state() -> TeamInfoState {
     TeamInfoState {
@@ -26,7 +56,7 @@ fn state() -> TeamInfoState {
     }
 }
 
-async fn body_json(response: axum::response::Response) -> serde_json::Value {
+pub(super) async fn body_json<T: DeserializeOwned>(response: Response) -> T {
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body reads");
@@ -53,10 +83,10 @@ async fn missing_database_answers_500() {
     .await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-    let value = body_json(response).await;
-    assert_eq!(value["error"]["code"], "500");
-    assert_eq!(value["error"]["type"], "auth_error");
-    assert_eq!(value["error"]["param"], "None");
+    let value: ErrorEnvelope = body_json(response).await;
+    assert_eq!(value.error.code, "500");
+    assert_eq!(value.error.kind, "auth_error");
+    assert_eq!(value.error.param, "None");
 }
 
 #[tokio::test]
@@ -68,11 +98,10 @@ async fn key_limit_zero_is_rejected_by_the_query() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let value = body_json(response).await;
-    assert_eq!(value["detail"][0]["type"], "greater_than");
-    assert_eq!(value["detail"][0]["loc"][0], "query");
-    assert_eq!(value["detail"][0]["loc"][1], "key_limit");
-    assert_eq!(value["detail"][0]["msg"], "Input should be greater than 0");
+    let value: ValidationEnvelope = body_json(response).await;
+    assert_eq!(value.detail[0].kind, "greater_than");
+    assert_eq!(value.detail[0].loc, ["query", "key_limit"]);
+    assert_eq!(value.detail[0].msg, "Input should be greater than 0");
 }
 
 #[tokio::test]
@@ -84,8 +113,8 @@ async fn key_limit_must_be_an_integer() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let value = body_json(response).await;
-    assert_eq!(value["detail"][0]["type"], "int_parsing");
+    let value: ValidationEnvelope = body_json(response).await;
+    assert_eq!(value.detail[0].kind, "int_parsing");
 }
 
 #[test]
@@ -107,9 +136,9 @@ async fn parse_rejects_non_positive_limits(#[case] text: &str) {
     let failure = query::parse(Some(&raw)).expect_err("a non-positive limit is rejected");
     let response = query::failure(failure);
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let value = body_json(response).await;
-    assert_eq!(value["detail"][0]["type"], "greater_than");
-    assert_eq!(value["detail"][0]["msg"], "Input should be greater than 0");
+    let value: ValidationEnvelope = body_json(response).await;
+    assert_eq!(value.detail[0].kind, "greater_than");
+    assert_eq!(value.detail[0].msg, "Input should be greater than 0");
 }
 
 #[tokio::test]
@@ -118,10 +147,10 @@ async fn parse_rejects_a_non_integer_limit() {
         .expect_err("a non-integer limit is rejected");
     let response = query::failure(failure);
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let value = body_json(response).await;
-    assert_eq!(value["detail"][0]["type"], "int_parsing");
+    let value: ValidationEnvelope = body_json(response).await;
+    assert_eq!(value.detail[0].kind, "int_parsing");
     assert_eq!(
-        value["detail"][0]["msg"],
+        value.detail[0].msg,
         "Input should be a valid integer, unable to parse string as an integer"
     );
 }

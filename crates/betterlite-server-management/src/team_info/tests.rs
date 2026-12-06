@@ -15,8 +15,10 @@ use crate::team_info::response::MemberBudgetSource;
 use crate::team_info::source::{DATABASE_NOT_CONNECTED, UserRow};
 
 use support::{
-    FakeStore, FixedSpends, OrgRolesFake, StoreCall, access, auth, budget, data, group, membership,
-    run, run_store, settings, token, user_row,
+    BudgetScenario, Call, FakeStore, FixedSpends, OrgRolesFake, StoreCall, access,
+    access_group_detail_ids, auth, budget, budget_lookups, budget_memberships, budget_store,
+    budget_table_id, data, groups_fixture, key_read_limits, member_triples, run, run_store,
+    serialized_keys, settings, token, user_calls, user_row,
 };
 
 const ADMIN: &str = r#"{"user_role":"proxy_admin","user_id":"admin"}"#;
@@ -29,16 +31,14 @@ async fn missing_database() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let error = run(
-        None,
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect_err("no database is a 500");
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let error = run(None, Some("t1"), None, call)
+        .await
+        .expect_err("no database is a 500");
     assert_eq!(error.failure().status, 500);
     let exception = error.into_proxy_exception();
     assert_eq!(exception.message, DATABASE_NOT_CONNECTED);
@@ -53,17 +53,15 @@ async fn missing_team_id() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data(SIMPLE_TEAM)));
-    let error = run(
-        Some(&store),
-        None,
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect_err("no team id is a 422");
+    let error = run(Some(&store), None, None, call)
+        .await
+        .expect_err("no team id is a 422");
     assert_eq!(error.failure().status, 422);
     assert!(store.calls().is_empty());
     let exception = error.into_proxy_exception();
@@ -80,46 +78,22 @@ async fn positive_key_limit() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let mut store = FakeStore::new(Some(data(SIMPLE_TEAM)));
     store.keys = vec![token(r#"{"token":"k1","team_id":"t1"}"#)];
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        Some(3),
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("a positive limit reads the team");
+    let response = run(Some(&store), Some("t1"), Some(3), call)
+        .await
+        .expect("a positive limit reads the team");
     assert_eq!(response.keys.len(), 1);
-    let unlimited = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("an absent limit reads the team");
+    let unlimited = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("an absent limit reads the team");
     assert_eq!(unlimited.keys.len(), 1);
-    let limits: Vec<Option<i64>> = store
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Keys(team_id, limit) => {
-                assert_eq!(team_id, "t1");
-                Some(limit)
-            }
-            StoreCall::Team(_)
-            | StoreCall::Memberships(_)
-            | StoreCall::Budget(_)
-            | StoreCall::Users(_)
-            | StoreCall::AccessGroups(_) => None,
-        })
-        .collect();
-    assert_eq!(limits, [Some(3), None]);
+    assert_eq!(key_read_limits(&store, "t1"), [Some(3), None]);
 }
 
 #[rstest]
@@ -131,18 +105,16 @@ async fn lookup_failure_404(#[case] fails: bool) {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let mut store = FakeStore::new(None);
     store.team_fails = fails;
-    let error = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect_err("a missing or failed team read is a 404");
+    let error = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect_err("a missing or failed team read is a 404");
     assert_eq!(error.failure().status, 404);
     assert!(store.calls().contains(&StoreCall::Team("t1".to_owned())));
     let exception = error.into_proxy_exception();
@@ -157,17 +129,15 @@ async fn undecodable_team_row_is_400() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data("[]")));
-    let error = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect_err("a stored row that is not a team object is not the missing-row 404");
+    let error = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect_err("a stored row that is not a team object is not the missing-row 404");
     assert_eq!(error.failure().status, 400);
     assert_eq!(
         error.failure().message,
@@ -258,16 +228,13 @@ async fn membership_identity_matrix(
     let roles = OrgRolesFake::new(admins);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data(team_json)));
-    let outcome = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await;
+    let outcome = run(Some(&store), Some("t1"), None, call).await;
     match (outcome, expected) {
         (Ok(_), ExpectedAccess::Allowed) => {}
         (Ok(response), ExpectedAccess::Denied { .. }) => {
@@ -314,19 +281,18 @@ async fn parent_model_disclosure(
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data(team_json)));
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
     let actual: Option<Vec<&str>> = response
         .team_info
+        .extra
         .organization_models
         .as_ref()
         .map(|models| models.iter().map(String::as_str).collect());
@@ -377,18 +343,16 @@ async fn caller_edit_access_projection(
     let roles = OrgRolesFake::new(admins);
     let team_access = access(&roles);
     let general_settings = settings(editable);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data(team_json)));
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
-    assert_eq!(response.team_info.caller_edit_access, expected);
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
+    assert_eq!(response.team_info.extra.caller_edit_access, expected);
 }
 
 #[tokio::test]
@@ -397,6 +361,11 @@ async fn key_collection_projection() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let mut store = FakeStore::new(Some(data(SIMPLE_TEAM)));
     store.keys = vec![
         token(
@@ -404,57 +373,21 @@ async fn key_collection_projection() {
         ),
         token(r#"{"token":"hashed-b","team_id":"t1","expires":"2020-01-01T00:00:00Z","spend":0}"#),
     ];
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
     assert_eq!(response.keys.len(), 2);
-    let serialized: Vec<serde_json::Value> = response
-        .keys
-        .iter()
-        .map(|key| serde_json::to_value(key).expect("the key row serializes"))
-        .collect();
-    assert_eq!(
-        serialized[0]
-            .get("token")
-            .and_then(serde_json::Value::as_str),
-        Some("hashed-a")
-    );
-    assert_eq!(
-        serialized[0]
-            .get("user_id")
-            .and_then(serde_json::Value::as_str),
-        Some("u1")
-    );
-    assert_eq!(
-        serialized[0]
-            .get("team_id")
-            .and_then(serde_json::Value::as_str),
-        Some("t1")
-    );
-    assert_eq!(
-        serialized[0]
-            .get("budget_id")
-            .and_then(serde_json::Value::as_str),
-        Some("b1")
-    );
-    assert_eq!(
-        serialized[1]
-            .get("token")
-            .and_then(serde_json::Value::as_str),
-        Some("hashed-b")
-    );
+    let serialized = serialized_keys(&response.keys);
+    assert_eq!(serialized[0].token.as_deref(), Some("hashed-a"));
+    assert_eq!(serialized[0].user_id.as_deref(), Some("u1"));
+    assert_eq!(serialized[0].team_id.as_deref(), Some("t1"));
+    assert_eq!(serialized[0].budget_id.as_deref(), Some("b1"));
+    assert_eq!(serialized[1].token.as_deref(), Some("hashed-b"));
     assert_eq!(
         store
             .calls()
             .into_iter()
-            .filter(|call| matches!(call, StoreCall::Keys(_, _)))
+            .filter(|recorded| matches!(recorded, StoreCall::Keys(_, _)))
             .count(),
         1
     );
@@ -462,108 +395,91 @@ async fn key_collection_projection() {
 
 #[rstest]
 #[case::found(
-    r#"{"team_member_budget_id":"b1"}"#,
-    Some("b1"),
-    false,
-    Some("b1"),
-    &["b1"][..],
-    MemberBudgetSource::TeamDefault
+    BudgetScenario {
+        metadata: r#"{"team_member_budget_id":"b1"}"#,
+        fixture_budget: Some("b1"),
+        budget_fails: false,
+        expected_table: Some("b1"),
+        expected_lookups: &["b1"],
+        expected_source: MemberBudgetSource::TeamDefault,
+    }
 )]
 #[case::empty_string_found(
-    r#"{"team_member_budget_id":""}"#,
-    Some(""),
-    false,
-    Some(""),
-    &[""][..],
-    MemberBudgetSource::TeamDefault
+    BudgetScenario {
+        metadata: r#"{"team_member_budget_id":""}"#,
+        fixture_budget: Some(""),
+        budget_fails: false,
+        expected_table: Some(""),
+        expected_lookups: &[""],
+        expected_source: MemberBudgetSource::TeamDefault,
+    }
 )]
 #[case::missing(
-    r#"{"team_member_budget_id":"b1"}"#,
-    None,
-    false,
-    None,
-    &["b1"][..],
-    MemberBudgetSource::NoBudget
+    BudgetScenario {
+        metadata: r#"{"team_member_budget_id":"b1"}"#,
+        fixture_budget: None,
+        budget_fails: false,
+        expected_table: None,
+        expected_lookups: &["b1"],
+        expected_source: MemberBudgetSource::NoBudget,
+    }
 )]
 #[case::lookup_error(
-    r#"{"team_member_budget_id":"b1"}"#,
-    Some("b1"),
-    true,
-    None,
-    &["b1"][..],
-    MemberBudgetSource::NoBudget
+    BudgetScenario {
+        metadata: r#"{"team_member_budget_id":"b1"}"#,
+        fixture_budget: Some("b1"),
+        budget_fails: true,
+        expected_table: None,
+        expected_lookups: &["b1"],
+        expected_source: MemberBudgetSource::NoBudget,
+    }
 )]
 #[case::non_string(
-    r#"{"team_member_budget_id":7}"#,
-    None,
-    false,
-    None,
-    &[][..],
-    MemberBudgetSource::NoBudget
+    BudgetScenario {
+        metadata: r#"{"team_member_budget_id":7}"#,
+        fixture_budget: None,
+        budget_fails: false,
+        expected_table: None,
+        expected_lookups: &[],
+        expected_source: MemberBudgetSource::NoBudget,
+    }
 )]
-#[case::absent("{}", None, false, None, &[][..], MemberBudgetSource::NoBudget)]
+#[case::absent(
+    BudgetScenario {
+        metadata: "{}",
+        fixture_budget: None,
+        budget_fails: false,
+        expected_table: None,
+        expected_lookups: &[],
+        expected_source: MemberBudgetSource::NoBudget,
+    }
+)]
 #[tokio::test]
-async fn default_budget_found_missing_error(
-    #[case] metadata: &str,
-    #[case] fixture_budget: Option<&str>,
-    #[case] budget_fails: bool,
-    #[case] expected_table: Option<&str>,
-    #[case] expected_lookups: &[&str],
-    #[case] expected_source: MemberBudgetSource,
-) {
+async fn default_budget_found_missing_error(#[case] scenario: BudgetScenario) {
     let caller = auth(ADMIN);
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let mut budgets = BTreeMap::new();
-    if let Some(budget_id) = fixture_budget {
-        budgets.insert(
-            budget_id.to_owned(),
-            budget(&format!(
-                r#"{{"budget_id":"{budget_id}","created_at":"2024-01-01T00:00:00Z"}}"#
-            )),
-        );
-    }
-    let mut store = FakeStore::new(Some(data(&format!(
-        r#"{{"team_id":"t1","metadata":{metadata}}}"#
-    ))));
-    store.budgets = budgets;
-    store.budget_fails = budget_fails;
-    store.memberships = vec![membership(r#"{"user_id":"u1","team_id":"t1"}"#)];
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("a failed budget read keeps the team");
-    let table_id = response
-        .team_info
-        .team_member_budget_table
-        .as_ref()
-        .and_then(|table| table.budget.budget_id.as_deref());
-    assert_eq!(table_id, expected_table);
-    let lookups: Vec<String> = store
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Budget(budget_id) => Some(budget_id),
-            StoreCall::Team(_)
-            | StoreCall::Keys(_, _)
-            | StoreCall::Memberships(_)
-            | StoreCall::Users(_)
-            | StoreCall::AccessGroups(_) => None,
-        })
-        .collect();
-    let expected_lookups: Vec<String> = expected_lookups
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let store = budget_store(&scenario);
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("a failed budget read keeps the team");
+    assert_eq!(budget_table_id(&response), scenario.expected_table);
+    let expected: Vec<String> = scenario
+        .expected_lookups
         .iter()
-        .map(|budget_id| (*budget_id).to_owned())
+        .map(|budget_id| String::from(*budget_id))
         .collect();
-    assert_eq!(lookups, expected_lookups);
-    assert_eq!(response.team_memberships[0].budget_source, expected_source);
+    assert_eq!(budget_lookups(&store), expected);
+    assert_eq!(
+        response.team_memberships[0].budget_source,
+        scenario.expected_source
+    );
 }
 
 #[tokio::test]
@@ -572,30 +488,22 @@ async fn membership_budget_sources() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let memberships = vec![
-        membership(r#"{"user_id":"u1","team_id":"t1"}"#),
-        membership(r#"{"user_id":"u2","team_id":"t1","budget_id":"b1"}"#),
-        membership(r#"{"user_id":"u3","team_id":"t1","budget_id":"custom"}"#),
-    ];
-    let budgets = BTreeMap::from([(
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let mut store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
+    )));
+    store.memberships = budget_memberships();
+    store.budgets = BTreeMap::from([(
         String::from("b1"),
         budget(r#"{"budget_id":"b1","created_at":"2024-01-01T00:00:00Z"}"#),
     )]);
-    let mut active = FakeStore::new(Some(data(
-        r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
-    )));
-    active.memberships = memberships.clone();
-    active.budgets = budgets;
-    let response = run(
-        Some(&active),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
     let sources: Vec<MemberBudgetSource> = response
         .team_memberships
         .iter()
@@ -609,20 +517,26 @@ async fn membership_budget_sources() {
             MemberBudgetSource::Custom,
         ]
     );
-    let mut inactive = FakeStore::new(Some(data(
+}
+
+#[tokio::test]
+async fn membership_budget_sources_without_active_default() {
+    let caller = auth(ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let mut store = FakeStore::new(Some(data(
         r#"{"team_id":"t1","metadata":{"team_member_budget_id":"b1"}}"#,
     )));
-    inactive.memberships = memberships;
-    let response = run(
-        Some(&inactive),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
+    store.memberships = budget_memberships();
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
     let sources: Vec<MemberBudgetSource> = response
         .team_memberships
         .iter()
@@ -638,66 +552,59 @@ async fn membership_budget_sources() {
     );
 }
 
-fn groups_fixture() -> BTreeMap<String, betterlite_db::resource_rows::access_group::AccessGroupTable>
-{
-    BTreeMap::from([
-        (
-            String::from("g1"),
-            group(
-                r#"{"access_group_id":"g1","access_group_name":"one","access_model_names":["m1","m2"],"access_mcp_server_ids":["s1"],"access_agent_ids":["a1","a2"]}"#,
-            ),
-        ),
-        (
-            String::from("g2"),
-            group(
-                r#"{"access_group_id":"g2","access_group_name":"two","access_model_names":["m2","m3"],"access_mcp_server_ids":["s2"],"access_agent_ids":["a1"]}"#,
-            ),
-        ),
-    ])
-}
-
 #[tokio::test]
 async fn group_union_and_detail_order() {
     let caller = auth(ADMIN);
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let mut store = FakeStore::new(Some(data(
         r#"{"team_id":"t1","access_group_ids":["g2","g1","g2"]}"#,
     )));
     store.groups = groups_fixture();
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
     let info = &response.team_info;
     assert_eq!(
-        info.access_group_models.as_deref(),
+        info.extra.access_group_models.as_deref(),
         Some(&[String::from("m1"), String::from("m2"), String::from("m3")][..])
     );
     assert_eq!(
-        info.access_group_mcp_server_ids.as_deref(),
+        info.extra.access_group_mcp_server_ids.as_deref(),
         Some(&[String::from("s1"), String::from("s2")][..])
     );
     assert_eq!(
-        info.access_group_agent_ids.as_deref(),
+        info.extra.access_group_agent_ids.as_deref(),
         Some(&[String::from("a1"), String::from("a2")][..])
     );
-    let details = info
-        .access_group_details
-        .as_ref()
-        .expect("the details are resolved");
-    let ids: Vec<&str> = details
-        .iter()
-        .map(|detail| detail.access_group_id.as_str())
-        .collect();
-    assert_eq!(ids, ["g2", "g1"]);
+    assert_eq!(access_group_detail_ids(info), ["g2", "g1"]);
+}
+
+#[tokio::test]
+async fn access_groups_are_read_once() {
+    let caller = auth(ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let mut store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","access_group_ids":["g2","g1","g2"]}"#,
+    )));
+    store.groups = groups_fixture();
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
+    assert_eq!(response.team_info.base.team_id, "t1");
     assert!(store.calls().contains(&StoreCall::AccessGroups(vec![
         String::from("g2"),
         String::from("g1"),
@@ -711,52 +618,48 @@ async fn unknown_group_omitted() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let mut store = FakeStore::new(Some(data(
         r#"{"team_id":"t1","access_group_ids":["ghost","g1"]}"#,
     )));
     store.groups = groups_fixture();
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
-    let details = response
-        .team_info
-        .access_group_details
-        .as_ref()
-        .expect("the known group is resolved");
-    let ids: Vec<&str> = details
-        .iter()
-        .map(|detail| detail.access_group_id.as_str())
-        .collect();
-    assert_eq!(ids, ["g1"]);
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
+    let info = &response.team_info;
+    assert_eq!(access_group_detail_ids(info), ["g1"]);
     assert_eq!(
-        response.team_info.access_group_models.as_deref(),
+        info.extra.access_group_models.as_deref(),
         Some(&[String::from("m1"), String::from("m2")][..])
     );
-    let without_ids = FakeStore::new(Some(data(SIMPLE_TEAM)));
-    let response = run(
-        Some(&without_ids),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
-    assert!(response.team_info.access_group_details.is_none());
-    assert!(response.team_info.access_group_models.is_none());
+}
+
+#[tokio::test]
+async fn no_access_group_ids_leave_fields_untouched() {
+    let caller = auth(ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let store = FakeStore::new(Some(data(SIMPLE_TEAM)));
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
+    assert!(response.team_info.extra.access_group_details.is_none());
+    assert!(response.team_info.extra.access_group_models.is_none());
     assert!(
-        !without_ids
+        !store
             .calls()
             .iter()
-            .any(|call| matches!(call, StoreCall::AccessGroups(_)))
+            .any(|recorded| matches!(recorded, StoreCall::AccessGroups(_)))
     );
 }
 
@@ -802,6 +705,11 @@ async fn member_hydration_one_query(
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let users: Vec<UserRow> = user_fixtures
         .iter()
         .map(|(user_id, email, alias)| {
@@ -812,46 +720,15 @@ async fn member_hydration_one_query(
         .collect();
     let mut store = FakeStore::new(Some(data(team_json)));
     store.users = users;
-    let response = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads");
-    let actual: Vec<(Option<&str>, Option<&str>, Option<&str>)> = response
-        .team_info
-        .members_with_roles
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads");
+    assert_eq!(member_triples(&response.team_info), expected_members);
+    let expected: Vec<Vec<String>> = expected_calls
         .iter()
-        .map(|member| {
-            (
-                member.user_id.as_deref(),
-                member.user_email.as_deref(),
-                member.user_alias.as_deref(),
-            )
-        })
+        .map(|ids| ids.iter().map(|id| String::from(*id)).collect())
         .collect();
-    assert_eq!(actual, expected_members);
-    let calls: Vec<Vec<String>> = store
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Users(ids) => Some(ids),
-            StoreCall::Team(_)
-            | StoreCall::Keys(_, _)
-            | StoreCall::Memberships(_)
-            | StoreCall::Budget(_)
-            | StoreCall::AccessGroups(_) => None,
-        })
-        .collect();
-    let expected_calls: Vec<Vec<String>> = expected_calls
-        .iter()
-        .map(|ids| ids.iter().map(|id| (*id).to_owned()).collect())
-        .collect();
-    assert_eq!(calls, expected_calls);
+    assert_eq!(user_calls(&store), expected);
 }
 
 #[tokio::test]
@@ -860,6 +737,11 @@ async fn model_usage() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let store = FakeStore::new(Some(data(
         r#"{"team_id":"t1","model_max_budget":{"gpt-4":{"max_budget":10,"budget_duration":"1d"},"gpt-5":{"max_budget":5,"budget_duration":"1d"}}}"#,
     )));
@@ -869,18 +751,10 @@ async fn model_usage() {
             CachedSpend::Number(Decimal::new(25, 1)),
         )]),
     };
-    let response = run_store(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-        Some(&cache),
-    )
-    .await
-    .expect("the team reads");
-    let usage = &response.team_info.model_max_budget_usage;
+    let response = run_store(Some(&store), Some("t1"), None, call, Some(&cache))
+        .await
+        .expect("the team reads");
+    let usage = &response.team_info.extra.model_max_budget_usage;
     assert_eq!(usage.len(), 2);
     let gpt4 = &usage["gpt-4"];
     assert_eq!(gpt4.current_spend, Decimal::new(25, 1));
@@ -889,15 +763,24 @@ async fn model_usage() {
     let gpt5 = &usage["gpt-5"];
     assert_eq!(gpt5.current_spend, Decimal::ZERO);
     assert_eq!(gpt5.budget_limit, Some(Decimal::from(5_i32)));
-    let unwired = run(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-    )
-    .await
-    .expect("the team reads without a spend cache");
-    assert!(unwired.team_info.model_max_budget_usage.is_empty());
+}
+
+#[tokio::test]
+async fn model_usage_without_spend_cache_is_empty() {
+    let caller = auth(ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let store = FakeStore::new(Some(data(
+        r#"{"team_id":"t1","model_max_budget":{"gpt-4":{"max_budget":10,"budget_duration":"1d"}}}"#,
+    )));
+    let response = run(Some(&store), Some("t1"), None, call)
+        .await
+        .expect("the team reads without a spend cache");
+    assert!(response.team_info.extra.model_max_budget_usage.is_empty());
 }

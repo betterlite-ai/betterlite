@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
@@ -20,7 +20,7 @@ use crate::team_info::response::MemberBudgetSource;
 use crate::team_info::source::postgres::PostgresTeamInfoStore;
 use crate::team_info::source::{TeamInfoStore, TeamInfoStoreError, UserRow};
 
-use super::support::{OrgRolesFake, access, auth, run_store, settings};
+use super::support::{Call, OrgRolesFake, access, auth, member_triples, run_store, settings};
 
 const HYDRATION_SEED: &str = r#"
 INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles) VALUES
@@ -124,7 +124,7 @@ impl RecordingUsers<'_> {
     fn recorded(&self) -> Vec<Vec<String>> {
         self.calls
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
@@ -160,7 +160,7 @@ impl TeamInfoStore for RecordingUsers<'_> {
     async fn users(&self, user_ids: &[String]) -> Result<Vec<UserRow>, TeamInfoStoreError> {
         self.calls
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(user_ids.to_vec());
         self.inner.users(user_ids).await
     }
@@ -171,6 +171,46 @@ impl TeamInfoStore for RecordingUsers<'_> {
     ) -> Result<BTreeMap<String, AccessGroupTable>, TeamInfoStoreError> {
         self.inner.access_groups(ids).await
     }
+}
+
+#[tokio::test]
+async fn member_hydration_fills_email_and_alias() {
+    let fixture = Fixture::start(HYDRATION_SEED).await;
+    let recording = RecordingUsers {
+        inner: PostgresTeamInfoStore {
+            store: &fixture.store,
+            availability: &fixture.availability,
+        },
+        calls: Mutex::new(Vec::new()),
+    };
+    let caller = auth(super::ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(
+        Some(&recording),
+        Some("t1"),
+        None,
+        call,
+        None::<&NoSpendCache>,
+    )
+    .await
+    .expect("the seeded team reads");
+    assert_eq!(
+        member_triples(&response.team_info),
+        [
+            (Some("u2"), Some("two@example.com"), Some("Two")),
+            (Some("u1"), Some("one@example.com"), Some("One")),
+            (Some("u2"), Some("two@example.com"), Some("Two")),
+        ]
+    );
+    drop(recording);
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -187,37 +227,21 @@ async fn member_hydration_reads_every_id_once() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
     let response = run_store(
         Some(&recording),
         Some("t1"),
         None,
-        &caller,
-        &team_access,
-        &general_settings,
+        call,
         None::<&NoSpendCache>,
     )
     .await
     .expect("the seeded team reads");
-    let members: Vec<(Option<&str>, Option<&str>, Option<&str>)> = response
-        .team_info
-        .members_with_roles
-        .iter()
-        .map(|member| {
-            (
-                member.user_id.as_deref(),
-                member.user_email.as_deref(),
-                member.user_alias.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        members,
-        [
-            (Some("u2"), Some("two@example.com"), Some("Two")),
-            (Some("u1"), Some("one@example.com"), Some("One")),
-            (Some("u2"), Some("two@example.com"), Some("Two")),
-        ]
-    );
+    assert_eq!(response.team_info.base.members_with_roles.len(), 3);
     assert_eq!(
         recording.recorded(),
         [vec![String::from("u1"), String::from("u2")]]
@@ -237,43 +261,53 @@ async fn default_budget_missing_row_keeps_the_team() {
     let roles = OrgRolesFake::new(&[]);
     let team_access = access(&roles);
     let general_settings = settings(None);
-    let missing = run_store(
-        Some(&store),
-        Some("t1"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-        None::<&NoSpendCache>,
-    )
-    .await
-    .expect("a team whose default budget row is gone still reads");
-    assert!(missing.team_info.team_member_budget_table.is_none());
-    assert_eq!(missing.team_memberships.len(), 1);
-    assert_eq!(missing.team_memberships[0].user_id, "u1");
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(Some(&store), Some("t1"), None, call, None::<&NoSpendCache>)
+        .await
+        .expect("a team whose default budget row is gone still reads");
+    assert!(response.team_info.extra.team_member_budget_table.is_none());
+    assert_eq!(response.team_memberships.len(), 1);
+    assert_eq!(response.team_memberships[0].user_id, "u1");
     assert_eq!(
-        missing.team_memberships[0].budget_source,
+        response.team_memberships[0].budget_source,
         MemberBudgetSource::NoBudget
     );
-    let found = run_store(
-        Some(&store),
-        Some("t2"),
-        None,
-        &caller,
-        &team_access,
-        &general_settings,
-        None::<&NoSpendCache>,
-    )
-    .await
-    .expect("a team whose default budget row exists reads");
-    let table = found
+    drop(store);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn default_budget_found_row_is_attached() {
+    let fixture = Fixture::start(BUDGET_SEED).await;
+    let store = PostgresTeamInfoStore {
+        store: &fixture.store,
+        availability: &fixture.availability,
+    };
+    let caller = auth(super::ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(Some(&store), Some("t2"), None, call, None::<&NoSpendCache>)
+        .await
+        .expect("a team whose default budget row exists reads");
+    let table = response
         .team_info
+        .extra
         .team_member_budget_table
         .as_ref()
         .expect("the budget row is attached");
     assert_eq!(table.budget.budget_id.as_deref(), Some("b2"));
     assert_eq!(
-        found.team_memberships[0].budget_source,
+        response.team_memberships[0].budget_source,
         MemberBudgetSource::TeamDefault
     );
     drop(store);
@@ -293,11 +327,11 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
         .expect("the seeded keys read");
     assert_eq!(limited.len(), 1);
     let all = store.keys("t1", None).await.expect("the seeded keys read");
-    let mut tokens: Vec<&str> = all
-        .iter()
-        .filter_map(|key| key.token.as_ref())
-        .map(|token| token.expose_secret())
-        .collect();
+    let mut tokens: Vec<&str> = Vec::with_capacity(all.len());
+    for key in &all {
+        let token = key.token.as_ref().expect("every seeded key stores a token");
+        tokens.push(token.expose_secret());
+    }
     tokens.sort_unstable();
     assert_eq!(tokens, ["tok-aa", "tok-expired", "tok-zz"]);
     assert!(all.iter().all(|key| key.team_id.as_deref() == Some("t1")));

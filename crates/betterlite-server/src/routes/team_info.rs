@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::Router;
 use axum::routing::get;
@@ -29,7 +29,7 @@ impl TeamInfoState {
         let store = server
             .managed_batch_store
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| cli_writer_store(server))
             .clone();
         let mut entries = BTreeMap::new();
