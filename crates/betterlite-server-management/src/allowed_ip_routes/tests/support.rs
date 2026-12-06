@@ -123,10 +123,12 @@ pub(super) fn harness() -> Harness {
     let store = Arc::new(Mutex::new(SettingsStore::from(Section::GeneralSettings)));
     let overlay = Arc::new(FakeOverlay::default());
     let audit = Arc::new(FakeAudit::default());
+    let state_overlay: Arc<dyn ConfigOverlayPort> = Arc::<FakeOverlay>::clone(&overlay);
+    let state_audit: Arc<dyn ConfigAudit> = Arc::<FakeAudit>::clone(&audit);
     let state = AllowedIpState {
-        overlay: Arc::clone(&overlay),
+        overlay: state_overlay,
         general_settings: Arc::clone(&store),
-        audit: Arc::clone(&audit),
+        audit: state_audit,
         database_connected: true,
         store_model_in_db: true,
     };

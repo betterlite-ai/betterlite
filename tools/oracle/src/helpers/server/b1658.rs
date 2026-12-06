@@ -179,10 +179,12 @@ async fn observe(input: &Input) -> HelperResult {
         saved: Mutex::new(None),
     });
     let audit = Arc::new(FakeAudit::default());
+    let state_overlay: Arc<dyn ConfigOverlayPort> = Arc::<FakeOverlay>::clone(&overlay);
+    let state_audit: Arc<dyn ConfigAudit> = Arc::<FakeAudit>::clone(&audit);
     let state = AllowedIpState {
-        overlay: Arc::clone(&overlay),
+        overlay: state_overlay,
         general_settings: Arc::new(Mutex::new(store_for(input))),
-        audit: Arc::clone(&audit),
+        audit: state_audit,
         database_connected: input.database_connected,
         store_model_in_db: input.store_model_in_db,
     };
