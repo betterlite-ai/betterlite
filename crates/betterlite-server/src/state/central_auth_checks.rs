@@ -13,6 +13,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use self::build::build;
+use crate::app::spend::cli_writer_store;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
@@ -47,24 +48,28 @@ enum Installed {
 #[derive(Default)]
 pub(crate) struct PortsInstall {
     installed: Mutex<Installed>,
-    // budget_alerts' alerting proxy; the composition sets it once, and while it is empty the sink sends nothing
-    alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>,
+    // budget_alerts' alerting proxy; the composition writes it once here, and while it is empty the sink sends nothing
+    pub(crate) alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>,
 }
 
 impl PortsInstall {
-    // the builder takes the store as an argument so a test never reads the process DATABASE_URL
-    pub(crate) fn install(
+    // the store is resolved only inside the one-time build, since cli_writer_store opens a new pool on every call
+    pub(crate) fn install<Store>(
         &self,
         state: &Arc<ServerState>,
-        store: Option<&Arc<PostgresStore>>,
+        store: Store,
         tasks: &TaskTracker,
-    ) -> Option<Arc<CentralPorts>> {
+    ) -> Option<Arc<CentralPorts>>
+    where
+        Store: FnOnce() -> Option<Arc<PostgresStore>>,
+    {
         let mut installed = self
             .installed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if matches!(&*installed, Installed::Unbuilt) {
-            *installed = build(state, self, store, tasks)
+            let store = store();
+            *installed = build(state, self, store.as_ref(), tasks)
                 .map_or(Installed::Failed, |ports| Installed::Ready(Arc::new(ports)));
         }
         match &*installed {

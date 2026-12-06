@@ -59,11 +59,12 @@ pub(crate) async fn install_rule(
         .get::<TaskTracker>()
         .cloned()
         .unwrap_or_default();
-    let Some(ports) = state.virtual_key_auth.central_ports.install(
-        &state,
-        cli_writer_store(&state).as_ref(),
-        &tasks,
-    ) else {
+    let Some(ports) =
+        state
+            .virtual_key_auth
+            .central_ports
+            .install(&state, || cli_writer_store(&state), &tasks)
+    else {
         // a cache the ports need could not be built: refuse rather than skip admission
         return Err(StageFailure::Unhandled);
     };

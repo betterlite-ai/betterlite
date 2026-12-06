@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
-use betterlite_auth::central_auth_checks::input::{EndUserFetch, UserFetch};
+use betterlite_auth::central_auth_checks::input::{EndUserFetch, PreAuthMetadata, UserFetch};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
@@ -12,12 +12,13 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
 use super::fetches::failure;
+use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::routes::tests::{empty_config, state_for};
 
 #[tokio::test]
@@ -27,7 +28,7 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, None, &tasks)
+        .install(&state, || None, &tasks)
         .expect("the shared ports build without a database");
     let team = ports.fetches.team("team-1").await;
     assert!(matches!(team, Err(TeamSlotFailure::Lookup(_))));
@@ -63,7 +64,7 @@ async fn end_user_port_reads_and_passes_the_request_id() {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, None, &tasks)
+        .install(&state, || None, &tasks)
         .expect("the shared ports build without a database");
     let body: JsonObject =
         serde_json::from_str(r#"{"user": "from-body"}"#).expect("a request body");
@@ -78,6 +79,38 @@ async fn end_user_port_reads_and_passes_the_request_id() {
         .await
         .expect("the end-user id resolves");
     assert_eq!(resolved.as_deref(), Some("alice"));
+}
+
+// dict(request.headers) decodes each value as latin-1, so a non-ASCII tag reaches the client tags
+#[test]
+fn header_tags_decode_latin1_values() {
+    let metadata = CoreMetadata;
+    let mut body: JsonObject = serde_json::from_str(r#"{"model": "m"}"#).expect("a request body");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-litellm-tags",
+        HeaderValue::from_bytes(b"jalape\xf1o, plain").expect("a non-ASCII header value"),
+    );
+    metadata.apply_header_tags(&mut body, &headers);
+    let expected: JsonObject =
+        serde_json::from_str(r#"{"metadata": {"tags": ["jalapeño", "plain"]}, "model": "m"}"#)
+            .expect("the merged body");
+    assert_eq!(body, expected);
+}
+
+// dict(request.headers) keeps the first value of a repeated header, as lowercased_headers does
+#[test]
+fn header_tags_keep_the_first_repeated_value() {
+    let metadata = CoreMetadata;
+    let mut body: JsonObject = serde_json::from_str(r#"{"model": "m"}"#).expect("a request body");
+    let mut headers = HeaderMap::new();
+    headers.append("x-litellm-tags", HeaderValue::from_static("first"));
+    headers.append("x-litellm-tags", HeaderValue::from_static("second"));
+    metadata.apply_header_tags(&mut body, &headers);
+    let expected: JsonObject =
+        serde_json::from_str(r#"{"metadata": {"tags": ["first"]}, "model": "m"}"#)
+            .expect("the merged body");
+    assert_eq!(body, expected);
 }
 
 #[tokio::test]
@@ -165,7 +198,7 @@ async fn fetches_read_seeded_rows() {
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(&state, Some(&store), &tasks)
+        .install(&state, || Some(Arc::clone(&store)), &tasks)
         .expect("the shared ports build over the fixture store");
 
     let team = ports

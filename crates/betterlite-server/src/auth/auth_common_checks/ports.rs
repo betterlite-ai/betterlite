@@ -15,6 +15,8 @@ use betterlite_models::model_registration::JsonObject;
 use http::HeaderMap;
 use indexmap::IndexMap;
 
+use crate::auth::auth_headers::lowercased_headers;
+
 // B1106's metadata pre-seed, key tag merge and tag read over the request body the auth chain parsed
 pub(crate) struct CoreMetadata;
 
@@ -46,22 +48,12 @@ impl PreAuthMetadata for CoreMetadata {
 
     fn apply_header_tags(&self, body: &mut JsonObject, headers: &HeaderMap) {
         let mut data = request_data(body);
-        apply_header_tags(&mut data, &header_index(headers), ApiLimits::default());
+        // dict(request.headers) decodes each value as latin-1 and keeps the first of a repeated name
+        let client_headers: IndexMap<String, String> =
+            lowercased_headers(headers).into_iter().collect();
+        apply_header_tags(&mut data, &client_headers, ApiLimits::default());
         *body = data.into_iter().collect();
     }
-}
-
-// the header name/value pairs apply_header_tags joins into the client's tag list
-fn header_index(headers: &HeaderMap) -> IndexMap<String, String> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|text| (name.as_str().to_owned(), text.to_owned()))
-        })
-        .collect()
 }
 
 // the key tags B1106 merges: the only metadata entry apply_key_tags reads
