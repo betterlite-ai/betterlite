@@ -37,7 +37,7 @@ pub(super) fn answer(operation: &ChatOperation, response: StreamResponse) -> Ope
     )))
 }
 
-fn uses_usage(request: &ChatRequest) -> bool {
+pub(super) fn uses_usage(request: &ChatRequest) -> bool {
     request
         .stream_options
         .as_ref()

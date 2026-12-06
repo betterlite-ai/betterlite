@@ -26,6 +26,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
 
+use super::stream;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult,
@@ -43,6 +44,7 @@ const STREAM_CHAT: &str = r#"{"messages":[{"role":"user","content":"hi"}],"strea
 const USAGE_STREAM_CHAT: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
 const USAGE_STREAM: &str = concat!(
     "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
     "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
     "data: [DONE]\n\n",
 );
@@ -530,6 +532,15 @@ async fn chatgpt_chat_normalizes_repeated_tool_ids_per_stream() {
         tool_ids_from_stream(stream).await,
         vec![String::from("call_1")]
     );
+}
+
+#[test]
+fn stream_usage_follows_the_include_usage_option() {
+    let without_options: ChatRequest = serde_json::from_str(STREAM_CHAT).expect("a stream request");
+    assert!(!stream::uses_usage(&without_options));
+    let with_options: ChatRequest =
+        serde_json::from_str(USAGE_STREAM_CHAT).expect("a stream request with usage");
+    assert!(stream::uses_usage(&with_options));
 }
 
 #[tokio::test]
