@@ -121,32 +121,32 @@ async fn run_step(
     store: &FakeStore,
     step: &Step,
 ) -> Result<StepOutput, OperationError> {
-    let before = store.writes();
+    let before = store.progress();
     let service = service_for(services, step)?;
     let selected = apply_step(service, step).await?.unwrap_or_default();
     let queue = service.queue_size().await;
-    let after = store.writes();
+    let after = store.progress();
     let (state_rows, session_rows, cell_rows) = dump_rows(store, service, step);
-    let (create_fields, update_fields) = if after.1 > before.1 {
-        store.session_fields()
+    let (create_fields, update_fields) = if after.session_writes > before.session_writes {
+        after.session_fields.clone()
     } else {
         (Vec::new(), Vec::new())
     };
-    let (db_state_count, db_session_count) = store.counts();
+    let flushed = after
+        .state_writes
+        .saturating_add(after.session_writes)
+        .saturating_sub(before.state_writes.saturating_add(before.session_writes));
     Ok(StepOutput {
         kind: step.meta().0.to_owned(),
         state_pending: queue.state_pending,
         session_pending: queue.session_pending,
         max_state_seen: queue.max_state_seen,
         max_session_seen: queue.max_session_seen,
-        flushed: after
-            .0
-            .saturating_add(after.1)
-            .saturating_sub(before.0.saturating_add(before.1)),
-        db_state_count,
-        db_session_count,
-        state_writes: after.0,
-        session_writes: after.1,
+        flushed,
+        db_state_count: after.state_rows,
+        db_session_count: after.session_rows,
+        state_writes: after.state_writes,
+        session_writes: after.session_writes,
         create_fields,
         update_fields,
         state_rows,
@@ -179,7 +179,8 @@ fn dump_rows(
     step: &Step,
 ) -> (Vec<StateRowOutput>, Vec<Snapshot>, Vec<CellOutput>) {
     if matches!(step, Step::Dump { .. }) {
-        return (store.state_rows(), store.session_rows(), cells(service));
+        let (states, sessions) = store.rows();
+        return (states, sessions, cells(service));
     }
     (Vec::new(), Vec::new(), Vec::new())
 }

@@ -53,6 +53,15 @@ pub(super) struct FakeStore {
     fail_sessions: BTreeSet<String>,
 }
 
+// the store's counters at one step boundary, read under one lock
+pub(super) struct Progress {
+    pub(super) state_writes: usize,
+    pub(super) session_writes: usize,
+    pub(super) state_rows: usize,
+    pub(super) session_rows: usize,
+    pub(super) session_fields: (Vec<String>, Vec<String>),
+}
+
 impl FakeStore {
     pub(super) fn new(
         router_name: &str,
@@ -88,38 +97,32 @@ impl FakeStore {
         })
     }
 
-    pub(super) fn counts(&self) -> (usize, usize) {
+    pub(super) fn progress(&self) -> Progress {
         let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        (db.states.len(), db.sessions.len())
+        Progress {
+            state_writes: db.state_writes,
+            session_writes: db.session_writes,
+            state_rows: db.states.len(),
+            session_rows: db.sessions.len(),
+            session_fields: db.fields.clone().unwrap_or_default(),
+        }
     }
 
-    pub(super) fn writes(&self) -> (usize, usize) {
+    // the dump step's stored rows: the state table's deltas and the session table's snapshots
+    pub(super) fn rows(&self) -> (Vec<StateRowOutput>, Vec<Snapshot>) {
         let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        (db.state_writes, db.session_writes)
-    }
-
-    pub(super) fn session_fields(&self) -> (Vec<String>, Vec<String>) {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        db.fields.clone().unwrap_or_default()
-    }
-
-    pub(super) fn state_rows(&self) -> Vec<StateRowOutput> {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        db.states
-            .iter()
-            .map(|((_router, request_type, model), state)| StateRowOutput {
+        let mut states = Vec::with_capacity(db.states.len());
+        for ((_router, request_type, model), state) in &db.states {
+            states.push(StateRowOutput {
                 request_type: request_type.clone(),
                 model_name: model.clone(),
                 alpha: signal(state.alpha),
                 beta: signal(state.beta),
                 total_samples: state.total_samples,
-            })
-            .collect()
-    }
-
-    pub(super) fn session_rows(&self) -> Vec<Snapshot> {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        db.sessions.values().cloned().collect()
+            });
+        }
+        let sessions = db.sessions.values().cloned().collect();
+        (states, sessions)
     }
 }
 
