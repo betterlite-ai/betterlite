@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
@@ -47,7 +47,7 @@ pub struct Memory {
 pub struct ModelPublicSettings {
     store: Arc<dyn SettingsStore>,
     store_model_in_db: bool,
-    memory: RwLock<Memory>,
+    pub(crate) memory: RwLock<Memory>,
 }
 
 impl ModelPublicSettings {
@@ -58,11 +58,6 @@ impl ModelPublicSettings {
             store_model_in_db,
             memory: RwLock::new(initial),
         }
-    }
-
-    #[must_use]
-    pub fn memory(&self) -> Memory {
-        self.read_memory().clone()
     }
 
     // LiteLLM checks the role, then STORE_MODEL_IN_DB, then loads the config and saves it back
@@ -77,7 +72,9 @@ impl ModelPublicSettings {
         }
         let value = JsonData::Array(groups.iter().cloned().map(JsonData::String).collect());
         self.save_key(PUBLIC_MODEL_GROUPS, value).await?;
-        self.write_memory().public_model_groups = Some(groups.clone());
+        let mut guard = self.memory.write().unwrap_or_else(PoisonError::into_inner);
+        guard.public_model_groups = Some(groups.clone());
+        drop(guard);
         Ok(PublicGroupsResponse {
             message: PUBLIC_GROUPS_MESSAGE,
             public_model_groups: groups,
@@ -94,7 +91,9 @@ impl ModelPublicSettings {
         authorize(caller)?;
         self.save_key(PUBLIC_MODEL_GROUPS_LINKS, links_data(&links))
             .await?;
-        self.write_memory().useful_links = links.clone();
+        let mut guard = self.memory.write().unwrap_or_else(PoisonError::into_inner);
+        guard.useful_links = links.clone();
+        drop(guard);
         Ok(UsefulLinksResponse {
             message: USEFUL_LINKS_MESSAGE,
             useful_links: links,
@@ -120,14 +119,6 @@ impl ModelPublicSettings {
                 JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_),
             ) => Err(UpdateError::SectionNotObject),
         }
-    }
-
-    fn read_memory(&self) -> RwLockReadGuard<'_, Memory> {
-        self.memory.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn write_memory(&self) -> RwLockWriteGuard<'_, Memory> {
-        self.memory.write().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

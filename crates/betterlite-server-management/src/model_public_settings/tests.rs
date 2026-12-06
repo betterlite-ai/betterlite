@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::user_roles::UserRole;
@@ -116,8 +116,13 @@ async fn public_groups_update() {
             updated_by: Some(String::from("admin-user")),
         }
     );
+    let memory = settings
+        .memory
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        settings.memory().public_model_groups,
+        memory.public_model_groups,
         Some(strings(&["gpt-4o", "claude-3"])),
         "LiteLLM sets the in-memory value after the save"
     );
@@ -188,9 +193,13 @@ async fn useful_links_update() {
             updated_by: Some(String::from("admin-user")),
         }
     );
+    let memory = settings
+        .memory
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        settings.memory().useful_links,
-        links,
+        memory.useful_links, links,
         "LiteLLM sets litellm.public_model_groups_links after the save"
     );
     let stored = store.stored_section();
@@ -328,7 +337,11 @@ async fn config_persistence() {
         section.get(PUBLIC_MODEL_GROUPS_LINKS),
         Some(JsonData::Object(_))
     ));
-    let memory = settings.memory();
+    let memory = settings
+        .memory
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(memory.public_model_groups, Some(strings(&["gpt-4o"])));
     assert_eq!(memory.useful_links.len(), 1);
     assert_eq!(store.writes(), 2);
