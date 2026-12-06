@@ -519,3 +519,10 @@ path = "fuzz_targets/mcp_oauth_user_credential_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "activity_query"
+path = "fuzz_targets/activity_query.rs"
+test = false
+doc = false
+bench = false
