@@ -1,6 +1,6 @@
-// get_marketplace's key: str | None = None
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MarketplaceQuery {
+    // get_marketplace's key: str | None = None
     pub(crate) key: Option<String>,
 }
 
