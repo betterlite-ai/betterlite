@@ -16,6 +16,7 @@ use betterlite_server_management::model_group_write::update::update_access_group
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 pub(crate) struct Op;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +50,7 @@ enum Function {
 impl Helper for Op {
     type Input = Input;
     fn run(input: &Self::Input) -> HelperResult {
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let runtime = Builder::new_current_thread().build()?;
         runtime.block_on(async {
             let mut answers = Vec::with_capacity(input.calls.len());
             for call in &input.calls {
