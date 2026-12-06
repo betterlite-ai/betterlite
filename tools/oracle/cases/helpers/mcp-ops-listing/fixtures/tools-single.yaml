@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-tools-single",
+  "call": {
+    "b8197": {
+      "kind": "tools",
+      "servers": [
+        {
+          "server": {
+            "server_id": "one",
+            "name": "private",
+            "transport": "http",
+            "alias": "first"
+          },
+          "names": [
+            "read",
+            "write"
+          ],
+          "fail": false
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
