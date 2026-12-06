@@ -128,6 +128,25 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         Ok(())
     }
 
+    // _placement_for_tokens' draw: the retained pin holds a model inside the tier's own pool
+    async fn place(
+        &mut self,
+        tier: &Tier,
+        allowed_models: Option<&[String]>,
+    ) -> Result<String, SessionError> {
+        let choice = TierChoice {
+            tier,
+            allowed_models,
+            retained_pin: Some(&self.retained),
+        };
+        let placed = self
+            .routing
+            .placement
+            .place_tier(&choice, self.request.request_kwargs, self.random)
+            .await?;
+        Ok(placed.model)
+    }
+
     // plan mode floors the pinned tier; the floor outranks the pin, since plan mode is transient
     async fn floor(&mut self) -> Result<(), SessionError> {
         self.sentinel = matched_plan_mode_signal(
@@ -150,17 +169,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
             matches!((&floored, &pinned_tier), (Some(floor), Some(tier)) if floor != tier);
         self.floor_model = self.session_model.clone();
         if let (Some(tier), true) = (&floored, self.plan_floored) {
-            let choice = TierChoice {
-                tier,
-                allowed_models: None,
-                retained_pin: Some(&self.retained),
-            };
-            let placed = self
-                .routing
-                .placement
-                .place_tier(&choice, self.request.request_kwargs, self.random)
-                .await?;
-            self.floor_model = placed.model;
+            self.floor_model = self.place(tier, None).await?;
         }
         self.source_tier = if self.plan_floored {
             floored
@@ -202,17 +211,9 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         self.routed_model = self.floor_model.clone();
         self.routed_tier = self.source_tier.clone();
         if let (Some(placed), true) = (&placement, self.original_tier.is_some()) {
-            let choice = TierChoice {
-                tier: &placed.tier,
-                allowed_models: Some(placed.allowed_models.as_slice()),
-                retained_pin: Some(&self.retained),
-            };
-            let drawn = self
-                .routing
-                .placement
-                .place_tier(&choice, self.request.request_kwargs, self.random)
+            self.routed_model = self
+                .place(&placed.tier, Some(placed.allowed_models.as_slice()))
                 .await?;
-            self.routed_model = drawn.model;
             self.routed_tier = Some(placed.tier.clone());
         }
         Ok(())
