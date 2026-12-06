@@ -58,6 +58,12 @@ async fn delete_exception_precedence() {
     assert_eq!(status, 404);
     assert_eq!(body, not_found("g1"));
 
+    // Both halves of the record-not-found shape are required: a lone "record" is an ordinary 500
+    let record_only = AccessGroupWriteError::internal("the record disappeared");
+    let (status, body) = response_parts(delete_response(record_only, "g1")).await;
+    assert_eq!(status, 500);
+    assert_eq!(body, delete_failure());
+
     let cache = AccessGroupWriteError::from(InvalidationError::Timestamp(Decimal::from(1)));
     let (status, body) = response_parts(delete_response(cache, "g1")).await;
     assert_eq!(status, 500);

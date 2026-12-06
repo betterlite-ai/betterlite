@@ -359,6 +359,24 @@ pub(crate) async fn pinned_rows(database: &TestDatabase) {
     let tables = PgAccessGroupTables { client: &client };
     assert_created(&tables, &created).await;
 
+    let duplicate = write
+        .create(&request, Some("creator".to_owned()))
+        .await
+        .expect_err("the name is taken");
+    assert!(matches!(
+        duplicate,
+        AccessGroupWriteError::DuplicateName { .. }
+    ));
+    let unknown_team = create_request("ghost-teams", &["ghost"], &[]);
+    let unknown = write
+        .create(&unknown_team, None)
+        .await
+        .expect_err("the team is unknown");
+    assert!(matches!(
+        unknown,
+        AccessGroupWriteError::UnknownTeams { .. }
+    ));
+
     let listed = write
         .list_newest_first()
         .await
@@ -545,6 +563,19 @@ async fn delete_and_check<C>(
             &parameters,
         )
         .await;
+    // Rows that carry the group while missing from the stored arrays: the delete must strip these too
+    database
+        .execute(
+            r#"UPDATE "LiteLLM_TeamTable" SET "access_group_ids" = $1 WHERE "team_id" = 't1'"#,
+            &parameters,
+        )
+        .await;
+    database
+        .execute(
+            r#"UPDATE "LiteLLM_VerificationToken" SET "access_group_ids" = $1 WHERE "token" = 'k2'"#,
+            &parameters,
+        )
+        .await;
     write
         .delete(&created.access_group_id)
         .await
@@ -558,6 +589,8 @@ async fn delete_and_check<C>(
         false,
     )
     .await;
+    assert!(team_groups(tables, "t1").await.is_empty());
+    assert!(key_groups(tables, "k2").await.is_empty());
     assert!(agent_groups(tables, "agent-a").await.is_empty());
 }
 

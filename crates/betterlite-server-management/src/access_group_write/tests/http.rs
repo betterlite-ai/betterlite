@@ -111,6 +111,52 @@ async fn duplicate_name_409() {
 }
 
 #[tokio::test]
+async fn rename_moves_the_stored_name() {
+    let database = FakeDatabase::new(FakeState {
+        groups: vec![seeded_group("g1", "math")],
+        teams: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
+    });
+    let state = write_state(Some(database.clone()), NameStore::default());
+    let (status, response) = call(
+        state,
+        "PUT",
+        &member_uri("g1"),
+        Some(&admin()),
+        r#"{"access_group_name":"physics"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(text_of(field(&response, "access_group_name")), "physics");
+    let stored = snapshot(&database);
+    assert_eq!(
+        text_of(field(group_row(&stored, "g1"), "access_group_name")),
+        "physics"
+    );
+}
+
+#[tokio::test]
+async fn malformed_update_body_answers_422() {
+    let database = FakeDatabase::new(FakeState {
+        groups: vec![seeded_group("g1", "math")],
+        teams: Vec::new(),
+        keys: Vec::new(),
+        agents: Vec::new(),
+    });
+    let state = write_state(Some(database), NameStore::default());
+    let (status, _) = call(
+        state,
+        "PUT",
+        &member_uri("g1"),
+        Some(&admin()),
+        r#"{"description":5}"#,
+    )
+    .await;
+    assert_eq!(status, 422);
+}
+
+#[tokio::test]
 async fn unknown_team_rolls_back() {
     let database = FakeDatabase::new(FakeState {
         teams: vec![seeded_team("t1", Some("One"), &[])],
@@ -529,8 +575,13 @@ async fn delete_drifted_both_sides() {
         teams: vec![
             seeded_team("t1", Some("One"), &["g1"]),
             seeded_team("t2", Some("Two"), &["g1"]),
+            seeded_team("t9", Some("Nine"), &["g1", "other"]),
         ],
-        keys: vec![seeded_key("k1", &["g1"]), seeded_key("k2", &["g1"])],
+        keys: vec![
+            seeded_key("k1", &["g1"]),
+            seeded_key("k2", &["g1"]),
+            seeded_key("k9", &["g1", "other"]),
+        ],
         agents: vec![seeded_agent("a1", &["g1"])],
     });
     let state = write_state(Some(database.clone()), NameStore::default());
@@ -558,6 +609,14 @@ async fn delete_drifted_both_sides() {
     assert_eq!(
         field(agent_row(&stored, "a1"), "access_group_ids"),
         &fixture("[]")
+    );
+    assert_eq!(
+        texts(field(team_row(&stored, "t9"), "access_group_ids")),
+        vec!["other"]
+    );
+    assert_eq!(
+        texts(field(key_row(&stored, "k9"), "access_group_ids")),
+        vec!["other"]
     );
     assert_eq!(
         database.journal(),

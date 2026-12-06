@@ -144,6 +144,7 @@ async fn delete_outcome_lists_every_affected_row() {
         teams: vec![
             seeded_team("t1", Some("One"), &["g1"]),
             seeded_team("t2", Some("Two"), &["g1"]),
+            seeded_team("t8", Some("Eight"), &[]),
         ],
         keys: vec![seeded_key("k1", &["g1"]), seeded_key("k2", &["g1"])],
         agents: vec![seeded_agent("a1", &["g1"])],
