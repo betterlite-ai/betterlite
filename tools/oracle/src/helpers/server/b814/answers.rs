@@ -21,14 +21,12 @@ pub(super) async fn answer(input: &Input) -> HelperResult {
     }
     Ok(json!({ "calls": answers }))
 }
-
 async fn answer_call(call: &Call) -> HelperResult {
     match call {
         Call::TeamModelAdd(mutation) => mutation_answer(mutation, false).await,
         Call::TeamModelDelete(mutation) => mutation_answer(mutation, true).await,
     }
 }
-
 async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
     let store = FakeStore::new(call.team.as_ref());
     let cache = FakeCache::new();

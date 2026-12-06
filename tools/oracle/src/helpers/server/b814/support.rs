@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 
 use super::{CallerInput, TeamInput};
 
-// the row semantics LiteLLM's two statements have: the append SQL's sentinel and DISTINCT,
-// and the delete's snapshot write
+// the row semantics LiteLLM's statements have: the append sentinel and the delete snapshot
 pub(super) struct FakeStore {
     row: Mutex<Option<FakeRow>>,
 }
@@ -154,7 +153,6 @@ impl TeamObjectCache for FakeCache {
     }
 }
 
-// LiteLLM's real lookup answers from its organization table; the helper decides that answer
 pub(super) struct HelperOrgRoles {
     admin_user: Option<String>,
 }
