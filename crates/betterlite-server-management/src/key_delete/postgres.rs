@@ -8,6 +8,7 @@ use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use tokio_postgres::types::ToSql;
 
 use super::caller::DeleteCaller;
 use super::error::KeyDeleteError;
@@ -34,7 +35,7 @@ impl PostgresKeyDelete<'_> {
     async fn token_rows(
         &self,
         sql: &str,
-        parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
         let client = self
             .store

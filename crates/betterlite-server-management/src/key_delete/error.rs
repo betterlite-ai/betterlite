@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
 use betterlite_db::key_repository::decode::TokenDecodeError;
@@ -27,7 +29,7 @@ pub enum KeyDeleteError {
     #[error("the key rows could not be archived")]
     Archive(#[source] KeyArchiveError),
     #[error("the team could not be read")]
-    Team(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Team(#[source] Box<dyn Error + Send + Sync>),
     #[error("the JWT key mapping cache keys could not be read")]
     Jwt(#[source] JwtError),
     #[error("the cache eviction failed")]
@@ -64,7 +66,16 @@ impl KeyDeleteError {
             Self::NoKeysFound => "No keys found".to_owned(),
             Self::NotAuthorized => "You are not authorized to delete this key".to_owned(),
             Self::NoDatabase => "Not connected to DB!".to_owned(),
-            other => other.to_string(),
+            Self::NullDeleteResult
+            | Self::InvalidRequest
+            | Self::Caller(_)
+            | Self::Database(_)
+            | Self::Decode(_)
+            | Self::Archive(_)
+            | Self::Team(_)
+            | Self::Jwt(_)
+            | Self::Invalidation(_)
+            | Self::GroupSync(_) => self.to_string(),
         }
     }
 }

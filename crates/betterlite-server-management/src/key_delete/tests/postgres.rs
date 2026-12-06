@@ -160,7 +160,7 @@ async fn insert_key(
 }
 
 async fn insert_team(pool: &Pool, team_id: &str, members_with_roles: &str) {
-    let parameters: [&(dyn ToSql + Sync); 2] = [team_id, members_with_roles];
+    let parameters: [&(dyn ToSql + Sync); 2] = [&team_id, &members_with_roles];
     let client = pool.get().await.unwrap();
     client.execute(INSERT_TEAM, &parameters).await.unwrap();
 }

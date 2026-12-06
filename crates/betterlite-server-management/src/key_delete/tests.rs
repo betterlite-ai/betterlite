@@ -2,7 +2,7 @@
 mod postgres;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::{
@@ -14,7 +14,7 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::caller::{DeleteCaller, INTERNAL_JOBS_API_KEY};
@@ -74,7 +74,7 @@ impl Fake {
         }
     }
 
-    fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
+    fn journal(&self) -> MutexGuard<'_, Journal> {
         self.journal.lock().expect("the journal lock")
     }
 
@@ -287,7 +287,7 @@ fn tokens(rows: &[LiteLLMVerificationToken]) -> Vec<String> {
         .filter_map(|row| {
             row.token
                 .as_ref()
-                .map(|token| secrecy::ExposeSecret::expose_secret(token).to_owned())
+                .map(|token| token.expose_secret().to_owned())
         })
         .collect()
 }
