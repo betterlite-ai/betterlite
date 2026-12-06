@@ -284,8 +284,7 @@ fn assert_copilot_headers(head: &str) {
         "{head}"
     );
     assert!(!head.contains("forwarded-key"), "{head}");
-    // LiteLLM's aiohttp transport joins the SDK's Content-Type and User-Agent with the lowercase Copilot
-    // defaults into one comma-separated line per name; betterlite sends one value of each
+    // LiteLLM joins its SDK's Content-Type and User-Agent with the Copilot defaults; betterlite sends one of each
     assert_eq!(head.matches("content-type:").count(), 1, "{head}");
     assert!(
         head.contains("user-agent: GitHubCopilotChat/0.26.7"),

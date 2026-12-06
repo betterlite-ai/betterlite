@@ -31,9 +31,7 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
     let mut body = chat_fields(&operation.request, &operation.model, catalog, deployment)?;
-    // completion() lifts extra_headers out of the optional parameters before the body is sent; the
-    // OpenAI parameter mapping keeps reserved names like it out of the body, so the request's own
-    // passthrough map is where the caller's headers travel
+    // completion() lifts extra_headers and chat_fields keeps reserved names out of the body, so the request's passthrough map carries them
     let mut passthrough = convert(operation.request.passthrough.clone())?;
     let extra_headers = take_extra_headers(&mut passthrough)?;
     match member {
@@ -59,8 +57,7 @@ pub(super) fn prepare(
     Ok(PreparedRequest::Subscription(prepared))
 }
 
-// Router.default_litellm_params always carries max_retries 0, and the experimental handler writes
-// optional_params into the body; the OpenAI SDK path pops both max_retries and stream instead
+// the experimental handler writes optional_params as they are, so the router's stream and max_retries defaults reach the body only there
 fn handler_defaults(
     body: &mut IndexMap<String, JsonValue>,
     runtime: &SubscriptionRuntime,
