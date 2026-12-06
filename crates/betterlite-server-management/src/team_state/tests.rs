@@ -58,7 +58,14 @@ impl Fake {
     fn database() -> Self {
         Self {
             connected: true,
-            ..Self::default()
+            team: None,
+            membership: None,
+            user_row: None,
+            record: None,
+            updated: None,
+            teams: Vec::new(),
+            calls: Mutex::new(Vec::new()),
+            fault: Fault::None,
         }
     }
 
