@@ -28,6 +28,10 @@ async fn http_error_passthrough() {
         read_error.failure(),
         TeamLoggingFailure::Detail(probe.clone())
     );
+    let detail_failure = read_error.failure();
+    assert_eq!(detail_failure.class_name(), "HTTPException");
+    assert_eq!(detail_failure.message(), "teapot");
+    assert_eq!(detail_failure.status(), Some(418));
     let disable_error = run_disable(
         Some(&store),
         &team_access(false),
@@ -96,6 +100,10 @@ async fn proxy_error_passthrough() {
         read_error.failure(),
         TeamLoggingFailure::Proxy(probe.clone())
     );
+    let raised = read_error.failure();
+    assert_eq!(raised.class_name(), "ProxyException");
+    assert_eq!(raised.message(), "proxy exploded");
+    assert_eq!(raised.status(), Some(422));
     let disable_error = run_disable(
         Some(&store),
         &team_access(false),
@@ -194,6 +202,18 @@ async fn caller_from_auth() {
     assert!(caller.team_service_account);
     assert_eq!(caller.team_caller().team_id.as_deref(), Some("team-1"));
     assert!(caller.identity().user_id.is_none());
+}
+
+#[tokio::test]
+async fn access_error_keeps_its_status() {
+    let error = TeamLoggingError::Access(TeamAccessError::Denied);
+    assert_eq!(
+        error.failure(),
+        TeamLoggingFailure::Detail(HttpFailure {
+            status: StatusCode::FORBIDDEN,
+            detail: ErrorDetail::Text(String::from("You do not have access to this team")),
+        })
+    );
 }
 
 #[tokio::test]

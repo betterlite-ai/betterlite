@@ -61,8 +61,10 @@ impl TeamLoggingStore for PostgresTeamLoggingStore {
             },
             use_writer: false,
         };
-        let team = repository.find_by_id(team_id).await?;
-        Ok(team)
+        repository
+            .find_by_id(team_id)
+            .await
+            .map_err(TeamLoggingStoreError::Read)
     }
 
     // Prisma writes metadata as json.dumps(metadata) into a JSONB column, so the stored value is a JSON string
@@ -71,10 +73,11 @@ impl TeamLoggingStore for PostgresTeamLoggingStore {
         team_id: &str,
         metadata: &str,
     ) -> Result<Option<LiteLLMTeamTable>, TeamLoggingStoreError> {
-        let data = BTreeMap::from([(
+        let mut data = BTreeMap::new();
+        data.insert(
             TeamColumn::Metadata,
             TokenValue::Json(JsonData::String(metadata.to_owned())),
-        )]);
+        );
         let updated = write_team_update(&self.store, team_id, &data, None, Utc::now()).await?;
         Ok(updated)
     }

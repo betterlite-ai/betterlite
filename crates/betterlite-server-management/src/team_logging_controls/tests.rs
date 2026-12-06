@@ -84,14 +84,9 @@ fn cipher() -> DbCipher {
 }
 
 fn broken_cipher() -> DbCipher {
-    StoredCipher {
-        settings: CipherSettings {
-            signing_key: None,
-            algorithm: Algorithm::XSalsa20Poly1305,
-        },
-        nonces: OsNonces,
-        diagnostics: TracingDiagnostics,
-    }
+    let mut stored = cipher();
+    stored.settings.signing_key = None;
+    stored
 }
 
 fn caller(role: Option<UserRole>, user_id: Option<&str>) -> LoggingCaller {
@@ -391,6 +386,13 @@ fn audit_recording(
     audit(settings, writer)
 }
 
+fn logging_store(store: Option<&FakeStore>) -> Option<&dyn TeamLoggingStore> {
+    match store {
+        Some(store) => Some(store),
+        None => None,
+    }
+}
+
 async fn run_disable(
     store: Option<&FakeStore>,
     access: &TeamAccess,
@@ -401,13 +403,9 @@ async fn run_disable(
     team_id: &str,
     cipher: &DbCipher,
 ) -> Result<DisableResponse, TeamLoggingError> {
-    let store: Option<&dyn TeamLoggingStore> = match store {
-        Some(store) => Some(store),
-        None => None,
-    };
     disable_team_logging(
         &DisableDeps {
-            store,
+            store: logging_store(store),
             access,
             cache,
             audit,
@@ -429,16 +427,12 @@ async fn run_read(
     team_id: &str,
     cipher: &DbCipher,
 ) -> Result<CallbackResponse, TeamLoggingError> {
-    let store: Option<&dyn TeamLoggingStore> = match store {
-        Some(store) => Some(store),
-        None => None,
+    let deps = ReadDeps {
+        store: logging_store(store),
+        access,
     };
-    get_team_callbacks(
-        &ReadDeps { store, access },
-        &ReadCall { team_id, caller },
-        cipher,
-    )
-    .await
+    let call = ReadCall { team_id, caller };
+    get_team_callbacks(&deps, &call, cipher).await
 }
 
 fn no_db_failure() -> TeamLoggingFailure {
@@ -480,8 +474,10 @@ fn proxy_failure(message: &str) -> TeamLoggingFailure {
 
 const METADATA: &str = r#"{"owner": "ops", "logging": [{"callback_name": "langsmith", "callback_vars": {"langsmith_api_key": "ls-1"}}], "callback_settings": {"success_callback": ["langsmith"], "failure_callback": ["datadog"], "callbacks": [], "callback_vars": {"langfuse_secret_key": "sk-1"}}}"#;
 
+mod access;
 mod audit;
 mod authorization;
+mod database;
 mod disable;
 mod errors;
 mod postwrite;
