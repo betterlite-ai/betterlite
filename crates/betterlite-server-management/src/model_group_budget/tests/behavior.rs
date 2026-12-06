@@ -1,8 +1,5 @@
 use axum::http::StatusCode;
-use betterlite_config::sections::budget_reset::BudgetResetSettings;
-use betterlite_core::budget_reset::{ResetClocks, budget_duration_error};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use jiff::tz::TimeZoneDatabase;
 
 use crate::model_group_budget::budget::{BudgetPlan, plan_budget};
 use crate::model_group_budget::errors::{
@@ -16,9 +13,10 @@ use crate::model_group_budget::testing::{
     Effect, FailingCache, FailingCall, Failures, ScriptedState, lock,
 };
 use crate::model_group_budget::types::DeleteBudgetResponse;
+use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
 use crate::model_group_data::types::AccessGroupBudgetResponse;
 
-use super::support::{GROUP, budget_row, decimal, deployments, fields, link, now, reset_timestamp};
+use super::support::{GROUP, budget_row, decimal, deployments, fields, link, reset_timestamp};
 
 fn actor() -> BudgetActor<'static> {
     BudgetActor {
@@ -218,20 +216,12 @@ async fn set_invalid_duration_is_400_before_the_group_lookup() {
         &actor(),
     )
     .await;
-    let expected = budget_duration_error(
-        Some("0h"),
-        &BudgetResetSettings::default(),
-        ResetClocks {
-            reset_now: now(),
-            calendar_now: now(),
-            calendar_timezone: None,
-        },
-        &TimeZoneDatabase::from_env(),
-    )
-    .expect("the duration is invalid");
     let error = error.expect_err("a zero-hour duration cannot be persisted");
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(detail_message(error), expected);
+    assert_eq!(
+        detail_message(error),
+        "Invalid budget_duration '0h'. Use a format like '1h', '24h', '7d', or '30d'."
+    );
     assert!(lock(&fixture.database.tables).effects.is_empty());
 }
 
@@ -749,6 +739,42 @@ fn decode_keeps_zero_and_empty_text_as_supplied() {
     assert_eq!(decoded.budget_id.as_deref(), Some(""));
 }
 
+#[test]
+fn decode_all_null_fields_is_an_empty_request() {
+    let decoded = decode_access_group_budget(
+        br#"{"budget_id": null, "max_budget": null, "soft_budget": null, "budget_duration": null}"#,
+    )
+    .expect("declared nulls parse");
+    assert!(decoded.is_empty());
+    assert_eq!(decoded, AccessGroupBudgetRequest::default());
+}
+
+#[tokio::test]
+async fn scripted_database_answers_each_seeded_table() {
+    let fixture = super::support::Fixture::new(
+        deployments(),
+        vec![budget_row("budget-1", Some(decimal(5)))],
+        vec![link(GROUP, Some("budget-1"), 3)],
+        Failures::default(),
+    );
+    let found = fixture
+        .database
+        .deployment_find_unique("d1")
+        .await
+        .expect("the scripted deployment read")
+        .expect("the seeded deployment");
+    assert_eq!(found.model_name, "gpt-4o");
+    let many = fixture
+        .database
+        .budget_find_many(BudgetInclude {
+            litellm_budget_table: true,
+        })
+        .await
+        .expect("the scripted budget read");
+    assert_eq!(many.len(), 1);
+    assert_eq!(many[0].access_group_name, GROUP);
+}
+
 #[tokio::test]
 async fn set_empty_duration_is_rejected_before_the_lookup() {
     let fixture =
@@ -767,6 +793,10 @@ async fn set_empty_duration_is_rejected_before_the_lookup() {
     .await
     .expect_err("an empty duration is invalid");
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        detail_message(error),
+        "Invalid budget_duration ''. Use a format like '1h', '24h', '7d', or '30d'."
+    );
 }
 
 #[tokio::test]
