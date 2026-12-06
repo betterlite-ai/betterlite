@@ -38,3 +38,12 @@ kept_bugs:
       The runtime assignment filters the whole sequence while the persisted list uses remove,
       and a working setup sees the same stored list, so betterlite copies it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L693-L706
+  - what: >-
+      A failed delete keeps the IP removed from the runtime allowed-IP list: the removal is
+      published before the config load and save that can fail, and neither a 503 nor a 500
+      rolls it back.
+    why: >-
+      The source removes the runtime value before get_config and save_config, and a working
+      setup observes the removed value after the failure, so betterlite copies the side effect
+      instead of restoring the list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L693-L708
