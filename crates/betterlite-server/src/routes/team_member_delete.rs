@@ -15,10 +15,13 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::key_archive::clock::SystemArchiveClock;
+use betterlite_server_management::member_request_contracts::MemberContractError;
+use betterlite_server_management::member_request_contracts::members::TeamMemberDeleteRequest;
 use betterlite_server_management::team_member_delete::audit::{
     DeletedKeyAudit, KeyEventDeletedAudit,
 };
@@ -29,7 +32,7 @@ use betterlite_server_management::team_member_delete::membership::MembershipAudi
 use betterlite_server_management::team_member_delete::postgres::PostgresMemberDelete;
 use betterlite_server_management::team_member_delete::request::MemberDeleteInput;
 use betterlite_server_management::team_member_delete::service::TeamMemberDelete;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{json_error, unauthenticated};
@@ -45,17 +48,6 @@ const TEAM_MEMBER_DELETE_PATH: &str = "/team/member_delete";
 const FUNCTION_NAME: &str = "team_member_delete";
 
 static ARCHIVE_CLOCK: SystemArchiveClock = SystemArchiveClock;
-
-// TeamMemberDeleteRequest as FastAPI validates it: team_id is required and the two identity
-// fields are optional, so the domain's "No team id passed in" branch stays reachable only off the wire
-#[derive(Debug, Deserialize)]
-struct TeamMemberDeleteRequest {
-    team_id: String,
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    user_email: Option<String>,
-}
 
 #[derive(Serialize)]
 struct ValidationBody {
@@ -87,17 +79,12 @@ async fn delete_member(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let request = match serde_json::from_slice::<TeamMemberDeleteRequest>(&body) {
+    let request = match serde_json::from_slice::<Json>(&body)
+        .map_err(MemberContractError::from)
+        .and_then(|value| TeamMemberDeleteRequest::from_value(&value))
+    {
         Ok(request) => request,
-        Err(error) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody {
-                    detail: error.to_string(),
-                }),
-            )
-                .into_response();
-        }
+        Err(error) => return unprocessable(&error),
     };
     let Some(store) = engine.store.as_deref() else {
         return rejection_response(&MemberDeleteRejection::NoDatabase);
@@ -191,6 +178,16 @@ fn service_for<'deps>(
             end_user_settings: EndUserCostTrackingSettings::default(),
         },
     }
+}
+
+fn unprocessable(error: &MemberContractError) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(ValidationBody {
+            detail: error.to_string(),
+        }),
+    )
+        .into_response()
 }
 
 fn respond_error(error: &MemberDeleteError) -> Response {

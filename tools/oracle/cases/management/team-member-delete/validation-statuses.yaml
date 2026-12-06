@@ -28,4 +28,9 @@ compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore: []
+  ignore:
+    - pointer: /detail
+      why: >-
+        Both servers reject this body before the handler with 422; FastAPI's detail is a list of
+        issue objects and betterlite's is the request contract's message, so the status is what
+        this case pins.
