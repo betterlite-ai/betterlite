@@ -117,7 +117,7 @@ async fn run(
     let access = state.access.as_deref();
     let source_auth = context.principal.source_key.0.clone();
     let auth = default_management_auth(source_auth.as_ref()).map_err(RouteError::DefaultAuth)?;
-    let body_auth = auth.clone();
+    let caller = TeamCaller::try_from(&auth).map_err(RouteError::Access)?;
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
@@ -141,7 +141,6 @@ async fn run(
     // B734 does not install an AuthInvalidation in ServerState yet; docs/deviations/B814.yaml records it
     let cache = UnwiredTeamCache;
     management_endpoint_wrapper(call, deps, async move {
-        let caller = TeamCaller::try_from(&body_auth).map_err(RouteError::Access)?;
         let now = Utc::now();
         let database = store.as_ref().map(|found| found as &dyn TeamModelStore);
         let result = match operation {
