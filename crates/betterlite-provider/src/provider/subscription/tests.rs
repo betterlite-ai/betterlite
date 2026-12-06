@@ -459,7 +459,18 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
     let upstream = execute(Subscription::Chatgpt, &prepared, &built)
         .await
         .expect("a chatgpt stream");
-    serving.finish().expect("the request");
+    let request = serving.finish().expect("the request");
+    // B024's body builder adds this default to every stream, as docs/deviations/B045.yaml records
+    assert!(
+        request.body.contains("\"stream_options\""),
+        "{}",
+        request.body
+    );
+    assert!(
+        request.body.contains("\"include_usage\":true"),
+        "{}",
+        request.body
+    );
     let mut frames = decoded_stream(&prepared, upstream);
     let mut ids = Vec::new();
     while let Some(frame) = frames.next().await {
