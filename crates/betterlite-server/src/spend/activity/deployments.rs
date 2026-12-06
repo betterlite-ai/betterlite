@@ -3,14 +3,13 @@ use std::sync::Arc;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_provider::identity::spend_proxy::{
-    DeploymentIdentity, LITELLM_PROXY_PROVIDER, ProxySelection, use_litellm_proxy_by_default,
+    DeploymentIdentity, ProxySelection, deployment_provider,
 };
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
@@ -77,26 +76,22 @@ impl DeploymentProviders for LiveDeployments {
 }
 
 impl LiveDeployments {
-    // the proxy switch first, then the OAuth providers' declared name, then B174's resolver with the deployment's api_base
+    // deployment_provider covers the proxy switches, the OAuth providers and the resolver; get_llm_provider also hands it the api_base
     fn provider(&self, params: &JsonObject) -> Option<String> {
         let deployment = DeploymentIdentity::from_litellm_params(params);
-        if use_litellm_proxy_by_default(self.selection, deployment.use_litellm_proxy) {
-            return Some(LITELLM_PROXY_PROVIDER.to_owned());
+        let context = self.resolution.context();
+        if let Some(provider) = deployment_provider(&deployment, self.selection, &context) {
+            return Some(provider);
         }
-        let custom_llm_provider = deployment
-            .custom_llm_provider
-            .filter(|provider| !provider.is_empty());
-        if let Some(declared) = authenticating_provider(Some(deployment.model), custom_llm_provider)
-        {
-            return Some(<&'static str>::from(declared).to_owned());
-        }
+        let configured_api_base = api_base(params)?;
         let request = ResolutionRequest {
             model: deployment.model,
-            custom_llm_provider,
-            api_base: api_base(params),
+            custom_llm_provider: deployment
+                .custom_llm_provider
+                .filter(|name| !name.is_empty()),
+            api_base: Some(configured_api_base),
             api_key: None,
         };
-        let context = self.resolution.context();
         resolve(&request, &context)
             .ok()
             .map(|resolved| resolved.provider.slug().to_owned())
