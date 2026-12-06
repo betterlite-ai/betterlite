@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
+use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_token_route::DetailBody;
@@ -130,16 +131,16 @@ fn request_sources(
         });
     };
     let teams = team_lookup(store.as_ref(), 5.0_f64, tasks.clone());
-    let spend =
-        match DatabaseSpend::new(store.as_ref().clone(), Arc::clone(durations), tasks.clone()) {
-            Ok(spend) => spend,
-            Err(error) => {
-                tracing::error!(%error, "the key info spend cache cannot be built");
-                return Err(KeyInfoError::Unavailable {
-                    message: String::from(NO_DATABASE),
-                });
-            }
-        };
+    let parser: Arc<dyn DurationParser + Send + Sync> = Arc::<OwnedDurations>::clone(durations);
+    let spend = match DatabaseSpend::new(store.as_ref().clone(), parser, tasks.clone()) {
+        Ok(spend) => spend,
+        Err(error) => {
+            tracing::error!(%error, "the key info spend cache cannot be built");
+            return Err(KeyInfoError::Unavailable {
+                message: String::from(NO_DATABASE),
+            });
+        }
+    };
     Ok((Arc::clone(store), teams, spend))
 }
 
