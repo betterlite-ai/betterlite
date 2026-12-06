@@ -3,13 +3,14 @@ use std::collections::BTreeSet;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_server_management::model_info_scope::compose::{ScopeCaller, read_caller_rows};
@@ -17,6 +18,7 @@ use betterlite_server_management::model_info_scope::error::ScopeDetail as Manage
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
 use betterlite_server_management::model_info_scope::postgres::PostgresScopeReads as ManagementScopeReads;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
+use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
 use betterlite_server_management::model_info_v1::pipeline::{Effects, Loaded};
 
 use super::world::World;
@@ -26,12 +28,31 @@ use crate::model_team_scope::caller_scope::{
     byok_row_outside_caller_teams, get_caller_byok_team_scope,
 };
 use crate::model_team_scope::error::ScopeDetail as TeamScopeDetail;
-use crate::model_team_scope::error::ScopeError as TeamScopeError;
 use crate::model_team_scope::filter::filter_models_by_team_id;
-use crate::model_team_scope::postgres::PostgresScopeReads as TeamScopeReads;
 use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
+
+impl World {
+    // The teams the caller's BYOK rows may name; a caller without a database or a key resolves none.
+    async fn caller_team_scope(&self, caller: &UserAPIKeyAuth) -> Option<BTreeSet<String>> {
+        let reads = self.team_reads();
+        let team_caller = TeamCaller::try_from(caller).ok();
+        get_caller_byok_team_scope(team_caller.as_ref(), reads.as_ref()).await
+    }
+}
+
+// LiteLLM drops a BYOK row owned by a team outside the caller's scope; a row without a team stays.
+fn keep_byok_rows(models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -> Vec<JsonObject> {
+    models
+        .into_iter()
+        .filter(|model| {
+            row_fields(model)
+                .info
+                .is_none_or(|info| !byok_row_outside_caller_teams(info, allowed))
+        })
+        .collect()
+}
 
 // The deployment rows a listing call has to hand back; the route always has a config model list and a router row set.
 #[must_use]
@@ -44,7 +65,7 @@ pub(super) const fn loaded() -> Loaded {
 
 // litellm.get_model_info over the bundled cost map: the entry a model name or provider prefix resolves to.
 struct CostMapCatalog<'lookup> {
-    lookup: &'lookup CatalogLookup,
+    lookup: &'lookup ModelCostLookup,
 }
 
 #[async_trait]
@@ -73,42 +94,14 @@ fn scalar_to_json(value: &Scalar) -> Option<Json> {
     }
 }
 
-fn error_detail(status: StatusCode, message: &str) -> ModelInfoError {
-    ModelInfoError::error(status, message)
-}
-
 fn scope_error(error: ManagementScopeError) -> ModelInfoError {
     let detail = match error.detail() {
-        ManagementScopeDetail::Error { error } => error,
+        ManagementScopeDetail::Error { error: message } => message,
         ManagementScopeDetail::Message(message) => {
             return ModelInfoError::message(error.status_code(), message);
         }
     };
-    error_detail(error.status_code(), detail)
-}
-
-fn team_scope_error(error: TeamScopeError) -> ModelInfoError {
-    let detail = match error.detail() {
-        TeamScopeDetail::Error { error } => error,
-        TeamScopeDetail::Message(message) => {
-            return ModelInfoError::message(error.status_code(), message);
-        }
-    };
-    error_detail(error.status_code(), detail)
-}
-
-fn no_inferred_provider(_model: &str) -> Option<String> {
-    None
-}
-
-fn row_model_info(row: &JsonObject) -> Option<&JsonObject> {
-    match row.get("model_info") {
-        Some(Json::Object(info)) => Some(info),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            None
-        }
-    }
+    ModelInfoError::error(error.status_code(), detail)
 }
 
 #[async_trait]
@@ -127,7 +120,9 @@ impl Effects for World {
         };
         enrich_model_info(&model, false, &context)
             .await
-            .map_err(|error| ModelInfoError::internal(&error.to_string()))
+            .map_err(|error| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })
     }
 
     async fn scope(
@@ -152,11 +147,12 @@ impl Effects for World {
         let (catalog, specs) = self.deployment_set(models)?;
         let groups = RoutingGroupIndex::default();
         let access_groups = AccessGroups::default();
+        let inferred = |_model: &str| -> Option<String> { None };
         let lookup = CatalogLookup {
             catalog: &catalog,
             model_group_alias: &self.alias_map,
             routing_groups: &groups,
-            inferred_provider: &no_inferred_provider,
+            inferred_provider: &inferred,
         };
         let scoped = scope_caller
             .accessible_models(specs, visible_only, rows, (&lookup, &access_groups))
@@ -169,16 +165,10 @@ impl Effects for World {
         models: Vec<JsonObject>,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoError> {
-        let reads = self.team_reads();
-        let team_caller = TeamCaller::try_from(caller).ok();
-        let allowed = get_caller_byok_team_scope(team_caller.as_ref(), reads.as_ref()).await;
-        Ok(models
-            .into_iter()
-            .filter(|model| match row_model_info(model) {
-                Some(info) => !byok_row_outside_caller_teams(info, allowed.as_ref()),
-                None => true,
-            })
-            .collect())
+        Ok(keep_byok_rows(
+            models,
+            self.caller_team_scope(caller).await.as_ref(),
+        ))
     }
 
     async fn filter_by_team(
@@ -193,7 +183,15 @@ impl Effects for World {
         let team_caller = TeamCaller::try_from(caller).ok();
         filter_models_by_team_id(&models, team_id, &reads, None, team_caller.as_ref())
             .await
-            .map_err(team_scope_error)
+            .map_err(|error| {
+                let status = error.status_code();
+                match error.detail() {
+                    TeamScopeDetail::Error { error: message } => {
+                        ModelInfoError::error(status, message)
+                    }
+                    TeamScopeDetail::Message(message) => ModelInfoError::message(status, message),
+                }
+            })
     }
 
     async fn hidden_unhealthy(
@@ -220,8 +218,11 @@ impl Effects for World {
     }
 
     async fn redact(&self, deployment: JsonObject) -> Result<JsonObject, ModelInfoError> {
-        redact_deployment(deployment, &[CREDENTIAL_NAME_KEY.to_owned()])
-            .map_err(|error: RedactError| ModelInfoError::internal(&error.to_string()))
+        redact_deployment(deployment, &[CREDENTIAL_NAME_KEY.to_owned()]).map_err(
+            |error: RedactError| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            },
+        )
     }
 
     fn database_connected(&self) -> bool {

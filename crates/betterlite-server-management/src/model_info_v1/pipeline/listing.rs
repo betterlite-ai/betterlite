@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use axum::http::StatusCode;
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
 use betterlite_auth::auth_model_lists::complete_list::{
     ListingFlags, ListingRequest, get_complete_model_list,
@@ -10,17 +11,15 @@ use betterlite_auth::auth_model_lists::model_info::expand_wildcard_deployments;
 use betterlite_auth::auth_model_lists::team_models::get_team_models;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
-use super::rows::{
-    RowLookup, listed_model_names, model_access_groups, model_name, proxy_model_names,
-    undiscoverable,
-};
+use super::rows::{RowLookup, model_access_groups, proxy_model_names, row_fields};
 use super::{Effects, Query, Settings};
 use crate::model_info_v1::error::ModelInfoError;
 use crate::model_info_v1::providers::CatalogProviders;
-use crate::model_info_v1::public_name::translate_model_name_for_response;
+use crate::model_info_v1::public_name::translate_for_response;
 use crate::model_listing::access::{KeyModelFields, model_names};
 
 // _get_v1_model_info_allowed_model_names: no key and no team grant leaves the listing unrestricted.
@@ -31,8 +30,9 @@ fn allowed_model_names(
     infer_model_from_keys: bool,
     context: &ExpansionContext<'_>,
 ) -> Result<Option<BTreeSet<String>>, ModelInfoError> {
-    let fields = KeyModelFields::from_key(caller)
-        .map_err(|error| ModelInfoError::internal(&error.to_string()))?;
+    let fields = KeyModelFields::from_key(caller).map_err(|error| {
+        ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    })?;
     let key_models = get_key_models(
         &model_names(&fields.models),
         &model_names(&fields.team_models),
@@ -90,7 +90,9 @@ fn complete_model_names(
     };
     get_complete_model_list(proxy_model_list, &request, context)
         .map(|listed| listed.into_iter().collect())
-        .map_err(|error| ModelInfoError::internal(&error.to_string()))
+        .map_err(|error| {
+            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        })
 }
 
 // The allowed names and the wildcard-expanded rows, both read from one expansion context.
@@ -126,7 +128,7 @@ pub(super) async fn translated_models(
     let mut translated = Vec::with_capacity(models.len());
     for model in models {
         let enriched = effects.enrich(model).await?;
-        translated.push(translate_model_name_for_response(&enriched));
+        translated.push(translate_for_response(&enriched));
     }
     Ok(translated)
 }
@@ -141,13 +143,32 @@ pub(super) async fn servable_rows(
     let admin = user_api_key_has_admin_view(caller);
     let servable: Vec<JsonObject> = translated
         .into_iter()
-        .filter(|row| !model_name(row).is_some_and(|name| hidden_names.contains(name)))
-        .filter(|row| admin || !undiscoverable(row))
+        .filter(|row| {
+            !row_fields(row)
+                .name
+                .is_some_and(|name| hidden_names.contains(name))
+        })
+        .filter(|row| {
+            admin
+                || !row_fields(row)
+                    .info
+                    .is_some_and(|info| matches!(info.get("discoverable"), Some(Json::Bool(false))))
+        })
         .collect();
-    let listed_names = listed_model_names(&servable);
+    let listed_names: Vec<String> = servable
+        .iter()
+        .filter_map(|row| row_fields(row).name)
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
     let callback_hidden = effects.hidden_by_callbacks(caller, &listed_names).await?;
     Ok(servable
         .into_iter()
-        .filter(|row| !model_name(row).is_some_and(|name| callback_hidden.contains(name)))
+        .filter(|row| {
+            !row_fields(row)
+                .name
+                .is_some_and(|name| callback_hidden.contains(name))
+        })
         .collect())
 }

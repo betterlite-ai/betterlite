@@ -35,16 +35,6 @@ impl ModelInfoError {
     }
 
     #[must_use]
-    pub fn model_list_missing() -> Self {
-        Self::error(StatusCode::INTERNAL_SERVER_ERROR, MODEL_LIST_MISSING)
-    }
-
-    #[must_use]
-    pub fn router_missing() -> Self {
-        Self::error(StatusCode::INTERNAL_SERVER_ERROR, ROUTER_MISSING)
-    }
-
-    #[must_use]
     pub fn database_not_connected() -> Self {
         Self::error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -58,10 +48,5 @@ impl ModelInfoError {
             StatusCode::BAD_REQUEST,
             &format!("Model id = {model_id} not found on litellm proxy"),
         )
-    }
-
-    #[must_use]
-    pub fn internal(message: &str) -> Self {
-        Self::message(StatusCode::INTERNAL_SERVER_ERROR, message.to_owned())
     }
 }

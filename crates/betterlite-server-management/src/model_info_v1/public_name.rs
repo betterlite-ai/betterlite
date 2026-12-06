@@ -5,10 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 
 // _deployment_matches_allowed_model_names: the internal routing key first, then the public team name.
 #[must_use]
-pub fn deployment_matches_allowed_model_names(
-    model: &JsonObject,
-    allowed: &BTreeSet<String>,
-) -> bool {
+pub fn matches_allowed(model: &JsonObject, allowed: &BTreeSet<String>) -> bool {
     if let Some(Json::Text(name)) = model.get("model_name")
         && allowed.contains(name)
     {
@@ -28,7 +25,7 @@ pub fn deployment_matches_allowed_model_names(
 
 // _filter_v1_model_info_deployments: no allowlist leaves every row as it is.
 #[must_use]
-pub fn filter_v1_model_info_deployments(
+pub fn filter_allowed_rows(
     models: Vec<JsonObject>,
     allowed: Option<&BTreeSet<String>>,
 ) -> Vec<JsonObject> {
@@ -37,13 +34,13 @@ pub fn filter_v1_model_info_deployments(
     };
     models
         .into_iter()
-        .filter(|model| deployment_matches_allowed_model_names(model, names))
+        .filter(|model| matches_allowed(model, names))
         .collect()
 }
 
 // _translate_model_name_for_response: a team-scoped internal routing key is presented by its public name; the row is copied, never changed.
 #[must_use]
-pub fn translate_model_name_for_response(model: &JsonObject) -> JsonObject {
+pub fn translate_for_response(model: &JsonObject) -> JsonObject {
     let Some(Json::Object(info)) = model.get("model_info") else {
         return model.clone();
     };

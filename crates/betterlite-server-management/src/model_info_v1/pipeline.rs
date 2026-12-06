@@ -1,18 +1,18 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
 use crate::model_info_v1::error::ModelInfoError;
-use crate::model_info_v1::public_name::{
-    filter_v1_model_info_deployments, translate_model_name_for_response,
-};
+use crate::model_info_v1::error::{MODEL_LIST_MISSING, ROUTER_MISSING};
+use crate::model_info_v1::public_name::{filter_allowed_rows, translate_for_response};
 
 mod listing;
-pub(crate) mod rows;
+pub mod rows;
 
 use listing::{servable_rows, translated_models, visible_models};
 
@@ -84,10 +84,16 @@ pub trait Effects: Send + Sync {
 
 fn require_loaded(loaded: Loaded) -> Result<(), ModelInfoError> {
     if !loaded.model_list {
-        return Err(ModelInfoError::model_list_missing());
+        return Err(ModelInfoError::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            MODEL_LIST_MISSING,
+        ));
     }
     if !loaded.router {
-        return Err(ModelInfoError::router_missing());
+        return Err(ModelInfoError::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ROUTER_MISSING,
+        ));
     }
     Ok(())
 }
@@ -116,10 +122,6 @@ fn response(data: Json) -> JsonObject {
     body
 }
 
-fn list_body(models: Vec<JsonObject>) -> JsonObject {
-    response(Json::List(models.into_iter().map(Json::Object).collect()))
-}
-
 // model_info_v1's listing branch, in LiteLLM's order.
 pub async fn list(
     loaded: Loaded,
@@ -133,7 +135,7 @@ pub async fn list(
     let mut all_models = rows;
     all_models.extend(aliases);
     let (allowed, expanded) = visible_models(&all_models, request.caller, request.settings)?;
-    let mut models = filter_v1_model_info_deployments(expanded, allowed.as_ref());
+    let mut models = filter_allowed_rows(expanded, allowed.as_ref());
     models = effects.without_foreign_byok(models, request.caller).await?;
     if effects.database_connected() {
         models = effects
@@ -148,9 +150,10 @@ pub async fn list(
             .filter_by_team(translated, &team_id, request.caller)
             .await?;
     }
-    Ok(list_body(
-        servable_rows(translated, request.caller, request.query, effects).await?,
-    ))
+    let servable = servable_rows(translated, request.caller, request.query, effects).await?;
+    Ok(response(Json::List(
+        servable.into_iter().map(Json::Object).collect(),
+    )))
 }
 
 // model_info_v1's litellm_model_id branch: one router row, still subject to the listing callbacks and the database options.
@@ -173,7 +176,7 @@ pub async fn by_id(
         return Err(ModelInfoError::model_not_found(model_id));
     }
     let enriched = effects.enrich(row).await?;
-    let mut models = vec![translate_model_name_for_response(&enriched)];
+    let mut models = vec![translate_for_response(&enriched)];
     if effects.database_connected() {
         models = effects
             .scope(models, request.caller, request.query.include_team_models)
@@ -184,7 +187,9 @@ pub async fn by_id(
                 .await?;
         }
     }
-    Ok(list_body(models))
+    Ok(response(Json::List(
+        models.into_iter().map(Json::Object).collect(),
+    )))
 }
 
 // model_info_v1's user_model branch, which answers before the router and database checks run.
@@ -197,8 +202,9 @@ pub async fn user_model(
     let mut params = JsonObject::new();
     params.insert("model".to_owned(), Json::Text(model.to_owned()));
     let deployment =
-        DeploymentSpec::new("*".to_owned(), params, metadata, JsonObject::new(), new_id)
-            .map_err(|error| ModelInfoError::internal(&error.to_string()))?;
+        DeploymentSpec::new("*".to_owned(), params, metadata, JsonObject::new(), new_id).map_err(
+            |error| ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        )?;
     let redacted = effects.redact(deployment.to_json()).await?;
     Ok(response(Json::Object(redacted)))
 }

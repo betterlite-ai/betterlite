@@ -4,27 +4,31 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
-pub(crate) fn model_name(row: &JsonObject) -> Option<&str> {
-    match row.get("model_name") {
+// The routing key and the metadata object of one deployment row, read together because every selection step asks for both.
+pub struct RowFields<'row> {
+    pub name: Option<&'row str>,
+    pub info: Option<&'row JsonObject>,
+}
+
+pub fn row_fields(row: &JsonObject) -> RowFields<'_> {
+    let name = match row.get("model_name") {
         Some(Json::Text(name)) => Some(name.as_str()),
         None
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             None
         }
-    }
-}
-
-fn model_info(row: &JsonObject) -> Option<&JsonObject> {
-    match row.get("model_info") {
+    };
+    let info = match row.get("model_info") {
         Some(Json::Object(info)) => Some(info),
         None
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_)) => {
             None
         }
-    }
+    };
+    RowFields { name, info }
 }
 
-fn info_text<'info>(info: &'info JsonObject, field: &str) -> Option<&'info str> {
+pub fn info_text<'info>(info: &'info JsonObject, field: &str) -> Option<&'info str> {
     match info.get(field) {
         Some(Json::Text(value)) if !value.is_empty() => Some(value.as_str()),
         None
@@ -44,13 +48,15 @@ fn info_text<'info>(info: &'info JsonObject, field: &str) -> Option<&'info str> 
 pub(crate) fn proxy_model_names(rows: &[JsonObject]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for row in rows {
-        if model_info(row)
+        let fields = row_fields(row);
+        if fields
+            .info
             .and_then(|info| info_text(info, "team_id"))
             .is_some()
         {
             continue;
         }
-        if let Some(name) = model_name(row)
+        if let Some(name) = fields.name
             && !names.iter().any(|known| known == name)
         {
             names.push(name.to_owned());
@@ -64,13 +70,14 @@ pub(crate) fn proxy_model_names(rows: &[JsonObject]) -> Vec<String> {
 pub(crate) fn model_access_groups(rows: &[JsonObject]) -> IndexMap<String, Vec<String>> {
     let mut groups: IndexMap<String, Vec<String>> = IndexMap::new();
     for row in rows {
-        let Some(info) = model_info(row) else {
+        let fields = row_fields(row);
+        let Some(info) = fields.info else {
             continue;
         };
         let Some(Json::List(entries)) = info.get("access_groups") else {
             continue;
         };
-        let Some(name) = model_name(row) else {
+        let Some(name) = fields.name else {
             continue;
         };
         for entry in entries {
@@ -91,16 +98,19 @@ pub(super) struct RowLookup<'rows> {
 }
 
 fn row_serves(row: &JsonObject, model: &str, team_id: Option<&str>) -> bool {
-    let info = model_info(row);
-    let owner = info.and_then(|fields| info_text(fields, "team_id"));
+    let fields = row_fields(row);
+    let owner = fields.info.and_then(|info| info_text(info, "team_id"));
     if let (Some(caller_team), Some(owner)) = (team_id, owner) {
         return owner == caller_team
-            && info.and_then(|fields| info_text(fields, "team_public_model_name")) == Some(model);
+            && fields
+                .info
+                .and_then(|info| info_text(info, "team_public_model_name"))
+                == Some(model);
     }
     if owner.is_some() {
         return false;
     }
-    model_name(row) == Some(model)
+    fields.name == Some(model)
 }
 
 impl DeploymentLookup for RowLookup<'_> {
@@ -121,20 +131,4 @@ impl DeploymentLookup for RowLookup<'_> {
         }
         Ok(rows)
     }
-}
-
-pub(super) fn undiscoverable(row: &JsonObject) -> bool {
-    model_info(row).is_some_and(|info| matches!(info.get("discoverable"), Some(Json::Bool(false))))
-}
-
-pub(super) fn listed_model_names(rows: &[JsonObject]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for row in rows {
-        if let Some(name) = model_name(row)
-            && !names.iter().any(|known| known == name)
-        {
-            names.push(name.to_owned());
-        }
-    }
-    names
 }

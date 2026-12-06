@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment};
+use betterlite_config::types::{LiteLlmParams, ModelDeployment};
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -11,6 +12,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::{self, AliasMap};
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
+use betterlite_server_management::model_info_v1::pipeline::rows::{info_text, row_fields};
 use indexmap::IndexMap;
 use serde_json::Number;
 
@@ -32,7 +34,7 @@ pub(super) struct World {
 impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         let config = &state.config;
-        let rows = config_rows(config);
+        let rows: Vec<JsonObject> = config.model_list.iter().filter_map(config_row).collect();
         let configured = &config.sections.deployment_catalog.model_group_alias;
         Self {
             state: Arc::clone(state),
@@ -55,9 +57,9 @@ impl World {
         let mut specs = Vec::with_capacity(models.len());
         for row in &models {
             let spec = spec_from_row(row)?;
-            catalog
-                .index_patterns(&spec)
-                .map_err(|error| ModelInfoError::internal(&error.to_string()))?;
+            catalog.index_patterns(&spec).map_err(|error| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })?;
             catalog.model_names.insert(spec.model_name.clone());
             catalog.push(spec.clone());
             specs.push(spec);
@@ -76,10 +78,6 @@ impl World {
             }),
         })
     }
-}
-
-fn config_rows(config: &Config) -> Vec<JsonObject> {
-    config.model_list.iter().filter_map(config_row).collect()
 }
 
 // Deployment.__init__ over one config row; the typed section keeps the fields the proxy reads.
@@ -163,7 +161,7 @@ fn alias_rows(rows: &[JsonObject], aliases: &IndexMap<String, GroupAlias>) -> Ve
             continue;
         }
         for row in rows {
-            if row_model_name(row) == Some(entry.model.as_str()) {
+            if row_fields(row).name == Some(entry.model.as_str()) {
                 let mut copy = row.clone();
                 copy.insert("model_name".to_owned(), Json::Text(name.clone()));
                 out.push(copy);
@@ -186,7 +184,10 @@ fn spec_from_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
         Some(Json::Object(params)) => params.clone(),
         None | Some(Json::Null) => JsonObject::new(),
         Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            return Err(ModelInfoError::internal("litellm_params is not an object"));
+            return Err(ModelInfoError::message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "litellm_params is not an object".to_owned(),
+            ));
         }
     };
     let info = match row.get("model_info") {
@@ -203,36 +204,13 @@ fn spec_from_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
     DeploymentSpec::new(name, params, info, extra, || {
         uuid::Uuid::new_v4().to_string()
     })
-    .map_err(|error| ModelInfoError::internal(&error.to_string()))
-}
-
-fn row_model_name(row: &JsonObject) -> Option<&str> {
-    match row.get("model_name") {
-        Some(Json::Text(name)) => Some(name.as_str()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
+    .map_err(|error| ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 // Router.get_deployment: the id index answers the last row registered under the id.
 pub(super) fn row_by_id(rows: &[JsonObject], model_id: &str) -> Option<JsonObject> {
     rows.iter()
         .rev()
-        .find(|row| model_info_id(row) == Some(model_id))
+        .find(|row| row_fields(row).info.and_then(|info| info_text(info, "id")) == Some(model_id))
         .cloned()
-}
-
-fn model_info_id(row: &JsonObject) -> Option<&str> {
-    let Some(Json::Object(info)) = row.get("model_info") else {
-        return None;
-    };
-    match info.get("id") {
-        Some(Json::Text(id)) => Some(id.as_str()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
 }

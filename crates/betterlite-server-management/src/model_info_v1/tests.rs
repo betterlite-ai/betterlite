@@ -11,12 +11,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
 
-use super::error::{MODEL_LIST_MISSING, ROUTER_MISSING};
+use super::error::{MODEL_LIST_MISSING, ModelInfoError, ROUTER_MISSING};
 use super::pipeline::rows::{model_access_groups, proxy_model_names};
 use super::pipeline::{Effects, Loaded, Query, Request, Settings, by_id, list, user_model};
-use super::public_name::{
-    deployment_matches_allowed_model_names, translate_model_name_for_response,
-};
+use super::public_name::{matches_allowed, translate_for_response};
 
 fn object(entries: Vec<(&str, Json)>) -> JsonObject {
     entries
@@ -84,16 +82,6 @@ fn data_rows(response: &JsonObject) -> &[Json] {
     }
 }
 
-fn data_object(response: &JsonObject) -> &JsonObject {
-    match response.get("data") {
-        Some(Json::Object(fields)) => fields,
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            panic!("data object");
-        }
-    }
-}
-
 fn row_name(row: &Json) -> Option<&str> {
     match fields_of(row).get("model_name") {
         Some(Json::Text(name)) => Some(name.as_str()),
@@ -112,9 +100,7 @@ fn names(response: &JsonObject) -> Vec<String> {
 }
 
 fn translated_name(model: &JsonObject) -> Option<Json> {
-    translate_model_name_for_response(model)
-        .get("model_name")
-        .cloned()
+    translate_for_response(model).get("model_name").cloned()
 }
 
 fn key(models: &[&str], team_models: &[&str], role: Option<UserRole>) -> UserAPIKeyAuth {
@@ -147,18 +133,15 @@ fn key(models: &[&str], team_models: &[&str], role: Option<UserRole>) -> UserAPI
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-#[derive(Default)]
 struct ScopeStub {
     annotate: bool,
     drop_unannotated: bool,
 }
 
-#[derive(Default)]
 struct RedactStub {
     scrub_secrets: bool,
 }
 
-#[derive(Default)]
 struct FakeEffects {
     scope: ScopeStub,
     redact: RedactStub,
@@ -168,6 +151,51 @@ struct FakeEffects {
     callback_hidden: BTreeSet<String>,
     byok_allowed: Option<BTreeSet<String>>,
     team_kept: Option<Vec<String>>,
+}
+
+impl FakeEffects {
+    fn new() -> Self {
+        Self {
+            scope: ScopeStub {
+                annotate: false,
+                drop_unannotated: false,
+            },
+            redact: RedactStub {
+                scrub_secrets: false,
+            },
+            database: false,
+            row_hidden: false,
+            unhealthy: BTreeSet::new(),
+            callback_hidden: BTreeSet::new(),
+            byok_allowed: None,
+            team_kept: None,
+        }
+    }
+}
+
+fn byok_kept(mut models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -> Vec<JsonObject> {
+    let Some(allowed) = allowed else {
+        return models;
+    };
+    models.retain(|model| !team_outside(model, allowed));
+    models
+}
+
+// A team-owned row the caller's scope does not name; a row without a team stays with every caller.
+fn team_outside(model: &JsonObject, allowed: &BTreeSet<String>) -> bool {
+    match model.get("model_info") {
+        Some(Json::Object(info)) => match info.get("team_id") {
+            Some(Json::Text(team)) => !allowed.contains(team),
+            None
+            | Some(
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+            ) => false,
+        },
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            false
+        }
+    }
 }
 
 fn scrub(deployment: &mut JsonObject) {
@@ -218,29 +246,7 @@ impl Effects for FakeEffects {
         models: Vec<JsonObject>,
         _caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoError> {
-        let Some(allowed) = &self.byok_allowed else {
-            return Ok(models);
-        };
-        Ok(models
-            .into_iter()
-            .filter(|model| match model.get("model_info") {
-                Some(Json::Object(info)) => match info.get("team_id") {
-                    Some(Json::Text(team)) => allowed.contains(team),
-                    None
-                    | Some(
-                        Json::Null
-                        | Json::Bool(_)
-                        | Json::Number(_)
-                        | Json::List(_)
-                        | Json::Object(_),
-                    ) => true,
-                },
-                None
-                | Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                ) => true,
-            })
-            .collect())
+        Ok(byok_kept(models, self.byok_allowed.as_ref()))
     }
 
     async fn filter_by_team(
@@ -331,7 +337,7 @@ async fn listing(models: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> JsonObject
         caller,
         &Query::default(),
         Settings::default(),
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
 }
@@ -397,14 +403,9 @@ async fn db_deployment() {
         row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let effects = FakeEffects {
-        database: true,
-        scope: ScopeStub {
-            annotate: true,
-            ..ScopeStub::default()
-        },
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.database = true;
+    effects.scope.annotate = true;
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -413,10 +414,12 @@ async fn db_deployment() {
         &effects,
     )
     .await;
-    for given in data_rows(&response) {
-        let info = object_field(fields_of(given), "model_info");
-        assert_eq!(info.get("direct_access"), Some(&Json::Bool(true)));
-    }
+    let listed = data_rows(&response);
+    assert_eq!(listed.len(), 2);
+    let first = object_field(fields_of(&listed[0]), "model_info");
+    assert_eq!(first.get("direct_access"), Some(&Json::Bool(true)));
+    let second = object_field(fields_of(&listed[1]), "model_info");
+    assert_eq!(second.get("direct_access"), Some(&Json::Bool(true)));
 }
 
 #[tokio::test]
@@ -431,12 +434,8 @@ async fn secret_free_model_info() {
         ],
         Vec::new(),
     )];
-    let effects = FakeEffects {
-        redact: RedactStub {
-            scrub_secrets: true,
-        },
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.redact.scrub_secrets = true;
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -454,7 +453,7 @@ async fn secret_free_model_info() {
 fn public_name_no_mutation() {
     let original = team_row("model_name_team-a_7", "7", "team-a", "public-model");
     let snapshot = original.clone();
-    let translated = translate_model_name_for_response(&original);
+    let translated = translate_for_response(&original);
     assert_eq!(original, snapshot);
     assert_eq!(translated.get("model_name"), Some(&text("public-model")));
 }
@@ -506,14 +505,11 @@ fn malformed_public_metadata() {
 fn internal_name_first() {
     let model = team_row("model_name_team-a_7", "7", "team-a", "public-model");
     let internal_only: BTreeSet<String> = ["model_name_team-a_7".to_owned()].into_iter().collect();
-    assert!(deployment_matches_allowed_model_names(
-        &model,
-        &internal_only
-    ));
+    assert!(matches_allowed(&model, &internal_only));
     let public_only: BTreeSet<String> = ["public-model".to_owned()].into_iter().collect();
-    assert!(deployment_matches_allowed_model_names(&model, &public_only));
+    assert!(matches_allowed(&model, &public_only));
     let neither: BTreeSet<String> = ["something-else".to_owned()].into_iter().collect();
-    assert!(!deployment_matches_allowed_model_names(&model, &neither));
+    assert!(!matches_allowed(&model, &neither));
 }
 
 #[tokio::test]
@@ -526,7 +522,7 @@ async fn model_list_missing() {
         Vec::new(),
         Vec::new(),
         &request,
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
     .unwrap_err();
@@ -550,7 +546,7 @@ async fn router_missing() {
         Vec::new(),
         Vec::new(),
         &request,
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
     .unwrap_err();
@@ -568,7 +564,7 @@ async fn assert_database_required(query: Query) {
         vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
         Vec::new(),
         &request,
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
     .unwrap_err();
@@ -579,24 +575,27 @@ async fn assert_database_required(query: Query) {
 async fn database_required_for_team_options() {
     assert_database_required(Query {
         include_team_models: true,
-        ..Query::default()
+        team_id: None,
+        healthy_only: false,
     })
     .await;
     assert_database_required(Query {
+        include_team_models: false,
         team_id: Some("team-a".to_owned()),
-        ..Query::default()
+        healthy_only: false,
     })
     .await;
     let blank = Query {
+        include_team_models: false,
         team_id: Some("   ".to_owned()),
-        ..Query::default()
+        healthy_only: false,
     };
     let response = listing_with(
         vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
         &key(&[], &[], None),
         &blank,
         Settings::default(),
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await;
     assert_eq!(names(&response), vec!["first"]);
@@ -607,15 +606,9 @@ async fn id_not_found() {
     let caller = key(&[], &[], None);
     let query = Query::default();
     let request = request_of(&caller, &query, Settings::default());
-    let error = by_id(
-        loaded(),
-        None,
-        "missing-id",
-        &request,
-        &FakeEffects::default(),
-    )
-    .await
-    .unwrap_err();
+    let error = by_id(loaded(), None, "missing-id", &request, &FakeEffects::new())
+        .await
+        .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -628,10 +621,8 @@ async fn id_not_found() {
 
 #[tokio::test]
 async fn id_hidden_by_callbacks() {
-    let effects = FakeEffects {
-        row_hidden: true,
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.row_hidden = true;
     let caller = key(&[], &[], None);
     let query = Query::default();
     let request = request_of(&caller, &query, Settings::default());
@@ -649,11 +640,9 @@ async fn id_hidden_by_callbacks() {
 
 #[tokio::test]
 async fn id_skips_health_and_discoverability() {
-    let effects = FakeEffects {
-        unhealthy: ["first".to_owned()].into_iter().collect(),
-        callback_hidden: ["first".to_owned()].into_iter().collect(),
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.unhealthy = ["first".to_owned()].into_iter().collect();
+    effects.callback_hidden = ["first".to_owned()].into_iter().collect();
     let hidden_row = row(
         "first",
         "a",
@@ -662,8 +651,9 @@ async fn id_skips_health_and_discoverability() {
     );
     let caller = key(&[], &[], None);
     let query = Query {
+        include_team_models: false,
+        team_id: None,
         healthy_only: true,
-        ..Query::default()
     };
     let request = request_of(&caller, &query, Settings::default());
     let response = by_id(loaded(), Some(hidden_row), "a", &request, &effects)
@@ -684,7 +674,7 @@ async fn aliases_keep_order() {
         vec![model],
         vec![alias],
         &request,
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
     .unwrap();
@@ -714,7 +704,7 @@ async fn infer_setting_restricted_grants_win() {
         Settings {
             infer_model_from_keys: true,
         },
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await;
     assert_eq!(names(&response), vec!["first"]);
@@ -726,16 +716,15 @@ async fn unhealthy_names_hide_rows() {
         row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let effects = FakeEffects {
-        unhealthy: ["first".to_owned()].into_iter().collect(),
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.unhealthy = ["first".to_owned()].into_iter().collect();
     let response = listing_with(
         models,
         &key(&[], &[], None),
         &Query {
+            include_team_models: false,
+            team_id: None,
             healthy_only: true,
-            ..Query::default()
         },
         Settings::default(),
         &effects,
@@ -750,10 +739,8 @@ async fn callback_hidden_names_hide_rows() {
         row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let effects = FakeEffects {
-        callback_hidden: ["second".to_owned()].into_iter().collect(),
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.callback_hidden = ["second".to_owned()].into_iter().collect();
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -788,17 +775,16 @@ async fn team_filter_keeps_only_its_names() {
         row("first", "a", model_params("openai/gpt-4o"), Vec::new()),
         row("second", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let effects = FakeEffects {
-        database: true,
-        team_kept: Some(vec!["second".to_owned()]),
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.database = true;
+    effects.team_kept = Some(vec!["second".to_owned()]);
     let response = listing_with(
         models,
         &key(&[], &[], None),
         &Query {
+            include_team_models: false,
             team_id: Some(" team-a ".to_owned()),
-            ..Query::default()
+            healthy_only: false,
         },
         Settings::default(),
         &effects,
@@ -810,16 +796,15 @@ async fn team_filter_keeps_only_its_names() {
 #[tokio::test]
 async fn team_filter_without_a_match_answers_empty() {
     let models = vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())];
-    let effects = FakeEffects {
-        database: true,
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.database = true;
     let response = listing_with(
         models,
         &key(&[], &[], None),
         &Query {
+            include_team_models: false,
             team_id: Some("team-a".to_owned()),
-            ..Query::default()
+            healthy_only: false,
         },
         Settings::default(),
         &effects,
@@ -834,10 +819,8 @@ async fn foreign_byok_rows_are_dropped() {
         team_row("foreign", "a", "team-b", "shared"),
         row("own", "b", model_params("openai/gpt-4o"), Vec::new()),
     ];
-    let effects = FakeEffects {
-        byok_allowed: Some(["team-a".to_owned()].into_iter().collect()),
-        ..FakeEffects::default()
-    };
+    let mut effects = FakeEffects::new();
+    effects.byok_allowed = Some(["team-a".to_owned()].into_iter().collect());
     let response = listing_with(
         models,
         &key(&[], &[], None),
@@ -855,11 +838,13 @@ async fn user_model_answers_before_router_checks() {
         "unknown-model",
         JsonObject::new(),
         || "fixed-id".to_owned(),
-        &FakeEffects::default(),
+        &FakeEffects::new(),
     )
     .await
     .unwrap();
-    let data = data_object(&response);
+    let Some(Json::Object(data)) = response.get("data") else {
+        panic!("data object");
+    };
     assert_eq!(data.get("model_name"), Some(&text("*")));
     let params = object_field(data, "litellm_params");
     assert_eq!(params.get("model"), Some(&text("unknown-model")));
