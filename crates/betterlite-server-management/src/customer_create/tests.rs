@@ -300,6 +300,28 @@ async fn postgres_customer_failures() {
 }
 
 #[tokio::test]
+async fn a_non_duplicate_insert_failure_keeps_the_store_error() {
+    let fixture = ContextFixture::new();
+    let store = MemoryStore::keeping(customer("insert-fails"));
+    let failing = FailingStore::new(&store, FailAt::CreateEndUser);
+    let cache = RecordingCache::default();
+    let error = create(
+        &request(r#"{"user_id": "insert-fails"}"#),
+        &failing,
+        &cache,
+        None,
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CustomerCreateError::Store(StoreError::Unavailable { .. })
+    ));
+}
+
+#[tokio::test]
 async fn permission_residue_warns() {
     let fixture = ContextFixture::new();
     let store = MemoryStore::keeping(customer("kept"));

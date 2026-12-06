@@ -201,6 +201,7 @@ impl CustomerStore for MemoryStore {
 pub(crate) enum FailAt {
     SecondUpsert,
     CreateBudget,
+    CreateEndUser,
 }
 
 pub(crate) struct FailingStore<'store> {
@@ -244,6 +245,11 @@ impl CustomerStore for FailingStore<'_> {
         &self,
         data: BTreeMap<String, JsonData>,
     ) -> Result<CustomerResponse, StoreError> {
+        if self.fail_at == FailAt::CreateEndUser {
+            return Err(StoreError::Unavailable {
+                message: "the customer insert failed".to_owned(),
+            });
+        }
         self.inner.create_end_user(data).await
     }
 
