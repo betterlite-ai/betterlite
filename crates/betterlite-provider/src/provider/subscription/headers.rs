@@ -18,6 +18,7 @@ use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
 use http::HeaderMap;
+use http::header::AUTHORIZATION;
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -185,11 +186,15 @@ pub(super) async fn copilot_embedding(
     let url = config
         .get_complete_url(present_text(Some(deployment.api_base.as_str())))
         .await;
-    let headers = header_map(&supplied).map_err(|source| {
+    let mut headers = header_map(&supplied).map_err(|source| {
         failure(format!(
             "a GitHub Copilot embedding header cannot be used: {source}"
         ))
     })?;
+    // validate_environment builds a plain Authorization value, so mark it before a Debug can print it
+    if let Some(value) = headers.get_mut(AUTHORIZATION) {
+        value.set_sensitive(true);
+    }
     Ok(Authenticated { url, headers })
 }
 
@@ -210,8 +215,12 @@ fn authenticated(
     let mut resolved = deployment.clone();
     resolved.api_key = Some(token);
     resolved.authorization = None;
-    let headers = chat_headers(&resolved, Some(supplied), runtime.experimental_handler)
+    let mut headers = chat_headers(&resolved, Some(supplied), runtime.experimental_handler)
         .map_err(openai_failure)?;
+    // the supplied map may carry its own plain Authorization over chat_headers' sensitive one
+    if let Some(value) = headers.get_mut(AUTHORIZATION) {
+        value.set_sensitive(true);
+    }
     Ok(Authenticated {
         url: gpt_complete_url(Some(base)),
         headers,

@@ -22,10 +22,12 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
+use http::header::AUTHORIZATION;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
 
+use super::headers;
 use super::stream;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -691,4 +693,70 @@ async fn chatgpt_chat_does_not_serve_embeddings() {
         OperationError::UnsupportedOperation { provider, operation }
             if provider == "chatgpt" && operation == "embedding"
     ));
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimental: bool) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    copilot_key(
+        root.path(),
+        "copilot-key",
+        "https://api.githubcopilot.example",
+    );
+    let built = deployment(
+        Some(runtime(
+            root.path(),
+            "https://chatgpt.example",
+            experimental,
+        )),
+        "",
+    );
+    let OperationRequest::Chat(operation) = chat_operation("gpt-4o", CHAT, false) else {
+        panic!("a buffered chat operation");
+    };
+    let subscription = built.subscription.as_deref().expect("the runtime");
+    let authenticated = headers::chat(
+        Subscription::GithubCopilot,
+        subscription,
+        &built,
+        &operation,
+        None,
+    )
+    .await
+    .expect("the copilot headers");
+    let authorization = authenticated
+        .headers
+        .get(AUTHORIZATION)
+        .expect("the authorization header");
+    assert!(authorization.is_sensitive());
+    let sent = &authenticated.headers;
+    assert!(!format!("{sent:?}").contains("copilot-key"));
+}
+
+#[tokio::test]
+async fn copilot_embedding_marks_the_authorization_header_sensitive() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    copilot_key(
+        root.path(),
+        "copilot-key",
+        "https://api.githubcopilot.example",
+    );
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let subscription = built.subscription.as_deref().expect("the runtime");
+    let authenticated = headers::copilot_embedding(subscription, &built, "text-embedding-3-small")
+        .await
+        .expect("the copilot embedding headers");
+    let authorization = authenticated
+        .headers
+        .get(AUTHORIZATION)
+        .expect("the authorization header");
+    assert!(authorization.is_sensitive());
+    let sent = &authenticated.headers;
+    assert!(!format!("{sent:?}").contains("copilot-key"));
 }
