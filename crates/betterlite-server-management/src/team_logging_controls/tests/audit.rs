@@ -1,0 +1,127 @@
+use super::*;
+
+#[tokio::test]
+async fn changed_by_audit() {
+    let store = fake_store(Some(team("team-1", METADATA)));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let cache = RecordingCache::new(Arc::clone(&events));
+    let writer = Arc::new(RecordingWriter::default());
+    let writer_port: Arc<dyn TeamAuditWriter> = Arc::clone(&writer);
+    let (audit, tasks) = audit_with_writer(writer_port);
+    let cipher = cipher();
+    let header = caller(Some(UserRole::ProxyAdmin), Some("u1"));
+    run_disable(
+        Some(&store),
+        &team_access(false),
+        &cache,
+        &audit,
+        &header,
+        Some("ops-bot"),
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    let empty_header = caller(Some(UserRole::ProxyAdmin), Some("u1"));
+    run_disable(
+        Some(&store),
+        &team_access(false),
+        &cache,
+        &audit,
+        &empty_header,
+        Some(""),
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    let nobody = caller(Some(UserRole::ProxyAdmin), None);
+    run_disable(
+        Some(&store),
+        &team_access(false),
+        &cache,
+        &audit,
+        &nobody,
+        None,
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    for task in tasks.take() {
+        task.await;
+    }
+    let rows = writer.rows();
+    assert_eq!(rows.len(), 3);
+    let row = &rows[0];
+    assert_eq!(row.id, AUDIT_ID);
+    assert_eq!(row.updated_at.to_rfc3339(), NOW);
+    assert_eq!(row.changed_by.as_deref(), Some("ops-bot"));
+    assert_eq!(
+        row.changed_by_api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        Some(String::from("hashed-key"))
+    );
+    assert_eq!(
+        (row.action, row.table_name, row.object_id.as_str()),
+        (AuditAction::Updated, AuditTable::Team, "team-1")
+    );
+    let before = value(
+        r#"{"metadata": {"owner": "ops", "logging": [{"callback_name": "langsmith", "callback_vars": {"langsmith_api_key": "***REDACTED***"}}], "callback_settings": {"success_callback": ["langsmith"], "failure_callback": ["datadog"], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***REDACTED***"}}}}"#,
+    );
+    let after = value(
+        r#"{"metadata": {"owner": "ops", "logging": [], "callback_settings": {"success_callback": [], "failure_callback": [], "callbacks": [], "callback_vars": {"langfuse_secret_key": "***REDACTED***"}}}}"#,
+    );
+    assert_eq!(row.before_value.as_ref(), Some(&before));
+    assert_eq!(row.updated_values.as_ref(), Some(&after));
+    assert_eq!(rows[1].changed_by.as_deref(), Some("u1"));
+    assert_eq!(rows[2].changed_by.as_deref(), Some("default_user_id"));
+}
+
+#[tokio::test]
+async fn postwrite_failure_keeps_row() {
+    let store = fake_store(Some(team("team-1", METADATA)));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let failing_cache = RecordingCache::failing(Arc::clone(&events));
+    let (audit, tasks) = audit_with_writer(Arc::new(RecordingWriter::default()));
+    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
+    let cipher = cipher();
+    let response = run_disable(
+        Some(&store),
+        &team_access(false),
+        &failing_cache,
+        &audit,
+        &caller,
+        None,
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, "success");
+    assert_eq!(store.written().len(), 1);
+    for task in tasks.take() {
+        task.await;
+    }
+    let second = fake_store(Some(team("team-1", METADATA)));
+    let cache = RecordingCache::new(Arc::clone(&events));
+    let (failing_audit, tasks) = audit_with_writer(Arc::new(FailingWriter));
+    let response = run_disable(
+        Some(&second),
+        &team_access(false),
+        &cache,
+        &failing_audit,
+        &caller,
+        None,
+        "team-1",
+        &cipher,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, "success");
+    assert_eq!(second.written().len(), 1);
+    for task in tasks.take() {
+        task.await;
+    }
+}
