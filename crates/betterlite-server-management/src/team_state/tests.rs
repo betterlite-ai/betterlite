@@ -21,8 +21,7 @@ use crate::team_state::block::set_block;
 use crate::team_state::caller::Caller;
 use crate::team_state::error::{
     ACCESS_DENIED, DB_NOT_CONNECTED_AVAILABLE, DB_NOT_CONNECTED_MEMBERS_ME, DetailError,
-    NO_USER_ID, TeamStateBody, TeamStateError, USER_NOT_FOUND, not_a_member, team_not_found,
-    team_not_found_for_block,
+    NO_USER_ID, TeamStateBody, TeamStateError, USER_NOT_FOUND,
 };
 use crate::team_state::member_me::{MemberMeRequest, member_me};
 use crate::team_state::metadata::metadata_schema;
@@ -47,6 +46,24 @@ struct Fake {
 }
 
 impl Fake {
+    fn database() -> Self {
+        Self {
+            connected: true,
+            team: None,
+            team_failure: false,
+            membership: None,
+            membership_failure: false,
+            user_row: None,
+            user_failure: false,
+            record: None,
+            record_failure: false,
+            updated: None,
+            update_failure: false,
+            teams: Vec::new(),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
     fn calls(&self) -> Vec<String> {
         match self.calls.lock() {
             Ok(calls) => calls.clone(),
@@ -245,10 +262,7 @@ async fn me_no_db_500() {
 
 #[tokio::test]
 async fn me_no_user_id_400() {
-    let fake = Fake {
-        connected: true,
-        ..Fake::default()
-    };
+    let fake = Fake::database();
     let error = member_me(&fake, member_request("team-a", None, None))
         .await
         .unwrap_err();
@@ -264,24 +278,21 @@ async fn me_no_user_id_400() {
 
 #[tokio::test]
 async fn me_by_id() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            Some("Alpha"),
-            r#"[{"user_id":"alice","role":"user"}]"#,
-        ))),
-        membership: Some(
-            serde_json::from_str(
-                r#"{"user_id":"alice","team_id":"team-a","budget_id":"budget-1","spend":1.5,"total_spend":2}"#,
-            )
-            .unwrap(),
-        ),
-        user_row: Some(user_row(
-            r#"{"user_id":"alice","user_email":"alice@example.com"}"#,
-        )),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        Some("Alpha"),
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.membership = Some(
+        serde_json::from_str(
+            r#"{"user_id":"alice","team_id":"team-a","budget_id":"budget-1","spend":1.5,"total_spend":2}"#,
+        )
+        .unwrap(),
+    );
+    fake.user_row = Some(user_row(
+        r#"{"user_id":"alice","user_email":"alice@example.com"}"#,
+    ));
     let response = member_me(
         &fake,
         member_request("team-a", Some("alice"), Some("alice@example.com")),
@@ -306,19 +317,15 @@ async fn me_by_id() {
 
 #[tokio::test]
 async fn me_by_email() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"bob","user_email":"alice@example.com","role":"admin"}]"#,
-        ))),
-        membership: None,
-        user_row: Some(user_row(
-            r#"{"user_id":"alice","user_email":"alice@example.com"}"#,
-        )),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"bob","user_email":"alice@example.com","role":"admin"}]"#,
+    )));
+    fake.user_row = Some(user_row(
+        r#"{"user_id":"alice","user_email":"alice@example.com"}"#,
+    ));
     let response = member_me(
         &fake,
         member_request("team-a", Some("alice"), Some("alice@example.com")),
@@ -338,15 +345,12 @@ async fn me_by_email() {
 
 #[tokio::test]
 async fn admin_not_member_404() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"bob","role":"admin"}]"#,
-        ))),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"bob","role":"admin"}]"#,
+    )));
     let error = member_me(
         &fake,
         member_request("team-a", Some("admin-user"), Some("admin@example.com")),
@@ -356,23 +360,20 @@ async fn admin_not_member_404() {
     assert_detail_error(
         &error,
         StatusCode::NOT_FOUND,
-        &not_a_member("admin-user", "team-a"),
+        "User user_id=admin-user is not a member of team_id=team-a.",
     );
     assert_eq!(fake.calls(), ["team:team-a".to_owned()]);
 }
 
 #[tokio::test]
 async fn me_no_membership_defaults() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            Some("Alpha"),
-            r#"[{"user_id":"alice","role":"user"}]"#,
-        ))),
-        user_row: Some(user_row(r#"{"user_id":"alice"}"#)),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        Some("Alpha"),
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.user_row = Some(user_row(r#"{"user_id":"alice"}"#));
     let response = member_me(&fake, member_request("team-a", Some("alice"), None))
         .await
         .unwrap();
@@ -388,22 +389,19 @@ async fn me_no_membership_defaults() {
 
 #[tokio::test]
 async fn me_membership_budget() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"alice","role":"user"}]"#,
-        ))),
-        membership: Some(
-            serde_json::from_str(
-                r#"{"user_id":"alice","team_id":"team-a","budget_id":"member-budget","spend":3.25,"total_spend":9.5,"litellm_budget_table":{"budget_id":"member-budget","max_budget":10,"rpm_limit":7}}"#,
-            )
-            .unwrap(),
-        ),
-        user_row: Some(user_row(r#"{"user_id":"alice"}"#)),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.membership = Some(
+        serde_json::from_str(
+            r#"{"user_id":"alice","team_id":"team-a","budget_id":"member-budget","spend":3.25,"total_spend":9.5,"litellm_budget_table":{"budget_id":"member-budget","max_budget":10,"rpm_limit":7}}"#,
+        )
+        .unwrap(),
+    );
+    fake.user_row = Some(user_row(r#"{"user_id":"alice"}"#));
     let response = member_me(&fake, member_request("team-a", Some("alice"), None))
         .await
         .unwrap();
@@ -421,16 +419,13 @@ async fn me_membership_budget() {
 
 #[tokio::test]
 async fn me_missing_user_email() {
-    let fake = Fake {
-        connected: true,
-        team: Some(cached(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"alice","role":"user"}]"#,
-        ))),
-        user_row: Some(user_row(r#"{"user_id":"alice","user_email":null}"#)),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.team = Some(cached(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"alice","role":"user"}]"#,
+    )));
+    fake.user_row = Some(user_row(r#"{"user_id":"alice","user_email":null}"#));
     let response = member_me(&fake, member_request("team-a", Some("alice"), None))
         .await
         .unwrap();
@@ -458,16 +453,13 @@ async fn block_no_db_500() {
 
 #[tokio::test]
 async fn block_missing_team_404() {
-    let fake = Fake {
-        connected: true,
-        ..Fake::default()
-    };
+    let fake = Fake::database();
     let caller = auth(r#"{"user_id":"admin","user_role":"proxy_admin"}"#);
     let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
     assert_detail_error(
         &error,
         StatusCode::NOT_FOUND,
-        &team_not_found_for_block("team-a"),
+        "Team not found, passed team_id=team-a",
     );
     assert_eq!(fake.calls(), ["record:team-a".to_owned()]);
 }
@@ -479,14 +471,11 @@ async fn block_scoped_admin() {
         None,
         r#"[{"user_id":"team-admin","role":"admin"}]"#,
     ));
-    let fake = Fake {
-        connected: true,
-        record: Some(team.clone()),
-        updated: Some(row(
-            r#"{"team_id":"team-a","blocked":true,"members_with_roles":[{"user_id":"team-admin","role":"admin"}]}"#,
-        )),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.record = Some(team.clone());
+    fake.updated = Some(row(
+        r#"{"team_id":"team-a","blocked":true,"members_with_roles":[{"user_id":"team-admin","role":"admin"}]}"#,
+    ));
     let caller = auth(r#"{"user_id":"team-admin","user_role":"internal_user"}"#);
     let response = set_block(&fake, &caller, "team-a", true).await.unwrap();
     assert_eq!(
@@ -503,15 +492,12 @@ async fn block_scoped_admin() {
 
 #[tokio::test]
 async fn block_denied() {
-    let fake = Fake {
-        connected: true,
-        record: Some(row(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"member","role":"user"}]"#,
-        ))),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.record = Some(row(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"member","role":"user"}]"#,
+    )));
     let caller = auth(r#"{"user_id":"member","user_role":"internal_user"}"#);
     let error = set_block(&fake, &caller, "team-a", true).await.unwrap_err();
     assert_eq!(error.status, StatusCode::FORBIDDEN);
@@ -533,18 +519,15 @@ async fn block_denied() {
 
 #[tokio::test]
 async fn unblock_scoped_admin() {
-    let fake = Fake {
-        connected: true,
-        record: Some(row(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"team-admin","role":"admin"}]"#,
-        ))),
-        updated: Some(row(
-            r#"{"team_id":"team-a","blocked":false,"members_with_roles":[{"user_id":"team-admin","role":"admin"}]}"#,
-        )),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.record = Some(row(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"team-admin","role":"admin"}]"#,
+    )));
+    fake.updated = Some(row(
+        r#"{"team_id":"team-a","blocked":false,"members_with_roles":[{"user_id":"team-admin","role":"admin"}]}"#,
+    ));
     let caller = auth(r#"{"user_id":"team-admin","user_role":"internal_user"}"#);
     let response = set_block(&fake, &caller, "team-a", false).await.unwrap();
     assert_eq!(
@@ -561,15 +544,12 @@ async fn unblock_scoped_admin() {
 
 #[tokio::test]
 async fn unblock_denied() {
-    let fake = Fake {
-        connected: true,
-        record: Some(row(&team_json(
-            "team-a",
-            None,
-            r#"[{"user_id":"member","role":"user"}]"#,
-        ))),
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.record = Some(row(&team_json(
+        "team-a",
+        None,
+        r#"[{"user_id":"member","role":"user"}]"#,
+    )));
     let caller = auth(r#"{"user_id":"member","user_role":"internal_user"}"#);
     let error = set_block(&fake, &caller, "team-a", false)
         .await
@@ -633,10 +613,7 @@ async fn available_no_db_400() {
 
 #[tokio::test]
 async fn available_unset_no_user_query() {
-    let fake = Fake {
-        connected: true,
-        ..Fake::default()
-    };
+    let fake = Fake::database();
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
@@ -652,10 +629,7 @@ async fn available_unset_no_user_query() {
 
 #[tokio::test]
 async fn available_empty_missing_user_404() {
-    let fake = Fake {
-        connected: true,
-        ..Fake::default()
-    };
+    let fake = Fake::database();
     let configured: [String; 0] = [];
     let error = list_available_teams(
         &fake,
@@ -672,15 +646,12 @@ async fn available_empty_missing_user_404() {
 
 #[tokio::test]
 async fn available_excludes_memberships() {
-    let fake = Fake {
-        connected: true,
-        user_row: Some(user_row(r#"{"user_id":"alice","teams":["team-b"]}"#)),
-        teams: vec![
-            row(&team_json("team-a", None, "[]")),
-            row(&team_json("team-c", None, "[]")),
-        ],
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.user_row = Some(user_row(r#"{"user_id":"alice","teams":["team-b"]}"#));
+    fake.teams = vec![
+        row(&team_json("team-a", None, "[]")),
+        row(&team_json("team-c", None, "[]")),
+    ];
     let configured = [
         "team-a".to_owned(),
         "team-b".to_owned(),
@@ -713,12 +684,9 @@ async fn available_excludes_memberships() {
 
 #[tokio::test]
 async fn available_missing_rows() {
-    let fake = Fake {
-        connected: true,
-        user_row: Some(user_row(r#"{"user_id":"alice","teams":[]}"#)),
-        teams: vec![row(&team_json("team-a", None, "[]"))],
-        ..Fake::default()
-    };
+    let mut fake = Fake::database();
+    fake.user_row = Some(user_row(r#"{"user_id":"alice","teams":[]}"#));
+    fake.teams = vec![row(&team_json("team-a", None, "[]"))];
     let configured = ["team-a".to_owned(), "team-gone".to_owned()];
     let teams = list_available_teams(
         &fake,

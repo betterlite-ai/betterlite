@@ -38,7 +38,10 @@ where
         Ok(None) | Err(()) => {
             return Err(TeamStateError::detail_error(
                 StatusCode::NOT_FOUND,
-                error::team_not_found(request.team_id),
+                format!(
+                    "Team doesn't exist in db. Team={}. Create team via `/team/new` call.",
+                    request.team_id
+                ),
             ));
         }
     };
@@ -52,7 +55,10 @@ where
     }) else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
-            error::not_a_member(user_id, request.team_id),
+            format!(
+                "User user_id={user_id} is not a member of team_id={}.",
+                request.team_id
+            ),
         ));
     };
     let role = match member.role {

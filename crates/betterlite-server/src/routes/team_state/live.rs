@@ -68,10 +68,6 @@ impl LiveDeps {
             tasks,
         }
     }
-
-    fn store(&self) -> Result<&Arc<PostgresStore>, ()> {
-        self.store.as_ref().ok_or(())
-    }
 }
 
 fn team_lookup(store: &Arc<PostgresStore>, deadline: f64, tasks: TaskTracker) -> TeamLookup {
@@ -137,11 +133,6 @@ fn membership_lookup(
         >::default()))),
         tasks,
     }
-}
-
-fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ()> {
-    let value: JsonData = serde_json::from_str(text).map_err(|_error| ())?;
-    LiteLLMTeamTable::try_from(value).map_err(|_error| ())
 }
 
 async fn read_team_text(
@@ -219,11 +210,14 @@ impl BlockStore for LiveDeps {
     }
 
     async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ()> {
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or(())?;
         let Some(text) = read_team_text(store, RECORD_SQL, team_id).await? else {
             return Ok(None);
         };
-        Ok(Some(decode_team(&text)?))
+        let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
+        Ok(Some(
+            LiteLLMTeamTable::try_from(value).map_err(|_error| ())?,
+        ))
     }
 
     async fn set_blocked(
@@ -231,7 +225,7 @@ impl BlockStore for LiveDeps {
         team_id: &str,
         blocked: bool,
     ) -> Result<Option<LiteLLMTeamTable>, ()> {
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or(())?;
         let client = store.session().await.map_err(|_error| ())?;
         let found = client
             .query_opt(BLOCK_SQL, &[&team_id, &blocked])
@@ -241,7 +235,10 @@ impl BlockStore for LiveDeps {
             return Ok(None);
         };
         let text: String = row.try_get(0).map_err(|_error| ())?;
-        Ok(Some(decode_team(&text)?))
+        let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
+        Ok(Some(
+            LiteLLMTeamTable::try_from(value).map_err(|_error| ())?,
+        ))
     }
 
     async fn allowed(&self, caller: &UserAPIKeyAuth, team: &TeamBase<String>) -> Result<bool, ()> {
@@ -269,7 +266,7 @@ impl AvailableReads for LiveDeps {
         let Some(user_id) = user_id else {
             return Ok(None);
         };
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or(())?;
         let client = store.session().await.map_err(|_error| ())?;
         let repository = UserRepository {
             db: Some(&client),
@@ -280,7 +277,7 @@ impl AvailableReads for LiveDeps {
     }
 
     async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ()> {
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or(())?;
         let client = store.session().await.map_err(|_error| ())?;
         let ids: Vec<String> = team_ids.to_vec();
         let rows = client
@@ -290,7 +287,8 @@ impl AvailableReads for LiveDeps {
         let mut teams = Vec::with_capacity(rows.len());
         for row in &rows {
             let text: String = row.try_get(0).map_err(|_error| ())?;
-            teams.push(decode_team(&text)?);
+            let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
+            teams.push(LiteLLMTeamTable::try_from(value).map_err(|_error| ())?);
         }
         Ok(teams)
     }

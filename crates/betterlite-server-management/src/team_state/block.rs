@@ -25,7 +25,7 @@ where
     else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
-            error::team_not_found_for_block(team_id),
+            format!("Team not found, passed team_id={team_id}"),
         ));
     };
     let allowed = store

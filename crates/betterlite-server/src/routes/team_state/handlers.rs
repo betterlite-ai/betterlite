@@ -8,7 +8,6 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_management::team_request_contracts::membership::TeamMemberInfoResponse;
-use betterlite_server_management::team_request_contracts::metadata::TeamMetadataSchemaResponse;
 use betterlite_server_management::team_state::available::{
     AvailableTeamsRequest, list_available_teams,
 };
@@ -18,7 +17,6 @@ use betterlite_server_management::team_state::error::TeamStateError;
 use betterlite_server_management::team_state::member_me::{
     MemberMeRequest, member_me as read_own_membership,
 };
-use betterlite_server_management::team_state::metadata::metadata_schema as read_metadata_schema;
 use betterlite_server_management::team_state::request::BlockTeamRequest;
 use betterlite_server_management::team_state::response::TeamBlockResponse;
 
@@ -73,13 +71,6 @@ pub(crate) async fn set_block(
     })
     .await?;
     Ok(Json(response))
-}
-
-// GET /team/metadata_schema: advisory data with authentication but no target lookup and no wrapper
-pub(crate) async fn metadata_schema(
-    State(routes): State<TeamStateRoutes>,
-) -> Json<TeamMetadataSchemaResponse> {
-    Json(read_metadata_schema(&routes.metadata))
 }
 
 // GET /team/available: the configured list filtered by the caller's teams, with no wrapper

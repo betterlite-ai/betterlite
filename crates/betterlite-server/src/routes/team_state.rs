@@ -2,7 +2,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use axum::Extension;
+use axum::Json;
 use axum::Router;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,6 +15,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
 use betterlite_server_management::team_request_contracts::metadata::TeamMetadataFieldSchema;
 use betterlite_server_management::team_state::error::{TeamStateBody, TeamStateError};
+use betterlite_server_management::team_state::metadata::metadata_schema as read_metadata_schema;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
@@ -66,7 +69,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route("/team/{team_id}/members/me", get(handlers::member_me))
         .route("/team/block", post(handlers::set_block))
         .route("/team/unblock", post(handlers::set_block))
-        .route("/team/metadata_schema", get(handlers::metadata_schema))
+        .route(
+            "/team/metadata_schema",
+            get(|State(routes): State<TeamStateRoutes>| async move {
+                Json(read_metadata_schema(&routes.metadata))
+            }),
+        )
         .route("/team/available", get(handlers::available_teams))
         .with_state(routes)
 }
