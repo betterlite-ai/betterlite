@@ -206,6 +206,7 @@ impl ResetMembershipDb for PostgresMemberResets {
 struct NoTeamCache;
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl TeamCache for NoTeamCache {
     async fn read_team(
         &self,
@@ -250,6 +251,7 @@ impl TeamCache for NoTeamCache {
 struct NoPermissionCache;
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl ObjectPermissionCache for NoPermissionCache {
     async fn read(&self, _key: &str) -> PermissionAnswer {
         Ok(None)

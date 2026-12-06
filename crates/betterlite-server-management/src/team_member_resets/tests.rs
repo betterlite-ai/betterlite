@@ -70,6 +70,7 @@ async fn team_scope_denied() {
         .expect_err("not an admin");
     assert_eq!(error.status(), Some(403));
     assert!(matches!(error, ResetError::AccessDenied));
+    assert_eq!(*harness.access.calls.lock().unwrap(), 1);
     assert!(harness.db.member_reads.lock().unwrap().is_empty());
 }
 
@@ -77,7 +78,13 @@ async fn team_scope_denied() {
 async fn member_missing() {
     let harness = Harness::new(
         Some(team_object("t", None).expect("the test team row")),
-        None,
+        Some(membership_object(
+            "u",
+            "other",
+            Some(Decimal::ZERO),
+            None,
+            None,
+        )),
     );
     let error = harness
         .spend(&admin(), "t", "u", ResetTarget::Number(Decimal::ZERO))
@@ -187,7 +194,10 @@ async fn above_current_spend() {
         .await
         .expect_err("past the tracked spend");
     assert_eq!(error.status(), Some(400));
-    assert!(error.to_string().contains("must be <= current spend"));
+    assert_eq!(
+        error.to_string(),
+        "reset_to (11.0) must be <= current spend (10.0)"
+    );
 }
 
 #[tokio::test]
@@ -198,7 +208,7 @@ async fn above_budget() {
         .await
         .expect_err("past the member budget");
     assert_eq!(error.status(), Some(400));
-    assert!(error.to_string().contains("must be <= budget"));
+    assert_eq!(error.to_string(), "reset_to (5.0) must be <= budget (4.0)");
 }
 
 #[tokio::test]
@@ -369,6 +379,28 @@ async fn spend_cache_failure_committed() {
         *harness.invalidation.counter.lock().unwrap(),
         Some(amount("2"))
     );
+}
+
+#[tokio::test]
+async fn write_failure_surfaces() {
+    let harness = Harness {
+        db: FakeDb::new(Some(membership_object(
+            "u",
+            "t",
+            Some(amount("5")),
+            None,
+            None,
+        )))
+        .failing_writes(),
+        ..harness_with_membership("5", None)
+    };
+    let error = harness
+        .spend(&admin(), "t", "u", ResetTarget::Number(amount("2")))
+        .await
+        .expect_err("the injected write failure");
+    assert_eq!(error.status(), None);
+    assert!(matches!(error, ResetError::Database { .. }));
+    assert!(harness.invalidation.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -567,6 +599,20 @@ async fn postgres_pinned_rows() {
         Some("default-1")
     );
     assert_eq!(harness.spend("t", "u").await.to_bits(), 2.0_f64.to_bits());
+    let missing = FakeDefaults::new(Some("missing-9"));
+    let dangling = super::service::MemberResets {
+        database: Some(&resets),
+        teams: &resets,
+        access: &access,
+        defaults: &missing,
+        invalidation: &invalidation,
+    };
+    let disconnected = dangling
+        .reset_budget(&caller, "t", "u")
+        .await
+        .expect("a dangling default disconnects");
+    assert_eq!(disconnected.budget_id, None);
+    assert_eq!(harness.budget_id("t", "u").await, None);
     harness.close().await;
 }
 
