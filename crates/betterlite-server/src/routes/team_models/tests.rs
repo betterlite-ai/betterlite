@@ -181,11 +181,11 @@ async fn declared_failures_keep_the_detail_body() {
     })
     .into_response();
     assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
-    let body = to_bytes(not_found.into_body(), usize::MAX)
+    let missing_body = to_bytes(not_found.into_body(), usize::MAX)
         .await
         .expect("the body");
     assert_eq!(
-        body.as_ref(),
+        missing_body.as_ref(),
         br#"{"detail":{"error":"Team not found, passed team_id=team-1"}}"#
     );
 }

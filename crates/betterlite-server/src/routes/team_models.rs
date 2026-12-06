@@ -9,6 +9,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -21,7 +22,7 @@ use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_models::decode::decode_request;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
 use betterlite_server_management::team_models::service::{team_model_add, team_model_delete};
-use betterlite_server_management::team_models::store::{PostgresTeamModels, TeamModelStore};
+use betterlite_server_management::team_models::store::PostgresTeamModels;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -103,17 +104,7 @@ async fn run(
     let effects = NoEffects;
     let deps: ManagementDeps<'_, NoEffects, NoEffects, NoEffects> =
         no_effect_deps(&body_settings, &limits, &effects, &auth);
-    let call = ManagementCall {
-        function_name: match operation {
-            Operation::Add => "team_model_add",
-            Operation::Delete => "team_model_delete",
-        },
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_auth.as_ref(),
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let call = management_call(operation, source_auth.as_ref());
     let store = state
         .database
         .as_deref()
@@ -121,7 +112,7 @@ async fn run(
     // B734 does not install an AuthInvalidation in ServerState yet; docs/deviations/B814.yaml records it
     let cache = UnwiredTeamCache;
     management_endpoint_wrapper(call, deps, async move {
-        let database = store.as_ref().map(|found| found as &dyn TeamModelStore);
+        let database = store.as_ref();
         let result = match operation {
             Operation::Add => team_model_add(database, access, &cache, &caller, &request).await,
             Operation::Delete => {
@@ -153,6 +144,24 @@ impl Operation {
         } else {
             Self::Delete
         }
+    }
+}
+
+// The wrapper's call record: the LiteLLM function name and the auth the effects read
+fn management_call(
+    operation: Operation,
+    source_auth: Option<&UserAPIKeyAuth>,
+) -> ManagementCall<'_> {
+    ManagementCall {
+        function_name: match operation {
+            Operation::Add => "team_model_add",
+            Operation::Delete => "team_model_delete",
+        },
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: source_auth,
+        parent_otel_span: None,
+        http_request: None,
     }
 }
 

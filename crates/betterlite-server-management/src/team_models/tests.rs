@@ -45,34 +45,34 @@ async fn append(
     team.fields.base.models
 }
 
+async fn denied_add(
+    store: Option<&FakeStore>,
+    caller: &TeamCaller,
+    cache: &FakeCache,
+) -> TeamModelsError {
+    team_model_add(
+        store,
+        Some(&access(None)),
+        cache,
+        caller,
+        &request(&["gpt-4"]),
+    )
+    .await
+    .unwrap_err()
+}
+
 #[tokio::test]
 async fn database_then_target_then_scope() {
     let denied = plain_user();
     let cache = FakeCache::working();
-    let absent = FakeStore::absent("team-1");
-    let missing = team_model_add(
-        None,
-        Some(&access(None)),
-        &cache,
-        &denied,
-        &request(&["gpt-4"]),
-    )
-    .await
-    .unwrap_err();
+    let missing = denied_add(None, &denied, &cache).await;
     assert!(matches!(missing, TeamModelsError::NoDatabase));
     assert_eq!(missing.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(missing.to_string(), "No db connected");
 
     // the target is read before the caller's scope, so a missing team is 404 even for a denied caller
-    let not_found = team_model_add(
-        Some(&absent),
-        Some(&access(None)),
-        &cache,
-        &denied,
-        &request(&["gpt-4"]),
-    )
-    .await
-    .unwrap_err();
+    let absent = FakeStore::absent("team-1");
+    let not_found = denied_add(Some(&absent), &denied, &cache).await;
     assert!(matches!(not_found, TeamModelsError::TeamNotFound { .. }));
     assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
     assert_eq!(
@@ -81,15 +81,7 @@ async fn database_then_target_then_scope() {
     );
 
     let present = FakeStore::with_models("team-1", Some(strings(&["existing"])));
-    let forbidden = team_model_add(
-        Some(&present),
-        Some(&access(None)),
-        &cache,
-        &denied,
-        &request(&["gpt-4"]),
-    )
-    .await
-    .unwrap_err();
+    let forbidden = denied_add(Some(&present), &denied, &cache).await;
     assert!(matches!(forbidden, TeamModelsError::Forbidden));
     assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
     assert_eq!(

@@ -10,8 +10,8 @@ use crate::team_models::request::TeamModelsRequest;
 use crate::team_models::store::TeamModelStore;
 
 // POST /team/model/add: database, target, access, then the append
-pub async fn team_model_add(
-    store: Option<&dyn TeamModelStore>,
+pub async fn team_model_add<S: TeamModelStore + ?Sized>(
+    store: Option<&S>,
     access: Option<&TeamAccess>,
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
@@ -33,8 +33,8 @@ pub async fn team_model_add(
 }
 
 // The service BYOK writers call once the caller is already allowed to write the team.
-pub async fn append_team_models(
-    store: &dyn TeamModelStore,
+pub async fn append_team_models<S: TeamModelStore + ?Sized>(
+    store: &S,
     cache: &dyn TeamObjectCache,
     team_id: &str,
     models: &[String],
@@ -48,8 +48,8 @@ pub async fn append_team_models(
 }
 
 // POST /team/model/delete: the read/filter/write snapshot, never the append SQL's atomic merge
-pub async fn team_model_delete(
-    store: Option<&dyn TeamModelStore>,
+pub async fn team_model_delete<S: TeamModelStore + ?Sized>(
+    store: Option<&S>,
     access: Option<&TeamAccess>,
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
@@ -77,8 +77,8 @@ pub async fn team_model_delete(
     Ok(written)
 }
 
-async fn load_team(
-    store: &dyn TeamModelStore,
+async fn load_team<S: TeamModelStore + ?Sized>(
+    store: &S,
     team_id: &str,
 ) -> Result<LiteLLMTeamTable, TeamModelsError> {
     let row = store

@@ -113,6 +113,7 @@ impl TeamModelStore for FakeStore {
             };
             row.models = Some(union(base, models));
         }
+        drop(guard);
         Ok(())
     }
 
@@ -129,11 +130,13 @@ impl TeamModelStore for FakeStore {
         let Some(row) = guard.as_mut() else {
             return Ok(None);
         };
-        if let Some(models) = models {
-            row.models = Some(models.to_vec());
+        if let Some(granted) = models {
+            row.models = Some(granted.to_vec());
         }
+        let written = record(&self.team_id, row);
+        drop(guard);
         self.touches.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(record(&self.team_id, row)))
+        Ok(Some(written))
     }
 }
 

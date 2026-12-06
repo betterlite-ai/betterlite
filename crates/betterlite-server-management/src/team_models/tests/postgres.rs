@@ -89,6 +89,27 @@ async fn insert_team(
         .unwrap();
 }
 
+async fn seed_relations(pool: &Pool) {
+    let client = pool.get().await.unwrap();
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by")
+                VALUES (7, '{}'::jsonb, 'creator', 'editor')"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id") VALUES ('op-1')"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    insert_team(&client, "team-1", Some(&["a"]), Some(7_i32), Some("op-1")).await;
+    drop(client);
+}
+
 async fn stored_models(client: &Client, team_id: &str) -> Option<Vec<String>> {
     let rows = client
         .query_opt(
@@ -122,10 +143,10 @@ async fn concurrent_appends() {
     );
     left.unwrap();
     right.unwrap();
-    let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").await.unwrap();
+    let reader = pool.get().await.unwrap();
+    let found = stored_models(&reader, "team-1").await.unwrap();
     assert_eq!(sorted(found), strings(&["alpha", "beta", "existing"]));
-    drop(client);
+    drop(reader);
     close(fixture, pool).await;
 }
 
@@ -133,24 +154,7 @@ async fn concurrent_appends() {
 async fn writer_refresh_relations() {
     let (fixture, pool) = database().await;
     let pg = store(&pool);
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            r#"INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by")
-                VALUES (7, '{}'::jsonb, 'creator', 'editor')"#,
-            &[],
-        )
-        .await
-        .unwrap();
-    client
-        .execute(
-            r#"INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id") VALUES ('op-1')"#,
-            &[],
-        )
-        .await
-        .unwrap();
-    insert_team(&client, "team-1", Some(&["a"]), Some(7), Some("op-1")).await;
-    drop(client);
+    seed_relations(&pool).await;
     let team_models = PostgresTeamModels { store: &pg };
     let cache = FakeCache::working();
     let team = team_model_add(
@@ -182,7 +186,7 @@ async fn writer_refresh_relations() {
         .unwrap();
     let model_id: Option<i32> = row.get(0);
     let permission: Option<String> = row.get(1);
-    assert_eq!(model_id, Some(7));
+    assert_eq!(model_id, Some(7_i32));
     assert_eq!(permission.as_deref(), Some("op-1"));
     drop(client);
     close(fixture, pool).await;
@@ -265,10 +269,10 @@ async fn append_partial_write() {
     .await
     .unwrap_err();
     assert!(matches!(error, TeamModelsError::TeamNotFound { .. }));
-    let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").await.unwrap();
+    let reader = pool.get().await.unwrap();
+    let found = stored_models(&reader, "team-1").await.unwrap();
     assert_eq!(sorted(found), strings(&["existing", "new"]));
-    drop(client);
+    drop(reader);
     assert!(cache.seen().is_none());
     close(fixture, pool).await;
 }
@@ -297,11 +301,11 @@ async fn delete_snapshot_race() {
     .await
     .unwrap();
     assert!(team.fields.base.models.is_empty());
-    let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").await.unwrap();
+    let reader = pool.get().await.unwrap();
+    let found = stored_models(&reader, "team-1").await.unwrap();
     assert!(found.is_empty());
     assert!(!found.contains(&String::from("late")));
-    drop(client);
+    drop(reader);
     close(fixture, pool).await;
 }
 
@@ -324,12 +328,12 @@ async fn delete_all_occurrences() {
     .await
     .unwrap();
     assert_eq!(team.fields.base.models, strings(&["b", "c"]));
-    let client = pool.get().await.unwrap();
+    let reader = pool.get().await.unwrap();
     assert_eq!(
-        stored_models(&client, "team-1").await.unwrap(),
+        stored_models(&reader, "team-1").await.unwrap(),
         strings(&["b", "c"])
     );
-    drop(client);
+    drop(reader);
     close(fixture, pool).await;
 }
 
@@ -352,12 +356,12 @@ async fn delete_last_grant() {
     .await
     .unwrap();
     assert!(team.fields.base.models.is_empty());
-    let client = pool.get().await.unwrap();
+    let reader = pool.get().await.unwrap();
     assert_eq!(
-        stored_models(&client, "team-1").await.unwrap(),
+        stored_models(&reader, "team-1").await.unwrap(),
         Vec::<String>::new()
     );
-    drop(client);
+    drop(reader);
     let appended = append_team_models(&team_models, &cache, "team-1", &strings(&["x"]), Utc::now())
         .await
         .unwrap();
