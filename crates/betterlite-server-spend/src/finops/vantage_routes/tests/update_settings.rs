@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -25,7 +27,7 @@ async fn update_settings_changes_only_the_given_field() {
         Some("https://api.vantage.sh"),
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"api_key":"new-key-123456"}"#;
@@ -48,7 +50,7 @@ async fn update_settings_replaces_the_base_url() {
         Some("https://api.vantage.sh"),
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"base_url":"https://eu.vantage.sh"}"#;
@@ -64,7 +66,7 @@ async fn update_settings_replaces_the_base_url() {
 async fn update_settings_before_init_returns_404() {
     let store = FakeStore::empty();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"base_url":"https://eu.vantage.sh"}"#;
@@ -85,7 +87,7 @@ async fn update_settings_accepts_an_explicit_empty_base_url() {
         Some("https://api.vantage.sh"),
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"base_url":""}"#;
@@ -103,7 +105,7 @@ async fn update_settings_fills_a_missing_credential_with_an_empty_one() {
         Some("https://api.vantage.sh"),
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"base_url":"https://eu.vantage.sh"}"#;

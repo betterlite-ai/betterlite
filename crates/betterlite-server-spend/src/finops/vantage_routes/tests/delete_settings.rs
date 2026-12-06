@@ -34,7 +34,7 @@ async fn delete_settings_removes_the_row_and_general_callbacks() {
         Some("https://api.vantage.sh"),
     ));
     let loggers = registered_loggers();
-    let app = app(Some(store.clone()), Arc::clone(&loggers));
+    let app = app(Some(Arc::clone(&store)), Arc::clone(&loggers));
     let reply = call(app, with_caller(delete_request(), Some(&admin()))).await;
     assert_eq!(reply.status, StatusCode::OK);
     let response: VantageInitResponse = reply.json();
@@ -50,7 +50,7 @@ async fn delete_settings_removes_the_row_and_general_callbacks() {
 async fn delete_settings_returns_404_when_absent_and_keeps_callbacks() {
     let store = FakeStore::empty();
     let loggers = registered_loggers();
-    let app = app(Some(store.clone()), Arc::clone(&loggers));
+    let app = app(Some(Arc::clone(&store)), Arc::clone(&loggers));
     let reply = call(app, with_caller(delete_request(), Some(&admin()))).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(reply.detail_error(), "Vantage settings not found");

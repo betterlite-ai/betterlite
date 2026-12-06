@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 
 use super::support::FakeStore;
@@ -21,7 +23,7 @@ const API_KEY_MESSAGE: &str =
 const TOKEN_MESSAGE: &str =
     "Failed to decrypt Vantage integration token. Check your salt key configuration.";
 
-fn configured_store() -> std::sync::Arc<FakeStore> {
+fn configured_store() -> Arc<FakeStore> {
     FakeStore::with_settings(settings(
         Some("key-123456789"),
         Some("token-123456789"),

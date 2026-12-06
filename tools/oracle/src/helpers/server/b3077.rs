@@ -28,6 +28,7 @@ use betterlite_server_spend::finops::vantage_routes::{
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -85,11 +86,8 @@ struct Row {
 impl Row {
     fn settings(&self) -> VantageSettings {
         VantageSettings {
-            api_key: self.api_key.clone().map(secrecy::SecretString::from),
-            integration_token: self
-                .integration_token
-                .clone()
-                .map(secrecy::SecretString::from),
+            api_key: self.api_key.clone().map(SecretString::from),
+            integration_token: self.integration_token.clone().map(SecretString::from),
             base_url: self.base_url.clone(),
         }
     }
@@ -198,8 +196,8 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     let context = caller(&call.caller.user_role);
     let (status, body) = send(app, route_request(call, &context)?).await?;
     let mut after = None;
-    if let Some(memory) = &memory {
-        after = Some(after_view(memory).await?);
+    if let Some(settings_store) = &memory {
+        after = Some(after_view(settings_store).await?);
     }
     Ok(json!({
         "status": status.as_u16(),

@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -20,7 +22,7 @@ use crate::finops::vantage::store::VantageCallbackList;
 async fn init_settings_stores_both_credentials() {
     let store = FakeStore::empty();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"api_key":"key-123456789","integration_token":"token-123456789"}"#;
@@ -44,7 +46,7 @@ async fn init_settings_stores_both_credentials() {
 async fn init_settings_keeps_the_given_base_url() {
     let store = FakeStore::empty();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"api_key":"key-123456789","integration_token":"token-123456789","base_url":"https://eu.vantage.sh"}"#;

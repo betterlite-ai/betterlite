@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::error::Category;
+use serde_json::{Deserializer, error::Category};
 use serde_path_to_error::Segment;
 
 const FIELD_REQUIRED: &str = "Field required";
@@ -45,7 +45,7 @@ where
     if body.is_empty() {
         return Err(VantageBodyError::Missing);
     }
-    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let mut deserializer = Deserializer::from_slice(body);
     let value = serde_path_to_error::deserialize(&mut deserializer)
         .map_err(|source| VantageBodyError::Body(Box::new(source)))?;
     deserializer

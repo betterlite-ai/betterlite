@@ -150,8 +150,8 @@ pub(crate) fn loggers_with(list: VantageCallbackList) -> Arc<VantageLoggers> {
     Arc::new(loggers)
 }
 
-pub(crate) fn app(store: Option<Arc<FakeStore>>, loggers: Arc<VantageLoggers>) -> Router {
-    let store = store.map(|store| -> Arc<dyn VantageSettingsStore> { store });
+pub(crate) fn app(database: Option<Arc<FakeStore>>, loggers: Arc<VantageLoggers>) -> Router {
+    let store = database.map(|store| -> Arc<dyn VantageSettingsStore> { store });
     router(VantageRoutesState { store, loggers })
 }
 

@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 
 use super::support::FakeStore;
@@ -15,7 +17,7 @@ use super::support::update_request;
 use super::support::with_caller;
 use crate::finops::vantage::store::VantageCallbackList;
 
-fn configured_store() -> std::sync::Arc<FakeStore> {
+fn configured_store() -> Arc<FakeStore> {
     FakeStore::with_settings(settings(
         Some("key-123456789"),
         Some("token-123456789"),

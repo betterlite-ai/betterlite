@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Deserialize;
@@ -20,7 +22,7 @@ use crate::finops::vantage::store::VantageCallbackList;
 const VALID_INIT: &str = r#"{"api_key":"key-123456789","integration_token":"token-123456789"}"#;
 const VALID_UPDATE: &str = r#"{"base_url":"https://eu.vantage.sh"}"#;
 
-fn configured_store() -> std::sync::Arc<FakeStore> {
+fn configured_store() -> Arc<FakeStore> {
     FakeStore::with_settings(settings(
         Some("key-123456789"),
         Some("token-123456789"),
@@ -97,7 +99,7 @@ async fn auth_precedes_body_validation() {
 async fn auth_update_rejects_admin_view_role() {
     let store = configured_store();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let reply = call(
@@ -117,7 +119,7 @@ async fn auth_update_rejects_admin_view_role() {
 async fn auth_init_rejects_admin_view_role() {
     let store = FakeStore::empty();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let reply = call(
@@ -137,7 +139,7 @@ async fn auth_init_rejects_admin_view_role() {
 async fn auth_delete_rejects_admin_view_role() {
     let store = configured_store();
     let loggers = loggers_with(VantageCallbackList::Callbacks);
-    let app = app(Some(store.clone()), loggers.clone());
+    let app = app(Some(Arc::clone(&store)), Arc::clone(&loggers));
     let reply = call(app, with_caller(delete_request(), Some(&admin_viewer()))).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(

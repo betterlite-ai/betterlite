@@ -65,11 +65,11 @@ pub(super) async fn update_settings(
         .store
         .as_deref()
         .ok_or(VantageRoutesError::DbNotConnected)?;
-    let current = store
+    let existing = store
         .load()
         .await
         .map_err(|source| VantageRoutesError::store(UPDATE_FAILED, source))?;
-    let Some(current) = current else {
+    let Some(current) = existing else {
         return Err(VantageRoutesError::UpdateNotFound);
     };
     let write = merge_update(&request, &current);
@@ -161,8 +161,8 @@ fn merge_update(
     }
 }
 
-fn settings_view(settings: Option<&VantageSettings>) -> VantageSettingsView {
-    let Some(settings) = settings else {
+fn settings_view(stored: Option<&VantageSettings>) -> VantageSettingsView {
+    let Some(settings) = stored else {
         return unconfigured_view();
     };
     if settings.api_key.is_none()

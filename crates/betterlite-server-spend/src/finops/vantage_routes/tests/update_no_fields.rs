@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 
 use super::support::FakeStore;
@@ -22,7 +24,7 @@ async fn update_no_fields_returns_400() {
         None,
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let reply = call(app, with_caller(update_request("{}"), Some(&admin()))).await;
@@ -35,7 +37,7 @@ async fn update_no_fields_returns_400() {
 async fn update_no_fields_precedes_the_missing_settings_check() {
     let store = FakeStore::empty();
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let reply = call(app, with_caller(update_request("{}"), Some(&admin()))).await;
@@ -52,7 +54,7 @@ async fn update_explicit_nulls_count_as_no_fields() {
         None,
     ));
     let app = app(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         loggers_with(VantageCallbackList::Success),
     );
     let body = r#"{"api_key":null,"integration_token":null,"base_url":null}"#;

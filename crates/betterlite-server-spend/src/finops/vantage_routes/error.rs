@@ -47,7 +47,7 @@ pub(super) enum VantageRoutesError {
     Store {
         message: &'static str,
         #[source]
-        source: VantageStoreError,
+        source: Box<VantageStoreError>,
     },
 }
 
@@ -57,7 +57,10 @@ impl VantageRoutesError {
         if let VantageStoreError::Settings(SettingsRowError::Decrypt { field }) = &source {
             return Self::Decrypt { field: *field };
         }
-        Self::Store { message, source }
+        Self::Store {
+            message,
+            source: Box::new(source),
+        }
     }
 }
 

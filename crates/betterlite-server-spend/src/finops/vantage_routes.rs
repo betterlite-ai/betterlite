@@ -54,12 +54,12 @@ impl VantageRoutesState {
     // The composition root's form: the shared database, its replica flags and the resolved cipher.
     #[must_use]
     pub fn database(
-        store: Option<Arc<PostgresStore>>,
+        database: Option<Arc<PostgresStore>>,
         availability: Availability,
         cipher: CipherSettings,
         loggers: Arc<VantageLoggers>,
     ) -> Self {
-        let store = store.map(|store| -> Arc<dyn VantageSettingsStore> {
+        let store = database.map(|store| -> Arc<dyn VantageSettingsStore> {
             Arc::new(DatabaseVantageSettings::new(store, availability, cipher))
         });
         Self { store, loggers }
