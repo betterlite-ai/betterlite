@@ -497,7 +497,7 @@ enum LegacyScopeCase {
 
 // the legacy scope rules, one case per caller and query
 async fn assert_legacy_scope(users: &UserLookup, fixture: &Fixture) {
-    let cases = [
+    let cases = vec![
         (regular("u1"), None, LegacyScopeCase::Teams(vec!["shared"])),
         (
             regular("u1"),
@@ -524,7 +524,8 @@ async fn assert_legacy_scope(users: &UserLookup, fixture: &Fixture) {
             None,
             LegacyScopeCase::Teams(vec!["outside", "shared"]),
         ),
-    ];
+    ]
+    .into_boxed_slice();
     for (caller, user_id, outcome) in cases {
         run_legacy_scope_case(users, fixture, &caller, user_id, outcome).await;
     }
@@ -940,21 +941,31 @@ async fn ui_query_error() {
 
 #[test]
 fn pydantic_integer_reads_python_int_text() {
-    assert_eq!(pydantic_integer("5"), Some(5));
-    assert_eq!(pydantic_integer(" 5 "), Some(5));
-    assert_eq!(pydantic_integer("-5"), Some(-5));
-    assert_eq!(pydantic_integer("+5.0"), Some(5));
-    assert_eq!(pydantic_integer("1_0"), Some(10));
-    assert_eq!(pydantic_integer("1_0_0.00"), Some(100));
-    assert_eq!(pydantic_integer("-9223372036854775808"), Some(i64::MIN));
-    assert_eq!(pydantic_integer("5.5"), None);
-    assert_eq!(pydantic_integer("5."), None);
-    assert_eq!(pydantic_integer(".5"), None);
-    assert_eq!(pydantic_integer(".0"), None);
-    assert_eq!(pydantic_integer("abc"), None);
-    assert_eq!(pydantic_integer("_5"), None);
-    assert_eq!(pydantic_integer("5_"), None);
-    assert_eq!(pydantic_integer("1__0"), None);
-    assert_eq!(pydantic_integer("--5"), None);
-    assert_eq!(pydantic_integer("99999999999999999999"), None);
+    let accepted = [
+        ("5", 5),
+        (" 5 ", 5),
+        ("-5", -5),
+        ("+5.0", 5),
+        ("1_0", 10),
+        ("1_0_0.00", 100),
+        ("-9223372036854775808", i64::MIN),
+    ];
+    for (text, expected) in accepted {
+        assert_eq!(pydantic_integer(text), Some(expected), "{text:?}");
+    }
+    let rejected = [
+        "5.5",
+        "5.",
+        ".5",
+        ".0",
+        "abc",
+        "_5",
+        "5_",
+        "1__0",
+        "--5",
+        "99999999999999999999",
+    ];
+    for text in rejected {
+        assert_eq!(pydantic_integer(text), None, "{text:?}");
+    }
 }

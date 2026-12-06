@@ -151,16 +151,16 @@ fn sort_of(params: &V2Params) -> Sort {
         Some("created_at") => Some(SortColumn::CreatedAt),
         Some(_) | None => None,
     };
-    match column {
-        Some(wanted) => Sort {
-            column: wanted,
-            direction: direction_of(&params.sort_order),
-        },
-        None => Sort {
+    column.map_or(
+        Sort {
             column: SortColumn::CreatedAt,
             direction: "desc",
         },
-    }
+        |wanted| Sort {
+            column: wanted,
+            direction: direction_of(&params.sort_order),
+        },
+    )
 }
 
 // sort_order.lower() not in ["asc", "desc"] falls back to asc

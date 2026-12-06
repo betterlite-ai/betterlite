@@ -171,7 +171,7 @@ async fn read_records(
         let text: String = row.try_get(0).map_err(backend)?;
         let record = TeamRecord::parse(text.as_bytes())
             .map_err(TeamListQueryError::from)?
-            .ok_or(TeamListQueryError::from(TeamRecordError::NotAnObject))?;
+            .ok_or_else(|| TeamListQueryError::from(TeamRecordError::NotAnObject))?;
         records.push(record);
     }
     Ok(records)

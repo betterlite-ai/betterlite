@@ -166,12 +166,12 @@ async fn managed_list(
         http_request: None,
     };
     match params {
-        ManagedParams::V2(params) => {
-            let page = list_team_v2(lookup, &auth, client, &params);
+        ManagedParams::V2(list_params) => {
+            let page = list_team_v2(lookup, &auth, client, &list_params);
             teams_response(managed_route(call, &auth, page).await)
         }
-        ManagedParams::Legacy(params) => {
-            let page = list_team(lookup, &auth, client, &params);
+        ManagedParams::Legacy(list_params) => {
+            let page = list_team(lookup, &auth, client, &list_params);
             teams_response(managed_route(call, &auth, page).await)
         }
     }
@@ -259,7 +259,7 @@ fn internal_error() -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
-fn status_of(code: u16) -> StatusCode {
+const fn status_of(code: u16) -> StatusCode {
     match code {
         400 => StatusCode::BAD_REQUEST,
         401 => StatusCode::UNAUTHORIZED,

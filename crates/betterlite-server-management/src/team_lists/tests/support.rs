@@ -175,10 +175,7 @@ fn text_array(values: &[&str]) -> String {
 }
 
 fn text_array_or_null(values: Option<&[&str]>) -> String {
-    match values {
-        Some(values) => text_array(values),
-        None => String::from("NULL"),
-    }
+    values.map_or_else(|| String::from("NULL"), text_array)
 }
 
 pub(super) fn user_insert(user_id: &str, teams: &[&str]) -> String {
@@ -282,7 +279,7 @@ impl LogBuffer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8(bytes).unwrap()
     }
 }
 

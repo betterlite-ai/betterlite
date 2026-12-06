@@ -37,7 +37,7 @@ pub enum TeamListError {
 
 impl TeamListError {
     #[must_use]
-    pub fn rejection(&self) -> Option<&TeamListRejection> {
+    pub const fn rejection(&self) -> Option<&TeamListRejection> {
         match self {
             Self::Query(TeamListQueryError::Rejected(rejection)) => Some(rejection),
             Self::Query(

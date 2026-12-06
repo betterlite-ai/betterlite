@@ -16,7 +16,7 @@ use super::*;
 use crate::routes::tests::{empty_config, state_for};
 
 #[test]
-fn v2_query_binds_defaults_and_the_last_value() {
+fn v2_query_binds_defaults() {
     let defaults = decode_v2_query(None).unwrap();
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 10);
@@ -29,6 +29,10 @@ fn v2_query_binds_defaults_and_the_last_value() {
     assert!(defaults.search.is_none());
     assert!(defaults.sort_by.is_none());
     assert!(defaults.status.is_none());
+}
+
+#[test]
+fn v2_query_binds_the_last_value() {
     // Starlette reads the last value of a repeated query parameter
     let bound = decode_v2_query(Some(
         "page=2&page=3&page_size=25&sort_order=desc&status=deleted&search=abc&user_id=u1&team_id=t1&team_alias=alpha&organization_id=org-1",
@@ -146,21 +150,24 @@ fn legacy_query_binds_both_strings_without_validation() {
 
 #[test]
 fn pydantic_int_binding_accepts_integral_text_only() {
-    assert_eq!(query_int("5"), Some(5));
-    assert_eq!(query_int(" 5 "), Some(5));
-    assert_eq!(query_int("5.000"), Some(5));
-    assert_eq!(query_int("-5.0"), Some(-5));
-    assert_eq!(query_int("5.5"), None);
-    assert_eq!(query_int("5."), None);
-    assert_eq!(query_int(".5"), None);
-    assert_eq!(query_int("abc"), None);
-    assert_eq!(query_int(".0"), None);
-    assert_eq!(query_int("+5.0"), Some(5));
-    assert_eq!(query_int("1_0"), Some(10));
-    assert_eq!(query_int("1_0.00"), Some(10));
-    assert_eq!(query_int("--5"), None);
-    assert_eq!(query_int("99999999999999999999"), Some(i64::MAX));
-    assert_eq!(query_int("-99999999999999999999"), Some(i64::MIN));
+    let accepted = [
+        ("5", 5),
+        (" 5 ", 5),
+        ("5.000", 5),
+        ("-5.0", -5),
+        ("+5.0", 5),
+        ("1_0", 10),
+        ("1_0.00", 10),
+        ("99999999999999999999", i64::MAX),
+        ("-99999999999999999999", i64::MIN),
+    ];
+    for (text, expected) in accepted {
+        assert_eq!(query_int(text), Some(expected), "{text:?}");
+    }
+    let rejected = ["5.5", "5.", ".5", "abc", ".0", "--5"];
+    for text in rejected {
+        assert_eq!(query_int(text), None, "{text:?}");
+    }
 }
 
 #[test]
@@ -233,7 +240,7 @@ async fn managed_route_runs_the_handler_through_the_wrapper() {
     };
     let served: Result<u8, TeamListError> = managed_route(call, &auth, async { Ok(7_u8) }).await;
     assert_eq!(served.unwrap(), 7);
-    let call = ManagementCall {
+    let failed_call = ManagementCall {
         function_name: "list_team_v2",
         request_kwargs: JsonObject::new(),
         data: None,
@@ -241,8 +248,10 @@ async fn managed_route_runs_the_handler_through_the_wrapper() {
         parent_otel_span: None,
         http_request: None,
     };
-    let failed: Result<u8, TeamListError> =
-        managed_route(call, &auth, async { Err(TeamListError::InvalidStatus) }).await;
+    let failed: Result<u8, TeamListError> = managed_route(failed_call, &auth, async {
+        Err(TeamListError::InvalidStatus)
+    })
+    .await;
     assert_eq!(
         failed.unwrap_err().to_string(),
         "Invalid status value. Currently only 'deleted' is supported."
