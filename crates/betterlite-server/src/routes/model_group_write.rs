@@ -91,17 +91,16 @@ impl ModelAccessGroupCache for AbsentAuthCache {
 }
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let write = Arc::new(GroupWriteState {
-        store: cli_writer_store(state),
-        availability: Availability::default(),
-        gate: Mutex::new(()),
-        read_through: state.model_read_through.read_through.clone(),
-    });
     Router::new()
         .route(CREATE_PATH, post(create_route))
         .route(UPDATE_PATH, put(update_route))
         .route(DELETE_PATH, delete(delete_route))
-        .with_state(write)
+        .with_state(Arc::new(GroupWriteState {
+            store: cli_writer_store(state),
+            availability: Availability::default(),
+            gate: Mutex::new(()),
+            read_through: state.model_read_through.read_through.clone(),
+        }))
 }
 async fn create_route(
     State(state): State<Arc<GroupWriteState>>,

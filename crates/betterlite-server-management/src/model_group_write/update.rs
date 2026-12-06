@@ -1,6 +1,6 @@
 use super::deployment_writes::{strip_group, tag_selection};
 use super::existence::require_existing;
-use super::failure::{Operation, WriteFailure, operation_error};
+use super::failure::{Operation, WriteFailure, operation_error, require_names_found};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupResponse, UpdateModelGroupRequest};
@@ -35,17 +35,7 @@ where
     let selection = selection_of(request.model_names.as_deref(), request.model_ids.as_deref())?;
     require_existing(access_group, connected).await?;
     if matches!(selection, Selection::Names) {
-        let model_names = request.model_names.as_deref().unwrap_or_default();
-        let missing = names
-            .missing(model_names)
-            .await
-            .map_err(WriteFailure::Escaped)?;
-        if !missing.is_empty() {
-            return Err(WriteFailure::Answer(HttpFailure {
-                status: StatusCode::BAD_REQUEST,
-                message: format!("Model(s) not found: {}", missing.join(", ")),
-            }));
-        }
+        require_names_found(request.model_names.as_deref().unwrap_or_default(), names).await?;
     }
     update_inner(access_group, request, selection, connected, reload)
         .await

@@ -1,4 +1,4 @@
-use super::{Call, DeploymentInput};
+use super::Call;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::model_group_data::errors::GroupDataError;
 use betterlite_server_management::model_group_data::ports::{
@@ -34,7 +34,7 @@ pub(super) struct FakeDatabase {
 }
 impl FakeDatabase {
     pub(super) fn from_call(call: &Call) -> Self {
-        let deployments = call.deployments.iter().map(DeploymentInput::row).collect();
+        let deployments = call.deployments.clone();
         let budget_rows = call
             .budget_rows
             .iter()
@@ -216,26 +216,6 @@ pub(super) struct FakeReload {
     pub(super) database_present: bool,
     pub(super) before: BTreeSet<String>,
     pub(super) outcome: ReconcileOutcome,
-}
-impl FakeReload {
-    pub(super) fn from_call(call: &Call, journal: Journal) -> Self {
-        Self {
-            journal,
-            router_present: call.router_model_names.is_some(),
-            database_present: call.database,
-            before: call.live_before.iter().cloned().collect(),
-            outcome: ReconcileOutcome {
-                still_desired: call
-                    .reload_still_desired
-                    .as_ref()
-                    .map(|ids| ids.iter().cloned().collect()),
-                live_after: call
-                    .reload_live_after
-                    .as_ref()
-                    .map(|ids| ids.iter().cloned().collect()),
-            },
-        }
-    }
 }
 
 impl GroupReload for FakeReload {

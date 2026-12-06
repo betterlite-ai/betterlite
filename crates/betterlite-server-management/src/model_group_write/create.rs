@@ -1,5 +1,5 @@
 use super::deployment_writes::tag_selection;
-use super::failure::{Operation, WriteFailure, operation_error};
+use super::failure::{Operation, WriteFailure, operation_error, require_names_found};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupRequest, NewModelGroupResponse};
@@ -48,18 +48,8 @@ async fn validate_request(
     if matches!(selection, Selection::Ids) {
         return Ok(selection);
     }
-    let model_names = request.model_names.as_deref().unwrap_or_default();
-    let missing = names
-        .missing(model_names)
-        .await
-        .map_err(WriteFailure::Escaped)?;
-    if missing.is_empty() {
-        return Ok(selection);
-    }
-    Err(WriteFailure::Answer(HttpFailure {
-        status: StatusCode::BAD_REQUEST,
-        message: format!("Model(s) not found: {}", missing.join(", ")),
-    }))
+    require_names_found(request.model_names.as_deref().unwrap_or_default(), names).await?;
+    Ok(selection)
 }
 async fn ensure_new_group<Database>(
     request: &NewModelGroupRequest,

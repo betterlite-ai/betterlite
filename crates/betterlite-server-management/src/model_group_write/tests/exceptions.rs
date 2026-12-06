@@ -24,65 +24,70 @@ INSERT INTO "LiteLLM_ProxyModelTable"
            ('d2', 'beta', '{}', '["not-a-mapping"]', 'seed', 'seed');
 "#;
 
-async fn update_existence_refusal(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
+#[tokio::test]
+async fn update_existence_refusal_maps_to_a_500() {
+    let fixture = Fixture::seeded(TAGGED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let (logs, guard) = capture_logs(Level::ERROR);
+    fixture.fail_next_all_read("existence read failed");
     let update = update_access_group(
         "alpha",
         &update_request(None, Some(&["d1"])),
-        Some(database),
+        Some(&database),
         name_check(None),
-        reload,
+        &reload,
     )
     .await
     .expect_err("the failing existence read");
+    drop(guard);
     let refusal = answer(update);
     assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         refusal.message,
         "Failed to check access group existence: existence read failed"
     );
-}
-
-async fn delete_existence_refusal(
-    database: &RecordingDatabase<'_>,
-    cache: &RecordingCache,
-    reload: &ScriptedReload,
-) {
-    let delete = delete_access_group("alpha", Some(database), cache, reload)
-        .await
-        .expect_err("the failing existence read");
     assert_eq!(
-        answer(delete).message,
-        "Failed to check access group existence: existence read failed"
+        fixture.operations().list(),
+        names(&["deployments_read"]),
+        "the handler ran only its failing existence read"
     );
+    assert!(
+        !logs.contents().contains("Error updating access group"),
+        "the existence block has no error log of its own"
+    );
+    drop(database);
+    fixture.teardown().await;
 }
 
 #[tokio::test]
-async fn existence_exception_mapping() {
+async fn delete_existence_refusal_maps_to_a_500() {
     let fixture = Fixture::seeded(TAGGED).await;
     let database = fixture.database();
     let cache = RecordingCache::new(fixture.operations());
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let (logs, guard) = capture_logs(Level::ERROR);
     fixture.fail_next_all_read("existence read failed");
-    update_existence_refusal(&database, &reload).await;
-    fixture.fail_next_all_read("existence read failed");
-    delete_existence_refusal(&database, &cache, &reload).await;
+    let delete = delete_access_group("alpha", Some(&database), &cache, &reload)
+        .await
+        .expect_err("the failing existence read");
+    drop(guard);
+    assert_eq!(
+        answer(delete).message,
+        "Failed to check access group existence: existence read failed"
+    );
     assert_eq!(
         fixture.operations().list(),
-        names(&["deployments_read", "deployments_read"]),
-        "each handler ran only its failing existence read"
-    );
-    assert!(
-        !logs.contents().contains("Error updating access group"),
-        "the existence block has no error log of its own"
+        names(&["deployments_read"]),
+        "the handler ran only its failing existence read"
     );
     assert!(!logs.contents().contains("Error deleting access group"));
-    drop(guard);
     drop(database);
     fixture.teardown().await;
 }
 
-async fn create_unreadable_row_refusal() {
+#[tokio::test]
+async fn create_wraps_an_unreadable_row_as_a_500() {
     let fixture = Fixture::seeded(UNREADABLE).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
@@ -109,7 +114,8 @@ async fn create_unreadable_row_refusal() {
     fixture.teardown().await;
 }
 
-async fn update_write_failure_refusal() {
+#[tokio::test]
+async fn update_wraps_a_write_failure_as_a_500() {
     let fixture = Fixture::seeded(TAGGED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
@@ -139,7 +145,8 @@ async fn update_write_failure_refusal() {
     fixture.teardown().await;
 }
 
-async fn delete_unreadable_row_refusal() {
+#[tokio::test]
+async fn delete_wraps_an_unreadable_row_as_a_500() {
     let mut fixture = Fixture::seeded(UNREADABLE).await;
     fixture.hide("d2");
     let database = fixture.database();
@@ -162,13 +169,6 @@ async fn delete_unreadable_row_refusal() {
     );
     drop(database);
     fixture.teardown().await;
-}
-
-#[tokio::test]
-async fn operation_exception_mapping() {
-    create_unreadable_row_refusal().await;
-    update_write_failure_refusal().await;
-    delete_unreadable_row_refusal().await;
 }
 
 async fn router_failures_escape_before_try(

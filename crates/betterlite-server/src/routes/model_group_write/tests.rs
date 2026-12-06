@@ -100,9 +100,11 @@ async fn missing_store_answers_database_not_connected() {
     );
 }
 
-async fn blank_name_before_store(state: &Arc<GroupWriteState>) {
+#[tokio::test]
+async fn blank_name_answers_before_the_store_is_read() {
+    let state = write_state(None);
     let blank = create_route(
-        State(Arc::clone(state)),
+        State(state),
         Json(create_request("   ", None, Some(vec!["d1"]))),
     )
     .await;
@@ -113,9 +115,11 @@ async fn blank_name_before_store(state: &Arc<GroupWriteState>) {
     );
 }
 
-async fn empty_selection_before_store(state: &Arc<GroupWriteState>) {
+#[tokio::test]
+async fn empty_selection_answers_before_the_store_is_read() {
+    let state = write_state(None);
     let empty = create_route(
-        State(Arc::clone(state)),
+        State(state),
         Json(create_request("g", Some(Vec::new()), Some(Vec::new()))),
     )
     .await;
@@ -126,9 +130,11 @@ async fn empty_selection_before_store(state: &Arc<GroupWriteState>) {
     );
 }
 
-async fn missing_names_before_store(state: &Arc<GroupWriteState>) {
+#[tokio::test]
+async fn missing_names_answer_before_the_store_is_read() {
+    let state = write_state(None);
     let missing = create_route(
-        State(Arc::clone(state)),
+        State(state),
         Json(create_request("g", Some(vec!["alpha"]), None)),
     )
     .await;
@@ -139,9 +145,11 @@ async fn missing_names_before_store(state: &Arc<GroupWriteState>) {
     );
 }
 
-async fn update_without_lists_before_store(state: &Arc<GroupWriteState>) {
+#[tokio::test]
+async fn update_without_lists_answers_before_the_store_is_read() {
+    let state = write_state(None);
     let update = update_route(
-        State(Arc::clone(state)),
+        State(state),
         Path("alpha".to_owned()),
         Json(UpdateModelGroupRequest {
             model_names: None,
@@ -154,13 +162,4 @@ async fn update_without_lists_before_store(state: &Arc<GroupWriteState>) {
         text_of(update).await,
         r#"{"detail":{"error":"Database not connected."}}"#
     );
-}
-
-#[tokio::test]
-async fn validation_answers_before_the_store_is_read() {
-    let state = write_state(None);
-    blank_name_before_store(&state).await;
-    empty_selection_before_store(&state).await;
-    missing_names_before_store(&state).await;
-    update_without_lists_before_store(&state).await;
 }
