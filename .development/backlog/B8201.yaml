@@ -1,7 +1,7 @@
 id: B8201
 milestone: M9 agents and mcp
 title: MCP semantic tool filter hook
-status: todo
+status: done
 depends_on: [B4685]
 file: tasks/B8201-mcp-semantic-hook.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/hooks/mcp_semantic_filter/__init__.py"
 parent: B138
 split_from: B138
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3752
