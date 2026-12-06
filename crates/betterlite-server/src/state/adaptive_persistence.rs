@@ -23,6 +23,8 @@ use crate::routing::adaptive_persistence::PostgresAdaptiveStore;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
+mod tests;
+
 pub type Installed = Arc<AdaptivePersistence<PostgresAdaptiveStore>>;
 
 #[derive(Debug, Error)]

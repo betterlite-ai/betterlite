@@ -290,6 +290,7 @@ fn fill_state_cells(service: &AdaptivePersistence<FakeStore>, count: usize) {
 #[case::coalesce_at_cap(an_existing_key_coalesces_at_the_cap)]
 #[case::drop_at_cap(overflowing_the_limit_forces_one_early_write)]
 #[case::high_water(queue_size_reports_the_high_water_marks)]
+#[case::lazy_load(the_flusher_loads_state_before_its_first_flush)]
 #[case::shutdown_drain(shutdown_drains_the_pending_batch)]
 fn adaptive_persistence_behaviors(#[case] scenario: fn()) {
     scenario();
@@ -306,6 +307,7 @@ fn adaptive_persistence_behaviors(#[case] scenario: fn()) {
 #[case::deadline_exact(shutdown_gives_up_after_five_seconds)]
 #[case::cancelled_flush(cancelling_the_sync_task_stops_the_flusher)]
 #[case::failed_load_not_retried(an_unsuccessful_query_is_never_repeated)]
+#[case::session_cap(the_session_cap_coalesces_then_flushes_once)]
 fn adaptive_persistence_boundaries(#[case] scenario: fn()) {
     scenario();
 }
@@ -796,12 +798,14 @@ fn cancelling_the_sync_task_stops_the_flusher() {
         let store = FakeStore::new();
         let service = Arc::new(service(&store, &["fast"]));
         service.start();
+        yield_now().await;
         service.cancel_sync_task();
         service
             .add_state_delta(RequestType::General, "fast", 1.0, 0.0)
             .await
             .unwrap();
         advance(FLUSH_INTERVAL).await;
+        yield_now().await;
         yield_now().await;
         assert_eq!(store.db().state_calls.len(), 0);
         assert_eq!(service.queue_size().await.state_pending, 1);
@@ -824,5 +828,67 @@ fn an_unsuccessful_query_is_never_repeated() {
         yield_now().await;
         service.cancel_sync_task();
         assert_eq!(store.db().finds, 1);
+    });
+}
+
+fn the_flusher_loads_state_before_its_first_flush() {
+    run(async {
+        let store = FakeStore::with_rows(vec![row("general", "fast", 2.0, 1.0)]);
+        let service = Arc::new(service(&store, &["fast"]));
+        service
+            .add_state_delta(RequestType::General, "fast", 1.0, 0.0)
+            .await
+            .unwrap();
+        service.start();
+        yield_now().await;
+        advance(FLUSH_INTERVAL).await;
+        for _round in 0..4_i32 {
+            yield_now().await;
+        }
+        service.cancel_sync_task();
+        assert_eq!(store.db().finds, 1);
+        assert_eq!(store.db().state_calls.len(), 1);
+        let (loaded, cold) = observed_and_cold(&service, RequestType::General, "fast");
+        assert_eq!(
+            loaded.alpha.to_bits(),
+            cold.alpha.mul_add(1.0_f64, 2.0_f64).to_bits()
+        );
+    });
+}
+
+fn the_session_cap_coalesces_then_flushes_once() {
+    run(async {
+        let store = FakeStore::new();
+        let service = service(&store, &["fast"]);
+        for index in 0..MAX_AGGREGATED_KEYS {
+            let session = format!("s{index}");
+            service
+                .add_session_state(snapshot(&session, "fast", 1))
+                .await;
+        }
+        let queue = service.queue_size().await;
+        assert_eq!(queue.session_pending, MAX_AGGREGATED_KEYS);
+        assert_eq!(queue.max_session_seen, MAX_AGGREGATED_KEYS);
+        assert_eq!(store.db().session_calls.len(), 0);
+        service.add_session_state(snapshot("s0", "fast", 9)).await;
+        assert_eq!(store.db().session_calls.len(), 0);
+        let queue = service.queue_size().await;
+        assert_eq!(queue.session_pending, MAX_AGGREGATED_KEYS);
+        service
+            .add_session_state(snapshot("overflow", "fast", 1))
+            .await;
+        let calls = store.db().session_calls.clone();
+        assert_eq!(calls.len(), MAX_AGGREGATED_KEYS);
+        assert!(
+            calls
+                .iter()
+                .all(|(key, _values)| key.session_id != "overflow")
+        );
+        let last_s0 = calls
+            .iter()
+            .find(|(key, _values)| key.session_id == "s0")
+            .map(|(_key, values)| values);
+        assert_eq!(last_s0.unwrap().turn_count, 9);
+        assert_eq!(service.queue_size().await.session_pending, 0);
     });
 }
