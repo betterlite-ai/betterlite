@@ -12,7 +12,7 @@ use betterlite_server_management::model_public_settings::service::{
 };
 use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
@@ -122,7 +122,11 @@ impl Helper for Op {
                             .update_public_groups(&caller, call.model_groups.clone())
                             .await
                         {
-                            Ok(response) => (200_u16, value(&response)?),
+                            Ok(response) => (
+                                200_u16,
+                                serde_json::to_value(&response)
+                                    .map_err(|error| failure(error.to_string()))?,
+                            ),
                             Err(error) => failure_answer(&error),
                         }
                     }
@@ -131,7 +135,11 @@ impl Helper for Op {
                             .update_useful_links(&caller, call.useful_links.clone())
                             .await
                         {
-                            Ok(response) => (200_u16, value(&response)?),
+                            Ok(response) => (
+                                200_u16,
+                                serde_json::to_value(&response)
+                                    .map_err(|error| failure(error.to_string()))?,
+                            ),
                             Err(error) => failure_answer(&error),
                         }
                     }
@@ -140,7 +148,8 @@ impl Helper for Op {
                 answers.push(json!({
                     "status": status,
                     "body": body,
-                    "stored": value(&stored)?,
+                    "stored": serde_json::to_value(&stored)
+                        .map_err(|error| failure(error.to_string()))?,
                 }));
             }
             Ok(json!(answers))
@@ -167,13 +176,6 @@ fn failure_answer(error: &UpdateError) -> (u16, Value) {
             }),
         ),
     }
-}
-
-fn value<T>(value: &T) -> Result<Value, Box<HelperError>>
-where
-    T: Serialize,
-{
-    serde_json::to_value(value).map_err(|error| failure(error.to_string()))
 }
 
 fn failure(message: String) -> Box<HelperError> {
