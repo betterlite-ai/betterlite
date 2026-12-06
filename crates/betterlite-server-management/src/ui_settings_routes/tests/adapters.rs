@@ -211,7 +211,7 @@ fn audit_service(settings: AuditSettings, repository: Arc<RecordingRepository>) 
 async fn audit_records_a_redacted_ui_settings_patch_when_enabled() {
     let repository = Arc::new(RecordingRepository::default());
     let spawner = Arc::new(RecordingSpawner::default());
-    let spawner_port: Arc<dyn AuditTaskSpawner> = Arc::clone(&spawner);
+    let spawner_port: Arc<dyn AuditTaskSpawner> = Arc::<RecordingSpawner>::clone(&spawner);
     let audit = ServiceUiSettingsAudit {
         service: Arc::new(audit_service(audit_settings(true), Arc::clone(&repository))),
         spawner: spawner_port,
@@ -247,7 +247,7 @@ async fn audit_records_a_redacted_ui_settings_patch_when_enabled() {
 async fn audit_schedules_nothing_when_logging_is_disabled() {
     let repository = Arc::new(RecordingRepository::default());
     let spawner = Arc::new(RecordingSpawner::default());
-    let spawner_port: Arc<dyn AuditTaskSpawner> = Arc::clone(&spawner);
+    let spawner_port: Arc<dyn AuditTaskSpawner> = Arc::<RecordingSpawner>::clone(&spawner);
     let audit = ServiceUiSettingsAudit {
         service: Arc::new(audit_service(
             audit_settings(false),

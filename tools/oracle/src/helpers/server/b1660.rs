@@ -1,3 +1,4 @@
+use std::io;
 use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,7 +19,7 @@ use betterlite_server_management::ui_settings_routes::error::UiSettingsRouteErro
 use betterlite_server_management::ui_settings_routes::get::get_response;
 use betterlite_server_management::ui_settings_routes::patch::{PatchCaller, patch_response};
 use betterlite_server_management::ui_settings_routes::ports::{
-    UiSettingsAudit, UiSettingsCache, UiSettingsStore,
+    UiSettingsAudit, UiSettingsCache, UiSettingsConfig, UiSettingsStore,
 };
 use betterlite_server_management::ui_settings_routes::state::UiSettingsRoutesState;
 use betterlite_server_management::ui_settings_state::derived::PtuCostFlag;
@@ -98,12 +99,15 @@ impl World {
         let row = Arc::new(CaseStore::new(&input.stored, input.row_present.0)?);
         let cache = Arc::new(Recorded::default());
         let audit = Arc::new(Recorded::default());
-        let store_port: Arc<dyn UiSettingsStore> = Arc::clone(&row);
+        let store_port: Arc<dyn UiSettingsStore> = Arc::<CaseStore>::clone(&row);
+        let config_port: Arc<dyn UiSettingsConfig> = Arc::<SharedSettingsStore>::clone(&config);
+        let cache_port: Arc<dyn UiSettingsCache> = Arc::<Recorded>::clone(&cache);
+        let audit_port: Arc<dyn UiSettingsAudit> = Arc::<Recorded>::clone(&audit);
         let state = UiSettingsRoutesState {
             store: input.database.0.then_some(store_port),
-            config: Arc::clone(&config),
-            cache: Arc::clone(&cache),
-            audit: Arc::clone(&audit),
+            config: config_port,
+            cache: cache_port,
+            audit: audit_port,
             ptu: Arc::new(CasePtu {
                 configured: input.ptu_env.is_some(),
                 enabled: input.ptu_env.as_deref() == Some("true"),
@@ -119,13 +123,13 @@ impl World {
 
     async fn step(&self, step: &Step) -> Result<Value, Box<HelperError>> {
         let (status, body) = match step.action {
-            Action::Get => render(get_response(&self.state).await)?,
+            Action::Get => render(get_response(&self.state).await).await?,
             Action::Patch => {
                 let caller = PatchCaller {
                     user_role: step.role.clone(),
                     identity: CallerIdentity::default(),
                 };
-                render(patch_response(&self.state, &caller, &step.body).await)?
+                render(patch_response(&self.state, &caller, &step.body).await).await?
             }
         };
         Ok(json!({
@@ -164,7 +168,9 @@ async fn render<T: Serialize>(
         Err(error) => error.into_response(),
     };
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .map_err(io::Error::other)?;
     let body = serde_json::from_slice(&bytes)?;
     Ok((status, body))
 }
