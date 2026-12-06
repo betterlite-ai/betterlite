@@ -7,7 +7,8 @@ use betterlite_server_base::model_query::read_query;
 use serde::Serialize;
 
 use self::values::{
-    ALIASES_SIZE_BOUNDS, BOOL_PARSING, LIST_SIZE_BOUNDS, PAGE_BOUNDS, integer_param, issue,
+    ALIASES_SIZE_BOUNDS, BOOL_PARSING, IntegerBounds, LIST_SIZE_BOUNDS, PAGE_BOUNDS, integer_param,
+    issue,
 };
 
 pub const LIST_DEFAULT_PAGE: i64 = 1;
@@ -87,20 +88,22 @@ fn repeated_values(raw: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+// page and size as each endpoint declares them, collecting both issues in signature order
+fn page_and_size(
+    values: &BTreeMap<String, String>,
+    size_bounds: IntegerBounds,
+    issues: &mut Vec<QueryIssue>,
+) -> (i64, i64) {
+    let page = integer_param(values.get("page").map(String::as_str), PAGE_BOUNDS, issues);
+    let size = integer_param(values.get("size").map(String::as_str), size_bounds, issues);
+    (page, size)
+}
+
 // the endpoint's parameters in signature order, collecting every issue the way FastAPI does
 pub fn parse_key_list_query(raw: &str) -> Result<KeyListParams, Vec<QueryIssue>> {
     let values = query_values(raw);
     let mut issues = Vec::new();
-    let page = integer_param(
-        values.get("page").map(String::as_str),
-        PAGE_BOUNDS,
-        &mut issues,
-    );
-    let size = integer_param(
-        values.get("size").map(String::as_str),
-        LIST_SIZE_BOUNDS,
-        &mut issues,
-    );
+    let (page, size) = page_and_size(&values, LIST_SIZE_BOUNDS, &mut issues);
     let flags = parse_flags(raw, &mut issues);
     if !issues.is_empty() {
         return Err(issues);
@@ -160,23 +163,15 @@ fn list_params(
 pub fn parse_aliases_query(raw: &str) -> Result<AliasesParams, Vec<QueryIssue>> {
     let values = query_values(raw);
     let mut issues = Vec::new();
-    let page = integer_param(
-        values.get("page").map(String::as_str),
-        PAGE_BOUNDS,
-        &mut issues,
-    );
-    let size = integer_param(
-        values.get("size").map(String::as_str),
-        ALIASES_SIZE_BOUNDS,
-        &mut issues,
-    );
-    if !issues.is_empty() {
-        return Err(issues);
+    let (page, size) = page_and_size(&values, ALIASES_SIZE_BOUNDS, &mut issues);
+    if issues.is_empty() {
+        Ok(AliasesParams {
+            page,
+            size,
+            search: values.get("search").cloned(),
+            team_id: values.get("team_id").cloned(),
+        })
+    } else {
+        Err(issues)
     }
-    Ok(AliasesParams {
-        page,
-        size,
-        search: values.get("search").cloned(),
-        team_id: values.get("team_id").cloned(),
-    })
 }

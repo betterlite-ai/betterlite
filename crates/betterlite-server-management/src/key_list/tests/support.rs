@@ -227,15 +227,19 @@ fn source_failure(fault: SourceFault) -> KeyQueryPlanError {
     }
 }
 
+// the answer a scripted read gives: its fault, or the value the case set up
+fn source_outcome<T>(fault: Option<SourceFault>, value: T) -> Result<T, KeyQueryPlanError> {
+    fault.map_or(Ok(value), |found| Err(source_failure(found)))
+}
+
 impl KeyListSource for FakeSource {
     fn fetch_page(
         &self,
         plan: &KeyQueryPlan,
     ) -> impl Future<Output = Result<Vec<KeyRow>, KeyQueryPlanError>> + Send {
         self.plans.lock().unwrap().push(plan.clone());
-        let fault = self.page_fault;
-        let rows = self.rows.clone();
-        async move { fault.map_or(Ok(rows), |found| Err(source_failure(found))) }
+        let outcome = source_outcome(self.page_fault, self.rows.clone());
+        async move { outcome }
     }
 
     fn count(
@@ -244,7 +248,7 @@ impl KeyListSource for FakeSource {
     ) -> impl Future<Output = Result<i64, KeyQueryPlanError>> + Send {
         let fault = self.count_fault;
         let total = self.total;
-        async move { fault.map_or(Ok(total), |found| Err(source_failure(found))) }
+        async move { source_outcome(fault, total) }
     }
 
     fn find_users(

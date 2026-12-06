@@ -137,9 +137,11 @@ fn aliases_query_parsing() {
 async fn list_selector_forwarding() {
     let source = FakeSource {
         total: 1,
+        page_fault: None,
+        count_fault: None,
+        plans: Mutex::new(Vec::new()),
         rows: vec![key_row("alice")],
         users: vec![serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice"}"#).unwrap()],
-        ..FakeSource::default()
     };
     let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&return_full_object=true&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
     let params = parse_key_list_query(raw).unwrap();
@@ -401,9 +403,14 @@ async fn list_creator_member_scope() {
 async fn list_permission_team_union() {
     let source = FakeSource::default();
     let scope = FakeScope {
+        fault: None,
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
         admin: vec![String::from("team-admin")],
         permitted: vec![String::from("team-permitted"), String::from("team-admin")],
-        ..FakeScope::default()
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut union_params = defaults();
     union_params.include_team_keys = KeyFlag(true);
@@ -418,8 +425,14 @@ async fn list_permission_team_union() {
     ));
     let plain = FakeSource::default();
     let only_admin = FakeScope {
+        fault: None,
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
         admin: vec![String::from("team-admin")],
-        ..FakeScope::default()
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut admin_params = defaults();
     admin_params.include_team_keys = KeyFlag(true);
@@ -658,7 +671,9 @@ async fn aliases_defaults() {
     let store = FakeAliasStore {
         total: Some(2),
         rows: vec![String::from("alpha"), String::from("beta")],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(
