@@ -241,24 +241,23 @@ async fn live_team_reads_fill_the_null_array_columns() {
         .await
         .unwrap();
     assert_eq!(teams, vec![record]);
-    for team in &teams {
-        assert!(team.fields.base.admins.is_empty());
-        assert!(team.fields.base.members.is_empty());
-        assert!(team.fields.base.models.is_empty());
-        assert_eq!(
-            team.fields.base.team_member_permissions,
-            Some(Vec::<String>::new())
-        );
-        assert_eq!(
-            team.fields.base.access_group_ids,
-            Some(Vec::<String>::new())
-        );
-        assert_eq!(team.fields.base.policies, Some(Vec::<String>::new()));
-        assert_eq!(
-            team.fields.base.default_team_member_models,
-            Some(Vec::<String>::new())
-        );
-    }
+    let team = teams.first().expect("the available team");
+    assert!(team.fields.base.admins.is_empty());
+    assert!(team.fields.base.members.is_empty());
+    assert!(team.fields.base.models.is_empty());
+    assert_eq!(
+        team.fields.base.team_member_permissions,
+        Some(Vec::<String>::new())
+    );
+    assert_eq!(
+        team.fields.base.access_group_ids,
+        Some(Vec::<String>::new())
+    );
+    assert_eq!(team.fields.base.policies, Some(Vec::<String>::new()));
+    assert_eq!(
+        team.fields.base.default_team_member_models,
+        Some(Vec::<String>::new())
+    );
     let filled = BlockStore::record(&live, "team-b").await.unwrap().unwrap();
     assert_eq!(filled.fields.base.admins, vec!["alice".to_owned()]);
     assert_eq!(filled.fields.base.models, vec!["gpt-4".to_owned()]);
