@@ -11,13 +11,15 @@ use self::store::VantageSettingsStore;
 use crate::finops::vantage::store::VantageLoggers;
 
 mod auth;
-mod body;
+pub mod body;
 mod error;
 mod handlers;
 pub mod store;
 
 #[path = "vantage_routes/tests/auth_guard.rs"]
 mod auth_guard;
+#[path = "vantage_routes/tests/body_corpus.rs"]
+mod body_corpus;
 #[path = "vantage_routes/tests/database.rs"]
 mod database;
 #[path = "vantage_routes/tests/decrypt_failure.rs"]

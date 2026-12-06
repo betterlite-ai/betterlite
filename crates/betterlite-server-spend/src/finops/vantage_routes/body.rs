@@ -1,3 +1,5 @@
+use betterlite_models::vantage_endpoints::VantageInitRequest;
+use betterlite_models::vantage_endpoints::VantageSettingsUpdate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Deserializer, error::Category};
@@ -24,7 +26,7 @@ pub(super) enum VantageBodyError {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct Issue {
+pub struct Issue {
     #[serde(rename = "type")]
     pub(super) kind: &'static str,
     pub(super) loc: Vec<LocPart>,
@@ -52,6 +54,19 @@ where
         .end()
         .map_err(|_error| VantageBodyError::InvalidJson)?;
     Ok(value)
+}
+
+// Both Vantage request bodies through the decoder and its issue mapping, for the fuzz target and its corpus replay
+#[must_use]
+pub fn decode_vantage_body(body: &[u8]) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if let Err(init_error) = decode::<VantageInitRequest>(body) {
+        issues.push(init_error.issue());
+    }
+    if let Err(update_error) = decode::<VantageSettingsUpdate>(body) {
+        issues.push(update_error.issue());
+    }
+    issues
 }
 
 impl VantageBodyError {
