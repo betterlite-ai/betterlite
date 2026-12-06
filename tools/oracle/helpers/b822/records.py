@@ -207,6 +207,12 @@ class McpRecord:
         self.server_name = row.get("server_name")
 
 
+def as_list(values: list[str] | None) -> list[str]:
+    if values is None:
+        return []
+    return values
+
+
 def created_row(
     request: AccessGroupCreateRequest,
     created_by: str | None,
@@ -216,11 +222,11 @@ def created_row(
         access_group_id=CREATED_ID,
         access_group_name=request.access_group_name,
         description=request.description,
-        access_model_names=request.access_model_names or [],
-        access_mcp_server_ids=request.access_mcp_server_ids or [],
-        access_agent_ids=request.access_agent_ids or [],
-        assigned_team_ids=request.assigned_team_ids or [],
-        assigned_key_ids=request.assigned_key_ids or [],
+        access_model_names=as_list(request.access_model_names),
+        access_mcp_server_ids=as_list(request.access_mcp_server_ids),
+        access_agent_ids=as_list(request.access_agent_ids),
+        assigned_team_ids=as_list(request.assigned_team_ids),
+        assigned_key_ids=as_list(request.assigned_key_ids),
         created_at=CREATED_AT,
         created_by=created_by,
         updated_at=CREATED_AT,
