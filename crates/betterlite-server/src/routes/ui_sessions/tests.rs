@@ -25,6 +25,7 @@ use betterlite_server_base::audit_events::sink::AuditLogRepository as _;
 use betterlite_server_base::audit_events::sink::{AuditRepositoryError, ObjectAuditLog};
 use betterlite_server_management::password_policy::error::PasswordError;
 use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionError};
+use betterlite_server_management::ui_sessions::logout::clear_session_cookie;
 use betterlite_server_management::ui_sessions::ports::{
     BreachScreening, PasswordHashing, SessionArchive, UiSessionAudit, UiSessionRows, UserPasswords,
 };
@@ -185,14 +186,19 @@ async fn body_text(response: Response) -> String {
 async fn logout_cookie_defaults() {
     let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
     let sessions = state();
+    let before = Utc::now();
     let response = invoke(&sessions, &context(&caller), SessionCall::Logout).await;
+    let after = Utc::now();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response
-            .headers()
-            .get(SET_COOKIE)
-            .and_then(|value| value.to_str().ok()),
-        Some("token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax")
+    let sent = response
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let expected = [clear_session_cookie(before), clear_session_cookie(after)];
+    assert!(
+        expected.iter().any(|cookie| cookie == sent),
+        "the cookie expires at the request time: {sent}"
     );
     assert_eq!(
         body_text(response).await,

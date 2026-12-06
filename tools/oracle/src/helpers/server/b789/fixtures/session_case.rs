@@ -12,12 +12,13 @@ use betterlite_server_management::proxy_request_contracts::user::{
 };
 use betterlite_server_management::ui_sessions::change::{ChangePasswordDeps, change_password};
 use betterlite_server_management::ui_sessions::error::UiSessionError;
-use betterlite_server_management::ui_sessions::logout::{Logout, logout};
+use betterlite_server_management::ui_sessions::logout::{Logout, clear_session_cookie, logout};
 use betterlite_server_management::ui_sessions::ports::{
     BreachScreening, PasswordHashing, SessionArchive, SessionEviction, UiSessionAudit,
     UiSessionRows, UserPasswords,
 };
 use betterlite_server_management::ui_sessions::revoke::{Revocation, revoke_ui_session_keys};
+use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -25,13 +26,11 @@ use tokio::runtime::Builder;
 
 use super::state::{Failure, Screening, SessionSeed, World};
 
-// Starlette's delete_cookie("token") defaults, as the logout route renders them.
-const CLEAR_SESSION_COOKIE: &str =
-    "token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax";
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
+    // The request clock the case pins, so LiteLLM's expiry and betterlite's render the same instant.
+    pub(crate) now: i64,
     pub(crate) sessions: Vec<SessionSeed>,
     pub(crate) steps: Vec<Step>,
 }
@@ -78,25 +77,28 @@ pub(crate) fn execute(input: &Input) -> HelperResult {
 
 async fn run_steps(input: &Input) -> HelperResult {
     let world = World::new(&input.sessions)?;
+    let at = DateTime::from_timestamp(input.now, 0)
+        .ok_or("the case clock is out of range")
+        .or_value_error()?;
     let mut answers = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
-        answers.push(run_step(&world, step).await?);
+        answers.push(run_step(&world, step, at).await?);
     }
     Ok(json!({"answers": answers, "effects": world.effects()}))
 }
 
-async fn run_step(world: &World, step: &Step) -> HelperResult {
+async fn run_step(world: &World, step: &Step, at: DateTime<Utc>) -> HelperResult {
     match step.function {
         Function::ChangePassword => change_step(world, step).await,
         Function::Revoke => session_step(world, step, SessionAction::Revoke).await,
-        Function::Logout => session_step(world, step, SessionAction::Logout).await,
+        Function::Logout => session_step(world, step, SessionAction::Logout { at }).await,
     }
 }
 
 #[derive(Clone, Copy)]
 enum SessionAction {
     Revoke,
-    Logout,
+    Logout { at: DateTime<Utc> },
 }
 
 async fn change_step(world: &World, step: &Step) -> HelperResult {
@@ -163,7 +165,7 @@ async fn session_step(world: &World, step: &Step, action: SessionAction) -> Help
             .await;
             Ok(json!({"function": "revoke", "revoked": revoked}))
         }
-        SessionAction::Logout => {
+        SessionAction::Logout { at } => {
             let closing = Logout {
                 sessions: revocation.sessions,
                 archive: revocation.archive,
@@ -174,7 +176,7 @@ async fn session_step(world: &World, step: &Step, action: SessionAction) -> Help
                     "function": "logout",
                     "status": 200_i32,
                     "body": {"message": outcome.message},
-                    "set_cookie": CLEAR_SESSION_COOKIE,
+                    "set_cookie": clear_session_cookie(at),
                 })),
                 Err(error) => Ok(error_answer("logout", &error)),
             }

@@ -1,9 +1,11 @@
+use chrono::DateTime;
+
 use super::fakes::{
     CALLER_TOKEN, FakeArchive, FakeEviction, FakeRows, OTHER_TEAM, UI_TEAM, caller,
     caller_with_metadata, json_value, session_row,
 };
 use crate::ui_sessions::error::UiSessionError;
-use crate::ui_sessions::logout::{Logout, logout};
+use crate::ui_sessions::logout::{Logout, clear_session_cookie, logout};
 
 fn session() -> FakeRows {
     FakeRows {
@@ -211,4 +213,14 @@ async fn logout_revoked_bearer_auth_failure() {
     assert_eq!(outcome.message, "Session already revoked.");
     assert!(!outcome.revoked);
     assert_eq!(*eviction.evicted.lock().unwrap(), [CALLER_TOKEN.to_owned()]);
+}
+
+// LiteLLM's delete_cookie passes expires=0, which CPython renders from the request clock.
+#[test]
+fn logout_cookie_uses_the_request_time() {
+    let at = DateTime::from_timestamp(1_796_421_600, 0).unwrap();
+    assert_eq!(
+        clear_session_cookie(at),
+        "token=\"\"; expires=Fri, 04 Dec 2026 22:00:00 GMT; Max-Age=0; Path=/; SameSite=lax"
+    );
 }

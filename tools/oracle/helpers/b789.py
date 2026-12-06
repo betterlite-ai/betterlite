@@ -40,6 +40,7 @@ class Step(TypedDict):
 
 
 class Input(TypedDict):
+    now: int
     sessions: list[SessionSeed]
     steps: list[Step]
 

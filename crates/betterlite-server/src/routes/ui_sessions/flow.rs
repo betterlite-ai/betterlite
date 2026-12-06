@@ -10,16 +10,15 @@ use betterlite_server_management::proxy_request_contracts::user::ChangePasswordR
 use betterlite_server_management::ui_sessions::change::change_password as apply_password_change;
 use betterlite_server_management::ui_sessions::decode::decode_password_change_request;
 use betterlite_server_management::ui_sessions::error::UiSessionError;
-use betterlite_server_management::ui_sessions::logout::logout as apply_logout;
+use betterlite_server_management::ui_sessions::logout::{
+    clear_session_cookie, logout as apply_logout,
+};
+use chrono::Utc;
 use serde::Serialize;
 
 use super::error;
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
-
-// Starlette's delete_cookie("token") defaults: path /, zero max-age and expiry, SameSite=lax; Python renders a zero expiry as Thu, 01 Jan 1970 00:00:00 GMT, so this header is the framework's.
-const CLEAR_SESSION_COOKIE: &str =
-    "token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax";
 
 #[derive(Serialize)]
 struct SessionLogoutResponse {
@@ -40,9 +39,12 @@ where
 fn logout_response(message: &'static str) -> Response {
     let mut response = (StatusCode::OK, Json(SessionLogoutResponse { message })).into_response();
     // A failing stage never reaches this point, so the cookie survives an archive, delete or cache error.
-    response
-        .headers_mut()
-        .insert(SET_COOKIE, HeaderValue::from_static(CLEAR_SESSION_COOKIE));
+    match HeaderValue::from_str(&clear_session_cookie(Utc::now())) {
+        Ok(cookie) => {
+            response.headers_mut().insert(SET_COOKIE, cookie);
+        }
+        Err(error) => tracing::warn!(%error, "the clear-session cookie cannot be sent"),
+    }
     response
 }
 

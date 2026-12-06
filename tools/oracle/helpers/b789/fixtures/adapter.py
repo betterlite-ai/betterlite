@@ -1,5 +1,7 @@
 import asyncio
+import time
 from collections.abc import Callable
+from functools import partial
 from typing import Final, Literal, Protocol, TypedDict, cast
 
 from fastapi import HTTPException, Response
@@ -47,6 +49,7 @@ class Step(TypedDict):
 
 
 class Input(TypedDict):
+    now: int
     sessions: list[SessionSeed]
     steps: list[Step]
 
@@ -167,5 +170,11 @@ def step_answer(scenario: Scenario, step: Step, auth: Auth) -> JsonValue:
 
 def run_input(input_value: Input, world: World, auth: Auth) -> JsonValue:
     scenario = world.build(input_value["sessions"], InjectedError)
-    answers = [step_answer(scenario, step, auth) for step in input_value["steps"]]
+    # Starlette's delete_cookie expires the cookie at the request clock, so the case pins it.
+    clock = time.time
+    time.time = partial(float, input_value["now"])
+    try:
+        answers = [step_answer(scenario, step, auth) for step in input_value["steps"]]
+    finally:
+        time.time = clock
     return JSON.validate_python({"answers": answers, "effects": scenario.effects})

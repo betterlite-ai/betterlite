@@ -2,6 +2,7 @@ kind: helper
 name: revocation-partial-failure
 call:
   b789:
+    now: 1796421600
     sessions:
       - {token: t1, user_id: u1, team_id: litellm-dashboard}
       - {token: t1a, user_id: u1, team_id: litellm-dashboard}

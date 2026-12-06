@@ -3,6 +3,7 @@ use std::slice::from_ref;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
+use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret as _;
 
 use super::error::{StoreError, UiSessionError};
@@ -83,4 +84,10 @@ async fn clear_existing_session(
         eviction.evict(&[hashed_token.to_owned()]).await?;
     }
     Ok(())
+}
+
+// Starlette's delete_cookie passes expires=0, which CPython's cookie writer renders as the request clock, so the header carries that time.
+pub fn clear_session_cookie(at: DateTime<Utc>) -> String {
+    let expires = at.format("%a, %d %b %Y %H:%M:%S GMT");
+    format!("token=\"\"; expires={expires}; Max-Age=0; Path=/; SameSite=lax")
 }
