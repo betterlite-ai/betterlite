@@ -86,45 +86,38 @@ pub fn decode_cost_management_body(
         return Err(missing_body());
     }
     match kind {
-        CostManagementKind::Discount => decode_discount(value).map(CostManagementBody::Discount),
-        CostManagementKind::Margin => decode_margin(value).map(CostManagementBody::Margin),
+        CostManagementKind::Discount => decode_entries(value).map(CostManagementBody::Discount),
+        CostManagementKind::Margin => decode_entries(value).map(CostManagementBody::Margin),
         CostManagementKind::BlockUnpriced => {
             decode_block(value).map(|enabled| CostManagementBody::BlockUnpriced { enabled })
         }
     }
 }
 
-fn decode_discount(value: JsonValue) -> Result<BTreeMap<String, Decimal>, DecodeError> {
-    let JsonValue::Object(entries) = value else {
-        return Err(dict_type());
-    };
-    let mut amounts = BTreeMap::new();
-    let mut issues = Vec::new();
-    for (provider, entry) in entries {
-        let loc = field_loc(&[BODY, &provider]);
-        match scalar_decimal("Discount", &provider, loc, &entry) {
-            Ok(amount) => {
-                amounts.insert(provider, amount);
-            }
-            Err(DecodeError::Validation(mut found)) => issues.append(&mut found),
-            Err(error) => return Err(error),
-        }
-    }
-    if issues.is_empty() {
-        Ok(amounts)
-    } else {
-        Err(DecodeError::Validation(issues))
+trait EntryAmount: Sized {
+    fn decode_entry(provider: &str, entry: &JsonValue) -> Result<Self, DecodeError>;
+}
+
+impl EntryAmount for Decimal {
+    fn decode_entry(provider: &str, entry: &JsonValue) -> Result<Self, DecodeError> {
+        scalar_decimal("Discount", provider, field_loc(&[BODY, provider]), entry)
     }
 }
 
-fn decode_margin(value: JsonValue) -> Result<BTreeMap<String, MarginAmount>, DecodeError> {
+impl EntryAmount for MarginAmount {
+    fn decode_entry(provider: &str, entry: &JsonValue) -> Result<Self, DecodeError> {
+        margin_amount(provider, entry)
+    }
+}
+
+fn decode_entries<T: EntryAmount>(value: JsonValue) -> Result<BTreeMap<String, T>, DecodeError> {
     let JsonValue::Object(entries) = value else {
         return Err(dict_type());
     };
     let mut amounts = BTreeMap::new();
     let mut issues = Vec::new();
     for (provider, entry) in entries {
-        match margin_amount(&provider, &entry) {
+        match T::decode_entry(&provider, &entry) {
             Ok(amount) => {
                 amounts.insert(provider, amount);
             }

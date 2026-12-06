@@ -30,41 +30,20 @@ pub enum ValidationFailure {
 }
 
 pub fn validate_discount(amounts: &BTreeMap<String, Decimal>) -> Result<(), ValidationFailure> {
-    let invalid: Vec<String> = amounts
-        .keys()
-        .filter(|provider| provider.as_str().parse::<ProviderId>().is_err())
-        .cloned()
-        .collect();
-    if !invalid.is_empty() {
-        return Err(ValidationFailure::InvalidProviders {
-            providers: invalid,
-            global_allowed: false,
-        });
-    }
-    for (provider, amount) in amounts {
-        if !(Decimal::ZERO..=Decimal::ONE).contains(amount) {
-            return Err(ValidationFailure::DiscountRange {
-                provider: provider.clone(),
-            });
-        }
-    }
-    Ok(())
+    check_provider_keys(amounts, false)?;
+    let Some((provider, _)) = amounts
+        .iter()
+        .find(|(_, amount)| !(Decimal::ZERO..=Decimal::ONE).contains(amount))
+    else {
+        return Ok(());
+    };
+    Err(ValidationFailure::DiscountRange {
+        provider: provider.clone(),
+    })
 }
 
 pub fn validate_margin(amounts: &BTreeMap<String, MarginAmount>) -> Result<(), ValidationFailure> {
-    let invalid: Vec<String> = amounts
-        .keys()
-        .filter(|provider| {
-            provider.as_str() != GLOBAL && provider.as_str().parse::<ProviderId>().is_err()
-        })
-        .cloned()
-        .collect();
-    if !invalid.is_empty() {
-        return Err(ValidationFailure::InvalidProviders {
-            providers: invalid,
-            global_allowed: true,
-        });
-    }
+    check_provider_keys(amounts, true)?;
     for (provider, amount) in amounts {
         match amount {
             MarginAmount::Percentage(percentage) => percentage_range(provider, *percentage)?,
@@ -72,6 +51,31 @@ pub fn validate_margin(amounts: &BTreeMap<String, MarginAmount>) -> Result<(), V
         }
     }
     Ok(())
+}
+
+fn check_provider_keys<K>(
+    amounts: &BTreeMap<String, K>,
+    global_allowed: bool,
+) -> Result<(), ValidationFailure> {
+    let invalid: Vec<String> = amounts
+        .keys()
+        .filter(|provider| !known_provider(provider.as_str(), global_allowed))
+        .cloned()
+        .collect();
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    Err(ValidationFailure::InvalidProviders {
+        providers: invalid,
+        global_allowed,
+    })
+}
+
+fn known_provider(provider: &str, global_allowed: bool) -> bool {
+    if global_allowed && provider == GLOBAL {
+        return true;
+    }
+    provider.parse::<ProviderId>().is_ok()
 }
 
 fn percentage_range(provider: &str, percentage: Decimal) -> Result<(), ValidationFailure> {

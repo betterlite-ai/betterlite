@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::Serialize;
 
+use super::super::decode::CostManagementBody;
 use super::super::decode::DecodeError;
 use super::super::decode::MarginAmount;
 
@@ -15,24 +16,24 @@ enum MarginFloat {
     Fields(BTreeMap<String, f64>),
 }
 
-pub(super) fn discount_values(
-    amounts: &BTreeMap<String, Decimal>,
-) -> Result<JsonValue, DecodeError> {
-    let mut floats = BTreeMap::new();
-    for (provider, amount) in amounts {
-        floats.insert(provider.clone(), decimal_float(*amount)?);
+pub(super) fn stored_values(managed: &CostManagementBody) -> Result<JsonValue, DecodeError> {
+    match managed {
+        CostManagementBody::Discount(amounts) => {
+            let mut floats = BTreeMap::new();
+            for (provider, amount) in amounts {
+                floats.insert(provider.clone(), decimal_float(*amount)?);
+            }
+            to_values(floats)
+        }
+        CostManagementBody::Margin(amounts) => {
+            let mut floats = BTreeMap::new();
+            for (provider, amount) in amounts {
+                floats.insert(provider.clone(), margin_float(amount)?);
+            }
+            to_values(floats)
+        }
+        CostManagementBody::BlockUnpriced { enabled } => Ok(JsonValue::Bool(*enabled)),
     }
-    to_values(floats)
-}
-
-pub(super) fn margin_values(
-    amounts: &BTreeMap<String, MarginAmount>,
-) -> Result<JsonValue, DecodeError> {
-    let mut floats = BTreeMap::new();
-    for (provider, amount) in amounts {
-        floats.insert(provider.clone(), margin_float(amount)?);
-    }
-    to_values(floats)
 }
 
 fn margin_float(amount: &MarginAmount) -> Result<MarginFloat, DecodeError> {
@@ -51,12 +52,9 @@ fn margin_float(amount: &MarginAmount) -> Result<MarginFloat, DecodeError> {
 }
 
 fn decimal_float(amount: Decimal) -> Result<f64, DecodeError> {
-    let Some(value) = amount.to_f64() else {
-        return Err(DecodeError::Unrepresentable {
-            message: format!("{amount} cannot be represented as a number"),
-        });
-    };
-    Ok(value)
+    amount.to_f64().ok_or_else(|| DecodeError::Unrepresentable {
+        message: format!("{amount} cannot be represented as a number"),
+    })
 }
 
 fn to_values<T>(values: T) -> Result<JsonValue, DecodeError>

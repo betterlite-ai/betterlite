@@ -43,7 +43,7 @@ fn numeric_text(
     if let Ok(amount) = parse_decimal_lexeme(&normalized_number(trimmed)) {
         return Ok(amount);
     }
-    if python_float_shaped(trimmed) {
+    if float_lexeme_shaped(trimmed) {
         return Err(unrepresentable(label, provider));
     }
     Err(DecodeError::Validation(vec![ValidationIssue {
@@ -109,7 +109,7 @@ fn normalized_number(text: &str) -> String {
     normalized
 }
 
-fn python_float_shaped(text: &str) -> bool {
+fn float_lexeme_shaped(text: &str) -> bool {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     let lowered = unsigned.to_ascii_lowercase();
     if matches!(lowered.as_str(), "inf" | "infinity" | "nan") {
@@ -142,7 +142,8 @@ fn decimal_digits(text: &str) -> bool {
 
 fn exponent_digits(text: &str) -> bool {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    !unsigned.is_empty() && unsigned.chars().all(|character| character.is_ascii_digit())
+    let digits = unsigned.chars().all(|character| character.is_ascii_digit());
+    !unsigned.is_empty() && digits
 }
 
 fn unrepresentable(label: &str, provider: &str) -> DecodeError {

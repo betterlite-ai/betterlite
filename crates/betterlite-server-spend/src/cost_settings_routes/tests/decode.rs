@@ -220,7 +220,7 @@ fn switch_parses_pydantic_boolean_forms() {
 }
 
 #[test]
-fn switch_rejects_missing_and_unparseable_values() {
+fn switch_rejects_missing_and_unparsable_values() {
     let missing = decode(&serde_json::json!({}), BlockUnpriced);
     assert_eq!(
         missing,
