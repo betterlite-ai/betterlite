@@ -124,7 +124,7 @@ pub fn response_headers(metadata: Option<&Json>) -> Option<BTreeMap<String, Stri
 }
 
 #[must_use]
-pub fn failure_status(response_status: Option<i64>, exception_status: Option<i64>) -> i64 {
+pub const fn failure_status(response_status: Option<i64>, exception_status: Option<i64>) -> i64 {
     match (response_status, exception_status) {
         (Some(status), _other) => status,
         (None, Some(status)) => status,
@@ -132,7 +132,7 @@ pub fn failure_status(response_status: Option<i64>, exception_status: Option<i64
     }
 }
 
-fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
+const fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
     let Some(Json::Object(fields)) = value else {
         return None;
     };
@@ -147,10 +147,7 @@ fn text(value: &Json) -> Option<&str> {
 }
 
 fn user_content(content: Option<&Json>) -> Option<String> {
-    let Some(content) = content else {
-        return None;
-    };
-    match content {
+    match content? {
         Json::Text(text) => Some(text.clone()),
         Json::List(parts) => first_text_part(parts),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_) => None,
@@ -183,9 +180,9 @@ fn identity_text(metadata: Option<&Json>) -> String {
         if position != 0 {
             identity.push(':');
         }
-        let value = fields.and_then(|fields| fields.get(*name)).and_then(text);
-        if let Some(value) = value {
-            identity.push_str(value);
+        let field_value = fields.and_then(|entry| entry.get(*name)).and_then(text);
+        if let Some(field) = field_value {
+            identity.push_str(field);
         }
     }
     identity

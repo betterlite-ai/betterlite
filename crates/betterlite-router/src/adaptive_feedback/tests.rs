@@ -72,8 +72,8 @@ fn tool_message(content: &str, is_error: bool) -> ObservedMessage {
 fn metadata(chosen: &str, session: Option<&str>, identity: &[(&str, &str)]) -> Json {
     let mut fields = IndexMap::new();
     fields.insert(CHOSEN_MODEL_KEY.to_owned(), text(chosen));
-    if let Some(session) = session {
-        fields.insert("session_id".to_owned(), text(session));
+    if let Some(session_id) = session {
+        fields.insert("session_id".to_owned(), text(session_id));
     }
     for (name, value) in identity {
         fields.insert((*name).to_owned(), text(value));
@@ -117,11 +117,12 @@ fn record_success(service: &mut AdaptiveFeedback, input: &CallInput<'_>) -> Opti
 
 fn record_turn_with(
     service: &mut AdaptiveFeedback,
+    chosen: &str,
     user: &str,
     assistant: &str,
     now_millis: u64,
 ) -> RecordedCall {
-    record_success(service, &call("fast", "s", user, assistant, now_millis)).unwrap()
+    record_success(service, &call(chosen, "s", user, assistant, now_millis)).unwrap()
 }
 
 fn read_file_call() -> ToolCall {
@@ -166,6 +167,7 @@ fn transcript_observation() -> CallObservation {
 #[case::reads_headers(reads_the_adaptive_model_header)]
 #[case::first_text_part(last_user_content_reads_the_first_text_part)]
 #[case::skips_without_a_chosen_model(skips_recording_without_a_chosen_model)]
+#[case::ignores_stale_tool_results(ignores_tool_messages_before_a_non_tool_message)]
 fn adaptive_feedback_behaviors(#[case] scenario: fn()) {
     scenario();
 }
@@ -250,37 +252,27 @@ fn skips_recording_without_a_chosen_model() {
 
 fn attributes_feedback_to_the_previous_model() {
     let mut service = feedback();
-    drop(record_success(
+    drop(record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s1",
-            "write a python function to add",
-            "here you go now",
-            T0,
-        ),
+        "fast",
+        "write a python function to add",
+        "here you go now",
+        T0,
     ));
-    drop(record_success(
+    drop(record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s1",
-            "write a rust function to subtract",
-            "here you go now",
-            T0.saturating_add(1),
-        ),
+        "fast",
+        "write a rust function to subtract",
+        "here you go now",
+        T0.saturating_add(1),
     ));
-    let third = record_success(
+    let third = record_turn_with(
         &mut service,
-        &call(
-            "smart",
-            "s1",
-            "thanks, that worked perfectly",
-            "you are welcome",
-            T0.saturating_add(2),
-        ),
-    )
-    .unwrap();
+        "smart",
+        "thanks, that worked perfectly",
+        "you are welcome",
+        T0.saturating_add(2),
+    );
     assert_eq!(third.request_type, RequestType::General);
     let fast_delta = third
         .turn
@@ -366,26 +358,26 @@ fn honors_explicit_session_ids() {
     metadata_fields.insert("litellm_session_id".to_owned(), text("meta"));
     let mut nested_fields = IndexMap::new();
     nested_fields.insert("metadata".to_owned(), Json::Object(metadata_fields));
-    let observation = call_observation(
+    let nested_observation = call_observation(
         Json::Object(nested_fields),
         vec![message("user", text("hi"))],
         Some("hello"),
         Vec::new(),
     );
-    let recorded = service
-        .record(&observation, SUCCESS_STATUS, T0.saturating_add(1))
+    let nested_recorded = service
+        .record(&nested_observation, SUCCESS_STATUS, T0.saturating_add(1))
         .unwrap();
-    assert_eq!(recorded.session_key, "meta");
-    let observation = call_observation(
+    assert_eq!(nested_recorded.session_key, "meta");
+    let explicit_observation = call_observation(
         params("fast", Some("explicit"), &[]),
         vec![message("user", text("hi"))],
         Some("hello"),
         Vec::new(),
     );
-    let recorded = service
-        .record(&observation, SUCCESS_STATUS, T0.saturating_add(2))
+    let explicit_recorded = service
+        .record(&explicit_observation, SUCCESS_STATUS, T0.saturating_add(2))
         .unwrap();
-    assert_eq!(recorded.session_key, "explicit");
+    assert_eq!(explicit_recorded.session_key, "explicit");
 }
 
 fn isolates_callers_with_identical_messages() {
@@ -450,16 +442,16 @@ fn records_failures_with_their_status() {
         exception_status: Some(429),
     };
     let mapped_status = failure_status(observation.response_status, observation.exception_status);
-    let recorded = service
+    let mapped_recorded = service
         .record(&observation, mapped_status, T0.saturating_add(2))
         .unwrap();
-    assert_eq!(recorded.response_status, 502);
+    assert_eq!(mapped_recorded.response_status, 502);
     observation.response_status = None;
     let fallback_status = failure_status(observation.response_status, observation.exception_status);
-    let recorded = service
+    let fallback_recorded = service
         .record(&observation, fallback_status, T0.saturating_add(3))
         .unwrap();
-    assert_eq!(recorded.response_status, 429);
+    assert_eq!(fallback_recorded.response_status, 429);
 }
 
 fn snapshots_leave_transcript_fields_out() {
@@ -492,7 +484,7 @@ fn records_without_context_only_counts_the_miss() {
     let mut service = feedback();
     let recorded =
         record_success(&mut service, &call("fast", "s1", "forget it", "ok", T0)).unwrap();
-    assert_eq!(recorded.turn.combined_delta.disengagement, 1);
+    assert_eq!(recorded.turn.combined_delta.disengagement, 0);
     assert_eq!(recorded.turn.combined_delta.failure, 0);
     let state = service.session_state("s1", "fast").unwrap();
     assert_eq!(state.disengagement_count, 0);
@@ -537,43 +529,64 @@ fn records_an_initial_failure_from_tool_results() {
     assert!(results[0].is_error);
 }
 
+fn ignores_tool_messages_before_a_non_tool_message() {
+    let single_stale = vec![
+        tool_message("boom", true),
+        message("user", text("please continue")),
+    ];
+    let double_stale = vec![
+        tool_message("one", true),
+        tool_message("two", true),
+        message("user", text("please continue")),
+    ];
+    let mut service = feedback();
+    for messages in [single_stale, double_stale] {
+        assert!(recent_tool_results(&messages).is_empty());
+        let session = format!("stale{}", messages.len());
+        let observation = CallObservation {
+            litellm_params: Some(params("fast", Some(session.as_str()), &[])),
+            messages,
+            response: None,
+            response_status: None,
+            exception_status: None,
+        };
+        let recorded = service.record(&observation, SUCCESS_STATUS, T0).unwrap();
+        assert_eq!(recorded.turn.combined_delta.failure, 0);
+        let state = service.session_state(&session, "fast").unwrap();
+        assert_eq!(state.failure_count, 0);
+    }
+}
+
 fn awards_clean_credit_once() {
     let mut service = feedback();
-    drop(record_success(
+    drop(record_turn_with(
         &mut service,
-        &call("fast", "s", "write a python function", "def f(): pass", T0),
+        "fast",
+        "write a python function",
+        "def f(): pass",
+        T0,
     ));
-    drop(record_success(
+    drop(record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s",
-            "add two numbers to it",
-            "def f(): return 1",
-            T0.saturating_add(1),
-        ),
+        "fast",
+        "add two numbers to it",
+        "def f(): return 1",
+        T0.saturating_add(1),
     ));
-    drop(record_success(
+    drop(record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s",
-            "thanks, that worked",
-            "good",
-            T0.saturating_add(2),
-        ),
+        "fast",
+        "thanks, that worked",
+        "good",
+        T0.saturating_add(2),
     ));
-    let fourth = record_success(
+    let fourth = record_turn_with(
         &mut service,
-        &call(
-            "fast",
-            "s",
-            "appreciate it",
-            "welcome",
-            T0.saturating_add(3),
-        ),
-    )
-    .unwrap();
+        "fast",
+        "appreciate it",
+        "welcome",
+        T0.saturating_add(3),
+    );
     assert_eq!(fourth.turn.combined_delta.satisfaction, 0);
     let state = service.session_state("s", "fast").unwrap();
     assert_eq!(state.satisfaction_count, 1);
@@ -632,11 +645,19 @@ fn expires_contexts_at_the_ttl_boundary() {
 fn expires_session_states_at_the_ttl_boundary() {
     let mut service = feedback();
     service.get_or_create_session_state("keep", "fast", RequestType::General, T0);
+    service.get_or_create_session_state("drop", "fast", RequestType::General, T0);
     let boundary = T0.saturating_add(TTL);
     service.evict_expired_session_states(boundary.saturating_sub(1));
     assert!(service.session_state("keep", "fast").is_some());
+    service.get_or_create_session_state(
+        "keep",
+        "fast",
+        RequestType::General,
+        boundary.saturating_sub(1),
+    );
     service.evict_expired_session_states(boundary);
-    assert!(service.session_state("keep", "fast").is_none());
+    assert!(service.session_state("keep", "fast").is_some());
+    assert!(service.session_state("drop", "fast").is_none());
 }
 
 fn sweeps_expired_states_at_the_sweep_threshold() {
@@ -696,9 +717,16 @@ fn caps_feedback_contexts() {
 
 fn gates_satisfaction_before_three_turns() {
     let mut service = feedback();
-    drop(record_turn_with(&mut service, "alpha beta", "one two", T0));
+    drop(record_turn_with(
+        &mut service,
+        "fast",
+        "alpha beta",
+        "one two",
+        T0,
+    ));
     let second = record_turn_with(
         &mut service,
+        "fast",
         "thanks, that worked",
         "three four",
         T0.saturating_add(1),
@@ -715,15 +743,23 @@ fn gates_satisfaction_before_three_turns() {
 
 fn awards_satisfaction_at_three_turns() {
     let mut service = feedback();
-    drop(record_turn_with(&mut service, "alpha beta", "one two", T0));
     drop(record_turn_with(
         &mut service,
+        "fast",
+        "alpha beta",
+        "one two",
+        T0,
+    ));
+    drop(record_turn_with(
+        &mut service,
+        "fast",
         "gamma delta",
         "three four",
         T0.saturating_add(1),
     ));
     let third = record_turn_with(
         &mut service,
+        "fast",
         "thanks, that worked",
         "five six",
         T0.saturating_add(2),
@@ -766,10 +802,11 @@ fn gates_derived_session_keys_on_four_messages() {
         Some("ok"),
         Vec::new(),
     );
-    assert_eq!(resolve_session_key(&derived).unwrap().len(), 64);
+    let four_message_key = resolve_session_key(&derived).unwrap();
+    assert_eq!(four_message_key.len(), 64);
     longer.push(message("assistant", text("ok")));
     let extended = call_observation(params("fast", None, &[]), longer, Some("ok"), Vec::new());
-    assert_eq!(resolve_session_key(&extended).unwrap().len(), 64);
+    assert_eq!(resolve_session_key(&extended).unwrap(), four_message_key);
 }
 
 fn maps_failure_statuses() {

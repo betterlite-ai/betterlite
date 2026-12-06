@@ -1,8 +1,3 @@
-#![expect(
-    clippy::float_arithmetic,
-    reason = "pinned statistical routing arithmetic"
-)]
-
 mod tests;
 
 use std::cmp::Ordering;
@@ -23,7 +18,7 @@ pub struct BanditDeltaValues {
 }
 
 impl BanditDeltaValues {
-    pub fn new(alpha: f64, beta: f64) -> Result<Self, FeedbackMathError> {
+    pub const fn new(alpha: f64, beta: f64) -> Result<Self, FeedbackMathError> {
         if !alpha.is_finite() {
             return Err(FeedbackMathError::NonFinite {
                 field: "alpha",
@@ -62,7 +57,9 @@ pub fn compute_bandit_delta(delta: &SignalDelta) -> Result<BanditDeltaValues, Fe
         .saturating_add(delta.stagnation)
         .saturating_add(delta.disengagement)
         .saturating_add(delta.failure);
-    let beta = Decimal::from(failures).to_f64().unwrap_or(f64::NAN)
-        + LOOP_WEIGHT * Decimal::from(delta.r#loop).to_f64().unwrap_or(f64::NAN);
+    let beta = LOOP_WEIGHT.mul_add(
+        Decimal::from(delta.r#loop).to_f64().unwrap_or(f64::NAN),
+        Decimal::from(failures).to_f64().unwrap_or(f64::NAN),
+    );
     BanditDeltaValues::new(alpha, beta)
 }

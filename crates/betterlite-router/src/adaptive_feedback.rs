@@ -12,8 +12,13 @@ use crate::adaptive_classification::constants::OWNER_CACHE_TTL_SECONDS;
 use crate::adaptive_classification::request_type::RequestType;
 use crate::feedback_signals::detector::{Detector, DetectorThresholds};
 use crate::feedback_signals::state::SessionState;
+use crate::feedback_signals::turn::Turn;
 
 use self::error::FeedbackError;
+use self::observation::{
+    CallObservation, chosen_model, last_user_content, recent_tool_results, resolve_session_key,
+};
+use self::record::{RecordedCall, TurnRequest};
 
 pub const SESSION_STATE_SWEEP_THRESHOLD: usize = 1024;
 pub const SESSION_STATE_MAX_RECORDS: usize = 1024;
@@ -69,6 +74,51 @@ impl AdaptiveFeedback {
             cross_model_feedback_total: 0,
             response_signal_updates_total: 0,
         })
+    }
+
+    pub fn record(
+        &mut self,
+        observation: &CallObservation,
+        response_status: i64,
+        now_millis: u64,
+    ) -> Option<RecordedCall> {
+        let session_key = resolve_session_key(observation)?;
+        let model_name = chosen_model(observation)?.to_owned();
+        let user_content = last_user_content(&observation.messages);
+        let request_type = self
+            .classifier
+            .classify_prompt(user_content.as_deref().unwrap_or_default());
+        let (assistant_content, tool_calls) = observation.response.as_ref().map_or_else(
+            || (None, Vec::new()),
+            |response| (response.content.clone(), response.tool_calls.clone()),
+        );
+        let turn = Turn {
+            user_content,
+            assistant_content,
+            tool_calls,
+            tool_results: recent_tool_results(&observation.messages),
+            response_status: Some(response_status),
+        };
+        let request = TurnRequest {
+            session_id: &session_key,
+            model_name: &model_name,
+            request_type,
+            turn,
+            now_millis,
+        };
+        match record::record_turn(self, &request) {
+            Ok(recorded) => Some(recorded),
+            Err(error) => {
+                tracing::warn!(
+                    router = %self.router_name,
+                    session_id = %session_key,
+                    model = %model_name,
+                    error = %error,
+                    "adaptive feedback could not record the call; the response is unaffected"
+                );
+                None
+            }
+        }
     }
 
     pub fn get_or_create_session_state(

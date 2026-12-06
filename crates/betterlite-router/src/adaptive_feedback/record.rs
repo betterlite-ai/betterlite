@@ -7,9 +7,7 @@ use crate::feedback_signals::turn::Turn;
 
 use super::AdaptiveFeedback;
 use super::error::FeedbackError;
-use super::observation::{
-    CallObservation, chosen_model, last_user_content, recent_tool_results, resolve_session_key,
-};
+use super::observation::SUCCESS_STATUS;
 use super::snapshot::PersistableSessionSnapshot;
 
 mod turn;
@@ -57,97 +55,53 @@ struct TurnState {
     bandit_deltas: IndexMap<(RequestType, String), SignalDelta>,
 }
 
-impl AdaptiveFeedback {
-    pub fn record_turn(&mut self, request: TurnRequest<'_>) -> Result<RecordedTurn, FeedbackError> {
-        let mut state = self.begin_turn(&request);
-        self.apply_feedback(&request, &mut state);
-        self.apply_response(&request, &mut state)?;
-        self.advance_state(&request, &state);
-        let snapshots = self.snapshots_for(request.session_id, &state.persist_models);
-        let (combined_delta, bandit_deltas) = collapse_deltas(state.bandit_deltas)?;
-        Ok(RecordedTurn {
+pub(super) fn record_turn(
+    feedback: &mut AdaptiveFeedback,
+    request: &TurnRequest<'_>,
+) -> Result<RecordedCall, FeedbackError> {
+    let mut state = turn::begin_turn(feedback, request);
+    turn::apply_feedback(feedback, request, &mut state);
+    turn::apply_response(feedback, request, &mut state)?;
+    turn::advance_state(feedback, request, &state);
+    let snapshots = snapshots_for(feedback, request.session_id, &state.persist_models);
+    let (combined_delta, bandit_deltas) = collapse_deltas(state.bandit_deltas)?;
+    Ok(RecordedCall {
+        session_key: request.session_id.to_owned(),
+        model_name: request.model_name.to_owned(),
+        request_type: request.request_type,
+        response_status: request.turn.response_status.unwrap_or(SUCCESS_STATUS),
+        turn: RecordedTurn {
             combined_delta,
             bandit_deltas,
             snapshots,
-        })
-    }
+        },
+    })
+}
 
-    pub fn record(
-        &mut self,
-        observation: &CallObservation,
-        response_status: i64,
-        now_millis: u64,
-    ) -> Option<RecordedCall> {
-        let session_key = resolve_session_key(observation)?;
-        let model_name = chosen_model(observation)?.to_owned();
-        let user_content = last_user_content(&observation.messages);
-        let request_type = self
-            .classifier
-            .classify_prompt(user_content.as_deref().unwrap_or_default());
-        let (assistant_content, tool_calls) = match &observation.response {
-            Some(response) => (response.content.clone(), response.tool_calls.clone()),
-            None => (None, Vec::new()),
-        };
-        let turn = Turn {
-            user_content,
-            assistant_content,
-            tool_calls,
-            tool_results: recent_tool_results(&observation.messages),
-            response_status: Some(response_status),
-        };
-        let request = TurnRequest {
-            session_id: &session_key,
-            model_name: &model_name,
-            request_type,
-            turn,
-            now_millis,
-        };
-        match self.record_turn(request) {
-            Ok(recorded) => Some(RecordedCall {
-                session_key,
-                model_name,
-                request_type,
-                response_status,
-                turn: recorded,
-            }),
-            Err(error) => {
-                tracing::warn!(
-                    router = %self.router_name,
-                    session_id = %session_key,
-                    model = %model_name,
-                    error = %error,
-                    "adaptive feedback could not record the call; the response is unaffected"
-                );
-                None
-            }
+fn snapshots_for(
+    feedback: &AdaptiveFeedback,
+    session_id: &str,
+    models: &IndexSet<String>,
+) -> Vec<PersistableSessionSnapshot> {
+    let mut snapshots = Vec::with_capacity(models.len());
+    for model in models {
+        if let Some(state) = feedback.session_state(session_id, model) {
+            snapshots.push(PersistableSessionSnapshot::from(state));
         }
     }
+    snapshots
+}
 
-    fn snapshots_for(
-        &self,
-        session_id: &str,
-        models: &IndexSet<String>,
-    ) -> Vec<PersistableSessionSnapshot> {
-        let mut snapshots = Vec::with_capacity(models.len());
-        for model in models {
-            if let Some(state) = self.session_state(session_id, model) {
-                snapshots.push(PersistableSessionSnapshot::from(state));
-            }
+fn sweep_expired_contexts(feedback: &mut AdaptiveFeedback, now_millis: u64) {
+    loop {
+        let expired = feedback
+            .feedback_contexts
+            .first()
+            .is_some_and(|(_session_id, context)| context.expires_at_millis <= now_millis);
+        if !expired {
+            break;
         }
-        snapshots
-    }
-
-    fn sweep_expired_contexts(&mut self, now_millis: u64) {
-        loop {
-            let expired = self
-                .feedback_contexts
-                .first()
-                .is_some_and(|(_session_id, context)| context.expires_at_millis <= now_millis);
-            if !expired {
-                break;
-            }
-            drop(self.feedback_contexts.shift_remove_index(0));
-        }
+        drop(feedback.feedback_contexts.shift_remove_index(0));
     }
 }
 
