@@ -198,12 +198,12 @@ impl IntoResponse for ThemeError {
                 STORAGE_DISABLED.to_owned(),
             ),
             Self::DatabaseUnavailable => database_unavailable(),
-            Self::Internal(message) => unhandled_error(&message),
-            Self::UploadsDirectory { source } => unhandled_error(&source),
-            Self::LogoWrite { source } => unhandled_error(&source),
-            Self::Principal { source } => unhandled_error(&source),
-            Self::UrlSyntax { source } => unhandled_error(&source),
-            Self::StoredTheme { source } => unhandled_error(&source),
+            Self::Internal(message) => unhandled_error("internal", &message),
+            Self::UploadsDirectory { source } => unhandled_error("uploads_directory", &source),
+            Self::LogoWrite { source } => unhandled_error("logo_write", &source),
+            Self::Principal { source } => unhandled_error("principal", &source),
+            Self::UrlSyntax { source } => unhandled_error("url_syntax", &source),
+            Self::StoredTheme { source } => unhandled_error("stored_theme", &source),
         }
     }
 }
@@ -243,8 +243,8 @@ fn database_unavailable() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
-fn unhandled_error(error: &dyn Display) -> Response {
-    tracing::error!(error = %error, "the UI theme request failed");
+fn unhandled_error(context: &'static str, error: &dyn Display) -> Response {
+    tracing::error!(context = %context, error = %error, "the UI theme request failed");
     let body = InternalBody {
         error: InternalMessage {
             message: INTERNAL_MESSAGE,
