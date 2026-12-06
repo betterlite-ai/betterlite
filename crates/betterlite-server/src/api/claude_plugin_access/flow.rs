@@ -7,7 +7,9 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_plugin_access::{
     ClaudePluginAccessInput, ClaudePluginAccessResult, MarketplacePluginRow,
 };
-use betterlite_core::api::claude_plugin_policy::{PluginRecord, skill_visibility};
+use betterlite_core::api::claude_plugin_policy::{
+    PluginCaller, PluginRecord, SkillVisibility, skill_visibility,
+};
 
 use super::error::ClaudePluginAccessError;
 use super::store::{ClaudePluginAccessStore, StoredMarketplacePlugin};
@@ -35,20 +37,36 @@ async fn market(
     query: &MarketplaceQuery,
 ) -> Result<ClaudePluginAccessResult, ClaudePluginAccessError> {
     let store: Arc<dyn ClaudePluginAccessStore> = state.connected_store()?;
-    // get_marketplace authenticates the key only when the parameter holds one
-    let caller = match query.key.as_deref() {
-        Some(key) if !key.is_empty() => state.key_auth.caller(key).await?,
-        Some(_) | None => None,
-    };
+    let caller = marketplace_caller(state, query).await?;
     let visibility = skill_visibility(caller.as_ref());
     let rows = store.list(&visibility.where_clause()).await?;
+    let plugins = visible_plugins(rows, &visibility, &state.limits);
+    Ok(ClaudePluginAccessInput { caller, plugins }.run())
+}
+
+// get_marketplace authenticates the key only when the parameter holds one
+async fn marketplace_caller(
+    state: &ClaudePluginAccessState,
+    query: &MarketplaceQuery,
+) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
+    match query.key.as_deref() {
+        Some(key) if !key.is_empty() => state.key_auth.caller(key).await,
+        Some(_) | None => Ok(None),
+    }
+}
+
+fn visible_plugins(
+    rows: Vec<StoredMarketplacePlugin>,
+    visibility: &SkillVisibility,
+    limits: &ApiLimits,
+) -> Vec<MarketplacePluginRow> {
     let mut plugins = Vec::with_capacity(rows.len());
     for row in rows {
         let identity = plugin_record(&row);
         if !visibility.allows(&identity) {
             continue;
         }
-        match plugin_row(row, &state.limits) {
+        match plugin_row(row, limits) {
             Ok(entry) => plugins.push(entry),
             Err(error) => match error {
                 ClaudePluginAccessDecodeError::TooLarge { observed, limit } => tracing::warn!(
@@ -72,7 +90,7 @@ async fn market(
             },
         }
     }
-    Ok(ClaudePluginAccessInput { caller, plugins }.run())
+    plugins
 }
 
 fn plugin_record(row: &StoredMarketplacePlugin) -> PluginRecord {

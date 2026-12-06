@@ -76,13 +76,13 @@ pub fn decode_claude_plugin_access(
     limits: &ApiLimits,
 ) -> Result<PluginManifestFields, ClaudePluginAccessDecodeError> {
     let observed = bytes.len();
-    let bytes = if observed == 0 {
+    let manifest_bytes = if observed == 0 {
         b"{}".as_slice()
     } else {
         bytes
     };
     let boundary = ApiBoundariesInput::Json(JsonBoundary {
-        known_bytes: bytes.len(),
+        known_bytes: manifest_bytes.len(),
     });
     if limits.check(boundary).is_err() {
         return Err(ClaudePluginAccessDecodeError::TooLarge {
@@ -90,7 +90,7 @@ pub fn decode_claude_plugin_access(
             limit: limits.max_json_bytes,
         });
     }
-    let manifest: Json = serde_json::from_slice(bytes)
+    let manifest: Json = serde_json::from_slice(manifest_bytes)
         .map_err(|source| ClaudePluginAccessDecodeError::Invalid { source })?;
     Ok(PluginManifestFields::from_manifest(manifest)?)
 }

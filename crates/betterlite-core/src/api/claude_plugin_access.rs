@@ -84,39 +84,59 @@ impl ClaudePluginAccessInput {
             if !visibility.allows(&record) {
                 continue;
             }
-            let PluginManifestFields {
-                source,
-                author,
-                homepage,
-                keywords,
-                category,
-                ..
-            } = plugin.manifest;
-            let Some(source) = source else {
-                skipped.push(SkippedMarketplacePlugin { name: plugin.name });
-                continue;
-            };
-            plugins.push(MarketplaceEntry {
-                name: plugin.name,
-                source,
-                version: plugin.version,
-                description: plugin.description,
-                author,
-                homepage,
-                keywords,
-                category,
-            });
+            match marketplace_entry(plugin) {
+                Ok(entry) => plugins.push(entry),
+                Err(skipped_plugin) => skipped.push(skipped_plugin),
+            }
         }
         ClaudePluginAccessResult {
-            catalog: MarketplaceCatalog {
-                name: MARKETPLACE_NAME.to_owned(),
-                owner: MarketplaceOwner {
-                    name: OWNER_NAME.to_owned(),
-                    email: OWNER_EMAIL.to_owned(),
-                },
-                plugins,
-            },
+            catalog: catalog(plugins),
             skipped,
         }
+    }
+}
+
+// the manifest fields are passed through as they are, and a manifest without source skips the plugin
+fn marketplace_entry(
+    plugin: MarketplacePluginRow,
+) -> Result<MarketplaceEntry, SkippedMarketplacePlugin> {
+    let MarketplacePluginRow {
+        name,
+        version,
+        description,
+        manifest,
+        ..
+    } = plugin;
+    let PluginManifestFields {
+        source,
+        author,
+        homepage,
+        keywords,
+        category,
+        ..
+    } = manifest;
+    let Some(plugin_source) = source else {
+        return Err(SkippedMarketplacePlugin { name });
+    };
+    Ok(MarketplaceEntry {
+        name,
+        source: plugin_source,
+        version,
+        description,
+        author,
+        homepage,
+        keywords,
+        category,
+    })
+}
+
+fn catalog(plugins: Vec<MarketplaceEntry>) -> MarketplaceCatalog {
+    MarketplaceCatalog {
+        name: MARKETPLACE_NAME.to_owned(),
+        owner: MarketplaceOwner {
+            name: OWNER_NAME.to_owned(),
+            email: OWNER_EMAIL.to_owned(),
+        },
+        plugins,
     }
 }
