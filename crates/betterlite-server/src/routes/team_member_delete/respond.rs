@@ -9,6 +9,7 @@ use betterlite_server_management::team_member_delete::error::{
 use serde::Serialize;
 
 use crate::error_body::json_error;
+use crate::error_handlers::request::failure_facts;
 
 mod tests;
 
@@ -38,13 +39,11 @@ pub(super) fn unprocessable(error: &MemberContractError) -> Response {
 }
 
 pub(super) fn respond_error(error: &MemberDeleteError) -> Response {
-    match error {
-        MemberDeleteError::Rejection(rejection) => rejection_response(rejection),
-        other => {
-            tracing::error!(error = %other, "the team member delete failed");
-            internal_error()
-        }
-    }
+    let MemberDeleteError::Rejection(rejection) = error else {
+        tracing::error!(error = %error, "the team member delete failed");
+        return internal_error();
+    };
+    rejection_response(rejection)
 }
 
 pub(super) fn rejection_response(rejection: &MemberDeleteRejection) -> Response {
@@ -92,12 +91,7 @@ pub(super) fn facts(error: &MemberDeleteError) -> ExceptionFacts {
         | MemberDeleteError::MissingRow
         | MemberDeleteError::Timeout { .. } => ("InternalServerError", 500),
     };
-    ExceptionFacts {
-        class_name: class_name.to_owned(),
-        message: Some(error.to_string()),
-        status_code: Some(status),
-        ..ExceptionFacts::default()
-    }
+    failure_facts(class_name, error.to_string(), Some(status))
 }
 
 fn status_code(status: FailureStatus) -> u16 {

@@ -2,8 +2,7 @@ use serde::Deserialize;
 
 use super::projection::MemberAddress;
 
-// TeamMemberDeleteRequest: the domain accepts an absent team_id so the "No team id passed in"
-// branch exists, while the route's wire type requires the field as pydantic does
+// TeamMemberDeleteRequest: the domain accepts an absent team_id so the 400 branch exists, while the route's wire type requires it as pydantic does
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MemberDeleteInput {
     #[serde(default)]

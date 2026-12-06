@@ -155,12 +155,11 @@ impl MemberDeleteTables for MemoryTables {
     ) -> Result<Vec<LiteLLMUserTable>, MemberDeleteError> {
         self.exec(format!("users:{}", user_ids.join(";")));
         let state = self.state();
-        Ok(state
-            .users
-            .values()
-            .filter(|user| user_ids.contains(&user.user_id))
-            .cloned()
-            .collect())
+        let found: Vec<LiteLLMUserTable> = user_ids
+            .iter()
+            .filter_map(|user_id| state.users.get(user_id.as_str()).cloned())
+            .collect();
+        Ok(found)
     }
 
     async fn users_by_email(
@@ -184,18 +183,16 @@ impl MemberDeleteTables for MemoryTables {
     ) -> Result<Vec<LiteLLMVerificationToken>, MemberDeleteError> {
         self.exec(format!("tokens:{}", user_ids.join(",")));
         let state = self.state();
-        Ok(state
-            .tokens
-            .values()
-            .filter(|token| {
-                token.team_id.as_deref() == Some(team_id)
-                    && token
-                        .user_id
-                        .as_deref()
-                        .is_some_and(|user_id| user_ids.iter().any(|id| id == user_id))
-            })
-            .cloned()
-            .collect())
+        let mut found = Vec::new();
+        for token in state.tokens.values() {
+            let Some(owner) = token.user_id.as_deref() else {
+                continue;
+            };
+            if token.team_id.as_deref() == Some(team_id) && user_ids.iter().any(|id| id == owner) {
+                found.push(token.clone());
+            }
+        }
+        Ok(found)
     }
 
     async fn write_roster(&self, team_id: &str, kept: &[Member]) -> Result<(), MemberDeleteError> {

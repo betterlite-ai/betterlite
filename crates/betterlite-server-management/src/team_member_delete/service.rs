@@ -136,12 +136,13 @@ impl<Gauge: Collector + Send + Sync> TeamMemberDelete<'_, Gauge> {
         outcome: &DeletionOutcome,
         caller: &RemovalCaller,
     ) -> Result<(), MemberDeleteError> {
-        if !outcome.deleted_keys.is_empty()
-            && let Some(audit) = self.audit
-        {
-            audit.schedule_deleted(&outcome.deleted_keys, &caller.key_event_caller())?;
+        let Some(audit) = self.audit else {
+            return Ok(());
+        };
+        if outcome.deleted_keys.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        audit.schedule_deleted(&outcome.deleted_keys, &caller.key_event_caller())
     }
 
     fn schedule_membership_audit(

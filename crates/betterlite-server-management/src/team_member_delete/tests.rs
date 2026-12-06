@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod audit_adapters;
 mod postgres;
 mod support;

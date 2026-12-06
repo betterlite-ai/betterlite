@@ -8,5 +8,4 @@ pub mod projection;
 pub mod request;
 pub mod service;
 
-#[cfg(test)]
 mod tests;

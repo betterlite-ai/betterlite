@@ -8,8 +8,7 @@ use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog}
 
 use crate::team_membership_effects::audit::{TeamMembershipAudit, members_audit_value};
 
-// _schedule_team_membership_audit_log's seam; the sink write is B10140's, scheduled here because the
-// server has no AuditService assembly yet
+// _schedule_team_membership_audit_log's seam; the sink write is B10140's, scheduled here for lack of an AuditService
 pub trait MembershipAudit: Send + Sync {
     fn schedule(&self, entry: &TeamMembershipAudit<'_>) -> Result<(), PrivateJsonError>;
 }
