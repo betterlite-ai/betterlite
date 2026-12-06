@@ -670,6 +670,7 @@ mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod subscription;
 mod unknown_model_cases;
 
 #[tokio::test]

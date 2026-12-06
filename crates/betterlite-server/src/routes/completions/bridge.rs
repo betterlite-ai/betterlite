@@ -115,6 +115,7 @@ pub(super) async fn chat_bridge(
         anthropic: Some(runtime),
         regional: Some(regional),
         self_hosted,
+        subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
@@ -146,7 +147,8 @@ async fn streamed_answer(
             | Provider::Regional(_)
             | Provider::EmbeddingRerank(_)
             | Provider::HostedPlatform(_)
-            | Provider::SelfHosted(_))
+            | Provider::SelfHosted(_)
+            | Provider::Subscription(_))
     ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
@@ -156,6 +158,7 @@ async fn streamed_answer(
         anthropic: runtimes.anthropic,
         regional: runtimes.regional,
         self_hosted: runtimes.self_hosted,
+        subscription: runtimes.subscription,
         azure: runtimes.azure,
     };
     let started = Instant::now();
