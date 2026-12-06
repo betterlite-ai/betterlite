@@ -11,20 +11,8 @@ use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::future::{Future, Ready, ready};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-#[derive(Clone, Default)]
-pub(super) struct Operations(Arc<Mutex<Vec<String>>>);
-impl Operations {
-    pub(super) fn record(&self, operation: String) {
-        self.lock().push(operation);
-    }
-    pub(super) fn list(&self) -> Vec<String> {
-        self.lock().clone()
-    }
-    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
+use std::sync::{Arc, Mutex, PoisonError};
+pub(super) type Journal = Arc<Mutex<Vec<String>>>;
 struct FakeState {
     deployments: Vec<DeploymentRow>,
     budget_rows: Vec<GroupBudgetRow>,
@@ -34,7 +22,7 @@ struct FakeState {
 }
 pub(super) struct FakeDatabase {
     state: Mutex<FakeState>,
-    operations: Operations,
+    pub(super) journal: Journal,
 }
 impl FakeDatabase {
     pub(super) fn from_call(call: &Call) -> Self {
@@ -57,14 +45,12 @@ impl FakeDatabase {
                 hidden: call.hide_from_first_read.iter().cloned().collect(),
                 reads: 0,
             }),
-            operations: Operations::default(),
+            journal: Journal::default(),
         }
     }
-    pub(super) fn operations(&self) -> Operations {
-        self.operations.clone()
-    }
     pub(super) fn effects(&self) -> Value {
-        let state = self.lock();
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
         let deployments: Vec<Value> = state
             .deployments
             .iter()
@@ -85,11 +71,8 @@ impl FakeDatabase {
             "deployments": deployments,
             "budget_groups": budget_groups,
             "budgets": state.budgets,
-            "operations": self.operations.list(),
+            "operations": journal.clone(),
         })
-    }
-    fn lock(&self) -> MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 fn never_read<T>() -> Ready<Result<T, GroupDataError>> {
@@ -106,8 +89,11 @@ impl GroupDatabase for FakeDatabase {
             None => "deployments_read".to_owned(),
             Some(names) => format!("deployments_read_names:{}", names.join(",")),
         };
-        self.operations.record(recorded);
-        let mut state = self.lock();
+        {
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push(recorded);
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let rows = match model_names {
             None => {
                 state.reads = state.reads.saturating_add(1);
@@ -132,10 +118,12 @@ impl GroupDatabase for FakeDatabase {
         &self,
         model_id: &str,
     ) -> impl Future<Output = Result<Option<DeploymentRow>, GroupDataError>> + Send {
-        self.operations
-            .record(format!("deployment_read:{model_id}"));
-        let found = self
-            .lock()
+        {
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push(format!("deployment_read:{model_id}"));
+        }
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = state
             .deployments
             .iter()
             .find(|row| row.model_id == model_id)
@@ -147,12 +135,14 @@ impl GroupDatabase for FakeDatabase {
         model_id: &str,
         model_info: &str,
     ) -> impl Future<Output = Result<(), GroupDataError>> + Send {
-        self.operations
-            .record(format!("deployment_write:{model_id}"));
+        {
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push(format!("deployment_write:{model_id}"));
+        }
         let parsed: Result<Json, GroupDataError> =
             serde_json::from_str(model_info).map_err(GroupDataError::Row);
         let result = parsed.and_then(|value| {
-            let mut state = self.lock();
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(row) = state
                 .deployments
                 .iter_mut()
@@ -192,9 +182,11 @@ impl GroupDatabase for FakeDatabase {
         &self,
         access_group: &str,
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
-        self.operations
-            .record(format!("budget_delete:{access_group}"));
-        let mut state = self.lock();
+        {
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push(format!("budget_delete:{access_group}"));
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let position = state
             .budget_rows
             .iter()
@@ -204,12 +196,13 @@ impl GroupDatabase for FakeDatabase {
     }
 }
 pub(super) struct FakeCache {
-    pub(super) operations: Operations,
+    pub(super) journal: Journal,
 }
 impl ModelAccessGroupCache for FakeCache {
     async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
         for key in cache_keys {
-            self.operations.record(format!("evict:{key}"));
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push(format!("evict:{key}"));
         }
     }
 }
@@ -220,7 +213,7 @@ impl ModelNameSource for RouterNames {
     }
 }
 pub(super) struct FakeReload {
-    pub(super) operations: Operations,
+    pub(super) journal: Journal,
     pub(super) router_present: bool,
     pub(super) database_present: bool,
     pub(super) before: BTreeSet<String>,
@@ -229,13 +222,17 @@ pub(super) struct FakeReload {
 impl GroupReload for FakeReload {
     fn live_model_ids(&self) -> BTreeSet<String> {
         if self.router_present {
-            self.operations.record("snapshot".to_owned());
+            let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.push("snapshot".to_owned());
         }
         self.before.clone()
     }
     async fn clear_cache(&self) -> ReconcileOutcome {
         if self.router_present && self.database_present {
-            self.operations.record("clear_cache".to_owned());
+            {
+                let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+                journal.push("clear_cache".to_owned());
+            }
             return self.outcome.clone();
         }
         ReconcileOutcome::default()

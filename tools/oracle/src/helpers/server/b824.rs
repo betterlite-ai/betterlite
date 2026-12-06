@@ -90,9 +90,9 @@ impl Helper for Op {
 }
 async fn answer(call: &Call) -> HelperResult {
     let database = FakeDatabase::from_call(call);
-    let operations = database.operations();
+    let journal = database.journal.clone();
     let cache = FakeCache {
-        operations: operations.clone(),
+        journal: journal.clone(),
     };
     let names_source = call
         .router_model_names
@@ -105,7 +105,7 @@ async fn answer(call: &Call) -> HelperResult {
         read_through: None,
     };
     let reload = FakeReload {
-        operations,
+        journal,
         router_present: call.router_model_names.is_some(),
         database_present: call.database,
         before: call.live_before.iter().cloned().collect(),
