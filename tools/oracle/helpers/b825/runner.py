@@ -1,8 +1,7 @@
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, tzinfo
-from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
+from typing import Final, Literal, TypedDict, TypeVar, overload
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from litellm.proxy import proxy_server
 from litellm.proxy._types import UserAPIKeyAuth
@@ -11,14 +10,15 @@ from litellm.proxy.management_endpoints import model_access_group_management_end
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
-from .tables import (
+from .tables import Database, FakePrisma
+from .wire import (
     Answer,
+    AuthAnswer,
+    AuthCheck,
     BudgetRow,
     BudgetState,
-    Database,
     DeploymentRow,
     Effect,
-    FakePrisma,
     LinkRow,
     LinkState,
     State,
@@ -29,8 +29,6 @@ FROZEN_NOW: Final[datetime] = datetime(2026, 5, 1, tzinfo=UTC)
 JSON_HEADERS: Final[dict[str, str]] = {"content-type": "application/json"}
 MASTER_KEY: Final = "sk-oracle-b825"
 
-AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
-AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
 _Default = TypeVar("_Default")
 
 
@@ -86,7 +84,7 @@ class FrozenClock:
         return FROZEN_NOW
 
 
-timezone_utils.datetime = FrozenClock  # type: ignore[misc,assignment]  # noqa: E501  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/timezone_utils.py#L68
+timezone_utils.datetime = FrozenClock  # type: ignore[assignment,attr-defined]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/timezone_utils.py#L68
 
 
 class AuthGate:
@@ -125,7 +123,7 @@ class App(FastAPI):
     dependency_overrides: dict[AuthCheck, AuthAnswer]
 
     def __init__(self, caller: UserAPIKeyAuth) -> None:
-        super().__init__(exception_handlers=proxy_server.app.exception_handlers)  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1731
+        super().__init__(exception_handlers=proxy_server.app.exception_handlers)  # type: ignore[misc,arg-type]  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1731
         self.dependency_overrides = Overrides(AuthGate(caller))
         self.include_router(endpoints.router)
 
@@ -191,26 +189,29 @@ def state_of(database: Database) -> State:
     return State(budgets=budgets, links=links)
 
 
-def answer_for(call: Call) -> Answer:
-    database = database_of(call["database"])
-    url = f"/access_group/{call['access_group']}/budget"
-    proxy_server.prisma_client = None if call["database"] is None else FakePrisma(database)
-    if call["authenticated"]:
-        client = TestClient(
-            App(UserAPIKeyAuth(user_id=call["caller"]["user_id"])),
-            raise_server_exceptions=False,
-        )
-    else:
-        proxy_server.master_key = MASTER_KEY
-        client = TestClient(proxy_server.app, raise_server_exceptions=False)
-    response = client.request(call["method"].upper(), url, content=call["body"], headers=JSON_HEADERS)
-    return Answer(
-        status=response.status_code,
-        body=BODY.validate_json(response.content),
-        effects=database.effects,
-        state=state_of(database),
-    )
-
-
 def run(input_value: Input) -> list[Answer]:
-    return [answer_for(call) for call in input_value["calls"]]
+    answers: list[Answer] = []
+    for call in input_value["calls"]:
+        database = database_of(call["database"])
+        url = f"/access_group/{call['access_group']}/budget"
+        proxy_server.prisma_client = None if call["database"] is None else FakePrisma(database)
+        if call["authenticated"]:
+            client = TestClient(
+                App(UserAPIKeyAuth(user_id=call["caller"]["user_id"])),
+                raise_server_exceptions=False,
+            )
+        else:
+            proxy_server.master_key = MASTER_KEY
+            client = TestClient(proxy_server.app, raise_server_exceptions=False)
+        response = client.request(
+            call["method"].upper(), url, content=call["body"], headers=JSON_HEADERS
+        )
+        answers.append(
+            Answer(
+                status=response.status_code,
+                body=BODY.validate_json(response.content),
+                effects=database.effects,
+                state=state_of(database),
+            )
+        )
+    return answers

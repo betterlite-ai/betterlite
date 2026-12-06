@@ -7,7 +7,7 @@ use betterlite_server_base::error_body::unauthenticated;
 use betterlite_server_management::model_group_budget::budget::BudgetClock;
 use betterlite_server_management::model_group_budget::errors::BudgetRouteError;
 use betterlite_server_management::model_group_budget::handlers::{
-    BudgetActor, clear_budget, read_budget, set_budget,
+    BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
 use betterlite_server_management::model_group_budget::request::decode_access_group_budget;
 use betterlite_server_management::model_group_budget::testing::{
@@ -123,7 +123,10 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let database = scripted(call);
     let cache = RecordingCache::default();
     let outcome = if call.authenticated {
-        run_call(call, &database, &cache).await
+        match call.method {
+            Method::Get | Method::Delete => run_without_body(call, &database, &cache).await,
+            Method::Put => run_put(call, &database, &cache).await,
+        }
     } else {
         unauthenticated_answer().await
     };
@@ -166,67 +169,61 @@ fn scripted(call: &Call) -> ScriptedDatabase {
     )
 }
 
-async fn run_call(
+// GET and DELETE refuse a missing database before the group lookup reads anything
+async fn run_without_body(
     call: &Call,
     database: &ScriptedDatabase,
     cache: &RecordingCache,
 ) -> (StatusCode, Value) {
-    match call.method {
-        Method::Get => {
-            if call.database.is_none() {
-                return failure(database_missing());
-            }
-            match read_budget(database, &call.access_group).await {
-                Ok(response) => answered(response),
-                Err(error) => failure(error),
-            }
-        }
-        Method::Put => {
-            let request = match decode_access_group_budget(
-                call.body.as_deref().unwrap_or_default().as_bytes(),
-            ) {
-                Ok(request) => request,
-                Err(error) => return failure(error),
-            };
-            if call.database.is_none() {
-                return failure(database_missing());
-            }
-            let actor = BudgetActor {
-                user_id: call.caller.user_id.as_deref(),
-                admin_name: LITELLM_PROXY_ADMIN_NAME,
-            };
-            let settings = BudgetResetSettings::default();
-            let timezones = jiff::tz::TimeZoneDatabase::from_env();
-            let clock = BudgetClock {
-                now: DateTime::<Utc>::from_timestamp(FROZEN_NOW_SECONDS, 0)
-                    .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
-                reset: &settings,
-                database: &timezones,
-            };
-            match set_budget(
-                database,
-                database,
-                cache,
-                &call.access_group,
-                &request,
-                &actor,
-                clock,
-            )
-            .await
-            {
-                Ok(response) => answered(response),
-                Err(error) => failure(error),
-            }
-        }
-        Method::Delete => {
-            if call.database.is_none() {
-                return failure(database_missing());
-            }
-            match clear_budget(database, cache, &call.access_group).await {
-                Ok(response) => answered(response),
-                Err(error) => failure(error),
-            }
-        }
+    if call.database.is_none() {
+        return failure(database_missing());
+    }
+    if call.method == Method::Get {
+        return match read_budget(database, &call.access_group).await {
+            Ok(response) => answered(response),
+            Err(error) => failure(error),
+        };
+    }
+    match clear_budget(database, cache, &call.access_group).await {
+        Ok(response) => answered(response),
+        Err(error) => failure(error),
+    }
+}
+
+// PUT parses the body before the database check, then plans and writes the budget
+async fn run_put(
+    call: &Call,
+    database: &ScriptedDatabase,
+    cache: &RecordingCache,
+) -> (StatusCode, Value) {
+    let request =
+        match decode_access_group_budget(call.body.as_deref().unwrap_or_default().as_bytes()) {
+            Ok(request) => request,
+            Err(error) => return failure(error),
+        };
+    if call.database.is_none() {
+        return failure(database_missing());
+    }
+    let actor = BudgetActor {
+        user_id: call.caller.user_id.as_deref(),
+        admin_name: LITELLM_PROXY_ADMIN_NAME,
+    };
+    let settings = BudgetResetSettings::default();
+    let timezones = jiff::tz::TimeZoneDatabase::from_env();
+    let clock = BudgetClock {
+        now: DateTime::<Utc>::from_timestamp(FROZEN_NOW_SECONDS, 0)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+        reset: &settings,
+        database: &timezones,
+    };
+    let deps = BudgetWriteDeps {
+        writes: database,
+        cache,
+        clock,
+    };
+    match set_budget(database, deps, &call.access_group, &request, &actor).await {
+        Ok(response) => answered(response),
+        Err(error) => failure(error),
     }
 }
 
