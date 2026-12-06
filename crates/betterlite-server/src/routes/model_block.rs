@@ -38,6 +38,7 @@ struct ModelBlockState {
     store_model_in_db: bool,
     config_model_ids: Arc<Vec<String>>,
     environment: Option<String>,
+    cipher: CipherSettings,
 }
 
 // POST /model/block and POST /model/unblock, filled by B1214; the oracle cases exercise both through the server
@@ -53,6 +54,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             == Some(true),
         config_model_ids: Arc::new(config_model_ids(state)),
         environment: state.shared.environment.get("LITELLM_ENVIRONMENT").cloned(),
+        cipher: state.config.general_settings.cipher.clone(),
     };
     Router::new()
         .route(
@@ -101,7 +103,7 @@ async fn block_or_unblock(
         Some(client),
         redis_config_change_publisher::<TableError>(None),
         None,
-        cipher(&state.config.general_settings.cipher),
+        cipher(&state.cipher),
     );
     let row_store = RepositoryStore::from(&repository);
     let mut reload = PodReload::new(&repository);
