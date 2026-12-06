@@ -61,7 +61,7 @@ async fn create(
     };
     let request = match decode_customer(&body) {
         Ok(request) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(store) = state.store.as_deref() else {
         return detail_error(
@@ -72,7 +72,7 @@ async fn create(
     // the principal already decoded; only its key record could fail to reserialize, and then there is no caller id
     let caller_id = OrgCaller::from_principal(&context.principal)
         .ok()
-        .and_then(|caller| caller.user_id);
+        .and_then(|org_caller| org_caller.user_id);
     let budget = BudgetContext {
         settings: &state.budget_reset,
         timezone: &state.timezone,
@@ -96,9 +96,11 @@ async fn create(
 fn caller_block_body(
     caller: Option<Extension<AuthContext>>,
     body: &[u8],
-) -> Result<BlockUsersRequest, Response> {
+) -> Result<BlockUsersRequest, Box<Response>> {
     let Some(Extension(_context)) = caller else {
-        return Err(authentication_error(&AuthenticationFailure::Missing));
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Missing,
+        )));
     };
     decode_block(body)
 }
@@ -110,7 +112,7 @@ async fn block(
 ) -> Response {
     let request = match caller_block_body(caller, &body) {
         Ok(request) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(store) = state.store.as_deref() else {
         return detail_error(StatusCode::INTERNAL_SERVER_ERROR, BLOCK_DB_ERROR);
@@ -128,29 +130,39 @@ async fn unblock(
 ) -> Response {
     // FastAPI parses the body before the handler runs, so a malformed one is a 422 even though nothing reads it
     if let Err(response) = caller_block_body(caller, &body) {
-        return response;
+        return *response;
     }
     detail_error(StatusCode::BAD_REQUEST, &unblock_error_message())
 }
 
-fn decode_customer(body: &[u8]) -> Result<NewCustomerRequest, Response> {
+fn decode_customer(body: &[u8]) -> Result<NewCustomerRequest, Box<Response>> {
     let Ok(value) = serde_json::from_slice::<JsonValue>(body) else {
-        return Err(validation_error("json_invalid", INVALID_BODY.to_owned()));
+        return Err(Box::new(validation_error(
+            "json_invalid",
+            INVALID_BODY.to_owned(),
+        )));
     };
     NewCustomerRequest::from_value(&value).map_err(|error| {
-        validation_error(
+        Box::new(validation_error(
             "value_error",
             format!("Value error, {}", contract_message(error)),
-        )
+        ))
     })
 }
 
-fn decode_block(body: &[u8]) -> Result<BlockUsersRequest, Response> {
+fn decode_block(body: &[u8]) -> Result<BlockUsersRequest, Box<Response>> {
     let Ok(value) = serde_json::from_slice::<JsonValue>(body) else {
-        return Err(validation_error("json_invalid", INVALID_BODY.to_owned()));
+        return Err(Box::new(validation_error(
+            "json_invalid",
+            INVALID_BODY.to_owned(),
+        )));
     };
-    serde_json::from_value::<BlockUsersRequest>(value)
-        .map_err(|error| validation_error("value_error", format!("Value error, {error}")))
+    serde_json::from_value::<BlockUsersRequest>(value).map_err(|error| {
+        Box::new(validation_error(
+            "value_error",
+            format!("Value error, {error}"),
+        ))
+    })
 }
 
 fn contract_message(error: ContractError) -> String {

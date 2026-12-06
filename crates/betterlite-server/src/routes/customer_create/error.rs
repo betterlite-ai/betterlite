@@ -89,7 +89,12 @@ pub(crate) fn create_error(state: &CustomerRouteState, error: &CustomerCreateErr
         CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { message, status }) => {
             proxy_http(state, status.as_u16(), message)
         }
-        CustomerCreateError::Guard(_) => proxy_failure(state, error),
+        CustomerCreateError::Guard(_)
+        | CustomerCreateError::Store(_)
+        | CustomerCreateError::Cache(_)
+        | CustomerCreateError::Duration(_)
+        | CustomerCreateError::ResetOffset
+        | CustomerCreateError::Encoding(_) => proxy_failure(state, error),
         CustomerCreateError::BudgetCreate(store) => {
             proxy_http(state, UNPROCESSABLE, &store.to_string())
         }
@@ -99,11 +104,6 @@ pub(crate) fn create_error(state: &CustomerRouteState, error: &CustomerCreateErr
             }
             Some(_) | None => proxy_failure(state, error),
         },
-        CustomerCreateError::Store(_) => proxy_failure(state, error),
-        CustomerCreateError::Cache(_)
-        | CustomerCreateError::Duration(_)
-        | CustomerCreateError::ResetOffset
-        | CustomerCreateError::Encoding(_) => proxy_failure(state, error),
     }
 }
 

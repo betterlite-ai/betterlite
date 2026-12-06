@@ -111,8 +111,8 @@ async fn post(
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("the request builds");
-    if let Some(context) = context {
-        request.extensions_mut().insert(context);
+    if let Some(auth) = context {
+        request.extensions_mut().insert(auth);
     }
     let response = application
         .oneshot(request)
