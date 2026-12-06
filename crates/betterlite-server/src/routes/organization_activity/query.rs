@@ -8,7 +8,7 @@ use betterlite_server_management::list_api::plan::query::decode_list_query;
 use serde::Serialize;
 
 use crate::spend::totals::query::ParsedInteger;
-use crate::spend::totals::query::parse_python_integer;
+use crate::spend::totals::query::parse_pydantic_integer;
 
 const PAGE_PARAM: &str = "page";
 const PAGE_SIZE_PARAM: &str = "page_size";
@@ -42,7 +42,7 @@ fn pagination(
     invalid: &mut Vec<&'static str>,
 ) -> Option<i64> {
     let text = values.get(parameter)?;
-    match parse_python_integer(text) {
+    match parse_pydantic_integer(text) {
         ParsedInteger::Value(value) => Some(value),
         ParsedInteger::AboveSignedRange
         | ParsedInteger::BelowSignedRange

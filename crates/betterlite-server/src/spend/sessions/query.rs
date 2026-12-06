@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::spend::totals::query::ParsedInteger;
-use crate::spend::totals::query::parse_python_integer;
+use crate::spend::totals::query::parse_pydantic_integer;
 
 const SESSION_ID_PARAM: &str = "session_id";
 const PAGE_PARAM: &str = "page";
@@ -97,7 +97,7 @@ fn decode_bounded(
     let Some(text) = values.get(bound.name) else {
         return bound.fallback;
     };
-    let value = match parse_python_integer(text) {
+    let value = match parse_pydantic_integer(text) {
         ParsedInteger::Value(value) => value,
         ParsedInteger::BelowSignedRange => i64::MIN,
         ParsedInteger::AboveSignedRange => {

@@ -39,7 +39,7 @@ impl ParsedInteger {
 pub fn decode_spend_totals_query(raw: &[u8]) -> SpendTotalsQuery {
     let values: BTreeMap<String, String> = form_urlencoded::parse(raw).into_owned().collect();
     let limit = values.get(LIMIT_PARAM).map_or(LimitQuery::Absent, |text| {
-        parse_python_integer(text)
+        parse_pydantic_integer(text)
             .value()
             .map_or(LimitQuery::Invalid, LimitQuery::Value)
     });
@@ -53,7 +53,7 @@ pub fn decode_spend_totals_query(raw: &[u8]) -> SpendTotalsQuery {
 const I64_MIN_MAGNITUDE: u128 = 9_223_372_036_854_775_808;
 
 // pydantic reads a JSON int from text: space, a sign, digit groups joined by single underscores and a zeros-only fraction; a magnitude past i64 keeps the sign it was written with
-pub(crate) fn parse_python_integer(text: &str) -> ParsedInteger {
+pub(crate) fn parse_pydantic_integer(text: &str) -> ParsedInteger {
     let trimmed = text.trim();
     let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
         || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
