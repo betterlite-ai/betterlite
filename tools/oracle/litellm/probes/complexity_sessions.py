@@ -60,7 +60,7 @@ class PreRoutingHook(Protocol):
 # random.choice does not route through random(), so the pick consumes the injected sample itself
 class InjectedChoice:
     def __init__(self, generator: InjectedRandom) -> None:
-        self.generator = generator
+        self.generator: InjectedRandom = generator
 
     def choice(self, seq: list[str]) -> str:
         picked = int(self.generator.random() * len(seq))
@@ -75,7 +75,7 @@ class SessionCache:
         self.entries: dict[str, JsonValue] = dict(pins)
         self.expired: set[str] = set(expired)
         self.writes: list[dict[str, JsonValue]] = []
-        self.cancelled = False
+        self.cancelled: bool = False
 
     async def get(self, key: str) -> JsonValue | None:
         if key in self.expired:
@@ -102,7 +102,7 @@ class Stubs:
     def __init__(self) -> None:
         self.messages: list[MessageInput] | None = None
         self.response: PreRoutingHookResponse | None = None
-        self.calls = 0
+        self.calls: int = 0
 
     def resolve(
         self, messages: list[dict[str, JsonValue]] | None, request_kwargs: dict[str, JsonValue]
@@ -155,15 +155,15 @@ class ComplexitySessions(Operation):
 
 class World:
     def __init__(self, operation: ComplexitySessions) -> None:
-        self.cache = SessionCache(operation.pins, operation.expired_pins)
-        self.router = Router()
+        self.cache: SessionCache = SessionCache(operation.pins, operation.expired_pins)
+        self.router: Router = Router()
         object.__setattr__(self.router.cache, "async_get_cache", self.cache.get)
         object.__setattr__(self.router.cache, "async_set_cache", self.cache.set)
-        self.complexity = ComplexityRouter(
+        self.complexity: ComplexityRouter = ComplexityRouter(
             model_name=MODEL_NAME, litellm_router_instance=self.router,
             complexity_router_config=operation.configured(), derive_savings_baseline=False,
         )
-        self.stubs = Stubs()
+        self.stubs: Stubs = Stubs()
         object.__setattr__(self.complexity, "_resolve_messages", self.stubs.resolve)
         object.__setattr__(self.complexity, "_request_context_fit", self.stubs.identity)
         object.__setattr__(self.complexity, "_classify_and_route", self.stubs.classify)
