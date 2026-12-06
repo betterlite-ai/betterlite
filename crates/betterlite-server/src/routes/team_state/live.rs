@@ -7,7 +7,6 @@ use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
-use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_auth::membership_load::MembershipLookup;
 use betterlite_auth::membership_load::index::SharedMembershipIndex;
 use betterlite_auth::membership_load::load::MembershipLoad;
