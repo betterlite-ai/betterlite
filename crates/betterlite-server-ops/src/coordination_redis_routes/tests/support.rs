@@ -673,7 +673,7 @@ pub fn request(
     }
     let mut built = builder.body(Body::from(body)).unwrap();
     if let Some(caller) = caller {
-        built.extensions_mut().insert(caller);
+        let _previous = built.extensions_mut().insert(caller);
     }
     built
 }
