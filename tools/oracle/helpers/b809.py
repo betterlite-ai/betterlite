@@ -113,7 +113,9 @@ class MembershipTable:
             return self.row.model_copy(update={"litellm_budget_table": None})
         return self.row
 
-    async def update(self, *, where: Mapping[str, JsonValue], data: Mapping[str, JsonValue]) -> None:
+    async def update(
+        self, *, where: Mapping[str, JsonValue], data: Mapping[str, JsonValue]
+    ) -> None:
         del where
         spend = data.get("spend")
         if spend is not None:
@@ -208,7 +210,11 @@ def membership_row(call: Call) -> LiteLLM_TeamMembership | None:
         return None
     budget_id = seed.get("budget_id")
     max_budget = seed.get("max_budget")
-    budget = None if max_budget is None else LiteLLM_BudgetTable(budget_id=budget_id, max_budget=max_budget)
+    budget = (
+        None
+        if max_budget is None
+        else LiteLLM_BudgetTable(budget_id=budget_id, max_budget=max_budget)
+    )
     return LiteLLM_TeamMembership(
         user_id=call["user_id"],
         team_id=call["team_id"],
@@ -252,7 +258,7 @@ def proxy_module(
     return cache
 
 
-def result(
+def result(  # noqa: E501, PLR0913  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3880-L4130
     call: Call,
     status: int,
     detail: JsonValue,
@@ -305,15 +311,17 @@ async def spend_answer(call: Call) -> Answer:
     counters = Counters()
     proxy_module(call, table, budgets, counters)
     try:
-        response = await team_endpoints.reset_team_member_spend_fn(  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3970-L4033
+        response = await team_endpoints.reset_team_member_spend_fn(  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3970-L4033
             team_id=call["team_id"],
             user_id=call["user_id"],
             data=data,
             user_api_key_dict=caller_auth(call["caller"]),
         )
     except HTTPException as error:
-        return result(call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters)
-    return result(call, 200, JSON.validate_python(response), table, budgets, counters)  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4032
+        return result(
+            call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
+        )
+    return result(call, 200, JSON.validate_python(response), table, budgets, counters)  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4032
 
 
 async def budget_answer(call: Call) -> Answer:
@@ -322,15 +330,19 @@ async def budget_answer(call: Call) -> Answer:
     counters = Counters()
     proxy_module(call, table, budgets, counters)
     try:
-        response = await team_endpoints.reset_team_member_budget_fn(  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4069-L4123
+        response = await team_endpoints.reset_team_member_budget_fn(  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4069-L4123
             team_id=call["team_id"],
             user_id=call["user_id"],
             user_api_key_dict=caller_auth(call["caller"]),
         )
     except HTTPException as error:
-        return result(call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters)
-    validated = BUDGET_RESULT.validate_python(response)  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4871-L4876
-    return result(call, 200, JSON.validate_json(validated.model_dump_json()), table, budgets, counters)
+        return result(
+            call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
+        )
+    validated = BUDGET_RESULT.validate_python(response)  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4871-L4876
+    return result(
+        call, 200, JSON.validate_json(validated.model_dump_json()), table, budgets, counters
+    )
 
 
 async def answer(call: Call) -> Answer:
