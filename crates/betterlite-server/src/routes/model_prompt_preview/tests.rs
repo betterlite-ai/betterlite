@@ -43,7 +43,10 @@ struct ValidationIssue {
     msg: String,
 }
 
-async fn json_body<T: DeserializeOwned>(response: Response) -> T {
+async fn json_body<T>(response: Response) -> T
+where
+    T: DeserializeOwned,
+{
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }

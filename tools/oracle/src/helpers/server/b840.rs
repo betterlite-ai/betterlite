@@ -70,13 +70,13 @@ fn query(input: &Input) -> Result<DefaultPromptQuery<'_>, Box<HelperError>> {
 // FastAPI answers a body the request model cannot bind with 422, before the endpoint body runs
 fn posted_request(input: &Input) -> Result<PreviewRequest, Value> {
     let body = input.body.clone().unwrap_or(Value::Null);
-    match serde_json::from_value(body) {
-        Ok(request) => Ok(request),
-        Err(_) => Err(json!({
+    let Ok(request) = serde_json::from_value(body) else {
+        return Err(json!({
             "prompt": null,
             "failure": {"type": "validation_error", "param": null, "code": "422"},
-        })),
-    }
+        }));
+    };
+    Ok(request)
 }
 
 fn failure_value(error: &PreviewError) -> Value {
