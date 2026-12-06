@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -52,45 +53,10 @@ impl CentralPolicyChecks for ProductionPolicy {
         request: CommonChecksRequest<'_>,
     ) -> Result<UserAPIKeyAuth, CentralChecksError> {
         let starting = request.token.clone();
-        let rule = Arc::new(CommonChecksRule {
-            auth: Some(request.token),
-            team: request.team.cloned(),
-            team_cached: request.team_cached.cloned(),
-            project: request.project.cloned(),
-            user: request.user.cloned(),
-            end_user: request.end_user.cloned(),
-            global_spend: request.global_spend,
-            skip_budget_checks: request.skip_budget_checks,
-            catalog: None,
-            view: None,
-            provider: None,
-            global_model_aliases: BTreeMap::new(),
-            team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
-            teams: Arc::new(TeamBudgetRule::default()),
-            tenant: Arc::new(TenantBudgetRule {
-                auth: None,
-                team: None,
-                project: None,
-                matched_model_access_groups: Vec::new(),
-                organizations: Some(Arc::clone(&self.ports.org)),
-                cache: None,
-                tags: None,
-                groups: None,
-                reader: None,
-                alerts: None,
-                applied: Mutex::new(None),
-            }),
-            grant: Arc::new(GrantRule::default()),
-            agent_access: None,
-            user_alerts: None,
-            end_user_budget: None,
-            team_org: None,
-            resources: None,
-            registry: Arc::new(AgentRegistry::default()),
-        });
+        let rule = self.common_rule(&request);
         let mut stage = self.stage.clone();
         stage.rule = Some(Arc::clone(&rule));
-        stage.body = std::mem::take(request.body);
+        stage.body = mem::take(&mut *request.body);
         let checked = prefetch(&mut stage).await;
         *request.body = stage.body;
         checked.map_err(common_failure)?;
@@ -129,7 +95,7 @@ impl CentralPolicyChecks for ProductionPolicy {
             &model_names_for_budget_checks(&models),
         )
         .await
-        .map_err(budget_failure)
+        .map_err(|error| budget_failure(&error))
     }
 
     async fn reservation(
@@ -160,6 +126,60 @@ impl CentralPolicyChecks for ProductionPolicy {
             .await
             .map_err(CentralChecksError::Proxy)?;
         Ok(token)
+    }
+}
+
+impl ProductionPolicy {
+    // the CommonChecksRule common_checks reads, with the member rows the key model check shares
+    fn common_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<CommonChecksRule> {
+        Arc::new(CommonChecksRule {
+            auth: Some(request.token.clone()),
+            team: request.team.cloned(),
+            team_cached: request.team_cached.cloned(),
+            project: request.project.cloned(),
+            user: request.user.cloned(),
+            end_user: request.end_user.cloned(),
+            global_spend: request.global_spend,
+            skip_budget_checks: request.skip_budget_checks,
+            catalog: None,
+            view: None,
+            provider: None,
+            global_model_aliases: BTreeMap::new(),
+            team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
+            teams: self.member_rule(),
+            tenant: self.tenant_rule(),
+            grant: Arc::new(GrantRule::default()),
+            agent_access: None,
+            user_alerts: None,
+            end_user_budget: None,
+            team_org: None,
+            resources: None,
+            registry: Arc::new(AgentRegistry::default()),
+        })
+    }
+
+    // the member rows the common checks and the key model check share
+    fn member_rule(&self) -> Arc<TeamBudgetRule> {
+        Arc::new(TeamBudgetRule {
+            memberships: self.ports.memberships.clone(),
+            ..TeamBudgetRule::default()
+        })
+    }
+
+    fn tenant_rule(&self) -> Arc<TenantBudgetRule> {
+        Arc::new(TenantBudgetRule {
+            auth: None,
+            team: None,
+            project: None,
+            matched_model_access_groups: Vec::new(),
+            organizations: Some(Arc::clone(&self.ports.org)),
+            cache: None,
+            tags: None,
+            groups: None,
+            reader: None,
+            alerts: None,
+            applied: Mutex::new(None),
+        })
     }
 }
 
@@ -221,11 +241,11 @@ fn unverifiable() -> CentralChecksError {
 }
 
 // auth_model_budgets::failure_exception: a budget rejection keeps its type, anything else is a 401
-fn budget_failure(error: ErrorClass) -> CentralChecksError {
-    let exception = if let ErrorClass::BudgetExceeded(details) = &error {
+fn budget_failure(error: &ErrorClass) -> CentralChecksError {
+    let exception = if let ErrorClass::BudgetExceeded(details) = error {
         budget_details_exception(details)
     } else {
-        other_message_exception(&class_message(&error))
+        other_message_exception(&class_message(error))
     };
     CentralChecksError::Proxy(Box::new(exception))
 }
