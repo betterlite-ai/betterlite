@@ -1,0 +1,111 @@
+use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_server_base::team_access::access::{TEAM_OR_ORG_ADMIN, TeamAccess};
+use betterlite_server_base::team_access::caller::TeamCaller;
+use chrono::{DateTime, Utc};
+
+use crate::team_fields::rows::{TeamObjectCache, refresh_cached_team};
+use crate::team_models::error::TeamModelsError;
+use crate::team_models::request::TeamModelsRequest;
+use crate::team_models::store::TeamModelStore;
+
+// POST /team/model/add: database, target, access, then the append
+pub async fn team_model_add(
+    store: Option<&dyn TeamModelStore>,
+    access: Option<&TeamAccess>,
+    cache: &dyn TeamObjectCache,
+    caller: &TeamCaller,
+    request: &TeamModelsRequest,
+    now: DateTime<Utc>,
+) -> Result<LiteLLMTeamTable, TeamModelsError> {
+    let Some(database) = store else {
+        return Err(TeamModelsError::NoDatabase);
+    };
+    let team = load_team(database, &request.team_id).await?;
+    authorize(access, caller, &team).await?;
+    append_team_models(database, cache, &request.team_id, &request.models, now).await
+}
+
+// The service BYOK writers call once the caller is already allowed to write the team.
+pub async fn append_team_models(
+    store: &dyn TeamModelStore,
+    cache: &dyn TeamObjectCache,
+    team_id: &str,
+    models: &[String],
+    now: DateTime<Utc>,
+) -> Result<LiteLLMTeamTable, TeamModelsError> {
+    store.append_models(team_id, models).await?;
+    let row = reread_written(store.write_updated_at(team_id, now).await?, team_id)?;
+    let team = decode_team_record(Some(&row))?.ok_or(TeamRecordError::NotAnObject)?;
+    refresh_cached_team(&row, cache).await?;
+    Ok(team)
+}
+
+// POST /team/model/delete: the read/filter/write snapshot, never the append SQL's atomic merge
+pub async fn team_model_delete(
+    store: Option<&dyn TeamModelStore>,
+    access: Option<&TeamAccess>,
+    cache: &dyn TeamObjectCache,
+    caller: &TeamCaller,
+    request: &TeamModelsRequest,
+    now: DateTime<Utc>,
+) -> Result<LiteLLMTeamTable, TeamModelsError> {
+    let Some(database) = store else {
+        return Err(TeamModelsError::NoDatabase);
+    };
+    let team = load_team(database, &request.team_id).await?;
+    authorize(access, caller, &team).await?;
+    let remaining: Vec<String> = team
+        .fields
+        .base
+        .models
+        .into_iter()
+        .filter(|model| !request.models.contains(model))
+        .collect();
+    let row = reread_written(
+        database
+            .write_models(&request.team_id, &remaining, now)
+            .await?,
+        &request.team_id,
+    )?;
+    let written = decode_team_record(Some(&row))?.ok_or(TeamRecordError::NotAnObject)?;
+    refresh_cached_team(&row, cache).await?;
+    Ok(written)
+}
+
+async fn load_team(
+    store: &dyn TeamModelStore,
+    team_id: &str,
+) -> Result<LiteLLMTeamTable, TeamModelsError> {
+    let row = store
+        .find_team(team_id)
+        .await?
+        .ok_or_else(|| TeamModelsError::TeamNotFound {
+            team_id: team_id.to_owned(),
+        })?;
+    decode_team_record(Some(&row))?
+        .ok_or_else(|| TeamModelsError::Record(TeamRecordError::NotAnObject))
+}
+
+async fn authorize(
+    access: Option<&TeamAccess>,
+    caller: &TeamCaller,
+    team: &LiteLLMTeamTable,
+) -> Result<(), TeamModelsError> {
+    let Some(found) = access else {
+        return Err(TeamModelsError::AccessLookup);
+    };
+    if found
+        .allows(caller, &team.fields.base, &TEAM_OR_ORG_ADMIN)
+        .await?
+    {
+        return Ok(());
+    }
+    Err(TeamModelsError::Forbidden)
+}
+
+fn reread_written(row: Option<TeamRecord>, team_id: &str) -> Result<TeamRecord, TeamModelsError> {
+    row.ok_or_else(|| TeamModelsError::TeamNotFound {
+        team_id: team_id.to_owned(),
+    })
+}
