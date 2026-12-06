@@ -2,8 +2,9 @@
 #![cfg_attr(
     test,
     expect(
+        clippy::cognitive_complexity,
         clippy::too_many_lines,
-        reason = "one pass-through case reads top to bottom as its argument list"
+        reason = "these cases are flat tables of assertions, and splitting one would name each row twice"
     )
 )]
 
@@ -64,16 +65,10 @@ fn list_pagination_422() {
     assert_eq!(page[0].loc, ["query", "page"]);
     assert_eq!(page[0].msg, "Input should be greater than or equal to 1");
     // public_validation_errors keeps type, loc and msg only, so the wire body has no input or ctx
-    let wire = serde_json::to_value(ValidationBody { detail: page }).unwrap();
+    let wire = serde_json::to_string(&ValidationBody { detail: page }).unwrap();
     assert_eq!(
         wire,
-        serde_json::json!({
-            "detail": [{
-                "type": "greater_than_equal",
-                "loc": ["query", "page"],
-                "msg": "Input should be greater than or equal to 1",
-            }],
-        })
+        r#"{"detail":[{"type":"greater_than_equal","loc":["query","page"],"msg":"Input should be greater than or equal to 1"}]}"#
     );
     let size = parse_key_list_query("size=101").unwrap_err();
     assert_eq!(size[0].kind, "less_than_equal");

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -35,10 +35,10 @@ fn caller(user_id: Option<&str>, role: Option<UserRole>) -> TeamCaller {
     if let Some(id) = user_id {
         fields.insert(String::from("user_id"), JsonData::String(id.to_owned()));
     }
-    if let Some(role) = role {
+    if let Some(selected_role) = role {
         fields.insert(
             String::from("user_role"),
-            JsonData::String(role.to_string()),
+            JsonData::String(selected_role.to_string()),
         );
     }
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
@@ -100,8 +100,9 @@ pub(super) fn names_column(clause: &[Where], column: KeyColumn) -> bool {
 // the column a leaf predicate compares, or none for a group node leaves never returns
 fn column_of_leaf(entry: &Where) -> Option<KeyColumn> {
     match entry {
-        Where::IsNull(found) | Where::IsNotNull(found) => Some(*found),
-        Where::Equals(found, _)
+        Where::IsNull(found)
+        | Where::IsNotNull(found)
+        | Where::Equals(found, _)
         | Where::NotEquals(found, _)
         | Where::Before(found, _)
         | Where::AtOrAfter(found, _)
@@ -128,7 +129,6 @@ fn denial() -> ProxyException {
 pub(super) enum ScopeFault {
     Denied,
     Forbidden,
-    Read,
 }
 
 #[derive(Default)]
@@ -172,9 +172,6 @@ impl KeyListScope for FakeScope {
             Some(ScopeFault::Denied) => Err(ScopeFailure::Proxy(Box::new(denial()))),
             Some(ScopeFault::Forbidden) => Err(ScopeFailure::Forbidden(String::from(
                 "You are not allowed to access this key's info. Your role=internal_user",
-            ))),
-            Some(ScopeFault::Read) => Err(ScopeFailure::Read(String::from(
-                "the caller's user row could not be read",
             ))),
             None => Ok(self.user.then_some(1_u32)),
         }
@@ -263,7 +260,7 @@ impl KeyListSource for FakeSource {
         &self,
         _row: &mut KeyRow,
     ) -> impl Future<Output = Result<(), KeyQueryPlanError>> + Send {
-        async move { Ok(()) }
+        ready(Ok(()))
     }
 }
 

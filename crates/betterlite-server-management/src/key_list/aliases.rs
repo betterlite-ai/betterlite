@@ -44,23 +44,23 @@ pub async fn run_aliases<S>(
     scope: &dyn AliasScope,
     caller: &TeamCaller,
     params: AliasesParams,
-) -> Result<KeyAliasesResponse, ProxyException>
+) -> Result<KeyAliasesResponse, Box<ProxyException>>
 where
     S: AliasStore + ?Sized,
 {
-    let Some(store) = store else {
-        return Err(http_exception(
+    let Some(database) = store else {
+        return Err(Box::new(http_exception(
             String::from("Authentication Error, Database not connected"),
             500,
-        ));
+        )));
     };
     let is_proxy_admin = matches!(
         caller.user_role,
         Some(UserRole::ProxyAdmin | UserRole::ProxyAdminViewer)
     );
     let (where_sql, bound) = alias_filters(scope, is_proxy_admin, &params).await?;
-    let total_count = read_count(store, &where_sql, bound.clone()).await?;
-    let rows = read_page(store, &where_sql, bound, &params).await?;
+    let total_count = read_count(database, &where_sql, bound.clone()).await?;
+    let rows = read_page(database, &where_sql, bound, &params).await?;
     Ok(aliases_response(rows, total_count, &params))
 }
 
@@ -69,7 +69,7 @@ async fn alias_filters(
     scope: &dyn AliasScope,
     is_proxy_admin: bool,
     params: &AliasesParams,
-) -> Result<(String, Vec<SqlValue>), ProxyException> {
+) -> Result<(String, Vec<SqlValue>), Box<ProxyException>> {
     let mut text_params: Vec<String> = vec![String::from(UI_TEAM_ID)];
     let mut where_parts: Vec<String> = vec![
         String::from("key_alias IS NOT NULL"),
@@ -102,17 +102,17 @@ async fn read_count<S>(
     store: &S,
     where_sql: &str,
     bound: Vec<SqlValue>,
-) -> Result<i64, ProxyException>
+) -> Result<i64, Box<ProxyException>>
 where
     S: AliasStore + ?Sized,
 {
     let sql = format!("SELECT COUNT(*) AS count FROM \"{TOKEN_TABLE}\" WHERE {where_sql}");
     match store.count(&RenderedQuery { sql, params: bound }).await {
         Ok(found) => Ok(found.unwrap_or(0)),
-        Err(error) => Err(http_exception(
+        Err(error) => Err(Box::new(http_exception(
             format!("Authentication Error, {error}"),
             500,
-        )),
+        ))),
     }
 }
 
@@ -122,7 +122,7 @@ async fn read_page<S>(
     where_sql: &str,
     bound: Vec<SqlValue>,
     params: &AliasesParams,
-) -> Result<Vec<String>, ProxyException>
+) -> Result<Vec<String>, Box<ProxyException>>
 where
     S: AliasStore + ?Sized,
 {
@@ -147,10 +147,10 @@ where
         .await
     {
         Ok(found) => Ok(found),
-        Err(error) => Err(http_exception(
+        Err(error) => Err(Box::new(http_exception(
             format!("Authentication Error, {error}"),
             500,
-        )),
+        ))),
     }
 }
 

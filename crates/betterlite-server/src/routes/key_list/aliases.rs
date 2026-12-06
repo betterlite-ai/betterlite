@@ -52,7 +52,7 @@ pub(super) async fn key_aliases(
     .await;
     match outcome {
         Ok(response) => Json(response).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -61,7 +61,7 @@ async fn execute_aliases(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,
     params: AliasesParams,
-) -> Result<KeyAliasesResponse, ProxyException> {
+) -> Result<KeyAliasesResponse, Box<ProxyException>> {
     let caller = TeamCaller::try_from(auth)
         .map_err(|error| http_exception(format!("Authentication Error, {error}"), 500))?;
     let store = cli_writer_store(state);

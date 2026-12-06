@@ -21,6 +21,7 @@ pub enum ScopeFailure {
 }
 
 // HTTPException's detail becomes the message and its status the code, under the internal_server_error type
+#[must_use]
 pub fn http_exception(message: String, status: u16) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message,
@@ -33,6 +34,7 @@ pub fn http_exception(message: String, status: u16) -> ProxyException {
     })
 }
 
+#[must_use]
 pub fn scope_exception(failure: ScopeFailure) -> ProxyException {
     match failure {
         ScopeFailure::Proxy(exception) => *exception,

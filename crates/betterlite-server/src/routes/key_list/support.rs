@@ -79,12 +79,12 @@ fn management_auth(
     state: &Arc<ServerState>,
     request: RouteRequest<'_>,
     source_key: Option<&UserAPIKeyAuth>,
-) -> Result<UserAPIKeyAuth, Response> {
+) -> Result<UserAPIKeyAuth, Box<Response>> {
     match default_management_auth(source_key) {
         Ok(auth) => Ok(auth),
         Err(error) => {
             let exception = http_exception(format!("Authentication Error, {error}"), 500);
-            Err(failure_response(state, request, &exception))
+            Err(Box::new(failure_response(state, request, &exception)))
         }
     }
 }
@@ -97,11 +97,11 @@ pub(super) async fn manage<R, Body, Fut>(
     request: RouteRequest<'_>,
     function_name: &'static str,
     body: Body,
-) -> Result<R, Response>
+) -> Result<R, Box<Response>>
 where
     R: Serialize + Send + Sync,
     Body: FnOnce(UserAPIKeyAuth) -> Fut + Send,
-    Fut: Future<Output = Result<R, ProxyException>> + Send,
+    Fut: Future<Output = Result<R, Box<ProxyException>>> + Send,
 {
     let source_key = caller
         .as_ref()
@@ -131,14 +131,14 @@ where
                         error.message.clone(),
                         error.code.parse().ok(),
                     ),
-                    error,
+                    error: *error,
                 })
             },
         );
     // the wrapper future is past clippy's size limit, so it lives on the heap here
     match Box::pin(wrapped).await {
         Ok(response) => Ok(response),
-        Err(exception) => Err(failure_response(state, request, &exception)),
+        Err(exception) => Err(Box::new(failure_response(state, request, &exception))),
     }
 }
 
@@ -182,14 +182,14 @@ impl CredentialCatalog for NoCatalog {
 pub(super) fn team_lookup(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,
-) -> Result<Arc<TeamLookup>, ProxyException> {
+) -> Result<Arc<TeamLookup>, Box<ProxyException>> {
     let rule = production_rule(state, auth, &TaskTracker::new(), None::<&NoCatalog>)
         .map_err(|error| *error)?;
     match rule.teams.clone() {
         Some(teams) => Ok(teams),
-        None => Err(http_exception(
+        None => Err(Box::new(http_exception(
             String::from("Authentication Error, Database not connected"),
             500,
-        )),
+        ))),
     }
 }

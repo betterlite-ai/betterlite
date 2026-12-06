@@ -32,17 +32,17 @@ pub async fn run_list<S, C>(
     caller: &TeamCaller,
     params: KeyListParams,
     now: DateTime<Utc>,
-) -> Result<KeyListResponseObject, ProxyException>
+) -> Result<KeyListResponseObject, Box<ProxyException>>
 where
     S: KeyListSource + Sync,
     C: KeyListScope + Sync,
 {
     // prisma_client is checked before every filter, so a missing database outranks an invalid status
-    let Some(source) = source else {
-        return Err(http_exception(
+    let Some(key_source) = source else {
+        return Err(Box::new(http_exception(
             String::from("Authentication Error, Database not connected"),
             500,
-        ));
+        )));
     };
     validate_filters(&params)?;
     let selectors = ScopeSelectors {
@@ -69,31 +69,31 @@ where
         expand: params.expand,
         return_full_object: params.return_full_object.0,
     };
-    match list_keys_with(source, &query).await {
+    match list_keys_with(key_source, &query).await {
         Ok(response) => Ok(response),
-        Err(error) => Err(query_error(error)),
+        Err(error) => Err(Box::new(query_error(&error))),
     }
 }
 
 // the status and expires checks run before validate_key_list_check sees the caller
-fn validate_filters(params: &KeyListParams) -> Result<(), ProxyException> {
+fn validate_filters(params: &KeyListParams) -> Result<(), Box<ProxyException>> {
     if let Some(status) = params.status.as_deref()
         && !VALID_STATUS_FILTER_VALUES.contains(&status)
     {
-        return Err(http_exception(
+        return Err(Box::new(http_exception(
             String::from(
                 "Invalid status value. Supported: 'active', 'expired', 'revoked', 'deleted'.",
             ),
             400,
-        ));
+        )));
     }
     if let Some(expires) = params.expires.as_deref()
         && !VALID_EXPIRES_FILTER_VALUES.contains(&expires)
     {
-        return Err(http_exception(
+        return Err(Box::new(http_exception(
             String::from("Invalid expires value. Supported: 'active', 'expired'."),
             400,
-        ));
+        )));
     }
     Ok(())
 }
@@ -103,7 +103,7 @@ async fn collect_team_ids<C>(
     scope: &C,
     params: &KeyListParams,
     user: Option<&C::User>,
-) -> Result<ReachedTeams, ProxyException>
+) -> Result<ReachedTeams, Box<ProxyException>>
 where
     C: KeyListScope + Sync,
 {
@@ -181,8 +181,8 @@ fn build_filters(
 }
 
 // _list_key_helper's own failures: a sort rejection is an HTTPException, everything else a raw exception
-fn query_error(error: KeyQueryPlanError) -> ProxyException {
-    if let KeyQueryPlanError::Sort(sort) = &error {
+fn query_error(error: &KeyQueryPlanError) -> ProxyException {
+    if let KeyQueryPlanError::Sort(sort) = error {
         return http_exception(sort.to_string(), SortError::STATUS_CODE);
     }
     http_exception(format!("Authentication Error, {error}"), 500)
