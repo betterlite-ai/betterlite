@@ -9,9 +9,7 @@ use betterlite_azure::passthrough::endpoint::{
 use betterlite_core::api::request_body::{JsonObject, MediaTypeKind, classify_media_type};
 use serde::Serialize;
 
-use super::{
-    AzureMilvusDeps, AzureRelayCall, AzureRouterPort, VectorRegistryPort, access_response,
-};
+use super::{AzureMilvusDeps, AzureRelayCall, AzureRouterPort, DetailBody, VectorRegistryPort};
 use crate::passthrough_openai_routes::helpers::internal_error;
 
 mod fallthrough;
@@ -66,7 +64,15 @@ pub async fn azure_proxy_route(
     if is_azure_index_create(incoming.method().as_str(), endpoint)
         && let Err(error) = deps.access.assert_admin_for_index_create(key)
     {
-        return access_response(&error);
+        let status =
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return (
+            status,
+            Json(DetailBody {
+                detail: &error.detail,
+            }),
+        )
+            .into_response();
     }
     if let Some(router) = deps.router.as_deref()
         && let Some(part) = find_azure_part(router, deps.registry.as_ref(), endpoint)

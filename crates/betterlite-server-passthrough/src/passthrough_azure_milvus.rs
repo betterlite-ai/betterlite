@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
@@ -149,32 +147,20 @@ pub fn azure_milvus_router(deps: AzureMilvusDeps) -> Router {
     Router::new()
         .route(
             "/azure/{*endpoint}",
-            get(azure_proxy)
-                .post(azure_proxy)
-                .put(azure_proxy)
-                .delete(azure_proxy)
-                .patch(azure_proxy),
+            get(proxy).post(proxy).put(proxy).delete(proxy).patch(proxy),
         )
         .route(
             "/azure_ai/{*endpoint}",
-            get(azure_proxy)
-                .post(azure_proxy)
-                .put(azure_proxy)
-                .delete(azure_proxy)
-                .patch(azure_proxy),
+            get(proxy).post(proxy).put(proxy).delete(proxy).patch(proxy),
         )
         .route(
             "/milvus/{*endpoint}",
-            get(milvus_proxy)
-                .post(milvus_proxy)
-                .put(milvus_proxy)
-                .delete(milvus_proxy)
-                .patch(milvus_proxy),
+            get(proxy).post(proxy).put(proxy).delete(proxy).patch(proxy),
         )
         .with_state(state)
 }
 
-async fn azure_proxy(
+async fn proxy(
     State(deps): State<Arc<AzureMilvusDeps>>,
     Path(endpoint): Path<String>,
     request: Request,
@@ -183,34 +169,16 @@ async fn azure_proxy(
         return internal_error(MISSING_AUTHENTICATION);
     };
     let response = Response::new(Body::empty());
-    azure::azure_proxy_route(&endpoint, request, response, &key, &deps).await
-}
-
-async fn milvus_proxy(
-    State(deps): State<Arc<AzureMilvusDeps>>,
-    Path(endpoint): Path<String>,
-    request: Request,
-) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
-    };
-    let response = Response::new(Body::empty());
-    milvus::milvus_proxy_route(&endpoint, request, response, &key, &deps).await
+    if request.uri().path().starts_with("/milvus/") {
+        milvus::milvus_proxy_route(&endpoint, request, response, &key, &deps).await
+    } else {
+        azure::azure_proxy_route(&endpoint, request, response, &key, &deps).await
+    }
 }
 
 #[derive(Serialize)]
 struct DetailBody<'body> {
     detail: &'body str,
-}
-
-fn detail_response(status: StatusCode, detail: &str) -> Response {
-    let body = DetailBody { detail };
-    (status, Json(body)).into_response()
-}
-
-fn access_response(error: &AccessError) -> Response {
-    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    detail_response(status, &error.detail)
 }
 
 // json.loads of the stored litellm_params: its fields, or none when the column holds no object

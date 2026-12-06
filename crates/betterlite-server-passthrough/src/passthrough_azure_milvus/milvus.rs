@@ -1,12 +1,13 @@
+use axum::Json;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_models::decisions::Json;
 
-use super::{AzureMilvusDeps, VectorProvider, access_response, detail_response, store_params};
+use super::{AzureMilvusDeps, DetailBody, VectorProvider, store_params};
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
@@ -79,7 +80,13 @@ fn milvus_collection(body: &JsonObject) -> Result<&str, Box<Response>> {
             "dict"
         };
         let detail = format!("collectionName must be a string. Got {type_name}");
-        return Err(Box::new(detail_response(StatusCode::BAD_REQUEST, &detail)));
+        return Err(Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(DetailBody { detail: &detail }),
+            )
+                .into_response(),
+        ));
     };
     if name.is_empty() {
         return Err(missing_collection(body));
@@ -90,7 +97,13 @@ fn milvus_collection(body: &JsonObject) -> Result<&str, Box<Response>> {
 fn missing_collection(body: &JsonObject) -> Box<Response> {
     let text = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_owned());
     let detail = format!("Collection name is required. Got {text}");
-    Box::new(detail_response(StatusCode::BAD_REQUEST, &detail))
+    Box::new(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(DetailBody { detail: &detail }),
+        )
+            .into_response(),
+    )
 }
 
 async fn milvus_target(
@@ -107,13 +120,29 @@ async fn milvus_target(
         let detail = format!(
             "Collection {collection} is not a litellm managed vector store index. Only litellm managed vector store indexes are supported."
         );
-        return Err(Box::new(detail_response(StatusCode::BAD_REQUEST, &detail)));
+        return Err(Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(DetailBody { detail: &detail }),
+            )
+                .into_response(),
+        ));
     }
     if let Err(error) =
         deps.access
             .check_index_endpoint(VectorProvider::Milvus, collection, request, key)
     {
-        return Err(Box::new(access_response(&error)));
+        let status =
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(Box::new(
+            (
+                status,
+                Json(DetailBody {
+                    detail: &error.detail,
+                }),
+            )
+                .into_response(),
+        ));
     }
     let Some(index) = deps.registry.index_by_name(collection) else {
         return Err(Box::new(internal_error(&format!(
@@ -130,7 +159,17 @@ async fn milvus_target(
         ))));
     };
     if let Err(error) = deps.access.assert_store_access(&store, key).await {
-        return Err(Box::new(access_response(&error)));
+        let status =
+            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return Err(Box::new(
+            (
+                status,
+                Json(DetailBody {
+                    detail: &error.detail,
+                }),
+            )
+                .into_response(),
+        ));
     }
     Ok(store)
 }

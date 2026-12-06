@@ -24,6 +24,7 @@ fn bare() -> Fakes {
     let registry = FakeRegistry {
         has_index_registry: true,
         has_store_registry: true,
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeRegistry::default()
     };
     let mut fakes = Fakes::new();
@@ -40,6 +41,7 @@ async fn a_missing_config_is_internal_before_the_body_is_read() {
     let mut fakes = ready();
     fakes.provider = Arc::new(FakeProvider {
         configured: vec![VectorProvider::AzureAi],
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeProvider::default()
     });
     let response = send(&fakes, milvus_post()).await;
@@ -102,6 +104,7 @@ async fn missing_registries_are_internal(#[case] kind: &str) {
     let registry = FakeRegistry {
         has_index_registry: has_index,
         has_store_registry: has_store,
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeRegistry::default()
     };
     let mut fakes = Fakes::new();
@@ -142,6 +145,7 @@ async fn an_index_access_refusal_is_forwarded() {
             status: 403,
             detail: "index denied".to_owned(),
         }),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeAccess::default()
     };
     let mut fakes = ready();
@@ -186,6 +190,7 @@ async fn a_store_access_refusal_is_forwarded_after_the_rewrite() {
             status: 403,
             detail: "store denied".to_owned(),
         }),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeAccess::default()
     };
     let mut fakes = ready();

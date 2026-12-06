@@ -53,6 +53,7 @@ async fn missing_index_dependencies_are_internal(#[case] kind: &str, #[case] exp
     if kind == "provider" {
         fakes.provider = Arc::new(FakeProvider {
             configured: vec![VectorProvider::Milvus],
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeProvider::default()
         });
     } else {
@@ -108,11 +109,13 @@ async fn access_refusals_are_forwarded(#[case] kind: &str) {
     let access = if kind == "index" {
         FakeAccess {
             index_error: Some(error),
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeAccess::default()
         }
     } else {
         FakeAccess {
             store_error: Some(error),
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeAccess::default()
         }
     };
@@ -154,6 +157,7 @@ async fn an_auth_header_failure_is_internal() {
         azure_headers: Err(ProviderError {
             message: "azure credentials are missing".to_owned(),
         }),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeProvider::default()
     });
     let response = send(

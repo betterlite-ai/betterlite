@@ -80,6 +80,7 @@ pub(crate) fn store(name: &str, params: &str) -> ManagedVectorStore {
     let record = LiteLlmManagedVectorStore {
         vector_store_name: Some(name.to_owned()),
         litellm_params: Some(serde_json::from_str(params).expect("the test params parse")),
+        // ast-grep-ignore: no-default-struct-update - the fixture overrides only the fields the test sets
         ..LiteLlmManagedVectorStore::default()
     };
     ManagedVectorStore(record)
@@ -169,6 +170,7 @@ impl FakeRegistry {
         let mut registry = Self {
             has_index_registry: true,
             has_store_registry: true,
+            // ast-grep-ignore: no-default-struct-update - the fixture overrides only the fields the test sets
             ..Self::default()
         };
         let store_name = store.0.vector_store_name.clone().unwrap_or_default();
@@ -326,6 +328,7 @@ pub(crate) struct Routing {
     pub(crate) ping: Option<PingSetting>,
 }
 
+#[derive(Default)]
 pub(crate) struct FakeRouter {
     pub(crate) models: Vec<String>,
     pub(crate) served: BTreeMap<String, Vec<String>>,
@@ -336,13 +339,11 @@ pub(crate) struct FakeRouter {
 
 impl FakeRouter {
     pub(crate) fn new(models: &[&str]) -> Self {
-        Self {
-            models: models.iter().map(|model| (*model).to_owned()).collect(),
-            served: BTreeMap::new(),
-            streaming: false,
-            calls: Mutex::new(Vec::new()),
-            relays: Mutex::new(Vec::new()),
-        }
+        let mut router = Self::default();
+        router
+            .models
+            .extend(models.iter().map(|model| (*model).to_owned()));
+        router
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {

@@ -70,14 +70,17 @@ async fn provider_failures_are_internal(#[case] stage: &str, #[case] message: &s
     let provider = match stage {
         "auth" => FakeProvider {
             milvus_headers: Err(error),
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeProvider::default()
         },
         "url" => FakeProvider {
             milvus_base: Err(error),
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeProvider::default()
         },
         _ => FakeProvider {
             target_error: Some(error),
+            // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
             ..FakeProvider::default()
         },
     };
@@ -103,6 +106,7 @@ async fn an_invalid_header_name_is_internal() {
     let mut fakes = ready();
     fakes.provider = Arc::new(FakeProvider {
         milvus_headers: Ok(IndexMap::from([("bad header".to_owned(), "x".to_owned())])),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeProvider::default()
     });
     let response = send(

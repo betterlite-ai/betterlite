@@ -50,6 +50,7 @@ async fn a_non_admin_index_create_is_refused(#[case] uri: &str) {
             status: 403,
             detail: ADMIN_REFUSED.to_owned(),
         }),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeAccess::default()
     };
     let mut fakes = Fakes::new();
@@ -80,6 +81,7 @@ async fn other_requests_skip_the_admin_check() {
             status: 403,
             detail: ADMIN_REFUSED.to_owned(),
         }),
+        // ast-grep-ignore: no-default-struct-update - the fake overrides only the fields the test sets
         ..FakeAccess::default()
     };
     let mut fakes = Fakes::new();
