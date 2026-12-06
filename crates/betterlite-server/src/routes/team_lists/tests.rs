@@ -155,7 +155,10 @@ fn pydantic_int_binding_accepts_integral_text_only() {
     assert_eq!(query_int(".5"), None);
     assert_eq!(query_int("abc"), None);
     assert_eq!(query_int(".0"), None);
-    assert_eq!(query_int("+5.0"), None);
+    assert_eq!(query_int("+5.0"), Some(5));
+    assert_eq!(query_int("1_0"), Some(10));
+    assert_eq!(query_int("1_0.00"), Some(10));
+    assert_eq!(query_int("--5"), None);
     assert_eq!(query_int("99999999999999999999"), Some(i64::MAX));
     assert_eq!(query_int("-99999999999999999999"), Some(i64::MIN));
 }

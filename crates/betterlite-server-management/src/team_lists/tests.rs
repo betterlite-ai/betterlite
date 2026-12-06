@@ -18,7 +18,7 @@ use crate::team_list_query::{TeamListQueryError, TeamListRejection};
 use crate::team_request_contracts::team_list::{TeamListEntry, TeamListItem, TeamListResponse};
 
 use super::legacy::{TeamListResponseObject, list_team};
-use super::params::{LegacyParams, UiParams, V2Params};
+use super::params::{LegacyParams, UiParams, V2Params, pydantic_integer};
 use super::ui::ui_view_teams;
 use super::v2::list_team_v2;
 use super::{TeamListError, UiError};
@@ -936,4 +936,25 @@ async fn ui_query_error() {
     assert!(matches!(error, UiError::Database(_)));
     assert!(format!("Error searching teams: {error}").contains("Error searching teams: "));
     fixture.close().await;
+}
+
+#[test]
+fn pydantic_integer_reads_python_int_text() {
+    assert_eq!(pydantic_integer("5"), Some(5));
+    assert_eq!(pydantic_integer(" 5 "), Some(5));
+    assert_eq!(pydantic_integer("-5"), Some(-5));
+    assert_eq!(pydantic_integer("+5.0"), Some(5));
+    assert_eq!(pydantic_integer("1_0"), Some(10));
+    assert_eq!(pydantic_integer("1_0_0.00"), Some(100));
+    assert_eq!(pydantic_integer("-9223372036854775808"), Some(i64::MIN));
+    assert_eq!(pydantic_integer("5.5"), None);
+    assert_eq!(pydantic_integer("5."), None);
+    assert_eq!(pydantic_integer(".5"), None);
+    assert_eq!(pydantic_integer(".0"), None);
+    assert_eq!(pydantic_integer("abc"), None);
+    assert_eq!(pydantic_integer("_5"), None);
+    assert_eq!(pydantic_integer("5_"), None);
+    assert_eq!(pydantic_integer("1__0"), None);
+    assert_eq!(pydantic_integer("--5"), None);
+    assert_eq!(pydantic_integer("99999999999999999999"), None);
 }

@@ -81,3 +81,31 @@ impl Default for UiParams {
         }
     }
 }
+
+// pydantic's int from text: one sign, digit groups joined by single underscores, and a fraction of zeros only
+#[must_use]
+pub fn pydantic_integer(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let (integral, fraction) = match unsigned.split_once('.') {
+        Some((integral, fraction)) => (integral, Some(fraction)),
+        None => (unsigned, None),
+    };
+    if fraction.is_some_and(|digits| digits.is_empty() || !digits.bytes().all(|byte| byte == b'0'))
+    {
+        return None;
+    }
+    if integral
+        .split('_')
+        .any(|group| group.is_empty() || !group.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let cleaned = integral.replace('_', "");
+    let signed = if trimmed.starts_with('-') {
+        format!("-{cleaned}")
+    } else {
+        cleaned
+    };
+    signed.parse::<i64>().ok()
+}

@@ -3,7 +3,7 @@ use std::num::IntErrorKind;
 use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
 use betterlite_server_management::team_lists::params::{
     DEFAULT_PAGE, LegacyParams, MAX_PAGE_SIZE, MIN_PAGE_SIZE, UI_DEFAULT_PAGE_SIZE, UiParams,
-    V2_DEFAULT_PAGE_SIZE, V2Params,
+    V2_DEFAULT_PAGE_SIZE, V2Params, pydantic_integer,
 };
 use form_urlencoded::parse;
 use indexmap::IndexMap;
@@ -134,35 +134,15 @@ fn query_values(raw: Option<&str>) -> IndexMap<String, String> {
         .collect()
 }
 
-// pydantic's int binding: python int(), then a float string whose fraction is all zeros
+// pydantic's int binding: python int() first, so a plain integer saturates at i64's edges, then the shared text grammar
 pub(super) fn query_int(raw: &str) -> Option<i64> {
     let text = raw.trim();
     match text.parse::<i64>() {
         Ok(value) => Some(value),
         Err(error) if error.kind() == &IntErrorKind::PosOverflow => Some(i64::MAX),
         Err(error) if error.kind() == &IntErrorKind::NegOverflow => Some(i64::MIN),
-        Err(_) => fractional_int(text),
+        Err(_) => pydantic_integer(text),
     }
-}
-
-fn fractional_int(text: &str) -> Option<i64> {
-    let (whole, fraction) = text.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
-    }
-    let (negative, digits) = match whole.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, whole),
-    };
-    // an empty whole fails the parse like any other text that is not a digit run
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let magnitude: i64 = digits.parse().ok()?;
-    if negative {
-        return magnitude.checked_neg();
-    }
-    Some(magnitude)
 }
 
 fn issue(kind: &'static str, field: &'static str, message: &'static str) -> ValidationIssue {
