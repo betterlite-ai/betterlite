@@ -128,13 +128,24 @@ fn add_exception_delete_error_debug_catchall500() {
         .unwrap_err();
     deleted.log(CallbackRoute::Delete);
     drop(guard);
-    for failure in [&added, &deleted] {
-        let CallbackFailure::Internal { message, param } = failure else {
-            panic!("a store failure is the catch-all 500");
-        };
-        assert!(message.contains("boom"));
-        assert_eq!(param, "None");
-    }
+    let CallbackFailure::Internal {
+        message: added_message,
+        param: added_param,
+    } = &added
+    else {
+        panic!("a store failure is the catch-all 500");
+    };
+    assert!(added_message.contains("boom"));
+    assert_eq!(added_param, "None");
+    let CallbackFailure::Internal {
+        message: deleted_message,
+        param: deleted_param,
+    } = &deleted
+    else {
+        panic!("a store failure is the catch-all 500");
+    };
+    assert!(deleted_message.contains("boom"));
+    assert_eq!(deleted_param, "None");
     let text = log_text(&log);
     assert!(text.contains("add_team_callbacks"));
     assert!(text.contains("delete_team_callback"));

@@ -1,29 +1,76 @@
 import sys
 import types
-from typing import Final
+from datetime import UTC, datetime
+from typing import ClassVar, Final, Literal, TypedDict
 
-from litellm.models.organization_membership import LiteLLM_OrganizationMembershipTable
+from litellm.models.organization_membership import (
+    LiteLLM_OrganizationMembershipTable as OrganizationMembership,
+)
 from litellm.models.user import LiteLLM_UserTable
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from typing_extensions import override
 
-from .models import FIXED_TIME, JSON, PROXY_MODULE, Call
+SALT_KEY: Final = "b057-oracle-salt"
+PROXY_MODULE: Final = "litellm.proxy.proxy_server"
+ENCRYPTED_PREFIX: Final = "litellm_enc::"
+FIXED_TIME: Final = datetime(2024, 1, 1, tzinfo=UTC)
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+STORED: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+ORGANIZATION: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
+CallbackType = Literal["success", "failure", "success_and_failure"]
+
+
+class Caller(TypedDict):
+    user_id: str
+    user_role: str
+    org_admin: bool
+
+
+class Callback(TypedDict):
+    callback_name: str
+    callback_type: CallbackType | None
+    callback_vars: dict[str, str]
+
+
+class Call(TypedDict):
+    operation: Literal["add", "delete"]
+    database: bool
+    team_id: str
+    team: dict[str, JsonValue] | None
+    caller: Caller
+    litellm_changed_by: str | None
+    callback: Callback
+    refresh_fails: bool
+
+
+class Input(TypedDict):
+    calls: list[Call]
+
+
+class Answer(TypedDict):
+    status: int
+    body: JsonValue
+    metadata: JsonValue
+
+
+class AddReply(TypedDict):
+    status: str
+    data: JsonValue
+
+
+class ProxyFields(TypedDict):
+    message: str
+    type: str
+    param: str
+    code: str
 
 
 # a stored team row: Prisma hands the endpoints a model whose metadata is this mapping
-class StoreRow:
-    def __init__(self, fields: dict[str, JsonValue]) -> None:
-        self.fields = fields
-        self.team_id = str(fields["team_id"])
-
-    @property
-    def metadata(self) -> dict[str, JsonValue]:
-        value = self.fields.get("metadata")
-        return value if isinstance(value, dict) else {}
-
-    def model_dump(self) -> dict[str, JsonValue]:
-        return dict(self.fields)
+class StoreRow(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="allow")
+    team_id: str
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class TeamTable:
@@ -47,10 +94,7 @@ class TeamTable:
         row = self.find(where["team_id"])
         if row is None:
             return None
-        stored = JSON.validate_json(data["metadata"])
-        if not isinstance(stored, dict):
-            raise RuntimeError("stored metadata is not an object")
-        row.fields["metadata"] = stored
+        row.metadata = STORED.validate_json(data["metadata"])
         return row
 
 
@@ -84,7 +128,7 @@ class FakePrisma:
         user_id: str | None = None,
         table_name: str | None = None,
         query_type: str = "find_unique",
-        **kwargs: object,
+        **kwargs: JsonValue,
     ) -> StoreRow | None:
         del user_id, query_type, kwargs
         if table_name == "team" and team_id is not None:
@@ -93,16 +137,13 @@ class FakePrisma:
 
 
 class ServiceLogging:
-    async def async_service_success_hook(self, **_kwargs: object) -> None:
-        return None
+    async def async_service_success_hook(self, **_kwargs: JsonValue) -> None: ...
 
-    async def async_service_failure_hook(self, **_kwargs: object) -> None:
-        return None
+    async def async_service_failure_hook(self, **_kwargs: JsonValue) -> None: ...
 
 
 class MemoryCache:
-    def delete_cache(self, key: str) -> None:
-        del key
+    def delete_cache(self, _key: str) -> None: ...
 
 
 # the internal usage cache the team refresh clears, with no Redis behind it
@@ -112,8 +153,7 @@ class UsageCache:
         self.redis_cache: None = None
         self.dual_cache = self
 
-    async def async_delete_cache(self, **_kwargs: object) -> None:
-        return None
+    async def async_delete_cache(self, **_kwargs: JsonValue) -> None: ...
 
 
 class ProxyLogging:
@@ -142,14 +182,14 @@ sys.modules[PROXY_MODULE] = PROXY
 # the cache refresh effect fails after the row is written, with the Rust side's own cache error text
 class BrokenCache(UserApiKeyCache):
     @override
-    async def async_set_cache(
+    async def async_set_cache(  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
         self,
         key: str | None,
-        value: object,
+        value: JsonValue,
         local_only: bool = False,
-        **_kwargs: object,
+        **_kwargs: JsonValue,
     ) -> None:
-        del key, value, local_only
+        del key, value, local_only, _kwargs
         raise RuntimeError("the spend 0 has no finite cache form")
 
 
@@ -159,17 +199,18 @@ def table_for(call: Call) -> TeamTable:
         return TeamTable([])
     fields: dict[str, JsonValue] = dict(team)
     fields["team_id"] = call["team_id"]
-    return TeamTable([StoreRow(fields)])
+    return TeamTable([StoreRow.model_validate(fields)])
 
 
 # the caller's row in the user table, with an org-admin membership when the case says so
 def user_for(call: Call) -> LiteLLM_UserTable:
     team = call["team"]
-    organization = None if team is None else team.get("organization_id")
-    memberships: list[LiteLLM_OrganizationMembershipTable] = []
-    if call["caller"]["org_admin"] and isinstance(organization, str):
+    raw_organization = None if team is None else team.get("organization_id")
+    organization = ORGANIZATION.validate_python(raw_organization)
+    memberships: list[OrganizationMembership] = []
+    if call["caller"]["org_admin"] and organization is not None:
         memberships.append(
-            LiteLLM_OrganizationMembershipTable(
+            OrganizationMembership(
                 user_id=call["caller"]["user_id"],
                 organization_id=organization,
                 user_role="org_admin",

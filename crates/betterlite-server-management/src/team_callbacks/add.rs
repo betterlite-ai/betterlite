@@ -2,9 +2,11 @@ use axum::http::StatusCode;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_logging::callback_config::CallbackVars;
 use betterlite_logging::callback_config::family::{
     conflicting_span_scope_error, cross_entry_family_error,
 };
+use betterlite_models::decisions::Json;
 use betterlite_server_base::team_access::access::TEAM_OR_ORG_ADMIN;
 
 use crate::member_request_contracts::callbacks::AddTeamCallback;
@@ -16,8 +18,7 @@ use crate::team_callback_policy::validate_team_callback;
 use crate::team_callbacks::TeamCallbackDeps;
 use crate::team_callbacks::error::CallbackFailure;
 use crate::team_callbacks::metadata::{
-    callback_dump, callback_type_text, callback_vars, has_pair, logging_entries, set_logging,
-    stored_entry_vars, team_metadata,
+    callback_type_text, has_pair, logging_entries, set_logging, stored_entry_vars, team_metadata,
 };
 
 // add_team_callbacks after the route's database check, in the order the Python body runs it
@@ -50,8 +51,10 @@ pub async fn add_team_callback(
             TeamCallbackError::TeamAccessDenied,
         ));
     }
-    let vars =
-        callback_vars(&data.callback_vars).map_err(|error| CallbackFailure::internal(&error))?;
+    let vars_json = serde_json::to_value(&data.callback_vars)
+        .map_err(|error| CallbackFailure::internal(&error))?;
+    let vars: CallbackVars =
+        serde_json::from_value(vars_json).map_err(|error| CallbackFailure::internal(&error))?;
     validate_team_callback(&data.callback_name, &vars, deps.flags)
         .map_err(CallbackFailure::from_team_callback)?;
 
@@ -80,7 +83,10 @@ pub async fn add_team_callback(
 
     let before = metadata.clone();
     let mut updated_entries = entries;
-    let dump = callback_dump(data).map_err(|error| CallbackFailure::internal(&error))?;
+    let dump_json =
+        serde_json::to_value(data).map_err(|error| CallbackFailure::internal(&error))?;
+    let dump: Json =
+        serde_json::from_value(dump_json).map_err(|error| CallbackFailure::internal(&error))?;
     updated_entries.push(dump);
     set_logging(&mut metadata, updated_entries);
     let encrypted = deps

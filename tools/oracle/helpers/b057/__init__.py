@@ -1,6 +1,7 @@
 import asyncio
 import os
-from typing import Awaitable, Callable, Final, cast
+from collections.abc import Awaitable
+from typing import Final, Protocol, cast
 
 import litellm
 from fastapi import HTTPException
@@ -15,29 +16,48 @@ from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.management_endpoints import team_callback_endpoints
 from pydantic import JsonValue
 
-from .models import (
+from .world import (
     ENCRYPTED_PREFIX,
     JSON,
+    PROXY,
     SALT_KEY,
     AddReply,
     Answer,
+    BrokenCache,
     Call,
     Caller,
-    Input,
-    ProxyFields,
-)
-from .world import (
-    PROXY,
-    BrokenCache,
     FakePrisma,
     FakeUserTable,
+    Input,
+    ProxyFields,
     TeamTable,
     table_for,
     user_for,
 )
 
-Added = Callable[..., Awaitable[AddReply]]
-Deleted = Callable[..., Awaitable[TeamCallbackDeleteResponse]]
+
+class Added(Protocol):
+    def __call__(
+        self,
+        data: AddTeamCallback,
+        http_request: None,
+        team_id: str,
+        user_api_key_dict: UserAPIKeyAuth,
+        litellm_changed_by: str | None,
+    ) -> Awaitable[AddReply]: ...
+
+
+class Deleted(Protocol):
+    def __call__(
+        self,
+        http_request: None,
+        team_id: str,
+        callback_name: str,
+        user_api_key_dict: UserAPIKeyAuth,
+        litellm_changed_by: str | None,
+    ) -> Awaitable[TeamCallbackDeleteResponse]: ...
+
+
 ADD: Final[Added] = cast(Added, team_callback_endpoints.add_team_callbacks)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L258
 DELETE: Final[Deleted] = cast(Deleted, team_callback_endpoints.delete_team_callback)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L442
 
@@ -75,7 +95,7 @@ def metadata_of(table: TeamTable, call: Call) -> JsonValue:
     row = table.find(call["team_id"])
     if row is None:
         return None
-    return normalized(row.fields.get("metadata"))
+    return normalized(row.metadata)
 
 
 def logging_of(metadata: JsonValue) -> JsonValue:
@@ -87,10 +107,12 @@ def logging_of(metadata: JsonValue) -> JsonValue:
             return None
 
 
-def failure_answer(error: HTTPException | ProxyException, metadata: JsonValue) -> Answer:
-    if isinstance(error, HTTPException):
-        detail = cast(JsonValue, error.detail)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L228
-        return {"status": error.status_code, "body": {"detail": detail}, "metadata": metadata}
+def http_answer(error: HTTPException, metadata: JsonValue) -> Answer:
+    detail = cast(JsonValue, error.detail)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L228
+    return {"status": error.status_code, "body": {"detail": detail}, "metadata": metadata}
+
+
+def proxy_answer(error: ProxyException, metadata: JsonValue) -> Answer:
     fields: ProxyFields = {
         "message": str.__str__(error.message),
         # a str-mixin ProxyErrorTypes member writes its value, not its Python name
@@ -98,7 +120,8 @@ def failure_answer(error: HTTPException | ProxyException, metadata: JsonValue) -
         "param": str(error.param),
         "code": str(error.code),
     }
-    return {"status": int(error.code), "body": {"error": fields}, "metadata": metadata}
+    body: JsonValue = JSON.validate_python({"error": fields})
+    return {"status": int(error.code), "body": body, "metadata": metadata}
 
 
 async def invoke(call: Call, table: TeamTable) -> Answer:
@@ -144,8 +167,10 @@ async def invoke(call: Call, table: TeamTable) -> Answer:
             },
             "metadata": metadata_of(table, call),
         }
-    except (HTTPException, ProxyException) as error:
-        return failure_answer(error, metadata_of(table, call))
+    except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L319
+        return http_answer(error, metadata_of(table, call))
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L375
+        return proxy_answer(error, metadata_of(table, call))
 
 
 def answer_for(call: Call) -> Answer:
@@ -160,4 +185,7 @@ def answer_for(call: Call) -> Answer:
 
 
 def run(input_value: Input) -> list[JsonValue]:
-    return [JSON.validate_python(answer_for(call)) for call in input_value["calls"]]
+    answers: list[JsonValue] = []
+    for call in input_value["calls"]:
+        answers.append(JSON.validate_python(answer_for(call)))
+    return answers

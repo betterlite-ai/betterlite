@@ -30,21 +30,23 @@ fn add_body(team_id: &str, row: &LiteLLMTeamTable) -> Value {
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.get("logging"));
+    let observed = normalize(serde_json::to_value(logging).unwrap_or(Value::Null));
     json!({
         "status": "success",
-        "data": {"team_id": team_id, "logging": normalize(value_of(logging))},
+        "data": {"team_id": team_id, "logging": observed},
     })
 }
 
 fn delete_body(team_id: &str, deleted: &DeleteOutcome) -> Value {
+    let data = json!({
+        "team_id": team_id,
+        "success_callbacks": deleted.success_callbacks,
+        "failure_callbacks": deleted.failure_callbacks,
+    });
     json!({
         "status": "success",
         "message": deleted.message,
-        "data": {
-            "team_id": team_id,
-            "success_callbacks": deleted.success_callbacks,
-            "failure_callbacks": deleted.failure_callbacks,
-        },
+        "data": data,
     })
 }
 
@@ -84,8 +86,4 @@ fn normalize(value: Value) -> Value {
         ),
         other => other,
     }
-}
-
-fn value_of<T: serde::Serialize>(value: T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
 }

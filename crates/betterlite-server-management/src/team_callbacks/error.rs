@@ -85,7 +85,7 @@ impl CallbackFailure {
         };
         match route {
             CallbackRoute::Add => tracing::error!(
-                "litellm.proxy.proxy_server.add_team_callbacks(): Exception occured - {message}"
+                "litellm.proxy.proxy_server.add_team_callbacks(): Exception occurred - {message}"
             ),
             CallbackRoute::Delete => {
                 tracing::error!(

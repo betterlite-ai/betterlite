@@ -12,6 +12,9 @@ deviations:
   - what: A stored metadata.logging list holding a non-object entry is skipped by add's duplicate check instead of failing the request.
     why: LiteLLM iterates the raw list and calls .get on each entry, so a string entry raises AttributeError and becomes a 500 that keeps the team from registering any callback. The delete route already skips non-object entries and keeps them, so add now matches it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L369-L380
+  - what: The add route's catch-all 500 log line spells the word "occurred"; LiteLLM logs "occured".
+    why: The repository's typos hook rejects the misspelling, and no client reads the server's error log text, so the log line is the only difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L426
 kept_bugs:
   - what: The audit row takes the litellm-changed-by header as changed_by without the allow-header opt-in that other LiteLLM audit paths check.
     why: The team-callback endpoints granted that header this meaning in their own audit projection; a deployment using it for accountability keeps getting the attributed name.

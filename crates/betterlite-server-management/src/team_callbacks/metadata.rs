@@ -3,7 +3,7 @@ use betterlite_logging::callback_config::CallbackVars;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use crate::member_request_contracts::callbacks::{AddTeamCallback, CallbackSecrets, CallbackType};
+use crate::member_request_contracts::callbacks::{AddTeamCallback, CallbackType};
 
 pub(crate) const LOGGING_KEY: &str = "logging";
 const CALLBACK_NAME_KEY: &str = "callback_name";
@@ -38,45 +38,24 @@ pub(crate) fn set_logging(metadata: &mut Json, entries: Vec<Json>) {
     fields.insert(LOGGING_KEY.to_owned(), Json::List(entries));
 }
 
-// `data.model_dump()` for the appended entry, with the callback_type default already resolved
-pub(crate) fn callback_dump(data: &AddTeamCallback) -> Result<Json, serde_json::Error> {
-    let encoded = serde_json::to_value(data)?;
-    Ok(serde_json::from_value(encoded)?)
-}
-
-pub(crate) fn callback_vars(secrets: &CallbackSecrets) -> Result<CallbackVars, serde_json::Error> {
-    let encoded = serde_json::to_value(secrets)?;
-    Ok(serde_json::from_value(encoded)?)
-}
-
 // [entry.get("callback_vars") or {} for entry in stored_entries], from the decrypted metadata
 pub(crate) fn stored_entry_vars(entries: &[Json]) -> Vec<CallbackVars> {
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let Json::Object(fields) = entry else {
-                return None;
-            };
-            let vars = match fields.get(CALLBACK_VARS_KEY) {
-                Some(Json::Object(vars)) => vars
-                    .iter()
-                    .filter_map(|(name, value)| match value {
-                        Json::Text(text) => Some((name.clone(), text.clone())),
-                        Json::Null
-                        | Json::Bool(_)
-                        | Json::Number(_)
-                        | Json::List(_)
-                        | Json::Object(_) => None,
-                    })
-                    .collect(),
-                Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                )
-                | None => IndexMap::new(),
-            };
-            Some(vars)
-        })
-        .collect()
+    let mut all = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Json::Object(fields) = entry else {
+            continue;
+        };
+        let mut vars = CallbackVars::new();
+        if let Some(Json::Object(stored)) = fields.get(CALLBACK_VARS_KEY) {
+            for (name, value) in stored {
+                if let Json::Text(text) = value {
+                    vars.insert(name.clone(), text.clone());
+                }
+            }
+        }
+        all.push(vars);
+    }
+    all
 }
 
 // the exact (callback_name, callback_type) pair, where an omitted type compares equal to a stored null

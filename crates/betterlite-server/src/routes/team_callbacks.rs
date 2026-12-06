@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, RawPathParams, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{delete, post};
@@ -26,7 +26,7 @@ use betterlite_server_management::member_request_contracts::callbacks::AddTeamCa
 use betterlite_server_management::team_callback_policy::audit::TeamCallbackAudit;
 use betterlite_server_management::team_callbacks::TeamCallbackDeps;
 use betterlite_server_management::team_callbacks::add::add_team_callback;
-use betterlite_server_management::team_callbacks::delete::{DeleteOutcome, delete_team_callback};
+use betterlite_server_management::team_callbacks::delete::delete_team_callback;
 use betterlite_server_management::team_callbacks::error::{CallbackFailure, CallbackRoute};
 use betterlite_server_management::team_callbacks::store::TeamCallbackStore;
 use serde::Serialize;
@@ -83,6 +83,18 @@ struct DeleteReplyData {
     failure_callbacks: Vec<String>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CallbackReply {
+    Added(AddReply),
+    Deleted(DeleteReply),
+}
+
+enum CallbackOperation {
+    Add(AddTeamCallback),
+    Delete(String),
+}
+
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let users = state.auth_key_validation.user_lookup(state, None);
@@ -107,14 +119,15 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         )),
     };
     Router::new()
-        .route(ADD_PATH, post(add_handler))
-        .route(DELETE_PATH, delete(delete_handler))
+        .route(ADD_PATH, post(callback_handler))
+        .route(DELETE_PATH, delete(callback_handler))
         .with_state(callback_state)
 }
 
-async fn add_handler(
+// One handler for both routes: the captured path parameters name the operation
+async fn callback_handler(
     State(state): State<TeamCallbackState>,
-    Path(team_id): Path<String>,
+    params: RawPathParams,
     caller: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     body: Bytes,
@@ -122,78 +135,61 @@ async fn add_handler(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let payload = match decode_body::<WireJson>(&body) {
-        Ok(payload) => payload,
-        Err(error) => return error.into_response(),
-    };
-    let data = match AddTeamCallback::from_value(&payload) {
-        Ok(data) => data,
-        Err(error) => return validation_response(&error),
+    let mut team_id = String::new();
+    let mut callback_name = None;
+    for (name, value) in &params {
+        match name {
+            "team_id" => team_id = value.to_owned(),
+            "callback_name" => callback_name = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    let route = if callback_name.is_some() {
+        CallbackRoute::Delete
+    } else {
+        CallbackRoute::Add
     };
     let source_key = context.principal.source_key.0;
     let auth = match default_management_auth(source_key.as_ref()) {
         Ok(auth) => auth,
-        Err(error) => return failed(CallbackRoute::Add, &CallbackFailure::internal(&error)),
+        Err(error) => return failed(route, &CallbackFailure::internal(&error)),
     };
     let changed_by = header_text(&headers, CHANGED_BY_HEADER);
+    let operation = match operation_of(callback_name, &body) {
+        Ok(operation) => operation,
+        Err(response) => return response,
+    };
+    let function_name = match route {
+        CallbackRoute::Add => ADD_FUNCTION,
+        CallbackRoute::Delete => DELETE_FUNCTION,
+    };
     let outcome = manage(
-        ADD_FUNCTION,
+        function_name,
         source_key.as_ref(),
         &auth,
-        add_with_deps(&state, &auth, &team_id, &data, changed_by.as_deref()),
+        callback_with_deps(&state, &auth, &team_id, changed_by.as_deref(), operation),
     )
-    .await
-    .map(|row| AddReply {
-        status: "success",
-        data: row,
-    });
+    .await;
     match outcome {
         Ok(reply) => Json(reply).into_response(),
-        Err(failure) => failed(CallbackRoute::Add, &failure),
+        Err(failure) => failed(route, &failure),
     }
 }
 
-async fn delete_handler(
-    State(state): State<TeamCallbackState>,
-    Path((team_id, callback_name)): Path<(String, String)>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
+// The add body is parsed only after the caller is authenticated
+fn operation_of(captured: Option<String>, body: &Bytes) -> Result<CallbackOperation, Response> {
+    let Some(callback_name) = captured else {
+        let payload = match decode_body::<WireJson>(body) {
+            Ok(payload) => payload,
+            Err(error) => return Err(error.into_response()),
+        };
+        let data = match AddTeamCallback::from_value(&payload) {
+            Ok(data) => data,
+            Err(error) => return Err(validation_response(&error)),
+        };
+        return Ok(CallbackOperation::Add(data));
     };
-    let source_key = context.principal.source_key.0;
-    let auth = match default_management_auth(source_key.as_ref()) {
-        Ok(auth) => auth,
-        Err(error) => return failed(CallbackRoute::Delete, &CallbackFailure::internal(&error)),
-    };
-    let changed_by = header_text(&headers, CHANGED_BY_HEADER);
-    let outcome = manage(
-        DELETE_FUNCTION,
-        source_key.as_ref(),
-        &auth,
-        delete_with_deps(
-            &state,
-            &auth,
-            &team_id,
-            &callback_name,
-            changed_by.as_deref(),
-        ),
-    )
-    .await
-    .map(|deleted| DeleteReply {
-        status: "success",
-        message: deleted.message,
-        data: DeleteReplyData {
-            team_id,
-            success_callbacks: deleted.success_callbacks,
-            failure_callbacks: deleted.failure_callbacks,
-        },
-    });
-    match outcome {
-        Ok(reply) => Json(reply).into_response(),
-        Err(failure) => failed(CallbackRoute::Delete, &failure),
-    }
+    Ok(CallbackOperation::Delete(callback_name))
 }
 
 // B865's wrapper around one handler: the routes send no alert and no span, and evict no cached key
@@ -232,34 +228,40 @@ where
     .await
 }
 
-async fn add_with_deps(
+// The caller's role, team roster and identity for one domain call
+async fn callback_with_deps(
     state: &TeamCallbackState,
     auth: &UserAPIKeyAuth,
     team_id: &str,
-    data: &AddTeamCallback,
     litellm_changed_by: Option<&str>,
-) -> Result<LiteLLMTeamTable, CallbackFailure> {
+    operation: CallbackOperation<'_>,
+) -> Result<CallbackReply, CallbackFailure> {
     let caller =
         CreateCaller::from_auth(auth).map_err(|error| CallbackFailure::internal(&error))?;
     let team_caller = caller.team_caller();
     let identity = caller.identity();
     let deps = deps_of(state, &team_caller, &identity, litellm_changed_by);
-    add_team_callback(&deps, team_id, data).await
-}
-
-async fn delete_with_deps(
-    state: &TeamCallbackState,
-    auth: &UserAPIKeyAuth,
-    team_id: &str,
-    callback_name: &str,
-    litellm_changed_by: Option<&str>,
-) -> Result<DeleteOutcome, CallbackFailure> {
-    let caller =
-        CreateCaller::from_auth(auth).map_err(|error| CallbackFailure::internal(&error))?;
-    let team_caller = caller.team_caller();
-    let identity = caller.identity();
-    let deps = deps_of(state, &team_caller, &identity, litellm_changed_by);
-    delete_team_callback(&deps, team_id, callback_name).await
+    match operation {
+        CallbackOperation::Add(data) => {
+            let row = add_team_callback(&deps, team_id, &data).await?;
+            Ok(CallbackReply::Added(AddReply {
+                status: "success",
+                data: row,
+            }))
+        }
+        CallbackOperation::Delete(callback_name) => {
+            let deleted = delete_team_callback(&deps, team_id, &callback_name).await?;
+            Ok(CallbackReply::Deleted(DeleteReply {
+                status: "success",
+                message: deleted.message,
+                data: DeleteReplyData {
+                    team_id: team_id.to_owned(),
+                    success_callbacks: deleted.success_callbacks,
+                    failure_callbacks: deleted.failure_callbacks,
+                },
+            }))
+        }
+    }
 }
 
 fn deps_of<'deps>(

@@ -190,43 +190,40 @@ fn proxy_response(
 
 // Each failure keeps the body its Python exception carries
 pub(crate) fn failure_response(failure: &CallbackFailure) -> Response {
-    match failure {
-        CallbackFailure::Http(HttpFailure { status, detail }) => (
-            *status,
-            Json(DetailBody {
-                detail: detail.clone(),
-            }),
-        )
-            .into_response(),
+    if let CallbackFailure::Http(HttpFailure { status, detail }) = failure {
+        let body = Json(DetailBody {
+            detail: detail.clone(),
+        });
+        return (*status, body).into_response();
+    }
+    let (status, message, error_type, param, code) = match failure {
         CallbackFailure::Proxy { message } => {
             let (error_type, param) = failure
                 .proxy_fields()
                 .unwrap_or(("bad_request_error", "callback_name"));
-            proxy_response(StatusCode::BAD_REQUEST, message, error_type, param, "400")
+            (StatusCode::BAD_REQUEST, message, error_type, param, "400")
         }
-        CallbackFailure::Internal { message, param } => proxy_response(
+        CallbackFailure::Internal { message, param } => (
             StatusCode::INTERNAL_SERVER_ERROR,
             message,
             "internal_server_error",
-            param,
+            param.as_str(),
             "500",
         ),
-    }
+    };
+    proxy_response(status, message, error_type, param, code)
 }
 
 // The facts B865 logs for a failure span
 pub(crate) fn exception_facts(failure: &CallbackFailure) -> ExceptionFacts {
-    match failure {
+    let (exception, message, status) = match failure {
         CallbackFailure::Http(HttpFailure { status, detail }) => {
-            failure_facts("HTTPException", detail_text(detail), Some(status.as_u16()))
+            ("HTTPException", detail_text(detail), Some(status.as_u16()))
         }
-        CallbackFailure::Proxy { message } => {
-            failure_facts("ProxyException", message.clone(), Some(400))
-        }
-        CallbackFailure::Internal { message, .. } => {
-            failure_facts("Exception", message.clone(), None)
-        }
-    }
+        CallbackFailure::Proxy { message } => ("ProxyException", message.clone(), Some(400)),
+        CallbackFailure::Internal { message, .. } => ("Exception", message.clone(), None),
+    };
+    failure_facts(exception, message, status)
 }
 
 fn detail_text(detail: &ErrorDetail) -> String {

@@ -430,26 +430,6 @@ fn deps<'fixture>(
     }
 }
 
-fn deps_without_database<'fixture>(
-    fixture: &'fixture Fixture,
-    caller: &'fixture TeamCaller,
-    identity: &'fixture CallerIdentity,
-) -> TeamCallbackDeps<'fixture> {
-    let cipher: &dyn CallbackVarsCipher = &fixture.cipher;
-    let cache: &dyn TeamObjectCache = &fixture.cache;
-    TeamCallbackDeps {
-        store: None,
-        access: &fixture.access,
-        cipher,
-        cache,
-        audit: &fixture.audit,
-        flags: FLAGS,
-        caller,
-        identity,
-        litellm_changed_by: None,
-    }
-}
-
 fn detail_message(failure: &CallbackFailure) -> String {
     match failure {
         CallbackFailure::Http(HttpFailure {
@@ -479,16 +459,12 @@ fn no_database_500_both_routes() {
     let who = identity(Some("admin"));
     let runtime = runtime();
     let request = add("langfuse", Some(CallbackType::Success), &[]);
-    let added = runtime.block_on(add_team_callback(
-        &deps_without_database(&fixture, &admin, &who),
-        TEAM_ID,
-        &request,
-    ));
-    let deleted = runtime.block_on(delete_team_callback(
-        &deps_without_database(&fixture, &admin, &who),
-        TEAM_ID,
-        "langfuse",
-    ));
+    let without_store = TeamCallbackDeps {
+        store: None,
+        ..deps(&fixture, &admin, &who, None)
+    };
+    let added = runtime.block_on(add_team_callback(&without_store, TEAM_ID, &request));
+    let deleted = runtime.block_on(delete_team_callback(&without_store, TEAM_ID, "langfuse"));
     let expected = CallbackFailure::database_not_connected();
     assert_eq!(added.unwrap_err(), expected);
     assert_eq!(deleted.unwrap_err(), expected.clone());
@@ -547,13 +523,16 @@ fn unknown_team_nonadmin_indistinguishable403() {
             "langfuse",
         ))
         .unwrap_err();
-    for failure in [&added, &deleted] {
-        assert_eq!(http_status(failure), Some(StatusCode::FORBIDDEN));
-        assert_eq!(
-            detail_message(failure),
-            "You do not have access to this team"
-        );
-    }
+    assert_eq!(http_status(&added), Some(StatusCode::FORBIDDEN));
+    assert_eq!(
+        detail_message(&added),
+        "You do not have access to this team"
+    );
+    assert_eq!(http_status(&deleted), Some(StatusCode::FORBIDDEN));
+    assert_eq!(
+        detail_message(&deleted),
+        "You do not have access to this team"
+    );
     assert_eq!(added, deleted);
 }
 
