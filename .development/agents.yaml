@@ -201,7 +201,7 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 45
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-sonnet-5-5
         effort: high
@@ -219,7 +219,7 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 45
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-opus-5-5
         effort: high
@@ -237,7 +237,7 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 45
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-opus-5-5
         effort: high
