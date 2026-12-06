@@ -9,9 +9,9 @@ use crate::router_probes::error::OperationError;
 
 // the delegated task B384 extracts from the request's input, which makes the classifier call a Responses one
 pub(super) fn encrypted_task(payload: &Payload) -> Result<Option<Json>, OperationError> {
-    let kwargs = payload.request_kwargs.as_ref();
-    let input = kwargs.and_then(|kwargs| kwargs.get("input"));
-    let has_messages = kwargs.is_some_and(|kwargs| kwargs.contains_key("messages"));
+    let request_kwargs = payload.request_kwargs.as_ref();
+    let input = request_kwargs.and_then(|kwargs| kwargs.get("input"));
+    let has_messages = request_kwargs.is_some_and(|kwargs| kwargs.contains_key("messages"));
     // the item's input_text parts as the user message the human-ask scan reads
     let resolve_item = |item: &Json| -> Result<Vec<Json>, ClassifierTextError> {
         let Json::Object(fields) = item else {

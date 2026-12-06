@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,7 +25,7 @@ const JUDGE_MODEL: &str = "gpt-4o";
 pub(super) fn service(
     payload: &Payload,
     completion: Arc<Completion>,
-    clock: Arc<AtomicU64>,
+    clock: &Arc<AtomicU64>,
 ) -> Result<ClassifierService, OperationError> {
     let scoring = scoring_config::Config::resolve(&scoring_input(payload)?)
         .map_err(|error| invalid(&error))?;
@@ -44,7 +45,7 @@ pub(super) fn service(
     })
     .map_err(|error| invalid(&error))?;
     // the probe advances a millisecond counter, and the cooldown it compares against is in milliseconds too
-    let millis = Arc::clone(&clock);
+    let millis = Arc::clone(clock);
     let wall_clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(move || {
         let elapsed = millis.load(Ordering::SeqCst);
         f64::from(u32::try_from(elapsed).unwrap_or(u32::MAX))
@@ -59,7 +60,7 @@ fn scoring_input(payload: &Payload) -> Result<scoring_section::Config, Operation
         r#"{{"dimension_weights":{{"codePresence":{},"simpleIndicators":{}}},"code_keywords":["api"],"simple_keywords":["hello"]}}"#,
         payload.code_weight, payload.simple_weight
     );
-    serde_json::from_str(&source).map_err(|error| invalid(&error))
+    from_str(&source).map_err(|error| invalid(&error))
 }
 
 fn classifier_config(payload: &Payload) -> Result<section::Config, OperationError> {
@@ -123,7 +124,7 @@ pub(super) fn number(value: &str) -> Result<f64, OperationError> {
         })
 }
 
-pub(super) fn invalid(error: &dyn std::fmt::Display) -> OperationError {
+pub(super) fn invalid(error: &dyn Display) -> OperationError {
     OperationError::InvalidRequest {
         message: error.to_string(),
     }

@@ -141,12 +141,12 @@ pub(crate) fn run(
 }
 
 type Detached<'future> =
-    Pin<Box<dyn Future<Output = Result<ClassifierOutcome, ClassifierError>> + 'future>>;
+    Pin<Box<dyn Future<Output = Result<ClassifierOutcome, ClassifierError>> + Send + 'future>>;
 
 async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let completion = Arc::new(Completion::new(payload.replies.clone()));
     let clock = Arc::new(AtomicU64::new(0));
-    let service = service(payload, Arc::clone(&completion), Arc::clone(&clock))?;
+    let service = service(payload, Arc::clone(&completion), &clock)?;
     let messages = if payload.inline_image {
         vec![image_message()?]
     } else {
@@ -158,18 +158,15 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
         payload.steps.clone()
     };
     let task = encrypted_task(payload)?;
-    let requests: Vec<ClassifierRequest<'_>> = steps
-        .iter()
-        .map(|_step| ClassifierRequest {
-            prompt: &payload.prompt,
-            system_prompt: None,
-            request_kwargs: payload.request_kwargs.as_ref(),
-            messages: &messages,
-            markers: &[],
-            encrypted_task: task.as_ref(),
-        })
-        .collect();
-    let results = run_steps(&service, &completion, &clock, &steps, &requests).await?;
+    let request = ClassifierRequest {
+        prompt: &payload.prompt,
+        system_prompt: None,
+        request_kwargs: payload.request_kwargs.as_ref(),
+        messages: &messages,
+        markers: &[],
+        encrypted_task: task.as_ref(),
+    };
+    let results = run_steps(&service, &completion, &clock, &steps, &request).await?;
     let calls: Vec<CallOut> = completion.calls().iter().map(call_out).collect();
     Ok(Fields {
         outcomes: results.into_iter().flatten().collect(),
@@ -178,18 +175,18 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
 }
 
 // every step in order; a detached call stays in flight until the scripted provider is released
-async fn run_steps<'run>(
+async fn run_steps(
     service: &ClassifierService,
     completion: &Completion,
     clock: &AtomicU64,
     steps: &[Step],
-    requests: &[ClassifierRequest<'run>],
+    request: &ClassifierRequest<'_>,
 ) -> Result<Vec<Option<Outcome>>, OperationError> {
     let mut results: Vec<Option<Outcome>> = steps.iter().map(|_step| None).collect();
     let mut pending: Vec<(usize, Detached<'_>)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         clock.fetch_add(step.advance_ms, Ordering::SeqCst);
-        let mut call: Detached<'_> = Box::pin(service.classify(&requests[index]));
+        let mut call: Detached<'_> = Box::pin(service.classify(request));
         if step.detach {
             // poll the call once so it reaches its provider await, then keep it in flight
             let polled = poll_fn(|cx| match call.as_mut().poll(cx) {
@@ -198,18 +195,24 @@ async fn run_steps<'run>(
             })
             .await;
             match polled {
-                Some(result) => results[index] = Some(recorded(result)?),
+                Some(result) => record(&mut results, index, recorded(result)?),
                 None => pending.push((index, call)),
             }
         } else {
-            results[index] = Some(recorded(call.await)?);
+            record(&mut results, index, recorded(call.await)?);
         }
     }
     completion.release.notify_waiters();
     for (index, call) in pending {
-        results[index] = Some(recorded(call.await)?);
+        record(&mut results, index, recorded(call.await)?);
     }
     Ok(results)
+}
+
+fn record(results: &mut [Option<Outcome>], index: usize, outcome: Outcome) {
+    if let Some(slot) = results.get_mut(index) {
+        *slot = Some(outcome);
+    }
 }
 
 fn recorded(result: Result<ClassifierOutcome, ClassifierError>) -> Result<Outcome, OperationError> {
