@@ -181,9 +181,8 @@ async fn answer_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>>
             connection_id: settings.connection_id.clone(),
             timezone: settings.timezone.clone(),
         });
-    let backend: Option<Arc<dyn CloudZeroBackend>> = scenario
-        .connected
-        .then(|| Arc::new(FakeCloudZero { settings }));
+    let fake: Arc<dyn CloudZeroBackend> = Arc::new(FakeCloudZero { settings });
+    let backend = scenario.connected.then_some(fake);
     let state = CloudZeroRoutesState { backend };
     let request = request_of(scenario)?;
     let response = routes(state).oneshot(request).await.or_value_error()?;
