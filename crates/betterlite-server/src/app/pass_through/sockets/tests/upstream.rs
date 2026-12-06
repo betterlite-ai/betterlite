@@ -159,12 +159,12 @@ async fn silent_session(
 async fn recv_with_a_missed_pong(
     connected: Box<dyn UpstreamSocket>,
 ) -> (Result<UpstreamEvent, SocketError>, Box<dyn UpstreamSocket>) {
-    tokio::time::pause();
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let outcome = connected.recv().await;
         (outcome, connected)
     });
+    tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(20)).await;
     let (outcome, socket) = tasks
         .join_next()
@@ -318,7 +318,7 @@ async fn upstream_connection_failure_is_a_failed_error() {
     assert!(message.contains("the websocket connection failed"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn upstream_open_timeout_is_a_failed_error() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
@@ -328,7 +328,6 @@ async fn upstream_open_timeout_is_a_failed_error() {
         std::future::pending::<()>().await;
     });
     let target = websocket_url(address, "/realtime");
-    tokio::time::pause();
     let error = connector(&[])
         .connect(&target, &IndexMap::new())
         .await
@@ -338,7 +337,6 @@ async fn upstream_open_timeout_is_a_failed_error() {
         panic!("expected a failed connect");
     };
     assert!(message.contains("did not open in time"));
-    tokio::time::resume();
 }
 
 #[tokio::test]
@@ -526,7 +524,7 @@ async fn upstream_messages_over_the_cap_close_with_1009() {
     assert_eq!(reason, "message too big");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn upstream_missing_pong_fails_receive_and_closes_1011() {
     let (pong, pong_receiver) = oneshot::channel();
     let (release, release_receiver) = oneshot::channel();
@@ -545,7 +543,6 @@ async fn upstream_missing_pong_fails_receive_and_closes_1011() {
     let (outcome, _socket) = recv_with_a_missed_pong(socket).await;
     let error = outcome.err().expect("recv fails");
     assert!(error.message.contains("keepalive"));
-    tokio::time::resume();
     release.send(()).expect("the test ends the silence");
     timeout(Duration::from_secs(5), pong_receiver)
         .await
