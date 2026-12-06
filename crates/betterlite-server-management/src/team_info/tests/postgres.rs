@@ -41,11 +41,11 @@ INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id) VALUES ('u2',
 "#;
 
 const KEY_TEAM_SEED: &str = r#"
-INSERT INTO "LiteLLM_VerificationToken" (token, team_id, key_alias, spend, expires) VALUES
-    ('tok-zz', 't1', 'later', 2, NULL),
-    ('tok-aa', 't1', 'first', 1, NULL),
-    ('tok-expired', 't1', 'expired', 0, TIMESTAMP '2000-01-01 00:00:00'),
-    ('tok-other', 't2', 'other', 3, NULL);
+INSERT INTO "LiteLLM_VerificationToken" (token, team_id, key_alias, spend, expires, models) VALUES
+    ('tok-zz', 't1', 'later', 2, NULL, ARRAY[]::text[]),
+    ('tok-aa', 't1', 'first', 1, NULL, ARRAY[]::text[]),
+    ('tok-expired', 't1', 'expired', 0, TIMESTAMP '2000-01-01 00:00:00', ARRAY[]::text[]),
+    ('tok-other', 't2', 'other', 3, NULL, ARRAY[]::text[]);
 "#;
 
 const ACCESS_GROUP_SEED: &str = r#"
@@ -242,6 +242,9 @@ async fn member_hydration_reads_every_id_once() {
     .await
     .expect("the seeded team reads");
     assert_eq!(response.team_info.base.members_with_roles.len(), 3);
+    assert!(response.team_info.base.admins.is_empty());
+    assert!(response.team_info.base.members.is_empty());
+    assert!(response.team_info.base.models.is_empty());
     assert_eq!(
         recording.recorded(),
         [vec![String::from("u1"), String::from("u2")]]
