@@ -80,7 +80,7 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     #[must_use]
     pub fn from_subject(error: SubjectError) -> Self {
         match error {
-            SubjectError::Challenge(exception) => Self::from_http(exception.into()),
+            SubjectError::Challenge(exception) => Self::from_http(McpHttpError::from(exception)),
             SubjectError::Auth(auth_error) => Self::internal("AuthError", auth_error.to_string()),
         }
     }
