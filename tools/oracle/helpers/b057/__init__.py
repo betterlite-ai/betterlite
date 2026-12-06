@@ -187,5 +187,6 @@ def answer_for(call: Call) -> Answer:
 def run(input_value: Input) -> list[JsonValue]:
     answers: list[JsonValue] = []
     for call in input_value["calls"]:
-        answers.append(JSON.validate_python(answer_for(call)))
+        answer = answer_for(call)
+        answers.append(JSON.validate_python(answer))
     return answers
