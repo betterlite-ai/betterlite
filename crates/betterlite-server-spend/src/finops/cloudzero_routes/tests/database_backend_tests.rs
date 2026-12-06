@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use jiff::tz::TimeZoneDatabase;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use tokio_postgres::NoTls;
 
 use super::backend::{CloudZeroBackend, CloudZeroRunError, ExportRequest};
@@ -145,7 +145,7 @@ async fn read_settings_returns_the_row_written_through_the_backend() {
         .expect("the settings are read")
         .expect("a stored row");
     assert_eq!(
-        stored.api_key.as_ref().map(|key| key.expose_secret()),
+        stored.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some("sk-b3076-database")
     );
     assert_eq!(stored.connection_id.as_deref(), Some("connection-database"));
