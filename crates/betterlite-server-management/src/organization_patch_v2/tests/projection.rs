@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -110,18 +111,19 @@ async fn stored_metadata(db: &TestDatabase, organization_id: &str) -> JsonData {
     let stored = db.organization_row(organization_id).await.unwrap();
     match &stored["metadata"] {
         JsonData::String(text) => serde_json::from_str(text).unwrap(),
-        other @ JsonData::Null
-        | other @ JsonData::Bool(_)
-        | other @ JsonData::Number(_)
-        | other @ JsonData::Array(_)
-        | other @ JsonData::Object(_) => other.clone(),
+        other @ (JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_)) => other.clone(),
     }
 }
 
 #[tokio::test]
 async fn v2_permission_prepare_before_tx() {
     let writes = InspectingWrites::new();
-    let app = TestApp::start_with(Calls::allowing("editor"), std::sync::Arc::clone(&writes)).await;
+    let state_writes = Arc::clone(&writes);
+    let app = TestApp::start_with(Calls::allowing("editor"), state_writes).await;
     let db = app.db();
     db.seed_budget("budget-1", 5.0).await;
     db.seed_organization("org-1", "existing", Some("perm-1"))

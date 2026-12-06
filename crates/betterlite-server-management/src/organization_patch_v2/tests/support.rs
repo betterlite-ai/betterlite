@@ -577,11 +577,11 @@ impl Reply {
     pub(crate) fn text(&self, name: &str) -> String {
         match self.field(name) {
             JsonData::String(text) => text,
-            other @ JsonData::Null
-            | other @ JsonData::Bool(_)
-            | other @ JsonData::Number(_)
-            | other @ JsonData::Array(_)
-            | other @ JsonData::Object(_) => {
+            other @ (JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_)) => {
                 panic!("the response field {name} is not text: {other:?}")
             }
         }
@@ -595,10 +595,10 @@ impl Reply {
                 Some(JsonData::String(text)) => text.clone(),
                 other => panic!("the error detail names no error: {other:?}"),
             },
-            other @ JsonData::Null
-            | other @ JsonData::Bool(_)
-            | other @ JsonData::Number(_)
-            | other @ JsonData::Array(_) => panic!("the error detail is not text: {other:?}"),
+            other @ (JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)) => panic!("the error detail is not text: {other:?}"),
         }
     }
 

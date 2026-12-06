@@ -25,7 +25,8 @@ const EMPTY_PERMISSION: &str = "object_permission cannot be an empty object; sen
 #[tokio::test]
 async fn v2_schema_unknown_fields(#[case] body: &str, #[case] message: &str) {
     let access = Calls::denying("editor");
-    let app = TestApp::with_unwired_store(Arc::clone(&access));
+    let state_access = Arc::clone(&access);
+    let app = TestApp::with_unwired_store(state_access);
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.validation_detail(), message);
@@ -57,7 +58,8 @@ async fn v2_database_and_actor_order() {
     assert_refused(&missing_actor, 400, ACTOR_MISSING);
 
     let access = Calls::denying("");
-    let app = TestApp::with_unwired_store(Arc::clone(&access));
+    let state_access = Arc::clone(&access);
+    let app = TestApp::with_unwired_store(state_access);
     let empty_caller = app.patch(Some(caller("")), "org-1", "{}").await;
     assert_refused(&empty_caller, 403, NO_ACCESS_DETAIL);
     assert_eq!(access.verified(), vec![String::from("org-1")]);
@@ -106,6 +108,23 @@ async fn v2_nonfinite_literal_refused(#[case] body: &str) {
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.validation_detail().contains("at line 1 column"));
+}
+
+// serde refuses a value past Decimal's range before the handler; this task records that deviation too
+#[rstest]
+#[case::max_positive(r#"{"max_budget":1e30}"#)]
+#[case::max_negative(r#"{"max_budget":-1e30}"#)]
+#[case::soft_negative(r#"{"soft_budget":-1e30}"#)]
+#[tokio::test]
+async fn v2_budget_beyond_decimal_range_refused(#[case] body: &str) {
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
+    let reply = app.patch(Some(caller("editor")), "org-1", body).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        reply
+            .validation_detail()
+            .contains("Scale exceeds the maximum precision allowed: 30 > 28")
+    );
 }
 
 #[rstest]
@@ -267,7 +286,8 @@ async fn v2_permission_null_fields_are_empty(#[case] body: &str) {
 #[tokio::test]
 async fn v2_validation_before_scope() {
     let access = Calls::denying("editor");
-    let app = TestApp::with_unwired_store(Arc::clone(&access));
+    let state_access = Arc::clone(&access);
+    let app = TestApp::with_unwired_store(state_access);
     let refused = app
         .patch(Some(caller("editor")), "org-1", r#"{"max_budget":-1}"#)
         .await;
@@ -322,7 +342,8 @@ async fn v2_permission_prepare_failure_is_internal() {
 #[tokio::test]
 async fn v2_missing_after_scope() {
     let access = Calls::allowing("editor");
-    let app = TestApp::start_with(Arc::clone(&access), Arc::new(PostgresPatchWrites)).await;
+    let state_access = Arc::clone(&access);
+    let app = TestApp::start_with(state_access, Arc::new(PostgresPatchWrites)).await;
     let reply = app.patch(Some(caller("editor")), "org-404", "{}").await;
     assert_refused(
         &reply,

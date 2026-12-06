@@ -38,7 +38,20 @@ deviations:
       Received: nan".
     why: >-
       betterlite reads request bodies with serde_json, which accepts no non-finite number literals, so
-      the value never becomes a request field. Every finite negative number still reaches the same check
-      with the same message.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L866-L876
+      the value never becomes a request field. Every finite negative number Decimal can hold still
+      reaches the same check with the same message; a finite value beyond Decimal's range is the next
+      deviation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L875-L884
+  - what: >-
+      A max_budget or soft_budget beyond Decimal's range (about 7.9e28) is refused by the typed body
+      decoder with 422 detail "Scale exceeds the maximum precision allowed: 30 > 28". LiteLLM's float
+      accepts any finite value: 1e30 is written to the budget row and answers 200, and -1e30 answers 422
+      detail.error "max_budget must be a non-negative finite number. Received: -1e+30" from the range
+      check.
+    why: >-
+      betterlite's LiteLLM_BudgetTable decodes its money columns into Decimal, so a value Decimal cannot
+      hold would be written and would then fail every later read of that row; a 4xx at decode beats a 500
+      on a later read. The request type is B8412's OrganizationUpdateRequestV2 with Decimal fields, which
+      this task consumes and does not own; B826 records the same refusal for create.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L875-L884
 kept_bugs: []
