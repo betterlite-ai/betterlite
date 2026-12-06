@@ -20,6 +20,7 @@ use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
 use serde::Deserialize;
+use tokio_util::task::TaskTracker;
 
 use super::effects::ProductionEffects;
 use super::errors::{
@@ -46,6 +47,7 @@ struct Call<'call> {
     auth: &'call UserAPIKeyAuth,
     principal: &'call Principal,
     settings: &'call KeyManagementSettings<'call>,
+    tasks: &'call TaskTracker,
 }
 
 // Both paths mount this handler; the request path picks the service-account flow.
@@ -54,14 +56,14 @@ pub(super) async fn generate(
     caller: Option<Extension<AuthContext>>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
+    Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
     let Some(context) = caller else {
         return unauthenticated();
     };
     let principal = context.0.principal;
-    let source_key = principal.source_key.0.clone();
-    let Ok(auth) = default_management_auth(source_key.as_ref()) else {
+    let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
         return internal_response();
     };
     let data = match decode(&body) {
@@ -75,6 +77,7 @@ pub(super) async fn generate(
         auth: &auth,
         principal: &principal,
         settings: &settings,
+        tasks: &tasks,
     };
     let changed_by = headers
         .get("litellm-changed-by")
@@ -131,7 +134,7 @@ async fn run_flow(
     changed_by: Option<&str>,
     service: bool,
 ) -> Result<JsonData, ManagementFailure<RouteError>> {
-    let effects = ProductionEffects::new(call.state, call.auth, call.principal);
+    let effects = ProductionEffects::new(call.state, call.auth, call.principal, call.tasks);
     let caller =
         key_caller(call.auth).map_err(|error| failure(call, service, error.to_string()))?;
     let route = RouteCall {

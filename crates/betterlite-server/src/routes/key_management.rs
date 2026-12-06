@@ -7,7 +7,6 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, Shared
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use tokio::sync::RwLock;
-use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
@@ -21,13 +20,12 @@ mod handlers;
 const GENERATE_PATH: &str = "/key/generate";
 const SERVICE_ACCOUNT_GENERATE_PATH: &str = "/key/service-account/generate";
 
-// Everything the two generate routes read besides the request: the writer pool, the stored-secret cipher and the task tracker the event hook runs on.
+// Everything the two generate routes read besides the request: the writer pool, the stored-secret cipher and the MCP registry.
 pub(super) struct KeyManagementState {
     pub(super) server: Arc<ServerState>,
     pub(super) database: Option<Arc<PostgresStore>>,
     pub(super) cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) registry: SharedRegistry,
-    pub(super) tasks: TaskTracker,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -49,7 +47,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             Vec::new(),
             Vec::new(),
         ))),
-        tasks: TaskTracker::new(),
     });
     Router::new()
         .route(GENERATE_PATH, post(handlers::generate))

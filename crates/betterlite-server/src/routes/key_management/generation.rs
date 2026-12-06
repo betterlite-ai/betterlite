@@ -67,7 +67,14 @@ fn resolve_locals<'deps>(
     Ok(Locals {
         store,
         availability: Availability::default(),
-        deployments: DeploymentSet::from_config(&effects.state.config).ok(),
+        deployments: DeploymentSet::from_config(&effects.state.config)
+            .inspect_err(|error| {
+                tracing::warn!(
+                    error = %error,
+                    "the configured deployments could not be indexed for key generation"
+                );
+            })
+            .ok(),
         settings: KeyPersistenceSettings::from_config(&effects.state.config),
         database_tz: TimeZoneDatabase::from_env(),
         jitter: SystemJitter::try_new().map_err(|error| exception_failure(error.to_string()))?,

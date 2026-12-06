@@ -56,6 +56,7 @@ impl<'route> ProductionEffects<'route> {
         route: &'route KeyManagementState,
         auth: &'route UserAPIKeyAuth,
         principal: &'route Principal,
+        tasks: &'route TaskTracker,
     ) -> Self {
         Self {
             state: &*route.server,
@@ -64,7 +65,7 @@ impl<'route> ProductionEffects<'route> {
             principal,
             cipher: &route.cipher,
             registry: &route.registry,
-            tasks: &route.tasks,
+            tasks,
         }
     }
 
