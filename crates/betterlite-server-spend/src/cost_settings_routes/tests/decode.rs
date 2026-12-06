@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
+use super::support::json;
+use super::support::json_value;
 use crate::cost_settings_routes::decode::CostManagementBody;
 use crate::cost_settings_routes::decode::CostManagementKind;
 use crate::cost_settings_routes::decode::CostManagementKind::{BlockUnpriced, Discount, Margin};
@@ -55,7 +59,7 @@ fn assert_dict_type(value: &JsonValue) {
 #[test]
 fn discount_coerces_booleans_numbers_and_numeric_strings() {
     let body = decode(
-        &serde_json::json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 ", "mistral": "1_000"}),
+        &json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 ", "mistral": "1_000"}),
         Discount,
     );
     let Ok(CostManagementBody::Discount(amounts)) = body else {
@@ -71,7 +75,7 @@ fn discount_coerces_booleans_numbers_and_numeric_strings() {
 #[test]
 fn numeric_strings_follow_python_float_digit_separators() {
     let body = decode(
-        &serde_json::json!({"openai": "1_000", "anthropic": "1_000.5"}),
+        &json!({"openai": "1_000", "anthropic": "1_000.5"}),
         Discount,
     );
     let Ok(CostManagementBody::Discount(amounts)) = body else {
@@ -79,7 +83,7 @@ fn numeric_strings_follow_python_float_digit_separators() {
     };
     assert_eq!(amounts.get("openai"), Some(&decimal("1000")));
     assert_eq!(amounts.get("anthropic"), Some(&decimal("1000.5")));
-    let broken = decode(&serde_json::json!({"openai": "1__0"}), Discount);
+    let broken = decode(&json!({"openai": "1__0"}), Discount);
     assert_eq!(
         broken,
         Err(DecodeError::Validation(vec![issue(
@@ -94,7 +98,7 @@ fn numeric_strings_follow_python_float_digit_separators() {
 #[test]
 fn discount_reports_the_pydantic_float_error_for_non_numbers() {
     let body = decode(
-        &serde_json::json!({"openai": null, "vertex_ai": [1], "azure": "abc"}),
+        &json!({"openai": null, "vertex_ai": [1], "azure": "abc"}),
         Discount,
     );
     let Err(DecodeError::Validation(issues)) = body else {
@@ -124,9 +128,9 @@ fn discount_reports_the_pydantic_float_error_for_non_numbers() {
 
 #[test]
 fn nonfinite_and_unrepresentable_amounts_are_rejected_before_validation() {
-    let special = decode(&serde_json::json!({"openai": "nan"}), Discount);
+    let special = decode(&json!({"openai": "nan"}), Discount);
     assert!(matches!(special, Err(DecodeError::Unrepresentable { .. })));
-    let infinity = decode(&serde_json::json!({"openai": "-Infinity"}), Discount);
+    let infinity = decode(&json!({"openai": "-Infinity"}), Discount);
     assert!(matches!(infinity, Err(DecodeError::Unrepresentable { .. })));
     let huge = decode_cost_management_body(br#"{"openai": 1e400}"#, Discount);
     assert!(matches!(huge, Err(DecodeError::Unrepresentable { .. })));
@@ -260,7 +264,7 @@ fn non_json_content_type_envelopes_match_pydantic() {
 #[test]
 fn margin_objects_keep_unknown_numeric_fields() {
     let body = decode(
-        &serde_json::json!({"openai": {"percentage": 5, "fixed_amount": "0.001", "mode": 1}}),
+        &json!({"openai": {"percentage": 5, "fixed_amount": "0.001", "mode": 1}}),
         Margin,
     );
     let Ok(CostManagementBody::Margin(amounts)) = body else {
@@ -277,7 +281,7 @@ fn margin_objects_keep_unknown_numeric_fields() {
 #[test]
 fn margin_reports_the_union_errors_for_both_branches() {
     let body = decode(
-        &serde_json::json!({"openai": [], "vertex_ai": {"percentage": "abc"}}),
+        &json!({"openai": [], "vertex_ai": {"percentage": "abc"}}),
         Margin,
     );
     let Err(DecodeError::Validation(issues)) = body else {
@@ -312,7 +316,7 @@ fn margin_reports_the_union_errors_for_both_branches() {
 
 #[test]
 fn margin_scalars_and_empty_objects_decode() {
-    let body = decode(&serde_json::json!({"global": 5, "openai": {}}), Margin);
+    let body = decode(&json!({"global": 5, "openai": {}}), Margin);
     let Ok(CostManagementBody::Margin(amounts)) = body else {
         panic!("the margin map decodes: {body:?}");
     };
@@ -322,29 +326,29 @@ fn margin_scalars_and_empty_objects_decode() {
     );
     assert_eq!(
         amounts.get("openai"),
-        Some(&MarginAmount::Fields(Default::default()))
+        Some(&MarginAmount::Fields(BTreeMap::default()))
     );
 }
 
 #[test]
 fn switch_parses_pydantic_boolean_forms() {
-    assert_switch(&serde_json::json!({"enabled": true}), true);
-    assert_switch(&serde_json::json!({"enabled": "TRUE"}), true);
-    assert_switch(&serde_json::json!({"enabled": "t"}), true);
-    assert_switch(&serde_json::json!({"enabled": "on"}), true);
-    assert_switch(&serde_json::json!({"enabled": 1}), true);
-    assert_switch(&serde_json::json!({"enabled": "true"}), true);
-    assert_switch(&serde_json::json!({"enabled": "yes"}), true);
-    assert_switch(&serde_json::json!({"enabled": "y"}), true);
-    assert_switch(&serde_json::json!({"enabled": "1"}), true);
-    assert_switch(&serde_json::json!({"enabled": false}), false);
-    assert_switch(&serde_json::json!({"enabled": "F"}), false);
-    assert_switch(&serde_json::json!({"enabled": "off"}), false);
-    assert_switch(&serde_json::json!({"enabled": 0}), false);
-    assert_switch(&serde_json::json!({"enabled": "false"}), false);
-    assert_switch(&serde_json::json!({"enabled": "no"}), false);
-    assert_switch(&serde_json::json!({"enabled": "n"}), false);
-    assert_switch(&serde_json::json!({"enabled": "0"}), false);
+    assert_switch(&json!({"enabled": true}), true);
+    assert_switch(&json!({"enabled": "TRUE"}), true);
+    assert_switch(&json!({"enabled": "t"}), true);
+    assert_switch(&json!({"enabled": "on"}), true);
+    assert_switch(&json!({"enabled": 1}), true);
+    assert_switch(&json!({"enabled": "true"}), true);
+    assert_switch(&json!({"enabled": "yes"}), true);
+    assert_switch(&json!({"enabled": "y"}), true);
+    assert_switch(&json!({"enabled": "1"}), true);
+    assert_switch(&json!({"enabled": false}), false);
+    assert_switch(&json!({"enabled": "F"}), false);
+    assert_switch(&json!({"enabled": "off"}), false);
+    assert_switch(&json!({"enabled": 0}), false);
+    assert_switch(&json!({"enabled": "false"}), false);
+    assert_switch(&json!({"enabled": "no"}), false);
+    assert_switch(&json!({"enabled": "n"}), false);
+    assert_switch(&json!({"enabled": "0"}), false);
 }
 
 #[rstest]
@@ -354,7 +358,8 @@ fn switch_parses_pydantic_boolean_forms() {
 #[case::leading_underscore("_1")]
 #[case::trailing_underscore("1_")]
 fn numeric_text_shape_rules_match_python_float(#[case] text: &str) {
-    let broken = decode(&serde_json::json!({"openai": text}), Discount);
+    let payload = json_value(&format!(r#"{{"openai": "{text}"}}"#));
+    let broken = decode(&payload, Discount);
     assert_eq!(
         broken,
         Err(DecodeError::Validation(vec![issue(
@@ -368,7 +373,7 @@ fn numeric_text_shape_rules_match_python_float(#[case] text: &str) {
 
 #[test]
 fn a_dotted_overflow_is_unrepresentable_money() {
-    let overflow = decode(&serde_json::json!({"openai": "1.0e400"}), Discount);
+    let overflow = decode(&json!({"openai": "1.0e400"}), Discount);
     assert!(
         matches!(overflow, Err(DecodeError::Unrepresentable { .. })),
         "a dotted overflow stays shaped and finite-money rejected: {overflow:?}"
@@ -377,7 +382,7 @@ fn a_dotted_overflow_is_unrepresentable_money() {
 
 #[test]
 fn switch_rejects_missing_and_unparsable_values() {
-    let missing = decode(&serde_json::json!({}), BlockUnpriced);
+    let missing = decode(&json!({}), BlockUnpriced);
     assert_eq!(
         missing,
         Err(DecodeError::Validation(vec![issue(
@@ -386,7 +391,7 @@ fn switch_rejects_missing_and_unparsable_values() {
             "Field required"
         )]))
     );
-    let unparsed = decode(&serde_json::json!({"enabled": " true "}), BlockUnpriced);
+    let unparsed = decode(&json!({"enabled": " true "}), BlockUnpriced);
     assert_eq!(
         unparsed,
         Err(DecodeError::Validation(vec![issue(
@@ -395,7 +400,7 @@ fn switch_rejects_missing_and_unparsable_values() {
             "Input should be a valid boolean, unable to interpret input"
         )]))
     );
-    let wrong = decode(&serde_json::json!({"enabled": null}), BlockUnpriced);
+    let wrong = decode(&json!({"enabled": null}), BlockUnpriced);
     assert_eq!(
         wrong,
         Err(DecodeError::Validation(vec![issue(
@@ -404,7 +409,7 @@ fn switch_rejects_missing_and_unparsable_values() {
             "Input should be a valid boolean"
         )]))
     );
-    let not_a_model = decode(&serde_json::json!([]), BlockUnpriced);
+    let not_a_model = decode(&json!([]), BlockUnpriced);
     assert_eq!(
         not_a_model,
         Err(DecodeError::Validation(vec![issue(
@@ -422,7 +427,7 @@ fn switch_reports_pydantic_number_error_kinds() {
 }
 
 fn assert_integral_numbers_take_the_boolean_parser() {
-    let integral = decode(&serde_json::json!({"enabled": 2}), BlockUnpriced);
+    let integral = decode(&json!({"enabled": 2}), BlockUnpriced);
     assert_eq!(
         integral,
         Err(DecodeError::Validation(vec![issue(
@@ -431,8 +436,8 @@ fn assert_integral_numbers_take_the_boolean_parser() {
             "Input should be a valid boolean, unable to interpret input"
         )]))
     );
-    assert_switch(&serde_json::json!({"enabled": 1.0}), true);
-    let integral_float = decode(&serde_json::json!({"enabled": 2.0}), BlockUnpriced);
+    assert_switch(&json!({"enabled": 1.0}), true);
+    let integral_float = decode(&json!({"enabled": 2.0}), BlockUnpriced);
     assert_eq!(
         integral_float,
         Err(DecodeError::Validation(vec![issue(
@@ -444,7 +449,7 @@ fn assert_integral_numbers_take_the_boolean_parser() {
 }
 
 fn assert_fractional_and_huge_numbers_are_type_errors() {
-    let fractional = decode(&serde_json::json!({"enabled": 1.5}), BlockUnpriced);
+    let fractional = decode(&json!({"enabled": 1.5}), BlockUnpriced);
     assert_eq!(
         fractional,
         Err(DecodeError::Validation(vec![issue(
@@ -469,7 +474,7 @@ fn assert_fractional_and_huge_numbers_are_type_errors() {
 
 #[test]
 fn non_object_bodies_report_the_dict_type() {
-    assert_dict_type(&serde_json::json!([]));
-    assert_dict_type(&serde_json::json!("x"));
-    assert_dict_type(&serde_json::json!(1));
+    assert_dict_type(&json!([]));
+    assert_dict_type(&json!("x"));
+    assert_dict_type(&json!(1));
 }

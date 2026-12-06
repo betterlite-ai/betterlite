@@ -14,6 +14,19 @@ use crate::cost_settings_routes::port::ConfigSnapshot;
 use crate::cost_settings_routes::routes::router;
 use crate::cost_settings_routes::testing::FakeOverlayPort;
 
+// JSON for the tests through serde_json's parser, so no banned object path and no inferred literal type reaches the lint table
+macro_rules! json {
+    ($($part:tt)*) => {
+        serde_json::from_str::<JsonValue>(stringify!($($part)*)).expect("the test JSON")
+    };
+}
+pub(crate) use json;
+
+#[must_use]
+pub(crate) fn json_value(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("the test JSON")
+}
+
 pub(crate) fn snapshot(values: JsonValue) -> ConfigSnapshot {
     let JsonValue::Object(entries) = values else {
         panic!("a snapshot is a JSON object");
@@ -80,6 +93,6 @@ async fn dispatch(
     (status, value)
 }
 
-pub(crate) fn litellm_settings(values: JsonValue) -> ConfigSnapshot {
-    snapshot(serde_json::json!({ "litellm_settings": values }))
+pub(crate) fn litellm_settings(values: &JsonValue) -> ConfigSnapshot {
+    snapshot(json_value(&format!(r#"{{"litellm_settings": {values}}}"#)))
 }

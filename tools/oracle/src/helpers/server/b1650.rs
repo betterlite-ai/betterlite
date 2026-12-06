@@ -88,7 +88,8 @@ impl Helper for Op {
 async fn answer(call: &Call) -> HelperResult {
     let key = setting_key(&call.path).map_err(|error| failure(error.to_string()))?;
     let port = port_for(call);
-    let overlay: Arc<dyn ConfigOverlayPort> = Arc::clone(&port);
+    let shared = Arc::clone(&port);
+    let overlay: Arc<dyn ConfigOverlayPort> = shared;
     let response = router(overlay)
         .oneshot(request_for(call)?)
         .await

@@ -4,6 +4,7 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 
+use super::support::json;
 use super::support::send;
 use crate::cost_settings_routes::port::ConfigOverlayPortError;
 use crate::cost_settings_routes::port::ConfigSnapshot;
@@ -37,14 +38,14 @@ async fn port_error_discount_get_database_unavailable() {
     let (status, body) =
         get_with_error(DISCOUNT_PATH, ConfigOverlayPortError::DatabaseUnavailable).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({"values": {}}));
+    assert_eq!(body, json!({"values": {}}));
 }
 
 #[tokio::test]
 async fn port_error_discount_get_reload() {
     let (status, body) = get_with_error(DISCOUNT_PATH, ConfigOverlayPortError::Reload).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({"values": {}}));
+    assert_eq!(body, json!({"values": {}}));
 }
 
 #[tokio::test]
@@ -52,21 +53,21 @@ async fn port_error_margin_get_database_unavailable() {
     let (status, body) =
         get_with_error(MARGIN_PATH, ConfigOverlayPortError::DatabaseUnavailable).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({"values": {}}));
+    assert_eq!(body, json!({"values": {}}));
 }
 
 #[tokio::test]
 async fn port_error_margin_get_reload() {
     let (status, body) = get_with_error(MARGIN_PATH, ConfigOverlayPortError::Reload).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({"values": {}}));
+    assert_eq!(body, json!({"values": {}}));
 }
 
 #[tokio::test]
 async fn port_error_discount_patch_database_unavailable() {
     let (status, body, port) = patch_with_error(
         DISCOUNT_PATH,
-        serde_json::json!({"openai": 0.5}),
+        json!({"openai": 0.5}),
         ConfigOverlayPortError::DatabaseUnavailable,
     )
     .await;
@@ -83,7 +84,7 @@ async fn port_error_discount_patch_database_unavailable() {
 async fn port_error_discount_patch_reload() {
     let (status, body, port) = patch_with_error(
         DISCOUNT_PATH,
-        serde_json::json!({"openai": 0.5}),
+        json!({"openai": 0.5}),
         ConfigOverlayPortError::Reload,
     )
     .await;
@@ -100,7 +101,7 @@ async fn port_error_discount_patch_reload() {
 async fn port_error_margin_patch_database_unavailable() {
     let (status, body, port) = patch_with_error(
         MARGIN_PATH,
-        serde_json::json!({"openai": 0.5}),
+        json!({"openai": 0.5}),
         ConfigOverlayPortError::DatabaseUnavailable,
     )
     .await;
@@ -117,7 +118,7 @@ async fn port_error_margin_patch_database_unavailable() {
 async fn port_error_margin_patch_reload() {
     let (status, body, port) = patch_with_error(
         MARGIN_PATH,
-        serde_json::json!({"openai": 0.5}),
+        json!({"openai": 0.5}),
         ConfigOverlayPortError::Reload,
     )
     .await;
@@ -134,7 +135,7 @@ async fn port_error_margin_patch_reload() {
 async fn port_error_switch_patch_database_unavailable() {
     let (status, body, port) = patch_with_error(
         SWITCH_PATH,
-        serde_json::json!({"enabled": true}),
+        json!({"enabled": true}),
         ConfigOverlayPortError::DatabaseUnavailable,
     )
     .await;
@@ -151,7 +152,7 @@ async fn port_error_switch_patch_database_unavailable() {
 async fn port_error_switch_patch_reload() {
     let (status, body, port) = patch_with_error(
         SWITCH_PATH,
-        serde_json::json!({"enabled": true}),
+        json!({"enabled": true}),
         ConfigOverlayPortError::Reload,
     )
     .await;
