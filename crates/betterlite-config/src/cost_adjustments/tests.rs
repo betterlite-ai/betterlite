@@ -257,6 +257,23 @@ fn loads_cost_management_switches() {
         "STORE_MODEL_IN_DB enables storage even when the setting says false"
     );
 
+    let nulled = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  store_model_in_db: null\n")
+    .unwrap();
+    assert!(!nulled.sections.cost_adjustments.store_model_in_db);
+
+    let switch = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  block_requests_for_models_without_pricing: true\n")
+    .unwrap();
+    assert!(switch.sections.auth_common_checks.block_unpriced);
+}
+
+#[test]
+fn loads_cost_management_switches_from_references() {
     let reference = BTreeMap::from([(STORE_MODEL_IN_DB.to_owned(), "true".to_owned())]);
     let referenced = ConfigLoader { lookup: reference }
         .load("general_settings:\n  store_model_in_db: os.environ/STORE_MODEL_IN_DB\n")
@@ -284,18 +301,4 @@ fn loads_cost_management_switches() {
             .store_model_in_db,
         "a reference turns storage on from the variable it names, with STORE_MODEL_IN_DB unset"
     );
-
-    let nulled = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings:\n  store_model_in_db: null\n")
-    .unwrap();
-    assert!(!nulled.sections.cost_adjustments.store_model_in_db);
-
-    let switch = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("litellm_settings:\n  block_requests_for_models_without_pricing: true\n")
-    .unwrap();
-    assert!(switch.sections.auth_common_checks.block_unpriced);
 }
