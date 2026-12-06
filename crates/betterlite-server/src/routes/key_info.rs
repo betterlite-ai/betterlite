@@ -98,7 +98,16 @@ async fn get_info(
         NoEffects,
         NoEffects,
     >(call, deps, async move {
-        match get_outcome(database, &tasks, &auth, key.as_deref()).await {
+        match outcome(
+            database,
+            &tasks,
+            &auth,
+            KeyInfoLookup::Single {
+                key: key.as_deref(),
+            },
+        )
+        .await
+        {
             Ok(response) => Ok(response),
             Err(error) => Err(failure(&server, error)),
         }
@@ -145,11 +154,17 @@ fn request_sources(
     Ok((Arc::clone(store), teams, spend))
 }
 
-async fn get_outcome(
+// the key set an info read answers for: one key on GET, the request's keys on POST v2
+enum KeyInfoLookup<'request> {
+    Single { key: Option<&'request str> },
+    Batch(&'request KeyRequest),
+}
+
+async fn outcome(
     database: Option<Arc<PostgresStore>>,
     tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
-    key: Option<&str>,
+    lookup: KeyInfoLookup<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError> {
     let (store, teams, spend) = request_sources(&database, tasks)?;
     let availability = Availability::default();
@@ -163,7 +178,10 @@ async fn get_outcome(
         now: Utc::now(),
         durations: spend.durations.as_ref(),
     };
-    info(&client, &spend, auth, key, &context).await
+    match lookup {
+        KeyInfoLookup::Single { key } => info(&client, &spend, auth, key, &context).await,
+        KeyInfoLookup::Batch(request) => info_v2(&client, &spend, auth, request, &context).await,
+    }
 }
 
 fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Response> {
@@ -238,31 +256,17 @@ async fn post_info_v2(
         Ok(auth) => auth,
         Err(error) => return validation_error(&error.to_string()),
     };
-    match v2_outcome(state.database.clone(), &tasks, &auth, &request).await {
+    match outcome(
+        state.database.clone(),
+        &tasks,
+        &auth,
+        KeyInfoLookup::Batch(&request),
+    )
+    .await
+    {
         Ok(response) => Json(response).into_response(),
         Err(error) => failure(&state.server, error).error,
     }
-}
-
-async fn v2_outcome(
-    database: Option<Arc<PostgresStore>>,
-    tasks: &TaskTracker,
-    auth: &UserAPIKeyAuth,
-    request: &KeyRequest,
-) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (store, teams, spend) = request_sources(&database, tasks)?;
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability: &availability,
-    };
-    let context = KeyInfoContext {
-        teams: &teams,
-        now: Utc::now(),
-        durations: spend.durations.as_ref(),
-    };
-    info_v2(&client, &spend, auth, request, &context).await
 }
 
 // FastAPI's RequestValidationError carries a list under detail; betterlite reports the one message.
