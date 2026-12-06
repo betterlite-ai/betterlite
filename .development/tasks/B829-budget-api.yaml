@@ -64,6 +64,7 @@ scope:
     - crates/betterlite-server-spend/src/budget_api.rs
     - crates/betterlite-server-spend/src/budget_api/**
     - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server/src/auth/route_match.rs
     - crates/betterlite-server/src/routes/budget_api.rs
     - crates/betterlite-server/src/routes/budget_api/**
     - tools/oracle/cases/management/budget-api/**
