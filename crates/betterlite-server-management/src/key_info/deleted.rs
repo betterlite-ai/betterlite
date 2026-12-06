@@ -9,7 +9,7 @@ pub async fn find_deleted_key_info<S>(
     hashed_key: Option<&str>,
 ) -> Result<Option<DeletedVerificationToken>, KeyInfoSourceError>
 where
-    S: KeyInfoSource,
+    S: KeyInfoSource + Sync,
 {
     let Some(row) = source.find_deleted(hashed_key).await? else {
         return Ok(None);

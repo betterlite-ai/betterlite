@@ -1,3 +1,4 @@
+use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 
 use betterlite_auth::user_roles::UserRole;
@@ -32,7 +33,7 @@ async fn info_default_key() {
     )
     .await
     .unwrap();
-    assert_eq!(*source.live_reads.lock().unwrap(), [hashed.clone()]);
+    assert_eq!(*source.live_reads.lock().unwrap(), from_ref(&hashed));
     assert_eq!(response.key, text(&hashed));
     let info = info_fields(&response);
     assert!(!info.contains_key("token"));
@@ -64,7 +65,7 @@ async fn info_empty_key() {
     )
     .await
     .unwrap();
-    assert_eq!(*source.live_reads.lock().unwrap(), [hashed.clone()]);
+    assert_eq!(*source.live_reads.lock().unwrap(), from_ref(&hashed));
     assert_eq!(response.key, text(&hashed));
 }
 
@@ -170,8 +171,8 @@ async fn info_status_and_permission(
     let source = FakeSource::default();
     *source.permission.lock().unwrap() = Some(json(r#"{"id":"perm-1"}"#));
     let hashed = sha256("sk-live");
-    let blocked_text = blocked.map_or(String::from("null"), |value| value.to_string());
-    let expires_text = expires.map_or(String::from("null"), |value| format!("\"{value}\""));
+    let blocked_text = blocked.map_or_else(|| String::from("null"), |value| value.to_string());
+    let expires_text = expires.map_or_else(|| String::from("null"), |value| format!("\"{value}\""));
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1","blocked":{blocked_text},"expires":{expires_text}}}"#
     )));

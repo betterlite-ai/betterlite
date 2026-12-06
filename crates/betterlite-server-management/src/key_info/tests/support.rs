@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::future::ready;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -90,7 +92,7 @@ pub(super) struct Hours;
 
 impl DurationParser for Hours {
     fn seconds(&self, spec: &str, _now: DateTime<Utc>) -> Option<i64> {
-        if spec == "1h" { Some(3_600) } else { None }
+        (spec == "1h").then_some(3_600)
     }
 }
 
@@ -125,10 +127,10 @@ impl FakeSpend {
 }
 
 impl KeySpend for FakeSpend {
-    async fn window_spend(
+    fn window_spend(
         &self,
         request: WindowSpendRequest<'_>,
-    ) -> Result<Decimal, KeySpendError> {
+    ) -> impl Future<Output = Result<Decimal, KeySpendError>> + Send {
         let recorded = RecordedWindow {
             counter_key: request.counter_key.clone(),
             fallback_spend: request.fallback_spend,
@@ -138,21 +140,23 @@ impl KeySpend for FakeSpend {
             started: request.start.is_some(),
         };
         self.requests.lock().unwrap().push(recorded);
-        if let Some(next) = self.sequence.lock().unwrap().pop_front() {
-            return Ok(next);
+        let pending = self.sequence.lock().unwrap().pop_front();
+        if let Some(next) = pending {
+            return ready(Ok(next));
         }
         let windows = self.windows.lock().unwrap();
-        Ok(windows
+        ready(Ok(windows
             .get(request.counter_key.as_str())
             .copied()
-            .unwrap_or(request.fallback_spend))
+            .unwrap_or(request.fallback_spend)))
     }
 
-    async fn model_spend(
+    fn model_spend(
         &self,
         api_key_hash: &str,
         model_max_budget: &BTreeMap<String, JsonData>,
-    ) -> Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError> {
+    ) -> impl Future<Output = Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError>> + Send
+    {
         self.model_hashes
             .lock()
             .unwrap()
@@ -161,7 +165,7 @@ impl KeySpend for FakeSpend {
             .lock()
             .unwrap()
             .push(model_max_budget.clone());
-        Ok(self.model.lock().unwrap().clone())
+        ready(Ok(self.model.lock().unwrap().clone()))
     }
 }
 
@@ -191,48 +195,52 @@ fn record_read<R>(
 }
 
 impl KeyInfoSource for FakeSource {
-    async fn find_live(&self, hashed_key: &str) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
+    fn find_live(
+        &self,
+        hashed_key: &str,
+    ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
         if self.fail.load(Ordering::SeqCst) {
             let error = serde_json::from_str::<JsonData>("{").unwrap_err();
-            return Err(KeyInfoSourceError::Row(error));
+            return ready(Err(KeyInfoSourceError::Row(error)));
         }
         self.live_reads.lock().unwrap().push(hashed_key.to_owned());
-        Ok(self.live.lock().unwrap().clone())
+        ready(Ok(self.live.lock().unwrap().clone()))
     }
 
-    async fn find_deleted(
+    fn find_deleted(
         &self,
         hashed_key: Option<&str>,
-    ) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
+    ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
         let logged = hashed_key.map(str::to_owned);
-        Ok(record_read(&self.deleted, &self.deleted_reads, logged))
+        ready(Ok(record_read(&self.deleted, &self.deleted_reads, logged)))
     }
 
-    async fn find_by_aliases(
+    fn find_by_aliases(
         &self,
         aliases: &[String],
-    ) -> Result<Vec<KeyInfoRow>, KeyInfoSourceError> {
+    ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
         self.alias_reads.lock().unwrap().push(aliases.to_vec());
-        Ok(self.aliases.lock().unwrap().clone())
+        ready(Ok(self.aliases.lock().unwrap().clone()))
     }
 
-    async fn find_by_tokens(
+    fn find_by_tokens(
         &self,
         tokens: &[String],
-    ) -> Result<Vec<KeyInfoRow>, KeyInfoSourceError> {
+    ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
         self.token_reads.lock().unwrap().push(tokens.to_vec());
-        Ok(self.tokens.lock().unwrap().clone())
+        ready(Ok(self.tokens.lock().unwrap().clone()))
     }
 
-    async fn attach_object_permission(
+    fn attach_object_permission(
         &self,
         row: &mut KeyInfoRow,
-    ) -> Result<(), KeyInfoSourceError> {
+    ) -> impl Future<Output = Result<(), KeyInfoSourceError>> + Send {
         self.attach_count.fetch_add(1, Ordering::SeqCst);
-        if let Some(value) = self.permission.lock().unwrap().clone() {
+        let permission = self.permission.lock().unwrap().clone();
+        if let Some(value) = permission {
             row.insert(String::from("object_permission"), value);
         }
-        Ok(())
+        ready(Ok(()))
     }
 }
 

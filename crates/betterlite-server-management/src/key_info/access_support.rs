@@ -90,6 +90,7 @@ impl ObjectPermissionStore for NoCaches {
 }
 
 // the writer read user_belongs_to_keys_team performs, with no cache in front of it
+#[must_use]
 pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64, tasks: TaskTracker) -> TeamLookup {
     let availability = Arc::new(Availability::default());
     let tracker = Arc::new(DbLookupStallTracker {
@@ -124,6 +125,7 @@ pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64, tasks: TaskTrac
 }
 
 // the same empty caches with no database behind them, for a caller whose key has no team row to read
+#[must_use]
 pub fn empty_team_lookup() -> TeamLookup {
     let caches = Arc::new(NoCaches);
     let cache: Arc<dyn TeamCache> = Arc::<NoCaches>::clone(&caches);

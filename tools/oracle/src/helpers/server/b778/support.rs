@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::future::ready;
 
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::usage_report::ModelBudgetUsage;
@@ -32,36 +34,39 @@ impl ScriptedSource {
 }
 
 impl KeyInfoSource for ScriptedSource {
-    async fn find_live(&self, _hashed_key: &str) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
-        Ok(self.live.clone())
+    fn find_live(
+        &self,
+        _hashed_key: &str,
+    ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
+        ready(Ok(self.live.clone()))
     }
 
-    async fn find_deleted(
+    fn find_deleted(
         &self,
         _hashed_key: Option<&str>,
-    ) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
-        Ok(self.deleted.clone())
+    ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
+        ready(Ok(self.deleted.clone()))
     }
 
-    async fn find_by_aliases(
+    fn find_by_aliases(
         &self,
         _aliases: &[String],
-    ) -> Result<Vec<KeyInfoRow>, KeyInfoSourceError> {
-        Ok(self.aliases.clone())
+    ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
+        ready(Ok(self.aliases.clone()))
     }
 
-    async fn find_by_tokens(
+    fn find_by_tokens(
         &self,
         _tokens: &[String],
-    ) -> Result<Vec<KeyInfoRow>, KeyInfoSourceError> {
-        Ok(self.rows.clone())
+    ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
+        ready(Ok(self.rows.clone()))
     }
 
-    async fn attach_object_permission(
+    fn attach_object_permission(
         &self,
         _row: &mut KeyInfoRow,
-    ) -> Result<(), KeyInfoSourceError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), KeyInfoSourceError>> + Send {
+        ready(Ok(()))
     }
 }
 
@@ -80,22 +85,23 @@ impl ScriptedSpend {
 }
 
 impl KeySpend for ScriptedSpend {
-    async fn window_spend(
+    fn window_spend(
         &self,
         request: WindowSpendRequest<'_>,
-    ) -> Result<Decimal, KeySpendError> {
-        Ok(self
+    ) -> impl Future<Output = Result<Decimal, KeySpendError>> + Send {
+        ready(Ok(self
             .windows
             .get(&request.counter_key)
             .copied()
-            .unwrap_or(request.fallback_spend))
+            .unwrap_or(request.fallback_spend)))
     }
 
-    async fn model_spend(
+    fn model_spend(
         &self,
         api_key_hash: &str,
         model_max_budget: &BTreeMap<String, JsonData>,
-    ) -> Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError> {
+    ) -> impl Future<Output = Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError>> + Send
+    {
         let mut usage = BTreeMap::new();
         for (model, raw) in model_max_budget {
             let JsonData::Object(fields) = raw else {
@@ -125,7 +131,7 @@ impl KeySpend for ScriptedSpend {
                 },
             );
         }
-        Ok(usage)
+        ready(Ok(usage))
     }
 }
 

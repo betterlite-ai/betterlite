@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -99,7 +100,7 @@ impl DurationParser for OwnedDurations {
 pub struct DatabaseSpend {
     store: PostgresStore,
     cache: Arc<DualCache<LocalMemoryOps>>,
-    pub durations: Arc<dyn DurationParser + Send + Sync>,
+    durations: Arc<dyn DurationParser + Send + Sync>,
     tasks: TaskTracker,
 }
 
@@ -131,6 +132,11 @@ impl DatabaseSpend {
             }),
             tasks,
         })
+    }
+
+    #[must_use]
+    pub fn durations(&self) -> &(dyn DurationParser + Send + Sync) {
+        self.durations.as_ref()
     }
 }
 
@@ -228,33 +234,30 @@ async fn read_model_usage(
 impl SpendCache for DatabaseSpend {
     type Error = Infallible;
 
-    async fn redis_batch_get(
+    fn redis_batch_get(
         &self,
         _keys: &[String],
-    ) -> Result<Option<BTreeMap<String, CachedSpend>>, Infallible> {
+    ) -> impl Future<Output = Result<Option<BTreeMap<String, CachedSpend>>, Infallible>> + Send
+    {
         // the route's cache carries no Redis tier yet, so the memory tier answers every read
-        Ok(None)
+        ready(Ok(None))
     }
 
     async fn memory_batch_get(&self, keys: &[String]) -> Option<Vec<Option<CachedSpend>>> {
         let mut values = Vec::with_capacity(keys.len());
         for key in keys {
             let stored = self.cache.async_get_cache(key, true).await;
-            values.push(stored.as_ref().and_then(cached_spend));
+            values.push(stored.as_ref().map(cached_spend));
         }
         Some(values)
     }
 }
 
-fn cached_spend(value: &Json) -> Option<CachedSpend> {
+fn cached_spend(value: &Json) -> CachedSpend {
     match value {
-        Json::Number(number) => Some(
-            amount_from_text(&number.to_string())
-                .map_or(CachedSpend::Unreadable, CachedSpend::Number),
-        ),
-        Json::Text(text) => Some(CachedSpend::Text(text.clone())),
-        Json::Bool(_) | Json::Null | Json::List(_) | Json::Object(_) => {
-            Some(CachedSpend::Unreadable)
-        }
+        Json::Number(number) => amount_from_text(&number.to_string())
+            .map_or(CachedSpend::Unreadable, CachedSpend::Number),
+        Json::Text(text) => CachedSpend::Text(text.clone()),
+        Json::Bool(_) | Json::Null | Json::List(_) | Json::Object(_) => CachedSpend::Unreadable,
     }
 }

@@ -61,7 +61,7 @@ async fn model_budget_relation_fallback(#[case] live: &str, #[case] model: &str)
 #[case::exponent_string(r#"{"max_budget":"1e3"}"#, Some(Decimal::from(1_000_u32)))]
 #[case::true_is_one(r#"{"max_budget":true}"#, Some(Decimal::from(1_u32)))]
 #[case::false_is_zero(r#"{"max_budget":false}"#, Some(Decimal::ZERO))]
-#[case::absent(r#"{}"#, None)]
+#[case::absent("{}", None)]
 #[case::null(r#"{"max_budget":null}"#, None)]
 #[case::unparsable(r#"{"max_budget":"abc"}"#, None)]
 #[case::list(r#"{"max_budget":[1]}"#, None)]
@@ -155,6 +155,7 @@ async fn window_empty_vs_invalid_duration() {
     let requests = spend.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(!requests[0].started);
+    drop(requests);
 }
 
 #[tokio::test]

@@ -90,33 +90,33 @@ async fn get_info(
     let server = Arc::clone(&state.server);
     let database = state.database.clone();
     let key = query.key;
-    let result = management_endpoint_wrapper::<
+    let handler = single_info(&database, &tasks, &auth, server.as_ref(), key.as_deref());
+    match management_endpoint_wrapper::<
         KeyInfoResponse,
         Response,
         _,
         NoEffects,
         NoEffects,
         NoEffects,
-    >(call, deps, async move {
-        match outcome(
-            database,
-            &tasks,
-            &auth,
-            KeyInfoLookup::Single {
-                key: key.as_deref(),
-            },
-        )
-        .await
-        {
-            Ok(response) => Ok(response),
-            Err(error) => Err(failure(&server, error)),
-        }
-    })
-    .await;
-    match result {
+    >(call, deps, handler)
+    .await
+    {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,
     }
+}
+
+// the wrapped handler get_info hands the management wrapper, one key at a time
+async fn single_info(
+    database: &Option<Arc<PostgresStore>>,
+    tasks: &TaskTracker,
+    auth: &UserAPIKeyAuth,
+    server: &ServerState,
+    key: Option<&str>,
+) -> Result<KeyInfoResponse, ManagementFailure<Response>> {
+    outcome(database, tasks, auth, KeyInfoLookup::Single { key })
+        .await
+        .map_err(|error| failure(server, &error))
 }
 
 // the management call get_info hands the wrapper: key info reads nothing from the request
@@ -161,12 +161,12 @@ enum KeyInfoLookup<'request> {
 }
 
 async fn outcome(
-    database: Option<Arc<PostgresStore>>,
+    database: &Option<Arc<PostgresStore>>,
     tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
     lookup: KeyInfoLookup<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (store, teams, spend) = request_sources(&database, tasks)?;
+    let (store, teams, spend) = request_sources(database, tasks)?;
     let availability = Availability::default();
     let client = PrismaClient {
         writer: store.as_ref(),
@@ -176,7 +176,7 @@ async fn outcome(
     let context = KeyInfoContext {
         teams: &teams,
         now: Utc::now(),
-        durations: spend.durations.as_ref(),
+        durations: spend.durations(),
     };
     match lookup {
         KeyInfoLookup::Single { key } => info(&client, &spend, auth, key, &context).await,
@@ -184,9 +184,9 @@ async fn outcome(
     }
 }
 
-fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Response> {
+fn failure(server: &ServerState, error: &KeyInfoError) -> ManagementFailure<Response> {
     let message = error.to_string();
-    let caught = match &error {
+    let caught = match error {
         KeyInfoError::NotFound => CaughtException::Proxy(not_found_exception()),
         KeyInfoError::Forbidden { role } => CaughtException::Http(HttpFailure {
             status_code: FORBIDDEN_STATUS,
@@ -226,30 +226,9 @@ async fn post_info_v2(
     Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
-    let value: JsonData = if body.is_empty() {
-        JsonData::Null
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(value) => value,
-            Err(error) => return validation_error(&format!("malformed JSON body: {error}")),
-        }
-    };
-    match &value {
-        JsonData::Null => return denial_response(&malformed_request_exception()),
-        JsonData::Object(_) => {}
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
-            return validation_error("the request body is not a JSON object");
-        }
-    }
-    let plain = match serde_json::to_value(&value) {
-        Ok(plain) => plain,
-        Err(error) => {
-            return validation_error(&format!("the request body cannot be read: {error}"));
-        }
-    };
-    let request = match KeyRequest::from_value(&plain) {
+    let request = match request_from_body(&body) {
         Ok(request) => request,
-        Err(error) => return validation_error(&error.to_string()),
+        Err(response) => return response,
     };
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = match default_management_auth(source_key.as_ref()) {
@@ -257,7 +236,7 @@ async fn post_info_v2(
         Err(error) => return validation_error(&error.to_string()),
     };
     match outcome(
-        state.database.clone(),
+        &state.database,
         &tasks,
         &auth,
         KeyInfoLookup::Batch(&request),
@@ -265,8 +244,36 @@ async fn post_info_v2(
     .await
     {
         Ok(response) => Json(response).into_response(),
-        Err(error) => failure(&state.server, error).error,
+        Err(error) => failure(&state.server, &error).error,
     }
+}
+
+// the v2 body's one validation path: an absent body is the 422 info_key_fn_v2 raises, bad JSON a 422
+fn request_from_body(body: &Bytes) -> Result<KeyRequest, Response> {
+    let value: JsonData = if body.is_empty() {
+        JsonData::Null
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(value) => value,
+            Err(error) => return Err(validation_error(&format!("malformed JSON body: {error}"))),
+        }
+    };
+    match &value {
+        JsonData::Null => return Err(denial_response(&malformed_request_exception())),
+        JsonData::Object(_) => {}
+        JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
+            return Err(validation_error("the request body is not a JSON object"));
+        }
+    }
+    let plain = match serde_json::to_value(&value) {
+        Ok(plain) => plain,
+        Err(error) => {
+            return Err(validation_error(&format!(
+                "the request body cannot be read: {error}"
+            )));
+        }
+    };
+    KeyRequest::from_value(&plain).map_err(|error| validation_error(&error.to_string()))
 }
 
 // FastAPI's RequestValidationError carries a list under detail; betterlite reports the one message.

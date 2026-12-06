@@ -72,21 +72,21 @@ pub struct KeyInfoContext<'lookup> {
 }
 
 enum StoredKey {
-    Live(LiteLLMVerificationToken),
+    Live(Box<LiteLLMVerificationToken>),
     Archived(Box<DeletedVerificationToken>),
 }
 
 impl StoredKey {
     fn token(&self) -> &LiteLLMVerificationToken {
         match self {
-            Self::Live(token) => token,
+            Self::Live(token) => token.as_ref(),
             Self::Archived(deleted) => &deleted.token,
         }
     }
 
     fn as_json(&self) -> Result<JsonData, KeyInfoError> {
         let text = match self {
-            Self::Live(token) => serde_json::to_string(token),
+            Self::Live(token) => serde_json::to_string(token.as_ref()),
             Self::Archived(deleted) => serde_json::to_string(deleted),
         }
         .map_err(KeyInfoError::Row)?;
@@ -117,8 +117,8 @@ pub async fn info<S, W>(
     context: &KeyInfoContext<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError>
 where
-    S: KeyInfoSource,
-    W: KeySpend,
+    S: KeyInfoSource + Sync,
+    W: KeySpend + Sync,
 {
     let fields = caller_fields(caller)?;
     let selected = selected_key(query_key, &fields);
@@ -159,13 +159,13 @@ fn selected_key(query_key: Option<&str>, fields: &CallerFields) -> Option<String
 
 async fn stored_key<S>(source: &S, chosen: Option<&str>) -> Result<StoredKey, KeyInfoError>
 where
-    S: KeyInfoSource,
+    S: KeyInfoSource + Sync,
 {
     let hashed_key = chosen.map(hash_token_if_needed);
     if let Some(hash) = hashed_key.as_deref()
         && let Some(row) = source.find_live(hash).await?
     {
-        return Ok(StoredKey::Live(decode_live(row)?));
+        return Ok(StoredKey::Live(Box::new(decode_live(row)?)));
     }
     let deleted = find_deleted_key_info(source, hashed_key.as_deref())
         .await?
@@ -194,7 +194,7 @@ async fn authorized_info(
     let JsonData::Object(mut info) = stored.as_json()? else {
         return Err(KeyInfoError::RowObject);
     };
-    let _ = info.remove("token");
+    drop(info.remove("token"));
     let status = if matches!(stored, StoredKey::Archived(_)) {
         String::from("deleted")
     } else {

@@ -40,8 +40,8 @@ pub async fn info_v2<S, W>(
     context: &KeyInfoContext<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError>
 where
-    S: KeyInfoSource,
-    W: KeySpend,
+    S: KeyInfoSource + Sync,
+    W: KeySpend + Sync,
 {
     let (key, hashed_tokens) = requested_tokens(source, request).await?;
     if hashed_tokens.is_empty() {
@@ -75,7 +75,7 @@ async fn requested_tokens<S>(
     request: &KeyRequest,
 ) -> Result<(JsonData, Vec<String>), KeyInfoError>
 where
-    S: KeyInfoSource,
+    S: KeyInfoSource + Sync,
 {
     let mut tokens = request.keys.clone().unwrap_or_default();
     if let Some(aliases) = &request.key_aliases
@@ -83,11 +83,13 @@ where
     {
         for row in source.find_by_aliases(aliases).await? {
             let token = decode_live(row)?;
-            if let Some(secret) = token.token.as_ref() {
-                let text = secret.expose_secret().to_owned();
-                if !text.is_empty() {
-                    tokens.push(text);
-                }
+            let text = token
+                .token
+                .as_ref()
+                .map(|secret| secret.expose_secret().to_owned())
+                .filter(|text| !text.is_empty());
+            if let Some(text) = text {
+                tokens.push(text);
             }
         }
     }
@@ -113,7 +115,7 @@ async fn project_row<W>(
     context: &KeyInfoContext<'_>,
 ) -> Result<Option<JsonData>, KeyInfoError>
 where
-    W: KeySpend,
+    W: KeySpend + Sync,
 {
     let token = decode_live(row.clone())?;
     let access_key = token
@@ -127,7 +129,7 @@ where
         return Ok(None);
     }
     let mut value = dump_or_row(&token, row);
-    let _ = value.remove("token");
+    drop(value.remove("token"));
     attach_usage(
         spend,
         &mut value,
@@ -147,10 +149,7 @@ pub(super) fn dump_or_row<T>(
 where
     T: Serialize,
 {
-    match typed_object(token) {
-        Ok(fields) => fields,
-        Err(_) => row,
-    }
+    typed_object(token).unwrap_or(row)
 }
 
 fn typed_object<T>(token: &T) -> Result<BTreeMap<String, JsonData>, KeyInfoError>

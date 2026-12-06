@@ -55,7 +55,7 @@ pub async fn budget_window_usage<W>(
     durations: &(dyn DurationParser + Sync),
 ) -> Result<Option<(String, JsonData)>, UsageError>
 where
-    W: KeySpend,
+    W: KeySpend + Sync,
 {
     let Some(JsonData::String(duration)) = window.get("budget_duration") else {
         return Ok(None);
@@ -92,7 +92,7 @@ pub async fn build_budget_limits_usage<W>(
     clock: &(dyn DurationParser + Sync),
 ) -> Result<Option<BTreeMap<String, JsonData>>, UsageError>
 where
-    W: KeySpend,
+    W: KeySpend + Sync,
 {
     let windows = stored_budget_limit_windows(limits).map_err(UsageError::Windows)?;
     if windows.is_empty() {
@@ -131,7 +131,7 @@ pub(super) async fn attach_usage<W>(
     context: &KeyInfoContext<'_>,
 ) -> Result<(), KeyInfoError>
 where
-    W: KeySpend,
+    W: KeySpend + Sync,
 {
     let model_max_budget = resolved_model_max_budget(info)?;
     if let (Some(budgets), Some(hash)) = (&model_max_budget, api_key_hash)
