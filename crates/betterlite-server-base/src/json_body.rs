@@ -112,3 +112,59 @@ impl IntoResponse for BodyError {
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use rstest::rstest;
+    use serde::Deserialize;
+    use serde_json::to_string;
+
+    use super::{BodyError, decode_body};
+
+    #[derive(Debug, Deserialize)]
+    struct Payload {
+        name: String,
+    }
+
+    #[rstest]
+    #[case::empty("", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
+    #[case::null("null", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
+    #[case::truncated(
+        "{",
+        r#"{"type":"json_invalid","loc":["body"],"msg":"JSON decode error"}"#
+    )]
+    #[case::trailing(
+        r#"{"name": "a"} {}"#,
+        r#"{"type":"json_invalid","loc":["body"],"msg":"JSON decode error"}"#
+    )]
+    #[case::missing_field(
+        "{}",
+        r#"{"type":"missing","loc":["body","name"],"msg":"Field required"}"#
+    )]
+    fn refusals_match_fastapi(#[case] text: &str, #[case] expected: &str) {
+        assert_eq!(
+            to_string(&decode_body::<Payload>(text.as_bytes()).expect_err("the body is refused"))
+                .expect("the error serializes"),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_valid_body_decodes() {
+        assert_eq!(
+            decode_body::<Payload>(br#"{"name": "a"}"#)
+                .expect("a valid body decodes")
+                .name,
+            "a"
+        );
+    }
+
+    #[test]
+    fn a_route_refusal_answers_422() {
+        let response = BodyError::value_error(&["body", "operation"], "bad operation".to_owned())
+            .into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
