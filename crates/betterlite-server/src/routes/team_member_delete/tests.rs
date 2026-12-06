@@ -15,6 +15,6 @@ use super::engine::build;
 async fn missing_caller_is_unauthorized() {
     let state = state_for(&empty_config());
     let engine = Arc::new(build(&state));
-    let response = delete_member(State(engine), None, Bytes::new()).await;
+    let response = Box::pin(delete_member(State(engine), None, Bytes::new())).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

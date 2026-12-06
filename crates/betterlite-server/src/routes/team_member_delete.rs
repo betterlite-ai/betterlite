@@ -83,11 +83,11 @@ async fn delete_member(
     };
     let prepared = match prepare(context, &body) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let wiring = match wiring(&engine) {
         Ok(wiring) => wiring,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match call_service(&engine, wiring, &prepared).await {
         Ok(result) => Json(result.team).into_response(),
@@ -95,20 +95,20 @@ async fn delete_member(
     }
 }
 
-fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Response> {
+fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Box<Response>> {
     let request = match serde_json::from_slice::<JsonValue>(body)
         .map_err(MemberContractError::from)
         .and_then(|value| TeamMemberDeleteRequest::from_value(&value))
     {
         Ok(request) => request,
-        Err(error) => return Err(unprocessable(&error)),
+        Err(error) => return Err(Box::new(unprocessable(&error))),
     };
     let source_key = context.principal.source_key.0;
     let auth = match default_management_auth(source_key.as_ref()) {
         Ok(auth) => auth,
         Err(error) => {
             tracing::error!(error = %error, "the team member delete caller cannot be read");
-            return Err(internal_error());
+            return Err(Box::new(internal_error()));
         }
     };
     Ok(PreparedCall {
@@ -122,23 +122,27 @@ fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Response> 
     })
 }
 
-fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
+fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
     let Some(store) = engine.store.as_deref() else {
-        return Err(rejection_response(&MemberDeleteRejection::NoDatabase));
+        return Err(Box::new(rejection_response(
+            &MemberDeleteRejection::NoDatabase,
+        )));
     };
     let Some(access) = engine.access.as_ref() else {
         tracing::error!("the team member delete route has no user lookup to authorize with");
-        return Err(internal_error());
+        return Err(Box::new(internal_error()));
     };
     let Some(invalidation) = engine.invalidation.as_ref() else {
-        return Err(internal_error());
+        return Err(Box::new(internal_error()));
     };
     let Some(jwt) = engine.jwt.as_deref() else {
-        return Err(rejection_response(&MemberDeleteRejection::NoDatabase));
+        return Err(Box::new(rejection_response(
+            &MemberDeleteRejection::NoDatabase,
+        )));
     };
     let Some(audit) = engine.audit.as_ref() else {
         tracing::error!("the team member delete route has no audit stack to record with");
-        return Err(internal_error());
+        return Err(Box::new(internal_error()));
     };
     Ok(Wiring {
         store,

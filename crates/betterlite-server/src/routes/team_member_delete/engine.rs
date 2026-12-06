@@ -67,9 +67,9 @@ pub(crate) struct Engine {
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let jwt = store.as_ref().map(|store| {
+    let jwt = store.as_ref().map(|writer| {
         Arc::new(DatabaseJwtMappings {
-            reader: store.as_ref().clone(),
+            reader: writer.as_ref().clone(),
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,
@@ -82,7 +82,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         .auth_key_validation
         .user_lookup(state, None)
         .map(TeamAccess::from);
-    let audit = store.as_ref().map(|store| audit_stack(state, store));
+    let audit = store.as_ref().map(|writer| audit_stack(state, writer));
     Engine {
         store,
         access,
