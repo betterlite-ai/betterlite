@@ -397,7 +397,7 @@ async fn a_missing_delete_write_is_not_found() {
 }
 
 #[test]
-fn invalid_bodies_answer_fastapi_issues() {
+fn a_malformed_body_names_the_body() {
     let empty = decode_request(b"").unwrap_err();
     assert_eq!(empty.len(), 1_usize);
     assert_eq!(empty[0].kind, "missing");
@@ -408,7 +408,10 @@ fn invalid_bodies_answer_fastapi_issues() {
 
     let not_an_object = decode_request(b"[]").unwrap_err();
     assert_eq!(not_an_object[0].kind, "model_attributes_type");
+}
 
+#[test]
+fn missing_fields_are_reported_in_request_order() {
     let both_missing = decode_request(b"{}").unwrap_err();
     assert_eq!(both_missing.len(), 2_usize);
     assert_eq!(both_missing[0].kind, "missing");
@@ -421,7 +424,10 @@ fn invalid_bodies_answer_fastapi_issues() {
         both_missing[1].loc[1],
         LocSegment::Field("models")
     ));
+}
 
+#[test]
+fn wrong_field_types_name_their_field() {
     let team_id_type = decode_request(br#"{"team_id":5,"models":[]}"#).unwrap_err();
     assert_eq!(team_id_type[0].kind, "string_type");
     assert!(matches!(
@@ -432,7 +438,10 @@ fn invalid_bodies_answer_fastapi_issues() {
     let models_type = decode_request(br#"{"team_id":"team-1","models":"gpt-4"}"#).unwrap_err();
     assert_eq!(models_type[0].kind, "list_type");
     assert!(matches!(models_type[0].loc[1], LocSegment::Field("models")));
+}
 
+#[test]
+fn a_non_string_model_element_names_its_index() {
     let element_type = decode_request(br#"{"team_id":"team-1","models":[1]}"#).unwrap_err();
     assert_eq!(element_type[0].kind, "string_type");
     assert!(matches!(element_type[0].loc[2], LocSegment::Index(0)));

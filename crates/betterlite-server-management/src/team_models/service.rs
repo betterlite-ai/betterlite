@@ -10,13 +10,16 @@ use crate::team_models::request::TeamModelsRequest;
 use crate::team_models::store::TeamModelStore;
 
 // POST /team/model/add: database, target, access, then the append
-pub async fn team_model_add<S: TeamModelStore + ?Sized>(
+pub async fn team_model_add<S>(
     store: Option<&S>,
     access: Option<&TeamAccess>,
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
     request: &TeamModelsRequest,
-) -> Result<LiteLLMTeamTable, TeamModelsError> {
+) -> Result<LiteLLMTeamTable, TeamModelsError>
+where
+    S: TeamModelStore + ?Sized,
+{
     let Some(database) = store else {
         return Err(TeamModelsError::NoDatabase);
     };
@@ -33,13 +36,16 @@ pub async fn team_model_add<S: TeamModelStore + ?Sized>(
 }
 
 // The service BYOK writers call once the caller is already allowed to write the team.
-pub async fn append_team_models<S: TeamModelStore + ?Sized>(
+pub async fn append_team_models<S>(
     store: &S,
     cache: &dyn TeamObjectCache,
     team_id: &str,
     models: &[String],
     now: DateTime<Utc>,
-) -> Result<LiteLLMTeamTable, TeamModelsError> {
+) -> Result<LiteLLMTeamTable, TeamModelsError>
+where
+    S: TeamModelStore + ?Sized,
+{
     store.append_models(team_id, models).await?;
     let row = reread_written(store.write(team_id, None, now).await?, team_id)?;
     let team = decode_team_record(Some(&row))?.ok_or(TeamRecordError::NotAnObject)?;
@@ -48,13 +54,16 @@ pub async fn append_team_models<S: TeamModelStore + ?Sized>(
 }
 
 // POST /team/model/delete: the read/filter/write snapshot, never the append SQL's atomic merge
-pub async fn team_model_delete<S: TeamModelStore + ?Sized>(
+pub async fn team_model_delete<S>(
     store: Option<&S>,
     access: Option<&TeamAccess>,
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
     request: &TeamModelsRequest,
-) -> Result<LiteLLMTeamTable, TeamModelsError> {
+) -> Result<LiteLLMTeamTable, TeamModelsError>
+where
+    S: TeamModelStore + ?Sized,
+{
     let Some(database) = store else {
         return Err(TeamModelsError::NoDatabase);
     };
@@ -77,10 +86,10 @@ pub async fn team_model_delete<S: TeamModelStore + ?Sized>(
     Ok(written)
 }
 
-async fn load_team<S: TeamModelStore + ?Sized>(
-    store: &S,
-    team_id: &str,
-) -> Result<LiteLLMTeamTable, TeamModelsError> {
+async fn load_team<S>(store: &S, team_id: &str) -> Result<LiteLLMTeamTable, TeamModelsError>
+where
+    S: TeamModelStore + ?Sized,
+{
     let row = store
         .find_team(team_id)
         .await?
