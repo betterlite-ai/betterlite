@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::PoisonError;
+
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client::tools::result::{InputRequiredResult, ToolCallResult};
 use betterlite_mcp::server_record::MCPServer;
@@ -74,7 +76,7 @@ async fn input_required_suppresses_the_success_row() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Ok(ToolCallResult::InputRequired(InputRequiredResult {
         input_requests: None,
         request_state: None,
@@ -101,7 +103,7 @@ async fn failure_row_and_failure_hook_on_error() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Err(ManagedError::Failed("upstream broke".to_owned())));
     let arguments = arguments_fixture("{}");
     let allowed = [srv()];
@@ -136,7 +138,7 @@ async fn upstream_auth_skips_the_failure_hook() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Err(ManagedError::UpstreamAuth(
         super::support::upstream_auth_fixture(401),
     )));
@@ -168,7 +170,7 @@ async fn server_unavailable_uses_the_http_exception_type() {
         .local
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .exposes = vec!["read".to_owned()];
     let arguments = arguments_fixture("{}");
     let allowed = [srv()];
@@ -324,7 +326,7 @@ async fn is_error_result_becomes_a_failure_row() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Ok(complete_result(error_result("boom"))));
     let arguments = arguments_fixture("{}");
     let allowed = [srv()];
@@ -363,7 +365,7 @@ async fn is_error_result_without_text_uses_the_fallback() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Ok(complete_result(error_result(""))));
     let arguments = arguments_fixture("{}");
     let allowed = [srv()];
@@ -385,7 +387,7 @@ async fn failure_hook_is_skipped_without_auth() {
         .managed
         .state
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .reply = Some(Err(ManagedError::Failed("upstream broke".to_owned())));
     let arguments = arguments_fixture("{}");
     let allowed = [srv()];

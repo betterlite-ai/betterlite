@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, ready};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome, WireCompat};
+use betterlite_openai::openai_base_config::Object as OpenAiObject;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::arguments::json::Object;
 use chrono::Utc;
@@ -56,7 +58,7 @@ use crate::mcp::search_handlers::types::{
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
 use crate::mcp::tool_precheck::hooks::{AuthGuardrailsInputs, McpGuardrailHooks};
 
-pub type TestOperations<'deps> = Operations<
+pub(super) type TestOperations<'deps> = Operations<
     'deps,
     FakeRouting,
     FakeManaged,
@@ -68,7 +70,7 @@ pub type TestOperations<'deps> = Operations<
     io::Error,
 >;
 
-pub type TestResult = Result<ToolCallResult, ExecutionError<io::Error>>;
+pub(super) type TestResult = Result<ToolCallResult, ExecutionError<io::Error>>;
 
 static EMPTY_NAMES: [String; 0] = [];
 static EMPTY_RAW: [(String, SecretString); 0] = [];
@@ -79,21 +81,21 @@ static HEADER_CONTEXT: HeaderSanitizeContext<'static> = HeaderSanitizeContext {
     client_side_auth_header_name: "authorization",
 };
 
-pub fn server_fixture(fields: &str) -> MCPServer {
+pub(super) fn server_fixture(fields: &str) -> MCPServer {
     serde_json::from_str(fields).expect("the server fixture builds")
 }
 
-pub fn arguments_fixture(fields: &str) -> ToolArguments {
+pub(super) fn arguments_fixture(fields: &str) -> ToolArguments {
     serde_json::from_str(fields).expect("the arguments fixture builds")
 }
 
-pub fn auth_fixture(fields: &str) -> UserAPIKeyAuth {
+pub(super) fn auth_fixture(fields: &str) -> UserAPIKeyAuth {
     let decoded: BTreeMap<String, JsonData> =
         serde_json::from_str(fields).expect("the auth fixture builds");
     UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).expect("the auth record builds")
 }
 
-pub fn plain_result(value: &str) -> CallToolResult {
+pub(super) fn plain_result(value: &str) -> CallToolResult {
     CallToolResult {
         content: vec![ContentBlock::Text(TextContent {
             text: value.to_owned(),
@@ -105,18 +107,18 @@ pub fn plain_result(value: &str) -> CallToolResult {
     }
 }
 
-pub fn error_result(value: &str) -> CallToolResult {
+pub(super) fn error_result(value: &str) -> CallToolResult {
     CallToolResult {
         is_error: true,
         ..plain_result(value)
     }
 }
 
-pub fn complete_result(result: CallToolResult) -> ToolCallResult {
+pub(super) fn complete_result(result: CallToolResult) -> ToolCallResult {
     ToolCallResult::Complete(result)
 }
 
-pub fn tool_call_request<'call>(
+pub(super) fn tool_call_request<'call>(
     name: &'call str,
     arguments: &'call ToolArguments,
     allowed: &'call [MCPServer],
@@ -142,15 +144,15 @@ pub fn tool_call_request<'call>(
     }
 }
 
-pub fn request_data_fixture(fields: &str) -> RequestData {
+pub(super) fn request_data_fixture(fields: &str) -> RequestData {
     serde_json::from_str(fields).expect("the request data fixture builds")
 }
 
-pub fn json_fixture(fields: &str) -> JsonValue {
+pub(super) fn json_fixture(fields: &str) -> JsonValue {
     serde_json::from_str(fields).expect("the json fixture builds")
 }
 
-pub fn upstream_auth_fixture(status: u16) -> UpstreamAuthError {
+pub(super) fn upstream_auth_fixture(status: u16) -> UpstreamAuthError {
     UpstreamAuthError {
         status_code: status,
         www_authenticate: Some("Bearer resource_metadata=\"https://idp/.well-known\"".to_owned()),
@@ -158,7 +160,7 @@ pub fn upstream_auth_fixture(status: u16) -> UpstreamAuthError {
     }
 }
 
-pub fn hook_error_fixture(status: u16, detail: &str) -> ProxyHookError {
+pub(super) fn hook_error_fixture(status: u16, detail: &str) -> ProxyHookError {
     ProxyHookError::Http {
         status,
         detail: detail.to_owned(),
@@ -166,17 +168,17 @@ pub fn hook_error_fixture(status: u16, detail: &str) -> ProxyHookError {
 }
 
 #[derive(Clone, Default)]
-pub struct Events(Arc<Mutex<Vec<String>>>);
+pub(super) struct Events(Arc<Mutex<Vec<String>>>);
 
 impl Events {
-    pub fn push(&self, label: &str) {
+    pub(super) fn push(&self, label: &str) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(label.to_owned());
     }
 
-    pub fn labels(&self) -> Vec<String> {
+    pub(super) fn labels(&self) -> Vec<String> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -185,10 +187,10 @@ impl Events {
 }
 
 #[derive(Clone)]
-pub struct FakeRouting {
-    pub servers: Vec<MCPServer>,
-    pub policy: PrefixPolicy,
-    pub exposes: bool,
+pub(super) struct FakeRouting {
+    pub(super) servers: Vec<MCPServer>,
+    pub(super) policy: PrefixPolicy,
+    pub(super) exposes: bool,
 }
 
 impl Default for FakeRouting {
@@ -231,22 +233,23 @@ impl Routing for FakeRouting {
 }
 
 #[derive(Clone, Default)]
-pub struct FakeManaged {
-    pub state: Arc<Mutex<ManagedState>>,
-    pub events: Events,
+pub(super) struct FakeManaged {
+    pub(super) state: Arc<Mutex<ManagedState>>,
+    pub(super) events: Events,
 }
 
 #[derive(Default)]
-pub struct ManagedState {
-    pub calls: Vec<ManagedRecord>,
-    pub reply: Option<Result<ToolCallResult, ManagedError>>,
+pub(super) struct ManagedState {
+    pub(super) calls: Vec<ManagedRecord>,
+    pub(super) reply: Option<Result<ToolCallResult, ManagedError>>,
 }
 
-pub struct ManagedRecord {
-    pub server_name: String,
-    pub name: String,
-    pub arguments: ToolArguments,
-    pub header: Option<String>,
+#[derive(Clone)]
+pub(super) struct ManagedRecord {
+    pub(super) server_name: String,
+    pub(super) name: String,
+    pub(super) arguments: ToolArguments,
+    pub(super) header: Option<String>,
 }
 
 #[async_trait]
@@ -268,23 +271,24 @@ impl ManagedTools for FakeManaged {
 }
 
 #[derive(Clone, Default)]
-pub struct FakeLocal {
-    pub state: Arc<Mutex<LocalState>>,
-    pub events: Events,
+pub(super) struct FakeLocal {
+    pub(super) state: Arc<Mutex<LocalState>>,
+    pub(super) events: Events,
 }
 
 #[derive(Default)]
-pub struct LocalState {
-    pub exposes: Vec<String>,
-    pub calls: Vec<LocalRecord>,
-    pub reply: Option<Result<ToolOutcome, LocalToolError>>,
+pub(super) struct LocalState {
+    pub(super) exposes: Vec<String>,
+    pub(super) calls: Vec<LocalRecord>,
+    pub(super) reply: Option<Result<ToolOutcome, LocalToolError>>,
 }
 
-pub struct LocalRecord {
-    pub name: String,
-    pub server: Option<String>,
-    pub arguments: ToolArguments,
-    pub header: Option<String>,
+#[derive(Clone)]
+pub(super) struct LocalRecord {
+    pub(super) name: String,
+    pub(super) server: Option<String>,
+    pub(super) arguments: ToolArguments,
+    pub(super) header: Option<String>,
 }
 
 #[async_trait]
@@ -323,20 +327,21 @@ fn recorded_header(context: &CallContext<'_>) -> Option<String> {
 }
 
 #[derive(Clone, Default)]
-pub struct FakePost {
-    pub state: Arc<Mutex<PostState>>,
-    pub events: Events,
+pub(super) struct FakePost {
+    pub(super) state: Arc<Mutex<PostState>>,
+    pub(super) events: Events,
 }
 
 #[derive(Default)]
-pub struct PostState {
-    pub calls: Vec<PostRecord>,
-    pub reply: Option<Result<CallToolResult, ProxyHookError>>,
+pub(super) struct PostState {
+    pub(super) calls: Vec<PostRecord>,
+    pub(super) reply: Option<Result<CallToolResult, ProxyHookError>>,
 }
 
-pub struct PostRecord {
-    pub request_data: RequestData,
-    pub has_auth: bool,
+#[derive(Clone)]
+pub(super) struct PostRecord {
+    pub(super) request_data: RequestData,
+    pub(super) has_auth: bool,
 }
 
 #[async_trait]
@@ -353,57 +358,54 @@ impl PostCallGuardrails for FakePost {
             request_data: request_data.clone(),
             has_auth: auth.is_some(),
         });
-        match state.reply.take() {
-            Some(reply) => reply,
-            None => Ok(result),
-        }
+        state.reply.take().map_or_else(|| Ok(result), |reply| reply)
     }
 }
 
 #[derive(Clone, Default)]
-pub struct FakeLog {
-    pub state: Arc<Mutex<LogState>>,
-    pub details: Option<RequestData>,
+pub(super) struct FakeLog {
+    pub(super) state: Arc<Mutex<LogState>>,
+    pub(super) details: Option<RequestData>,
 }
 
 #[derive(Default)]
-pub struct LogState {
-    pub records: Vec<Recorded>,
-    pub suppresses: usize,
-    pub metadata: Vec<(StandardLoggingMcpToolCall, String)>,
-    pub rewrite: Option<Result<CallToolResult, LogError>>,
-    pub record_failure: Option<LogError>,
-    pub post_failures: Vec<PostFailure>,
+pub(super) struct LogState {
+    pub(super) records: Vec<Recorded>,
+    pub(super) suppresses: usize,
+    pub(super) metadata: Vec<(StandardLoggingMcpToolCall, String)>,
+    pub(super) rewrite: Option<Result<CallToolResult, LogError>>,
+    pub(super) record_failure: Option<LogError>,
+    pub(super) post_failures: Vec<PostFailure>,
 }
 
-pub enum Recorded {
+pub(super) enum Recorded {
     Success(CallToolResult),
     Failure(CallFailure),
 }
 
 #[derive(Clone)]
-pub struct PostFailure {
-    pub error_type: String,
-    pub route: String,
-    pub request_data: RequestData,
+pub(super) struct PostFailure {
+    pub(super) error_type: String,
+    pub(super) route: String,
+    pub(super) request_data: RequestData,
 }
 
 impl FakeLog {
-    pub fn set_rewrite(&self, reply: Result<CallToolResult, LogError>) {
+    pub(super) fn set_rewrite(&self, reply: Result<CallToolResult, LogError>) {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .rewrite = Some(reply);
     }
 
-    pub fn fail_records(&self, error: LogError) {
+    pub(super) fn fail_records(&self, error: LogError) {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .record_failure = Some(error);
     }
 
-    pub fn success_records(&self) -> Vec<CallToolResult> {
+    pub(super) fn success_records(&self) -> Vec<CallToolResult> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -416,18 +418,20 @@ impl FakeLog {
             .collect()
     }
 
-    pub fn failure_records(&self) -> Vec<CallFailure> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut failures = Vec::new();
-        for record in &state.records {
-            if let Recorded::Failure(failure) = record {
-                failures.push(failure.clone());
-            }
-        }
-        failures
+    pub(super) fn failure_records(&self) -> Vec<CallFailure> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .records
+            .iter()
+            .filter_map(|record| match record {
+                Recorded::Failure(failure) => Some(failure.clone()),
+                Recorded::Success(_) => None,
+            })
+            .collect()
     }
 
-    pub fn record_count(&self) -> usize {
+    pub(super) fn record_count(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -435,14 +439,14 @@ impl FakeLog {
             .len()
     }
 
-    pub fn suppresses(&self) -> usize {
+    pub(super) fn suppresses(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .suppresses
     }
 
-    pub fn post_failures(&self) -> Vec<PostFailure> {
+    pub(super) fn post_failures(&self) -> Vec<PostFailure> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -462,10 +466,8 @@ impl FakeLog {
 #[async_trait]
 impl ToolCallLog for FakeLog {
     fn suppress_completed_success(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .suppresses += 1_usize;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.suppresses = state.suppresses.saturating_add(1);
     }
 
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
@@ -486,10 +488,8 @@ impl ToolCallLog for FakeLog {
         _start_time: chrono::DateTime<chrono::FixedOffset>,
         _end_time: chrono::DateTime<chrono::FixedOffset>,
     ) -> Result<CallToolResult, LogError> {
-        match self.take_rewrite() {
-            Some(reply) => reply,
-            None => Ok(result),
-        }
+        self.take_rewrite()
+            .map_or_else(|| Ok(result), |reply| reply)
     }
 
     async fn record(
@@ -505,10 +505,7 @@ impl ToolCallLog for FakeLog {
                 state.records.push(Recorded::Failure(failure.clone()));
             }
         }
-        match state.record_failure.clone() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        state.record_failure.clone().map_or(Ok(()), Err)
     }
 
     async fn post_call_failure(
@@ -532,9 +529,9 @@ impl ToolCallLog for FakeLog {
 }
 
 #[derive(Clone, Default)]
-pub struct FakeWarmUp {
-    pub state: Arc<Mutex<Vec<(String, String)>>>,
-    pub events: Events,
+pub(super) struct FakeWarmUp {
+    pub(super) state: Arc<Mutex<Vec<(String, String)>>>,
+    pub(super) events: Events,
 }
 
 #[async_trait]
@@ -555,21 +552,21 @@ impl ToolWarmUp for FakeWarmUp {
 }
 
 #[derive(Clone, Default)]
-pub struct FakeStore {
-    pub credential: Option<SecretString>,
+pub(super) struct FakeStore {
+    pub(super) credential: Option<SecretString>,
 }
 
 impl CredentialRead for FakeStore {
-    async fn credential(
+    fn credential(
         &self,
         _user: &str,
         _server: &str,
-    ) -> Result<Option<SecretString>, CredentialError> {
-        Ok(self.credential.clone())
+    ) -> impl Future<Output = Result<Option<SecretString>, CredentialError>> + Send {
+        ready(Ok(self.credential.clone()))
     }
 }
 
-pub struct FakeAccess;
+pub(super) struct FakeAccess;
 
 #[async_trait]
 impl KeyTeamToolAccess for FakeAccess {
@@ -586,10 +583,10 @@ impl KeyTeamToolAccess for FakeAccess {
 }
 
 #[derive(Default)]
-pub struct FakeHooks {
-    pub modified: Option<ToolArguments>,
-    pub failure: Option<ProxyHookError>,
-    pub events: Events,
+pub(super) struct FakeHooks {
+    pub(super) modified: Option<ToolArguments>,
+    pub(super) failure: Option<ProxyHookError>,
+    pub(super) events: Events,
 }
 
 #[async_trait]
@@ -607,7 +604,7 @@ impl McpGuardrailHooks for FakeHooks {
     async fn pre_call(
         &self,
         _key: Option<&UserAPIKeyAuth>,
-        data: &mut betterlite_openai::openai_base_config::Object,
+        data: &mut OpenAiObject,
     ) -> Result<(), ProxyHookError> {
         self.events.push("hook");
         if let Some(arguments) = &self.modified {
@@ -625,29 +622,29 @@ impl McpGuardrailHooks for FakeHooks {
     async fn during_call(
         &self,
         _key: Option<&UserAPIKeyAuth>,
-        _data: &mut betterlite_openai::openai_base_config::Object,
+        _data: &mut OpenAiObject,
     ) -> Result<(), ProxyHookError> {
         Ok(())
     }
 }
 
-pub struct Harness {
-    pub routing: FakeRouting,
-    pub managed: FakeManaged,
-    pub local: FakeLocal,
-    pub post: FakePost,
-    pub log: FakeLog,
-    pub warm: FakeWarmUp,
-    pub store: Option<FakeStore>,
-    pub byok_cache: ByokCredentialCache,
-    pub hooks: FakeHooks,
-    pub access: FakeAccess,
-    pub events: Events,
-    pub with_hooks: bool,
+pub(super) struct Harness {
+    pub(super) routing: FakeRouting,
+    pub(super) managed: FakeManaged,
+    pub(super) local: FakeLocal,
+    pub(super) post: FakePost,
+    pub(super) log: FakeLog,
+    pub(super) warm: FakeWarmUp,
+    pub(super) store: Option<FakeStore>,
+    pub(super) byok_cache: ByokCredentialCache,
+    pub(super) hooks: FakeHooks,
+    pub(super) access: FakeAccess,
+    pub(super) events: Events,
+    pub(super) with_hooks: bool,
 }
 
 impl Harness {
-    pub fn new(servers: Vec<MCPServer>) -> Self {
+    pub(super) fn new(servers: Vec<MCPServer>) -> Self {
         let events = Events::default();
         Self {
             routing: FakeRouting {
@@ -690,7 +687,7 @@ impl Harness {
         }
     }
 
-    pub fn operations(&self) -> TestOperations<'_> {
+    pub(super) fn operations(&self) -> TestOperations<'_> {
         let hooks: Option<&dyn McpGuardrailHooks> = self.with_hooks.then_some(&self.hooks);
         Operations {
             routing: self.routing.clone(),
@@ -713,24 +710,25 @@ impl Harness {
     }
 }
 
-pub struct VirtualRecord {
-    pub kind: &'static str,
-    pub name: String,
-    pub query: String,
-    pub top_k: i64,
-    pub has_logging: bool,
+#[derive(Clone)]
+pub(super) struct VirtualRecord {
+    pub(super) kind: &'static str,
+    pub(super) name: String,
+    pub(super) query: String,
+    pub(super) top_k: i64,
+    pub(super) has_logging: bool,
 }
 
 #[derive(Clone, Default)]
-pub struct FakeVirtualTools {
-    pub calls: Arc<Mutex<Vec<VirtualRecord>>>,
-    pub reply: Arc<Mutex<VirtualReply>>,
+pub(super) struct FakeVirtualTools {
+    pub(super) calls: Arc<Mutex<Vec<VirtualRecord>>>,
+    pub(super) reply: Arc<Mutex<VirtualReply>>,
 }
 
 #[derive(Default)]
-pub struct VirtualReply {
-    pub proxy: Option<Result<CallToolResult, SearchHandlerError>>,
-    pub result: Option<CallToolResult>,
+pub(super) struct VirtualReply {
+    pub(super) proxy: Option<Result<CallToolResult, SearchHandlerError>>,
+    pub(super) result: Option<CallToolResult>,
 }
 
 impl FakeVirtualTools {
@@ -741,12 +739,13 @@ impl FakeVirtualTools {
             .push(record);
     }
 
-    fn done(&self, fallback: &str) -> Result<CallToolResult, SearchHandlerError> {
-        let mut reply = self.reply.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(reply
+    fn done(&self, fallback: &str) -> CallToolResult {
+        self.reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .result
             .take()
-            .unwrap_or_else(|| plain_result(fallback)))
+            .unwrap_or_else(|| plain_result(fallback))
     }
 
     fn search_record(&self, kind: &'static str, query: &str, top_k: i64) {
@@ -769,13 +768,13 @@ impl FakeVirtualTools {
         });
     }
 
-    async fn search(
+    fn search(
         &self,
         kind: &'static str,
         query: &str,
         top_k: i64,
         fallback: &str,
-    ) -> Result<CallToolResult, SearchHandlerError> {
+    ) -> CallToolResult {
         self.search_record(kind, query, top_k);
         self.done(fallback)
     }
@@ -805,24 +804,21 @@ impl VirtualTools for FakeVirtualTools {
         &self,
         request: McpToolSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.search("tool_search", request.query, request.top_k, "searched")
-            .await
+        Ok(self.search("tool_search", request.query, request.top_k, "searched"))
     }
 
     async fn agent_search(
         &self,
         request: AgentSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.search("agent_search", request.query, request.top_k, "agents")
-            .await
+        Ok(self.search("agent_search", request.query, request.top_k, "agents"))
     }
 
     async fn skill_search(
         &self,
         request: SkillSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.search("skill_search", request.query, request.top_k, "skills")
-            .await
+        Ok(self.search("skill_search", request.query, request.top_k, "skills"))
     }
 
     async fn tool_call(
@@ -830,14 +826,14 @@ impl VirtualTools for FakeVirtualTools {
         request: VirtualToolCall<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
         self.call_record("tool_call", request.tool_name, request.logging.is_some());
-        self.done("called")
+        Ok(self.done("called"))
     }
 }
 
 #[derive(Clone, Default)]
-pub struct FakeVirtualLogging {
-    pub log: FakeLog,
-    pub names: Arc<Mutex<Vec<String>>>,
+pub(super) struct FakeVirtualLogging {
+    pub(super) log: FakeLog,
+    pub(super) names: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
@@ -856,7 +852,7 @@ impl VirtualLogging for FakeVirtualLogging {
     }
 }
 
-pub fn virtual_call<'call>(
+pub(super) fn virtual_call<'call>(
     name: &'call str,
     arguments: Option<&'call ToolArguments>,
     auth: Option<&'call UserAPIKeyAuth>,

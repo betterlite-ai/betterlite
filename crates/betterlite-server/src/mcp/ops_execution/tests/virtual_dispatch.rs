@@ -90,8 +90,13 @@ async fn proxy_tool_dispatches_without_logging_for_search() {
     .await
     .expect("the proxy search runs");
     assert_eq!(result, Some(plain_result("proxied")));
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    let record = calls.first().expect("the proxy handler ran");
+    let record = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("the proxy handler ran");
     assert_eq!(record.kind, "proxy");
     assert_eq!(record.name, MCP_PROXY_SEARCH_TOOL_NAME);
     assert!(!record.has_logging);
@@ -125,8 +130,14 @@ async fn proxy_call_tool_builds_logging_and_records_success() {
             .clone(),
         vec![MCP_PROXY_CALL_TOOL_NAME.to_owned()]
     );
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(calls.first().expect("the proxy handler ran").has_logging);
+    let record = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("the proxy handler ran");
+    assert!(record.has_logging);
     assert_eq!(logging.log.success_records(), vec![plain_result("proxied")]);
 }
 
@@ -232,8 +243,13 @@ async fn tool_search_dispatches() {
     .await
     .expect("the enabled search runs");
     assert_eq!(result, Some(plain_result("searched")));
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    let record = calls.first().expect("the search handler ran");
+    let record = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("the search handler ran");
     assert_eq!(
         (record.kind, record.query.as_str(), record.top_k),
         ("tool_search", "slack", 3_i64)
@@ -258,8 +274,13 @@ async fn tool_search_reads_wrong_typed_fields_as_defaults() {
     )
     .await
     .expect("the enabled search runs");
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    let record = calls.first().expect("the search handler ran");
+    let record = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("the search handler ran");
     assert_eq!((record.query.as_str(), record.top_k), ("", 5_i64));
 }
 
@@ -307,8 +328,10 @@ async fn agent_and_skill_search_dispatch() {
     .await
     .expect("the skill search runs");
     assert_eq!(skill, Some(plain_result("skills")));
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    let kinds: Vec<(&str, i64)> = calls
+    let kinds: Vec<(&str, i64)> = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|record| (record.kind, record.top_k))
         .collect();
@@ -342,8 +365,13 @@ async fn tool_call_dispatches_with_logging() {
             .clone(),
         vec![MCP_TOOL_CALL_TOOL_NAME.to_owned()]
     );
-    let calls = tools.calls.lock().unwrap_or_else(PoisonError::into_inner);
-    let record = calls.first().expect("the tool call handler ran");
+    let record = tools
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("the tool call handler ran");
     assert_eq!(record.kind, "tool_call");
     assert_eq!(record.name, "srv-read");
     assert!(record.has_logging);

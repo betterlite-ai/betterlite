@@ -100,17 +100,43 @@ async fn local_tool_uses_the_prefixed_lookup_name() {
         .await
         .expect("the local call completes");
     assert_eq!(result, complete_result(plain_result("local")));
-    let state = harness
+    let record = harness
         .local
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state
+        .unwrap_or_else(PoisonError::into_inner)
         .calls
         .first()
+        .cloned()
         .expect("the local registry saw the call");
     assert_eq!(record.name, "srv-read");
     assert_eq!(record.server.as_deref(), Some("srv"));
+}
+
+#[tokio::test]
+async fn local_tool_receives_the_caller_header() {
+    let harness = Harness::new(vec![srv()]);
+    expose(&harness, &["srv-read"]);
+    let call_arguments = arguments_fixture("{}");
+    let allowed = [srv()];
+    let engine = harness.operations();
+    let request_data = RequestData::new();
+    let mut request = tool_call_request("srv-read", &call_arguments, &allowed, &request_data);
+    request.mcp_auth_header = Some(SecretString::from("local-token".to_owned()));
+    engine
+        .execute_mcp_tool(request)
+        .await
+        .expect("the local call completes");
+    let record = harness
+        .local
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .calls
+        .first()
+        .cloned()
+        .expect("the local registry saw the call");
+    assert_eq!(record.header.as_deref(), Some("local-token"));
 }
 
 #[tokio::test]
@@ -131,11 +157,11 @@ async fn local_json_outcome_keeps_structured_content() {
     let result = execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the local call completes");
-    let ToolCallResult::Complete(result) = result else {
+    let ToolCallResult::Complete(completed) = result else {
         panic!("a local call completes");
     };
     assert_eq!(
-        result.structured_content,
+        completed.structured_content,
         Some(tool_json(r#"{"answer":42}"#))
     );
 }
@@ -217,14 +243,14 @@ async fn legacy_tool_runs_checks_with_the_bare_name() {
         .expect("the legacy call completes");
     assert_eq!(result, complete_result(plain_result("local")));
     assert_eq!(harness.events.labels(), ["hook", "local"]);
-    let state = harness
+    let record = harness
         .local
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state
+        .unwrap_or_else(PoisonError::into_inner)
         .calls
         .first()
+        .cloned()
         .expect("the local registry saw the call");
     assert_eq!(record.name, "read");
     assert_eq!(record.server, None);
@@ -262,14 +288,14 @@ async fn pre_call_hook_rewrites_the_arguments() {
         .await
         .expect("the local call completes");
     assert_eq!(harness.events.labels(), ["hook", "local"]);
-    let state = harness
+    let record = harness
         .local
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state
+        .unwrap_or_else(PoisonError::into_inner)
         .calls
         .first()
+        .cloned()
         .expect("the local registry saw the call");
     assert_eq!(record.arguments, arguments_fixture(r#"{"y":2}"#));
 }
@@ -352,12 +378,15 @@ async fn post_call_guardrail_runs_after_the_manager() {
         .expect("the guarded call completes");
     assert_eq!(result, complete_result(plain_result("masked")));
     assert_eq!(harness.events.labels(), ["managed", "post"]);
-    let state = harness
+    let record = harness
         .post
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state.calls.first().expect("the guardrail saw the call");
+        .unwrap_or_else(PoisonError::into_inner)
+        .calls
+        .first()
+        .cloned()
+        .expect("the guardrail saw the call");
     assert_eq!(record.request_data, RequestData::new());
     assert!(!record.has_auth);
 }
@@ -371,12 +400,15 @@ async fn post_call_guardrail_sees_the_logger_details() {
     execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the guarded call completes");
-    let state = harness
+    let record = harness
         .post
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state.calls.first().expect("the guardrail saw the call");
+        .unwrap_or_else(PoisonError::into_inner)
+        .calls
+        .first()
+        .cloned()
+        .expect("the guardrail saw the call");
     assert_eq!(
         record.request_data,
         request_data_fixture(r#"{"name":"read"}"#)
@@ -560,12 +592,15 @@ async fn byok_stored_credential_rides_the_call() {
         .execute_mcp_tool(request)
         .await
         .expect("the stored credential authorizes the call");
-    let state = harness
+    let record = harness
         .managed
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state.calls.first().expect("the manager saw the call");
+        .unwrap_or_else(PoisonError::into_inner)
+        .calls
+        .first()
+        .cloned()
+        .expect("the manager saw the call");
     assert_eq!(record.header.as_deref(), Some("stored-token"));
 }
 
@@ -587,12 +622,15 @@ async fn byok_supplied_header_rides_the_call() {
         .execute_mcp_tool(request)
         .await
         .expect("the supplied header authorizes the call");
-    let state = harness
+    let record = harness
         .managed
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let record = state.calls.first().expect("the manager saw the call");
+        .unwrap_or_else(PoisonError::into_inner)
+        .calls
+        .first()
+        .cloned()
+        .expect("the manager saw the call");
     assert_eq!(record.header.as_deref(), Some("external-token"));
 }
 
@@ -697,13 +735,25 @@ async fn metadata_carries_the_server_cost_info() {
     execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the managed call completes");
-    let state = harness
+    assert_eq!(
+        harness
+            .log
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .metadata
+            .len(),
+        2_usize
+    );
+    let (metadata, model) = harness
         .log
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(state.metadata.len(), 2_usize);
-    let (metadata, model) = state.metadata.last().expect("the final metadata");
+        .unwrap_or_else(PoisonError::into_inner)
+        .metadata
+        .last()
+        .cloned()
+        .expect("the final metadata");
     assert_eq!(model, "MCP: srv-read");
     assert_eq!(
         metadata.mcp_server_cost_info,
@@ -720,13 +770,25 @@ async fn metadata_without_a_server_carries_no_cost() {
     execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the legacy call completes");
-    let state = harness
+    assert_eq!(
+        harness
+            .log
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .metadata
+            .len(),
+        1_usize
+    );
+    let (metadata, model) = harness
         .log
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(state.metadata.len(), 1_usize);
-    let (metadata, model) = state.metadata.first().expect("the metadata");
+        .unwrap_or_else(PoisonError::into_inner)
+        .metadata
+        .first()
+        .cloned()
+        .expect("the metadata");
     assert_eq!(model, "MCP: srv-read");
     assert_eq!(metadata.mcp_server_cost_info, None);
 }
