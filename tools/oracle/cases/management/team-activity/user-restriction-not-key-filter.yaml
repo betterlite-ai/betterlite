@@ -2,12 +2,16 @@ name: team-activity-user-restriction-not-key-filter
 config: |
   general_settings:
     master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    oauth2_config_mappings:
+      user_id: X-Forwarded-User
+    trusted_proxy_ranges: [127.0.0.0/8]
 env: {ORACLE_CASE_GROUP: team-activity-user-restriction-not-key-filter}
 request:
   method: GET
   path: "/team/spend/by_user?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10"
   headers:
-    Authorization: Bearer sk-alice-token
+    X-Forwarded-User: alice
   body: null
 upstream: []
 database:

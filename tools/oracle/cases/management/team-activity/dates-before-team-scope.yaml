@@ -2,12 +2,16 @@ name: team-activity-dates-before-team-scope
 config: |
   general_settings:
     master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    oauth2_config_mappings:
+      user_id: X-Forwarded-User
+    trusted_proxy_ranges: [127.0.0.0/8]
 env: {ORACLE_CASE_GROUP: team-activity-dates-before-team-scope}
 request:
   method: GET
   path: "/team/spend/by_user?team_ids=team-red"
   headers:
-    Authorization: Bearer sk-ghost-token
+    X-Forwarded-User: ghost
   body: null
 upstream: []
 database:

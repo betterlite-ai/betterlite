@@ -3,4 +3,7 @@ deviations:
   - what: A team daily-activity or per-user-spend caller whose user row is missing answers 404 with the detail.error envelope, where LiteLLM's resolve_team_daily_activity_scope receives a raised UserNotFoundError from get_user_object and the proxy answers it with an unhandled 500.
     why: The task text requires the 404 envelope, and an unhandled ValueError is a bug no working setup can rely on; callers get the same detail.error body as the resolver's other 404s.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2720
+  - what: The team daily-activity page keys breakdown.entities by "Unassigned" where LiteLLM keys each row by its team_id, because the paginated row type betterlite reads (DailyActivityRow from B727) has no entity column, so B3091's page conversion sets entity_id to None for every row.
+    why: The row type and the page conversion belong to B727 and B3091, which the task's out_of_scope line 141 leaves the daily aggregation to; B815's route already passes entity_id_field team_id. The six paginated oracle cases ignore only the entities map, with this difference named in each case's why, until the entity column reaches the paginated row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L430
 kept_bugs: []

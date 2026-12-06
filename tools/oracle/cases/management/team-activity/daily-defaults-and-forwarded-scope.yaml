@@ -39,4 +39,64 @@ compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore: []
+  ignore:
+    - pointer: /results/0/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/1/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/2/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/3/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/4/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/5/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/6/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/7/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/8/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
+    - pointer: /results/9/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference

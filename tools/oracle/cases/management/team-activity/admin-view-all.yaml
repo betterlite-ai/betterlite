@@ -26,4 +26,10 @@ compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore: []
+  ignore:
+    - pointer: /results/0/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference

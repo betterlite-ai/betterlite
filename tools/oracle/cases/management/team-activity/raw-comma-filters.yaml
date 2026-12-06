@@ -2,12 +2,16 @@ name: team-activity-raw-comma-filters
 config: |
   general_settings:
     master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    oauth2_config_mappings:
+      user_id: X-Forwarded-User
+    trusted_proxy_ranges: [127.0.0.0/8]
 env: {ORACLE_CASE_GROUP: team-activity-raw-comma-filters}
 request:
   method: GET
   path: "/team/daily/activity?team_ids=team-red,&start_date=2024-01-01&end_date=2024-01-02"
   headers:
-    Authorization: Bearer sk-dave-token
+    X-Forwarded-User: dave
   body: null
 upstream: []
 database:

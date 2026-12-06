@@ -2,12 +2,16 @@ name: team-activity-explicit-membership-404
 config: |
   general_settings:
     master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    oauth2_config_mappings:
+      user_id: X-Forwarded-User
+    trusted_proxy_ranges: [127.0.0.0/8]
 env: {ORACLE_CASE_GROUP: team-activity-explicit-membership-404}
 request:
   method: GET
   path: "/team/daily/activity?team_ids=team-blue&start_date=2024-01-01&end_date=2024-01-02"
   headers:
-    Authorization: Bearer sk-bob-token
+    X-Forwarded-User: bob
   body: null
 upstream: []
 database:

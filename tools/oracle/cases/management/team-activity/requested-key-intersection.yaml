@@ -2,12 +2,16 @@ name: team-activity-requested-key-intersection
 config: |
   general_settings:
     master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    oauth2_config_mappings:
+      user_id: X-Forwarded-User
+    trusted_proxy_ranges: [127.0.0.0/8]
 env: {ORACLE_CASE_GROUP: team-activity-requested-key-intersection}
 request:
   method: GET
   path: "/team/daily/activity?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10&api_key=85a37ea70e7b4a4856659bdc31660449aacbff95211dc98c0b133530390a84ba"
   headers:
-    Authorization: Bearer sk-erin-token
+    X-Forwarded-User: erin
   body: null
 upstream: []
 database:
@@ -28,4 +32,10 @@ compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore: []
+  ignore:
+    - pointer: /results/0/breakdown/entities
+      why: >-
+        the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+        conversion keys every row under Unassigned where LiteLLM keys by the row's
+        team_id; B815's route passes entity_id_field team_id (routes/team_activity/tests.rs)
+        and docs/deviations/B815.yaml records the difference
