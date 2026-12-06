@@ -21,12 +21,6 @@ pub struct Identity {
 struct KeyIdentityView {
     user_id: Option<String>,
     user_role: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct AuditKeyView {
-    user_id: Option<String>,
     #[serde(rename = "api_key")]
     hashed_api_key: Option<String>,
 }
@@ -46,15 +40,12 @@ pub fn caller_identity(principal: &Principal) -> Result<Identity, serde_json::Er
     })
 }
 
-// the caller the audit row records, from the key: its user_id and hashed api_key
+// the caller the audit row records, from the same key view: its user_id and hashed api_key
 pub fn audit_identity(principal: &Principal) -> Result<CallerIdentity, serde_json::Error> {
-    let Some(key) = principal.source_key.0.as_ref() else {
-        return Ok(CallerIdentity::default());
-    };
-    let view: AuditKeyView = serde_json::from_value(serde_json::to_value(key)?)?;
+    let key = key_identity(principal)?.unwrap_or_default();
     Ok(CallerIdentity {
-        user_id: view.user_id,
-        api_key: view.hashed_api_key.map(SecretString::from),
+        user_id: key.user_id,
+        api_key: key.hashed_api_key.map(SecretString::from),
         metadata: None,
         team_metadata: None,
     })
