@@ -164,11 +164,11 @@ pub(super) fn signal(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
     }
-    if value == f64::INFINITY {
-        return "inf".to_owned();
-    }
-    if value == f64::NEG_INFINITY {
+    if value.is_infinite() && value.is_sign_negative() {
         return "-inf".to_owned();
+    }
+    if value.is_infinite() {
+        return "inf".to_owned();
     }
     format!("{value:.6}")
 }
