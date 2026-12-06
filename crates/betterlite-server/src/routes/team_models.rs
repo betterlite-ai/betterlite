@@ -44,7 +44,6 @@ use self::error::{Issue, IssuesBody, RouteError};
 pub(crate) const ADD_PATH: &str = "/team/model/add";
 pub(crate) const DELETE_PATH: &str = "/team/model/delete";
 
-// the writer store and B800 access the two routes share, resolved once when the router is built
 struct TeamModelsState {
     database: Option<Arc<PostgresStore>>,
     access: Option<Arc<TeamAccess>>,
@@ -72,16 +71,6 @@ async fn team_model_handler(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let operation = Operation::from_path(uri.path());
-    serve(state, caller, body, operation).await
-}
-
-async fn serve(
-    state: Arc<TeamModelsState>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-    operation: Operation,
-) -> Response {
     // FastAPI authenticates before it validates the body
     let Some(Extension(context)) = caller else {
         return unauthenticated();
@@ -95,6 +84,11 @@ async fn serve(
             )
                 .into_response();
         }
+    };
+    let operation = if is_add(uri.path()) {
+        Operation::Add
+    } else {
+        Operation::Delete
     };
     match run(&state, &context, request, operation).await {
         Ok(team) => Json(team).into_response(),
@@ -162,13 +156,11 @@ enum Operation {
     Delete,
 }
 
-impl Operation {
-    fn from_path(path: &str) -> Self {
-        if path == ADD_PATH {
-            return Self::Add;
-        }
-        Self::Delete
+fn is_add(path: &str) -> bool {
+    if path == ADD_PATH {
+        return true;
     }
+    false
 }
 
 // The auth cache object the refresh writes; until B734 wires the shared cache this write is a no-op.
@@ -227,7 +219,7 @@ fn decode_request(body: &[u8]) -> Result<TeamModelsRequest, Vec<Issue>> {
 
 fn team_id_field(fields: &BTreeMap<String, JsonData>) -> Result<String, Vec<Issue>> {
     match fields.get("team_id") {
-        None => Err(vec![missing_field("team_id")]),
+        None => Err(vec![field_issue("missing", "Field required", "team_id")]),
         Some(JsonData::String(team_id)) => Ok(team_id.clone()),
         Some(
             JsonData::Null
@@ -235,13 +227,17 @@ fn team_id_field(fields: &BTreeMap<String, JsonData>) -> Result<String, Vec<Issu
             | JsonData::Number(_)
             | JsonData::Array(_)
             | JsonData::Object(_),
-        ) => Err(vec![string_type(&["team_id"])]),
+        ) => Err(vec![field_issue(
+            "string_type",
+            "Input should be a valid string",
+            "team_id",
+        )]),
     }
 }
 
 fn models_field(fields: &BTreeMap<String, JsonData>) -> Result<Vec<String>, Vec<Issue>> {
     let Some(value) = fields.get("models") else {
-        return Err(vec![missing_field("models")]);
+        return Err(vec![field_issue("missing", "Field required", "models")]);
     };
     let JsonData::Array(items) = value else {
         return Err(vec![Issue {
@@ -278,19 +274,11 @@ fn models_field(fields: &BTreeMap<String, JsonData>) -> Result<Vec<String>, Vec<
     Err(issues)
 }
 
-fn missing_field(field: &'static str) -> Issue {
+fn field_issue(kind: &'static str, msg: &'static str, field: &'static str) -> Issue {
     Issue {
-        kind: "missing",
+        kind,
         loc: vec![LocSegment::Field("body"), LocSegment::Field(field)],
-        msg: "Field required",
-    }
-}
-
-fn string_type(field: &'static str) -> Issue {
-    Issue {
-        kind: "string_type",
-        loc: vec![LocSegment::Field("body"), LocSegment::Field(field)],
-        msg: "Input should be a valid string",
+        msg,
     }
 }
 
