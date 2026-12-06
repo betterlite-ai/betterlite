@@ -8,6 +8,7 @@ config: |
       litellm_params: {model: oracle/first-backend}
       model_info: {id: id-first}
 env: {}
+upstream: []
 steps:
   - request:
       method: GET
