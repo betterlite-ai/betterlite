@@ -169,7 +169,7 @@ class ScriptedProvider:
 
 
 class ProbeRouter(ComplexityRouter):
-    async def classify(
+    async def classify_outcome(
         self,
         kind: Literal["llm", "heuristic_first", "hybrid"],
         prompt: str,
@@ -234,7 +234,7 @@ class LlmClassifier(Operation):
             if step.advance_ms:
                 advance(step.advance_ms)
             task = asyncio.create_task(
-                router.classify(self.kind, self.prompt, self.call_kwargs(), self.image_messages())
+                router.classify_outcome(self.kind, self.prompt, self.call_kwargs(), self.image_messages())
             )
             if step.detach:
                 # let the call reach its provider await, then keep it in flight
