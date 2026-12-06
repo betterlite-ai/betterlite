@@ -64,10 +64,11 @@ deviations:
     why: >-
       create_response renders every Store failure as the handler's local internal envelope, so the
       failure never reaches betterlite's unhandled-error projection
-      (crates/betterlite-server/src/error_handlers/unhandled.rs), the only place
-      betterlite_db::database_availability builds the 503 no_db_connection proxy exception. B821 records
-      the same difference for the read routes; B3160 and B1726 record it for theirs. DELETE keeps
-      LiteLLM's own 503 detail body because LiteLLM's DELETE catch answers that itself.
+      (crates/betterlite-server/src/error_handlers/unhandled.rs), where
+      betterlite_db::database_availability classifies the chain and builds the 503 no_db_connection
+      proxy exception with its message. A second copy of that projection in the write handler would
+      fork it. B821 records the same difference for the read routes; B3160 and B1726 record it for
+      theirs. DELETE answers its own 503 detail because LiteLLM's DELETE catch does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2053-L2057
   - what: >-
       A write request that reaches the handler without an AuthContext answers 500 "Internal Server
