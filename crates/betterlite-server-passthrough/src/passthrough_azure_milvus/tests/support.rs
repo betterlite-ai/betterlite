@@ -63,8 +63,8 @@ pub(crate) fn body_request(
     text: &str,
 ) -> Request {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(content_type) = content_type {
-        builder = builder.header(header::CONTENT_TYPE, content_type);
+    if let Some(value) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, value);
     }
     let mut request = builder
         .body(Body::from(text.to_owned()))
@@ -277,10 +277,9 @@ impl VectorAccessPort for FakeAccess {
     ) -> Result<(), AccessError> {
         let name = store.0.vector_store_name.clone().unwrap_or_default();
         lock(&self.calls).push(format!("store:{name}"));
-        match &self.store_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        self.store_error
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 
     fn check_index_endpoint(
@@ -291,18 +290,16 @@ impl VectorAccessPort for FakeAccess {
         _key: &UserAPIKeyAuth,
     ) -> Result<(), AccessError> {
         lock(&self.calls).push(format!("index:{provider:?}:{index_name}"));
-        match &self.index_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        self.index_error
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 
     fn assert_admin_for_index_create(&self, _key: &UserAPIKeyAuth) -> Result<(), AccessError> {
         lock(&self.calls).push("admin".to_owned());
-        match &self.admin_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        self.admin_error
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 }
 
@@ -357,10 +354,10 @@ impl VectorProviderPort for FakeProvider {
     }
 
     fn target_url(&self, base: &str, endpoint: &str) -> Result<String, ProviderError> {
-        match &self.target_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(format!("{}/{endpoint}", base.trim_end_matches('/'))),
-        }
+        self.target_error.as_ref().map_or_else(
+            || Ok(format!("{}/{endpoint}", base.trim_end_matches('/'))),
+            |error| Err(error.clone()),
+        )
     }
 }
 
@@ -466,7 +463,8 @@ impl FakeBody {
 #[async_trait]
 impl RequestBodyPort for FakeBody {
     async fn request_body(&self, _request: &mut Request) -> Result<JsonObject, BodyError> {
-        *lock(&self.reads) += 1;
+        let mut reads = lock(&self.reads);
+        *reads = reads.saturating_add(1);
         self.body.clone()
     }
 

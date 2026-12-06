@@ -191,13 +191,13 @@ fn find_azure_part<'endpoint>(
     for part in &parts {
         if router.uses_router_model(part) {
             return Some(AzurePart {
-                name: *part,
+                name: part,
                 kind: AzurePartKind::RouterModel,
             });
         }
-        if index == Some(*part) && registry.has_index_registry() && registry.is_index(*part) {
+        if index == Some(*part) && registry.has_index_registry() && registry.is_index(part) {
             return Some(AzurePart {
-                name: *part,
+                name: part,
                 kind: AzurePartKind::Index,
             });
         }

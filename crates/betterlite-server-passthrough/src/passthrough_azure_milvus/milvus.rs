@@ -43,11 +43,11 @@ pub async fn milvus_proxy_route(
     };
     let collection = match milvus_collection(&body) {
         Ok(name) => name.to_owned(),
-        Err(response) => return *response,
+        Err(refusal) => return *refusal,
     };
     let store = match milvus_target(deps, &collection, &mut request, &mut body, key).await {
         Ok(store) => store,
-        Err(response) => return *response,
+        Err(refusal) => return *refusal,
     };
     forward_milvus(MilvusForward {
         deps,
@@ -62,11 +62,11 @@ pub async fn milvus_proxy_route(
 
 fn milvus_collection(body: &JsonObject) -> Result<&str, Box<Response>> {
     let Some(value) = body.get("collectionName") else {
-        return Err(missing_collection(body));
+        return Err(Box::new(missing_collection(body)));
     };
     let Some(name) = value.as_str() else {
         if value.is_null() {
-            return Err(missing_collection(body));
+            return Err(Box::new(missing_collection(body)));
         }
         let text = value.to_string();
         let type_name = if value.is_boolean() {
@@ -92,21 +92,19 @@ fn milvus_collection(body: &JsonObject) -> Result<&str, Box<Response>> {
         ));
     };
     if name.is_empty() {
-        return Err(missing_collection(body));
+        return Err(Box::new(missing_collection(body)));
     }
     Ok(name)
 }
 
-fn missing_collection(body: &JsonObject) -> Box<Response> {
+fn missing_collection(body: &JsonObject) -> Response {
     let text = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_owned());
     let detail = format!("Collection name is required. Got {text}");
-    Box::new(
-        (
-            StatusCode::BAD_REQUEST,
-            Json(DetailBody { detail: &detail }),
-        )
-            .into_response(),
+    (
+        StatusCode::BAD_REQUEST,
+        Json(DetailBody { detail: &detail }),
     )
+        .into_response()
 }
 
 async fn milvus_target(
@@ -203,7 +201,7 @@ async fn forward_milvus(forward: MilvusForward<'_>) -> Response {
     let (custom_headers, target) = match milvus_route(forward.deps, forward.store, forward.endpoint)
     {
         Ok(route) => route,
-        Err(response) => return *response,
+        Err(refusal) => return *refusal,
     };
     let mut request = forward.request;
     forward
