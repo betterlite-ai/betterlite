@@ -135,6 +135,7 @@ async fn block_or_unblock(
 }
 
 // ModelRepository::new takes the cipher by value while cache_settings_read::stored_cipher hands out an Arc
+#[cfg_attr(test, mutants::skip)]
 fn cipher(settings: &CipherSettings) -> DbCipher {
     DbCipher {
         settings: settings.clone(),

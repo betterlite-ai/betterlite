@@ -10,6 +10,7 @@ use betterlite_db::resource_rows::model::{ModelFields, ProxyModelTable};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
+use chrono::NaiveDateTime;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -166,10 +167,24 @@ fn json_data(value: &JsonData) -> Json {
     }
 }
 
-// Python's isoformat: a T separator, and fractional seconds only when the column carries them.
+// Python's isoformat: a T separator, six fraction digits only when the column carries microseconds, and
+// the offset with its colon for an aware value.
 fn timestamp_json(value: Timestamp) -> Json {
     match value {
-        Timestamp::Aware(aware) => Json::Text(aware.to_rfc3339()),
-        Timestamp::Naive(naive) => Json::Text(naive.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
+        Timestamp::Aware(aware) => {
+            let text = format!("{}{}", isoformat(aware.naive_local()), aware.offset());
+            Json::Text(text)
+        }
+        Timestamp::Naive(naive) => Json::Text(isoformat(naive)),
     }
 }
+
+fn isoformat(time: NaiveDateTime) -> String {
+    if time.and_utc().timestamp_subsec_micros() == 0 {
+        time.format("%Y-%m-%dT%H:%M:%S").to_string()
+    } else {
+        time.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    }
+}
+
+mod tests;
