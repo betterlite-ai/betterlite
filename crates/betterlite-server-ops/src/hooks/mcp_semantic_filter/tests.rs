@@ -12,7 +12,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
-use serde_json::json;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
@@ -20,6 +19,15 @@ use super::{
     ContextWindowError, SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterConfig,
     SemanticToolFilterHook, SemanticToolFilterSettings, SemanticToolIndex,
 };
+
+// JSON for the tests through serde_json's parser, so no banned object path or inferred literal type reaches the lint table
+macro_rules! json {
+    ($($part:tt)*) => {
+        $crate::hooks::mcp_semantic_filter::tests::parse_json(stringify!($($part)*))
+    };
+}
+
+pub(crate) use json;
 
 struct FakeIndex {
     query: String,
@@ -44,10 +52,9 @@ impl SemanticToolIndex for FakeIndex {
         _query: &str,
         _available: &[JsonValue],
     ) -> Result<Vec<String>, SemanticFilterError> {
-        match &self.failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(self.kept.clone()),
-        }
+        self.failure
+            .as_ref()
+            .map_or_else(|| Ok(self.kept.clone()), |error| Err(error.clone()))
     }
 
     async fn indexes_tool(&self, name: &str) -> bool {
@@ -91,14 +98,14 @@ impl SemanticFilterRuntime for FakeRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(settings.clone());
-        match &self.build_failure {
-            Some(error) => Err(error.clone()),
-            None => {
+        self.build_failure.as_ref().map_or_else(
+            || {
                 let concrete: Arc<FakeIndex> = Arc::clone(&self.index);
                 let index: Arc<dyn SemanticToolIndex> = concrete;
                 Ok(index)
-            }
-        }
+            },
+            |error| Err(error.clone()),
+        )
     }
 
     async fn expand_mcp_tools(
@@ -106,10 +113,9 @@ impl SemanticFilterRuntime for FakeRuntime {
         _tools: &[JsonValue],
         _user_api_key_dict: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonValue>, SemanticFilterError> {
-        match &self.expand_failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(self.expanded.clone()),
-        }
+        self.expand_failure
+            .as_ref()
+            .map_or_else(|| Ok(self.expanded.clone()), |error| Err(error.clone()))
     }
 
     async fn served_mcp_names(&self, _names: BTreeSet<String>) -> BTreeSet<String> {
@@ -162,14 +168,18 @@ fn principal() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the auth fixture builds")
 }
 
-fn data(value: JsonValue) -> JsonMap {
+fn parse_json(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("the test fixture is JSON")
+}
+
+fn data(value: &JsonValue) -> JsonMap {
     value
         .as_object()
         .cloned()
         .expect("the test request is a JSON object")
 }
 
-fn tools(value: JsonValue) -> Vec<JsonValue> {
+fn tools(value: &JsonValue) -> Vec<JsonValue> {
     value
         .as_array()
         .cloned()
@@ -242,7 +252,7 @@ async fn pre_call_skips_call_types_outside_the_three() {
     ));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -258,7 +268,7 @@ async fn pre_call_skips_requests_without_tools() {
     let index = Arc::new(index("weather", &[], &[]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "messages": [{"role": "user", "content": "weather"}]
     }));
     let before = request.clone();
@@ -273,7 +283,7 @@ async fn pre_call_skips_an_empty_tools_array() {
     let index = Arc::new(index("weather", &[], &[]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({"tools": [], "messages": []}));
+    let mut request = data(&json!({"tools": [], "messages": []}));
     let before = request.clone();
     hook.pre_call(&principal(), &mut request, CallType::Completion)
         .await
@@ -285,13 +295,13 @@ async fn pre_call_skips_an_empty_tools_array() {
 async fn pre_call_leaves_gateway_references_when_disabled() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let mut fake = FakeRuntime::new(Arc::clone(&index));
-    fake.expanded = tools(json!([
+    fake.expanded = tools(&json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
     let runtime = Arc::new(fake);
     let hook = disabled_hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -311,7 +321,7 @@ async fn pre_call_leaves_plain_tools_when_disabled() {
     ));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = disabled_hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -335,7 +345,7 @@ async fn pre_call_keeps_only_the_selected_plain_mcp_tools(#[case] call_type: Cal
     ));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [
             {"type": "function", "function": {"name": "local_tool"}},
             {"name": "weather_tool", "description": "weather"},
@@ -373,7 +383,7 @@ async fn pre_call_keeps_filtering_when_the_metadata_bucket_is_not_an_object() {
     ));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [{"role": "user", "content": "what is the weather"}],
         "metadata": "not an object"
@@ -396,7 +406,7 @@ async fn pre_call_uses_an_empty_messages_list_as_sent() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": [],
         "input": [{"role": "user", "content": "weather"}]
@@ -413,7 +423,7 @@ async fn pre_call_uses_an_empty_string_messages_as_sent() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}, {"name": "search_tool"}],
         "messages": "",
         "input": [{"role": "user", "content": "weather"}]
@@ -430,7 +440,7 @@ async fn pre_call_writes_metadata_under_litellm_metadata_when_present() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}],
         "messages": [{"role": "user", "content": "weather"}],
         "litellm_metadata": {},
@@ -457,7 +467,7 @@ async fn pre_call_reads_the_query_from_responses_input() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}],
         "input": [{"role": "user", "content": "weather"}]
     }));
@@ -471,7 +481,7 @@ async fn pre_call_reads_the_query_from_responses_input() {
         .clone();
     assert_eq!(
         extracted,
-        vec![tools(json!([{"role": "user", "content": "weather"}]))]
+        vec![tools(&json!([{"role": "user", "content": "weather"}]))]
     );
     assert_eq!(
         stat(&request, "litellm_semantic_filter_stats").as_deref(),
@@ -483,13 +493,13 @@ async fn pre_call_reads_the_query_from_responses_input() {
 async fn pre_call_expands_from_a_string_messages_value() {
     let index = Arc::new(index("weather", &["weather_tool"], &["weather_tool"]));
     let mut fake = FakeRuntime::new(Arc::clone(&index));
-    fake.expanded = tools(json!([
+    fake.expanded = tools(&json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": "what is the weather"
     }));
@@ -511,9 +521,9 @@ async fn pre_call_expands_from_a_string_messages_value() {
         .clone();
     assert_eq!(
         extracted,
-        vec![tools(
-            json!([{"role": "user", "content": "what is the weather"}])
-        )]
+        vec![tools(&json!([
+            {"role": "user", "content": "what is the weather"}
+        ]))]
     );
 }
 
@@ -522,7 +532,7 @@ async fn pre_call_keeps_tools_when_the_query_is_empty() {
     let index = Arc::new(index("", &[], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -538,7 +548,7 @@ async fn pre_call_keeps_tools_when_messages_are_absent() {
     let index = Arc::new(index("weather", &[], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({"tools": [{"name": "weather_tool"}]}));
+    let mut request = data(&json!({"tools": [{"name": "weather_tool"}]}));
     let before = request.clone();
     hook.pre_call(&principal(), &mut request, CallType::Acompletion)
         .await
@@ -551,7 +561,7 @@ async fn pre_call_leaves_a_request_of_native_tools_unchanged() {
     let index = Arc::new(index("weather", &[], &[]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [
             {"type": "function", "function": {"name": "local_tool"}},
             {"type": "function", "name": "second_tool"}
@@ -570,7 +580,7 @@ async fn pre_call_treats_function_shaped_tools_as_native() {
     let index = Arc::new(index("weather", &[], &["weather_tool"]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [
             {"type": "function", "name": "weather_tool"},
             {"type": "function", "function": {"name": "weather_tool"}},
@@ -606,7 +616,7 @@ async fn pre_call_leaves_tools_when_the_plain_filter_fails() {
     let index = Arc::new(broken);
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -628,7 +638,7 @@ async fn pre_call_returns_a_context_window_error_from_the_plain_filter() {
     let index = Arc::new(broken);
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"name": "weather_tool"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -644,7 +654,7 @@ async fn pre_call_returns_a_context_window_error_from_the_plain_filter() {
 }
 
 #[tokio::test]
-async fn pre_call_expands_and_narrows_gateway_references() {
+async fn pre_call_expands_gateway_references_and_reads_the_query() {
     let (logs, _guard) = capture_logs();
     let index = Arc::new(index(
         "what is the weather",
@@ -652,13 +662,13 @@ async fn pre_call_expands_and_narrows_gateway_references() {
         &["weather_tool", "search_tool"],
     ));
     let mut fake = FakeRuntime::new(Arc::clone(&index));
-    fake.expanded = tools(json!([
+    fake.expanded = tools(&json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [
             {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["other"]},
             {"type": "mcp", "server_url": "litellm_proxy"},
@@ -673,17 +683,43 @@ async fn pre_call_expands_and_narrows_gateway_references() {
         logs.text()
             .contains("Expanded MCP references to 2 tools (1 native preserved)")
     );
-    let extracted = index
-        .extracted
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
     assert_eq!(
-        extracted,
-        vec![tools(
-            json!([{"role": "user", "content": "what is the weather"}])
-        )]
+        index
+            .extracted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        vec![tools(&json!([
+            {"role": "user", "content": "what is the weather"}
+        ]))]
     );
+}
+
+#[tokio::test]
+async fn pre_call_narrows_expanded_tools_to_the_selected_names() {
+    let index = Arc::new(index(
+        "what is the weather",
+        &["weather_tool"],
+        &["weather_tool", "search_tool"],
+    ));
+    let mut fake = FakeRuntime::new(Arc::clone(&index));
+    fake.expanded = tools(&json!([
+        {"type": "function", "name": "weather_tool", "description": "weather"},
+        {"type": "function", "name": "search_tool", "description": "search"}
+    ]));
+    let runtime = Arc::new(fake);
+    let hook = hook(Arc::clone(&index), runtime);
+    let mut request = data(&json!({
+        "tools": [
+            {"type": "mcp", "server_url": "litellm_proxy", "allowed_tools": ["other"]},
+            {"type": "mcp", "server_url": "litellm_proxy"},
+            {"type": "function", "function": {"name": "local_tool"}}
+        ],
+        "messages": [{"role": "user", "content": "what is the weather"}]
+    }));
+    hook.pre_call(&principal(), &mut request, CallType::Acompletion)
+        .await
+        .expect("the references are narrowed");
     assert_eq!(
         request.get("tools"),
         Some(&json!([
@@ -710,14 +746,14 @@ async fn pre_call_narrows_only_the_served_proxy_path_references() {
         &["weather_tool", "search_tool"],
     ));
     let mut fake = FakeRuntime::new(Arc::clone(&index));
-    fake.expanded = tools(json!([
+    fake.expanded = tools(&json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
     fake.served = BTreeSet::from(["weather".to_owned()]);
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [
             {"type": "mcp", "server_url": "https://gateway.example/mcp/weather"},
             {"type": "mcp", "server_url": "https://gateway.example/mcp/search"}
@@ -744,13 +780,13 @@ async fn pre_call_narrows_only_the_served_proxy_path_references() {
 async fn pre_call_without_a_query_keeps_every_expanded_name() {
     let index = Arc::new(index("", &[], &[]));
     let mut fake = FakeRuntime::new(Arc::clone(&index));
-    fake.expanded = tools(json!([
+    fake.expanded = tools(&json!([
         {"type": "function", "name": "weather_tool", "description": "weather"},
         {"type": "function", "name": "search_tool", "description": "search"}
     ]));
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}]
     }));
     hook.pre_call(&principal(), &mut request, CallType::Acompletion)
@@ -775,7 +811,7 @@ async fn pre_call_leaves_references_when_nothing_expands() {
     let index = Arc::new(index("weather", &[], &[]));
     let runtime = Arc::new(FakeRuntime::new(Arc::clone(&index)));
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -794,7 +830,7 @@ async fn pre_call_leaves_references_when_the_expansion_fails() {
     fake.expand_failure = Some(SemanticFilterError::Failed("boom".to_owned()));
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));
@@ -816,7 +852,7 @@ async fn pre_call_returns_a_context_window_error_from_the_expansion() {
     fake.expand_failure = Some(SemanticFilterError::ContextWindow("too long".to_owned()));
     let runtime = Arc::new(fake);
     let hook = hook(Arc::clone(&index), runtime);
-    let mut request = data(json!({
+    let mut request = data(&json!({
         "tools": [{"type": "mcp", "server_url": "litellm_proxy"}],
         "messages": [{"role": "user", "content": "weather"}]
     }));

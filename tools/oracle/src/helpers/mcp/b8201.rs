@@ -133,14 +133,14 @@ async fn initialize(case: &InitializeInput) -> HelperResult {
     let hook =
         SemanticToolFilterHook::initialize_from_config(case.config.as_ref(), router.as_ref()).await;
     let report = match hook {
-        Some(hook) => {
-            let has_tool_router = hook.index.is_ready().await;
+        Some(initialized_hook) => {
+            let has_tool_router = initialized_hook.index.is_ready().await;
             InitializeReport {
                 initialized: true,
                 settings: Some(SettingsReport {
-                    embedding_model: hook.settings.embedding_model.clone(),
-                    top_k: hook.settings.top_k,
-                    similarity_threshold: hook.settings.similarity_threshold,
+                    embedding_model: initialized_hook.settings.embedding_model.clone(),
+                    top_k: initialized_hook.settings.top_k,
+                    similarity_threshold: initialized_hook.settings.similarity_threshold,
                 }),
                 has_tool_router,
             }

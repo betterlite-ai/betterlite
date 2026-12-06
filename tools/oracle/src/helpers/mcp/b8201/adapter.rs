@@ -157,8 +157,7 @@ impl JsonTool {
         let description = value
             .get("description")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| name.clone());
+            .map_or_else(|| name.clone(), str::to_owned);
         Self { name, description }
     }
 }

@@ -1,6 +1,7 @@
-use serde_json::json;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::data;
+use super::{data, json};
 use crate::hooks::mcp_semantic_filter::SemanticToolFilterHook;
 use crate::hooks::mcp_semantic_filter::header::truncate_csv_at_name;
 
@@ -39,13 +40,13 @@ fn truncate_csv_keeps_a_name_that_ends_exactly_at_the_limit() {
 
 #[test]
 fn response_headers_returns_nothing_without_stats() {
-    let request = data(json!({"metadata": {}}));
+    let request = data(&json!({"metadata": {}}));
     assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
 }
 
 #[test]
 fn response_headers_reports_stats_and_selected_names() {
-    let request = data(json!({
+    let request = data(&json!({
         "metadata": {
             "litellm_semantic_filter_stats": "3->2",
             "litellm_semantic_filter_tools": "weather_tool,search_tool"
@@ -66,7 +67,7 @@ fn response_headers_reports_stats_and_selected_names() {
 
 #[test]
 fn response_headers_read_litellm_metadata_when_present() {
-    let request = data(json!({
+    let request = data(&json!({
         "metadata": {"litellm_semantic_filter_stats": "1->0"},
         "litellm_metadata": {"litellm_semantic_filter_stats": "2->1"}
     }));
@@ -79,25 +80,25 @@ fn response_headers_read_litellm_metadata_when_present() {
 
 #[test]
 fn response_headers_return_nothing_for_empty_stats() {
-    let request = data(json!({"metadata": {"litellm_semantic_filter_stats": ""}}));
+    let request = data(&json!({"metadata": {"litellm_semantic_filter_stats": ""}}));
     assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
 }
 
 #[test]
 fn response_headers_ignore_a_stats_value_that_is_not_text() {
-    let request = data(json!({"metadata": {"litellm_semantic_filter_stats": 5}}));
+    let request = data(&json!({"metadata": {"litellm_semantic_filter_stats": 5}}));
     assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
 }
 
 #[test]
 fn response_headers_ignore_a_metadata_bucket_that_is_not_an_object() {
-    let request = data(json!({"metadata": "not an object"}));
+    let request = data(&json!({"metadata": "not an object"}));
     assert!(SemanticToolFilterHook::response_headers(&request).is_empty());
 }
 
 #[test]
 fn response_headers_omit_the_names_header_when_the_csv_is_empty() {
-    let request = data(json!({
+    let request = data(&json!({
         "metadata": {
             "litellm_semantic_filter_stats": "1->0",
             "litellm_semantic_filter_tools": ""
@@ -108,15 +109,25 @@ fn response_headers_omit_the_names_header_when_the_csv_is_empty() {
     assert!(headers.contains_key("x-litellm-semantic-filter"));
 }
 
+fn metadata_request(stats: &str, tools: &str) -> JsonMap {
+    let mut metadata = JsonMap::new();
+    metadata.insert(
+        "litellm_semantic_filter_stats".to_owned(),
+        JsonValue::String(stats.to_owned()),
+    );
+    metadata.insert(
+        "litellm_semantic_filter_tools".to_owned(),
+        JsonValue::String(tools.to_owned()),
+    );
+    let mut request = JsonMap::new();
+    request.insert("metadata".to_owned(), JsonValue::Object(metadata));
+    request
+}
+
 #[test]
 fn response_headers_cut_a_long_csv_at_a_whole_name() {
     let name = "a".repeat(150_usize);
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "2->2",
-            "litellm_semantic_filter_tools": format!("{name},tail")
-        }
-    }));
+    let request = metadata_request("2->2", &format!("{name},tail"));
     let headers = SemanticToolFilterHook::response_headers(&request);
     assert_eq!(
         headers
@@ -128,12 +139,7 @@ fn response_headers_cut_a_long_csv_at_a_whole_name() {
 
 #[test]
 fn response_headers_omit_the_names_header_when_the_first_name_is_too_long() {
-    let request = data(json!({
-        "metadata": {
-            "litellm_semantic_filter_stats": "1->1",
-            "litellm_semantic_filter_tools": "b".repeat(151_usize)
-        }
-    }));
+    let request = metadata_request("1->1", &"b".repeat(151_usize));
     let headers = SemanticToolFilterHook::response_headers(&request);
     assert!(!headers.contains_key("x-litellm-semantic-filter-tools"));
 }
