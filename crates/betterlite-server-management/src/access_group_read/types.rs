@@ -93,6 +93,12 @@ impl AccessGroupUpdateRequest {
     }
 }
 
+fn validation(field: &str, expected: &str) -> AccessGroupRequestError {
+    AccessGroupRequestError::Validation {
+        message: format!("{field}: Input should be a valid {expected}"),
+    }
+}
+
 fn optional_text(
     value: Option<&Json>,
     field: &str,
@@ -104,9 +110,7 @@ fn optional_text(
         Json::Null => Ok(None),
         Json::Text(text) => Ok(Some(text.clone())),
         Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            Err(AccessGroupRequestError::Validation {
-                message: format!("{field}: Input should be a valid string"),
-            })
+            Err(validation(field, "string"))
         }
     }
 }
@@ -115,26 +119,25 @@ fn optional_text_list(
     value: Option<&Json>,
     field: &str,
 ) -> Result<Option<Vec<String>>, AccessGroupRequestError> {
-    match value {
-        Some(Json::List(items)) => {
-            let mut names = Vec::with_capacity(items.len());
-            for item in items {
-                let Json::Text(name) = item else {
-                    return Err(AccessGroupRequestError::Validation {
-                        message: format!("{field}: Input should be a valid list of strings"),
-                    });
-                };
-                names.push(name.clone());
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if let Json::Null = value {
+        return Ok(None);
+    }
+    let Json::List(items) = value else {
+        return Err(validation(field, "list of strings"));
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Json::Text(name) => names.push(name.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                return Err(validation(field, "list of strings"));
             }
-            Ok(Some(names))
-        }
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Err(AccessGroupRequestError::Validation {
-                message: format!("{field}: Input should be a valid list of strings"),
-            })
         }
     }
+    Ok(Some(names))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

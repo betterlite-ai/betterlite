@@ -749,7 +749,6 @@ async fn require_teams_sorted_missing() {
     let known = FakeTeamTable {
         teams: vec![team("a", None, None)],
         filters: Arc::new(Mutex::new(Vec::new())),
-        fail: false,
     };
     let error = require_teams_exist(
         &known,
@@ -784,7 +783,6 @@ async fn unknown_teams_is_a_bad_request() {
     let known = FakeTeamTable {
         teams: vec![team("a", None, None)],
         filters: Arc::new(Mutex::new(Vec::new())),
-        fail: false,
     };
     let error = require_teams_exist(&known, &["z".to_owned(), "a".to_owned()])
         .await
@@ -950,12 +948,14 @@ async fn postgres_projection_repairs_without_writing() {
             resource("t1", Some("Team One"))
         ]
     );
-    let stored: Vec<String> = database
+    let client = database.pool.get().await.expect("a fixture connection");
+    let stored: Vec<String> = client
         .query_one(
             r#"SELECT "assigned_team_ids" FROM "LiteLLM_AccessGroupTable" WHERE "access_group_id" = $1"#,
             &[&"g1"],
         )
         .await
+        .expect("the fixture query returns a row")
         .get(0);
     assert_eq!(stored, vec!["ghost".to_owned(), "t2".to_owned()]);
     database.close().await;

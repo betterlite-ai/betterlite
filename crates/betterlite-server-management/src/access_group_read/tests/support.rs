@@ -31,6 +31,9 @@ use crate::access_group_read::protocols::records::{AccessGroupRecord, TeamRecord
 use crate::access_group_read::protocols::tables::{TeamTable, TeamWhere};
 use crate::management_display_names::{DisplayNameError, DisplayNameStore};
 
+// Both fake readers answer rows or the store error B10056 defines
+type TeamRows = Result<Vec<TeamRecord>, AccessGroupStoreError>;
+
 #[derive(Default)]
 pub(crate) struct Counters {
     pub(crate) list: AtomicUsize,
@@ -104,10 +107,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
             .cloned())
     }
 
-    async fn find_teams(
-        &self,
-        filter: &TeamWhere,
-    ) -> Result<Vec<TeamRecord>, AccessGroupStoreError> {
+    async fn find_teams(&self, filter: &TeamWhere) -> TeamRows {
         self.counters.teams.fetch_add(1, Ordering::SeqCst);
         *self.counters.team_filter.lock().expect("team filter") = Some(filter.clone());
         if self.fail_teams {
@@ -233,7 +233,6 @@ pub(crate) fn team(
 pub(crate) struct FakeTeamTable {
     pub(crate) teams: Vec<TeamRecord>,
     pub(crate) filters: Arc<Mutex<Vec<TeamWhere>>>,
-    pub(crate) fail: bool,
 }
 
 impl TeamTable for FakeTeamTable {
@@ -241,17 +240,9 @@ impl TeamTable for FakeTeamTable {
         Err(AccessGroupStoreError::RecordNotFound)
     }
 
-    async fn find_many(
-        &self,
-        filter: &TeamWhere,
-    ) -> Result<Vec<TeamRecord>, AccessGroupStoreError> {
-        self.filters
-            .lock()
-            .expect("team filters")
-            .push(filter.clone());
-        if self.fail {
-            return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
-        }
+    async fn find_many(&self, filter: &TeamWhere) -> TeamRows {
+        let filters = self.filters.lock().expect("team filters");
+        filters.push(filter.clone());
         Ok(teams_matching(&self.teams, filter))
     }
 
