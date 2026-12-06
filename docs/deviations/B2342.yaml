@@ -1,0 +1,57 @@
+task: B2342
+deviations:
+  - what: >-
+      An authenticated caller reaches the v2 organization patch without a license. LiteLLM's router
+      dependency rejects every organization call with 403 detail.error beginning "Organizations are
+      only available for LiteLLM Enterprise users." before the handler runs; betterlite omits that
+      guard and keeps the actor, budget, duration, model-budget, clear-token and scope checks.
+    why: >-
+      README Decisions removes the paid tier: there is no license state to consult, so every deployment
+      is entitled. The MIT equality corpus can therefore only carry an authentication failure that runs
+      before the guard, which is why the task's oracle case sends an invalid bearer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L111
+  - what: >-
+      PATCH /v2/organization/{organization_id} answers 404 on the production router: betterlite's
+      route admission does not list the path, so the route-match gate refuses it before authentication.
+      The handler itself is mounted and is reached through the router's direct mount, which is how the
+      native tests call it.
+    why: >-
+      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
+      that own route admission. The v2 patch cannot be listed there from here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L838-L843
+  - what: >-
+      The patch response carries metadata, litellm_budget_table.model_max_budget and each team's
+      metadata, model_spend, model_max_budget, router_settings, budget_limits and members_with_roles as
+      the objects and lists LiteLLM_OrganizationTableWithMembers declares. LiteLLM writes those columns
+      through jsonify_object and returns them from the include as JSON text, so its response model
+      declares dict for values the include returns as strings.
+    why: >-
+      docs/compatibility.md ends parity at the declared types: the stored JSON text is parsed back into
+      the object the schema promises before the response is validated, so a stored row that LiteLLM
+      would fail to serialize still answers the documented shape. No working setup can rely on a
+      response that contradicts the model it is validated against.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L967-L983
+  - what: >-
+      A body carrying the JSON literals NaN, Infinity or -Infinity is refused with a 422 body instead of
+      reaching the max_budget and soft_budget range checks. Python's json.loads accepts those literals,
+      pydantic accepts the float and the handler answers 422 "must be a non-negative finite number.
+      Received: nan".
+    why: >-
+      betterlite reads request bodies with serde_json, which accepts no non-finite number literals, so
+      the value never becomes a request field. Every finite negative number Decimal can hold still
+      reaches the same check with the same message; a finite value beyond Decimal's range is the next
+      deviation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L875-L884
+  - what: >-
+      A max_budget or soft_budget beyond Decimal's range (about 7.9e28) is refused by the typed body
+      decoder with 422 detail "Scale exceeds the maximum precision allowed: 30 > 28". LiteLLM's float
+      accepts any finite value: 1e30 is written to the budget row and answers 200, and -1e30 answers 422
+      detail.error "max_budget must be a non-negative finite number. Received: -1e+30" from the range
+      check.
+    why: >-
+      betterlite's LiteLLM_BudgetTable decodes its money columns into Decimal, so a value Decimal cannot
+      hold would be written and would then fail every later read of that row; a 4xx at decode beats a 500
+      on a later read. The request type is B8412's OrganizationUpdateRequestV2 with Decimal fields, which
+      this task consumes and does not own; B826 records the same refusal for create.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L875-L884
+kept_bugs: []
