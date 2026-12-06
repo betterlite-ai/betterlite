@@ -1,13 +1,13 @@
 id: B10249
 milestone: M4 keys, spend and management
 title: Install the admission and central-check ports and insert the admission rule
-status: todo
+status: done
 depends_on: [B052, B855, B881, B754, B1225, B880, B10050, B4781, B4679, B879, B737, B736, B739, B735, B734, B733, B753, B1106, B741, B10078, B1102, B2316, B015, B8399]
 file: tasks/B10249-admission-ports.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3757

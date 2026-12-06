@@ -1,8 +1,13 @@
-use crate::auth::auth_identity::StageFailure;
+use crate::auth::auth_admission::rule::AuthAdmissionRule;
+use crate::auth::auth_identity::{StageFailure, StageInput};
 use crate::auth::master_database_auth;
 use crate::auth::route_match::decoded_route_path;
 use crate::state::ServerState;
-use axum::http::{HeaderMap, Uri};
+use crate::virtual_key_auth::ports::InternalAdmission;
+use async_trait::async_trait;
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, Method, Request, Uri};
+use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_admission::destinations::seed_request_destinations;
 use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -17,7 +22,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 pub struct Job<'request> {
     pub key_hash: &'request SecretString,
     pub request_data: JsonObject,
@@ -76,12 +82,12 @@ async fn complete_identity(
 ) -> Result<Authorized, InternalJobError> {
     *request_identity(&mut token).reservation = None;
     if let Some(port) = state.virtual_key_auth.internal_admission.as_deref()
-        && let Some(recovered) =
-            port.admit(&token, &route, &request_data)
-                .await
-                .map_err(|failure| InternalJobError {
-                    failure: Box::new(failure),
-                })?
+        && let Some(recovered) = port
+            .admit(&mut token, state, &route, &request_data)
+            .await
+            .map_err(|failure| InternalJobError {
+                failure: Box::new(failure),
+            })?
     {
         return Ok(Authorized {
             token: recovered,
@@ -143,6 +149,76 @@ async fn resolve_identity(
     })?;
     Ok((resolver, job.request_data.clone(), identity))
 }
+// _authorize_authenticated_request with force_virtual_key_checks=True and api_key the key hash
+pub struct ProductionAdmission;
+
+#[async_trait]
+impl InternalAdmission for ProductionAdmission {
+    async fn admit(
+        &self,
+        auth: &mut UserAPIKeyAuth,
+        state: &Arc<ServerState>,
+        route: &str,
+        request_data: &JsonObject,
+    ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
+        let bytes = Bytes::new();
+        let mut request = Request::new(Body::empty());
+        *request.method_mut() = Method::POST;
+        *request.uri_mut() = route.parse().unwrap_or_else(|_error| Uri::from_static("/"));
+        request.extensions_mut().insert(Arc::clone(state));
+        let (parts, body) = request.into_parts();
+        let context = super::lifecycle::context(state, &parts, auth);
+        let mut request = Request::from_parts(parts, body);
+        crate::auth::auth_admission::install::install_rule(
+            &mut request,
+            crate::auth::auth_admission::install::AdmissionFacts {
+                token: auth,
+                context: &context,
+                bytes: &bytes,
+                master: state.config.general_settings.master_key.as_ref(),
+                force_virtual_key_checks: true,
+                api_key: key_hash(auth),
+                cli_model: None,
+            },
+        )
+        .await?;
+        let staged =
+            crate::auth::auth_admission::stage_input(&request, Some(&context), Some(&bytes))?;
+        let StageInput::AuthAdmission(mut stage) = staged else {
+            return Err(StageFailure::Unhandled);
+        };
+        stage.body = request_data.clone();
+        crate::auth::auth_admission::prefetched(stage).await?;
+        let rule = request
+            .extensions()
+            .get::<Arc<AuthAdmissionRule>>()
+            .cloned()
+            .ok_or(StageFailure::Unhandled)?;
+        let Some(applied) = rule
+            .applied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            // no error handler is wired, so the admission stayed inert and the job keeps its token
+            return Ok(None);
+        };
+        if rule.recovered.load(Ordering::Acquire) {
+            return Ok(Some(applied));
+        }
+        *auth = applied;
+        Ok(None)
+    }
+}
+
+// LiteLLM passes the stored key hash as api_key; the internal token carries it
+fn key_hash(auth: &UserAPIKeyAuth) -> SecretString {
+    key_identity(auth).token_hash.map_or_else(
+        || SecretString::from(String::new()),
+        |hash| SecretString::from(hash.to_owned()),
+    )
+}
+
 fn denied(request_data: JsonObject, source: AuthFailure) -> InternalJobError {
     InternalJobError {
         failure: Box::new(StageFailure::ResolvedKey(Box::new(ValidationFailure {

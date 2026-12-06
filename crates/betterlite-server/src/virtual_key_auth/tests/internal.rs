@@ -69,7 +69,8 @@ impl RecordingAdmission {
 impl InternalAdmission for RecordingAdmission {
     async fn admit(
         &self,
-        _auth: &UserAPIKeyAuth,
+        _auth: &mut UserAPIKeyAuth,
+        _state: &Arc<ServerState>,
         route: &str,
         _request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {

@@ -1,0 +1,13 @@
+task: B10249
+deviations:
+  - what: >-
+      With no ManagedAdmission installed, a token carrying an agent_id gets 503 "Managed agent policy requires a database" even when the agent is plain or unmanaged, and an empty agent_id is refused too; LiteLLM without a database consults its in-memory agent registry and admits a plain, unregistered agent.
+    why: >-
+      betterlite has no agent registry until B8544 installs the managed port, so it cannot tell a managed agent from a plain one and refuses instead of skipping the actor checks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/auth/managed_authorization.py#L142-L157
+  - what: >-
+      With no ManagedAdmission installed, a request that names an invocation target, an /a2a/{name} route or a model starting with "a2a/", gets the same 503 even when the target is plain or unknown; LiteLLM without a database consults its registry and admits a target it does not know or that is not managed.
+    why: >-
+      Same missing registry, so betterlite refuses the invocation rather than skip a managed-target check it cannot perform.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/auth/managed_authorization.py#L221-L234
+kept_bugs: []

@@ -104,33 +104,67 @@ pub(crate) async fn prefetch(
         .as_ref()
         .and_then(|key| KeyEndUserDefaults::of_key(key).key_end_user_budget_id);
     let production_resolver = installed_resolver(stage).await;
-    let resolver = stage
-        .rule
-        .resolver
-        .as_deref()
-        .or(production_resolver.as_deref());
-    let validated_id = match resolver {
-        Some(identity) if stage.database => identity
-            .resolve(&ResolveRequest {
-                raw_end_user_id: stage.raw_end_user_id.as_deref(),
-                key_end_user_budget_id: key_end_user_budget_id.as_deref(),
-            })
-            .await
-            .map_err(|error| Box::new(exception(&error)))?,
-        // no database client is LiteLLM's prisma_client None, where the supplied id passes through
-        Some(_) | None => stage.raw_end_user_id.clone(),
-    };
+    let validated_id = resolve_id(
+        resolve_call(stage),
+        production_resolver.as_deref(),
+        stage.raw_end_user_id.as_deref(),
+        key_end_user_budget_id.as_deref(),
+    )
+    .await?;
     stage.context.principal.end_user = validated_id.map(|id| EndUserIdentity { id });
     Ok(())
 }
 
+// the facts the validation reads; the stage and the central end-user port both call resolve_id with them
+pub(crate) struct ResolveCall<'call> {
+    pub(crate) installed: Option<&'call EndUserIdResolver>,
+    pub(crate) database: bool,
+    pub(crate) state: Option<&'call Arc<ServerState>>,
+    pub(crate) tasks: Option<&'call TaskTracker>,
+}
+
+// the stage's own facts, as the ResolveCall the lookup and the validation take
+fn resolve_call(stage: &EndUserIdentityStageInput) -> ResolveCall<'_> {
+    ResolveCall {
+        installed: stage.rule.resolver.as_deref(),
+        database: stage.database,
+        state: stage.state.as_ref(),
+        tasks: stage.tasks.as_ref(),
+    }
+}
+
+// The installed resolver wins; without one the state's production resolver validates, and without a database the id passes.
+pub(crate) async fn resolve_id(
+    call: ResolveCall<'_>,
+    production_resolver: Option<&EndUserIdResolver>,
+    raw: Option<&str>,
+    key_end_user_budget_id: Option<&str>,
+) -> Result<Option<String>, Box<ProxyException>> {
+    let resolver = call.installed.or(production_resolver);
+    match resolver {
+        Some(identity) if call.database => identity
+            .resolve(&ResolveRequest {
+                raw_end_user_id: raw,
+                key_end_user_budget_id,
+            })
+            .await
+            .map_err(|error| Box::new(exception(&error))),
+        // no database client is LiteLLM's prisma_client None, where the supplied id passes through
+        Some(_) | None => Ok(raw.map(str::to_owned)),
+    }
+}
+
+// ast-grep-ignore: no-one-line-functions - auth/end_user_identity/tests.rs calls this fixed name for the resolver the state builds
 async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<EndUserIdResolver>> {
-    if let (None, true, Some(state), Some(tasks)) = (
-        stage.rule.resolver.as_ref(),
-        stage.database,
-        stage.state.clone(),
-        stage.tasks.as_ref(),
-    ) {
+    installed_for(&resolve_call(stage)).await
+}
+
+// the production resolver the central end-user port reads too, which has no stage to build a ResolveCall from
+pub(crate) async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
+    if let (None, true, Some(state), Some(tasks)) =
+        (call.installed, call.database, call.state, call.tasks)
+    {
+        let state = Arc::clone(state);
         let background = tasks.clone();
         tasks
             .spawn_blocking(move || state.end_user_identity.resolver(&state, &background))

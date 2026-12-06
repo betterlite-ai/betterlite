@@ -26,7 +26,8 @@ pub struct AuthAdmissionRule {
     pub registry: Arc<PassThroughRegistry>,
     pub names: Arc<dyn ModelNameRules>,
     pub resolve_model: Arc<SharedModelResolver<'static>>,
-    pub managed: Arc<dyn ManagedAdmission>,
+    // the installed managed admission, absent until B8544 fills the state slot
+    pub managed: Option<Arc<dyn ManagedAdmission>>,
     pub checks: Arc<dyn CentralChecksGate>,
     pub end_users: Arc<dyn EndUserIdResolution>,
     pub state: Arc<ServerState>,
