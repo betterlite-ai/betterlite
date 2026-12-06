@@ -51,6 +51,14 @@ pub(crate) async fn install_rule(
     request: &mut Request<Body>,
     facts: AdmissionFacts<'_>,
 ) -> Result<(), StageFailure> {
+    // a rule the caller already installed stays in place, so a test or an embedding keeps the one it built
+    if request
+        .extensions()
+        .get::<Arc<AuthAdmissionRule>>()
+        .is_some()
+    {
+        return Ok(());
+    }
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return Ok(());
     };
