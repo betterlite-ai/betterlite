@@ -1,9 +1,10 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_config::types::Config;
-use betterlite_server_ops::custom_auth::flags::LogFlags;
+use betterlite_server_ops::custom_auth::flags::{CommonChecks, LogFlags};
 
 use crate::state::shared::Shared;
+use crate::state::virtual_key_auth;
 use crate::virtual_key_auth::ports::{CustomAuth, PostCustomAuth};
 
 // the settings the custom-auth stage reads, snapshotted from the config at startup
@@ -14,9 +15,9 @@ pub struct Settings {
     pub post_checks: bool,
 }
 
-// the callables B165 loaded and the post checks' collaborators, handed over once by the composition root
+// the callables B165 loaded and B052's post-check port, handed over once by the composition root
 #[derive(Default)]
-pub(crate) struct Ports {
+pub struct Ports {
     pub(crate) custom: Option<Arc<dyn CustomAuth>>,
     pub(crate) post: Option<Arc<dyn PostCustomAuth>>,
 }
@@ -25,14 +26,11 @@ pub(crate) struct Ports {
 pub enum CustomAuthError {
     #[error("general_settings.custom_auth is configured but its callable was not loaded")]
     ConfiguredHookMissing,
-    #[error("the custom auth ports were installed twice")]
-    AlreadyInstalled,
 }
 
 pub struct Slot {
     settings: Settings,
     flags: LogFlags,
-    ports: Mutex<Option<Ports>>,
 }
 
 impl Slot {
@@ -45,50 +43,31 @@ impl Slot {
             post_checks: config.sections.virtual_key_auth.post_checks,
         };
         let flags = LogFlags::default();
-        flags.warn_once_if_custom_auth_skips_common_checks(
-            settings.callable.is_some(),
-            settings.run_common_checks,
-        );
+        flags.warn_once_if_custom_auth_skips_common_checks(CommonChecks {
+            custom_auth_configured: settings.callable.is_some(),
+            run_common_checks: settings.run_common_checks,
+        });
         flags.log_once_if_budget_reservation_disabled(
             config
                 .sections
                 .budget_admission_handoff
                 .disable_budget_reservation,
         );
-        Self {
-            settings,
-            flags,
-            ports: Mutex::new(None),
-        }
+        Self { settings, flags }
     }
 
     // A configured callable that never arrived is a startup failure, not a first-request 401.
-    pub(crate) fn install(&self, ports: Ports) -> Result<(), CustomAuthError> {
+    pub fn install(
+        &self,
+        ports: Ports,
+        auth: &mut virtual_key_auth::Slot,
+    ) -> Result<(), CustomAuthError> {
         if self.settings.callable.is_some() && ports.custom.is_none() {
             return Err(CustomAuthError::ConfiguredHookMissing);
         }
-        let mut installed = self.ports.lock().unwrap_or_else(PoisonError::into_inner);
-        if installed.is_some() {
-            return Err(CustomAuthError::AlreadyInstalled);
-        }
-        *installed = Some(ports);
+        auth.custom = ports.custom;
+        auth.post = ports.post;
         Ok(())
-    }
-
-    #[must_use]
-    pub(crate) fn custom(&self) -> Option<Arc<dyn CustomAuth>> {
-        let installed = self.ports.lock().unwrap_or_else(PoisonError::into_inner);
-        installed
-            .as_ref()
-            .and_then(|ports| ports.custom.as_ref().map(Arc::clone))
-    }
-
-    #[must_use]
-    pub(crate) fn post(&self) -> Option<Arc<dyn PostCustomAuth>> {
-        let installed = self.ports.lock().unwrap_or_else(PoisonError::into_inner);
-        installed
-            .as_ref()
-            .and_then(|ports| ports.post.as_ref().map(Arc::clone))
     }
 
     #[must_use]
@@ -101,3 +80,6 @@ impl Slot {
         &self.flags
     }
 }
+
+#[cfg(test)]
+mod tests;

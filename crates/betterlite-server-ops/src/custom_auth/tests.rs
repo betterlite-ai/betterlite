@@ -6,14 +6,14 @@ use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::Expiry;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 
 use super::expiry::check_expiry;
 use super::flags::{
-    BUDGET_RESERVATION_DISABLED_INFO, CUSTOM_AUTH_COMMON_CHECKS_WARNING, LogFlags,
+    BUDGET_RESERVATION_DISABLED_INFO, CUSTOM_AUTH_COMMON_CHECKS_WARNING, CommonChecks, LogFlags,
     custom_auth_common_checks_warning,
 };
 use super::hook::{self, HookArguments, HookCaller, HookFailure, HookRequest, Raised};
@@ -47,6 +47,13 @@ fn now() -> DateTime<FixedOffset> {
 
 fn key(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
+}
+
+fn common(custom_auth_configured: bool, run_common_checks: bool) -> CommonChecks {
+    CommonChecks {
+        custom_auth_configured,
+        run_common_checks,
+    }
 }
 
 fn wire(failure: &AuthFailure) -> ProxyException {
@@ -161,14 +168,15 @@ async fn structured_hook_result_and_string401() {
 
 #[tokio::test]
 async fn hook_exception_causes() {
-    let proxy = Raised::Proxy {
+    let proxy = Raised::Proxy(ProxyExceptionInit {
         message: "custom denied".to_owned(),
         error_type: "custom_error".to_owned(),
         param: Some("key".to_owned()),
-        code: Some("403".to_owned()),
+        code: ExceptionCode::Text("403".to_owned()),
         headers: BTreeMap::new(),
         openai_code: Some("custom_code".to_owned()),
-    };
+        provider_specific_fields: BTreeMap::new(),
+    });
     let exception = wire(&authenticate_failure(HookFailure::Raised(proxy)).await);
     assert_eq!(exception.message, "custom denied");
     assert_eq!(exception.error_type, "custom_error");
@@ -176,14 +184,15 @@ async fn hook_exception_causes() {
     assert_eq!(exception.param.as_deref(), Some("key"));
     assert_eq!(exception.openai_code.as_deref(), Some("custom_code"));
 
-    let without_code = Raised::Proxy {
+    let without_code = Raised::Proxy(ProxyExceptionInit {
         message: "no code".to_owned(),
         error_type: "custom_error".to_owned(),
         param: None,
-        code: None,
+        code: ExceptionCode::Absent,
         headers: BTreeMap::new(),
         openai_code: None,
-    };
+        provider_specific_fields: BTreeMap::new(),
+    });
     let exception = wire(&authenticate_failure(HookFailure::Raised(without_code)).await);
     assert_eq!(exception.code, "None");
     assert_eq!(exception.param, None);
@@ -266,12 +275,15 @@ fn hook_absent_not_example() {
 #[test]
 fn warning_conditions_exact_message_and_once_flag() {
     assert_eq!(
-        custom_auth_common_checks_warning(true, false),
+        custom_auth_common_checks_warning(common(true, false)),
         Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
     );
-    assert_eq!(custom_auth_common_checks_warning(true, true), None);
-    assert_eq!(custom_auth_common_checks_warning(false, false), None);
-    assert_eq!(custom_auth_common_checks_warning(false, true), None);
+    assert_eq!(custom_auth_common_checks_warning(common(true, true)), None);
+    assert_eq!(
+        custom_auth_common_checks_warning(common(false, false)),
+        None
+    );
+    assert_eq!(custom_auth_common_checks_warning(common(false, true)), None);
     assert!(CUSTOM_AUTH_COMMON_CHECKS_WARNING.contains("custom_auth_run_common_checks"));
     assert!(
         CUSTOM_AUTH_COMMON_CHECKS_WARNING
@@ -280,15 +292,15 @@ fn warning_conditions_exact_message_and_once_flag() {
 
     let flags = LogFlags::default();
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(true, false),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
         Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
     );
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(true, false),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
         None
     );
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(true, true),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(true, true)),
         None
     );
 }
@@ -297,15 +309,15 @@ fn warning_conditions_exact_message_and_once_flag() {
 fn no_warning_does_not_set_flag() {
     let flags = LogFlags::default();
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(false, false),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(false, false)),
         None
     );
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(true, true),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(true, true)),
         None
     );
     assert_eq!(
-        flags.warn_once_if_custom_auth_skips_common_checks(true, false),
+        flags.warn_once_if_custom_auth_skips_common_checks(common(true, false)),
         Some(CUSTOM_AUTH_COMMON_CHECKS_WARNING)
     );
 }

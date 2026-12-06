@@ -40,7 +40,7 @@ impl EndUserSource for EndUsers {
         _request: &EndUserRequest<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, EnrichmentError> {
         self.0.call("lookup_end_user");
-        Ok(self.0.script.end_user_row.then(end_user_row))
+        Ok(self.0.script.end_user_row.0.then(end_user_row))
     }
 
     async fn default_budget(
@@ -61,7 +61,7 @@ impl EndUserBudgetCheck for EndUserBudget {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         self.0.call("end_user_budget");
-        if !self.0.script.end_user_budget_exceeded {
+        if !self.0.script.end_user_budget_exceeded.0 {
             return Ok(());
         }
         Err(AuthFailure::BudgetExceeded {
@@ -83,7 +83,7 @@ impl KeyAccessEnforcer for Access {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         self.0.call("access");
-        if !self.0.script.access_denied {
+        if !self.0.script.access_denied.0 {
             return Ok(());
         }
         Err(AuthFailure::Http {
@@ -114,7 +114,7 @@ pub(super) struct Zero(pub(super) Arc<Episode>);
 impl ZeroCostProbe for Zero {
     fn is_zero(&self, _model: &RequestedModels) -> bool {
         self.0.call("zero_cost");
-        self.0.script.free
+        self.0.script.free.0
     }
 }
 
@@ -180,7 +180,7 @@ pub(super) struct Projects(pub(super) Arc<Episode>);
 impl ProjectSource for Projects {
     async fn get(&self, project_id: &str) -> Result<Option<ProjectSnapshot>, AuthFailure> {
         self.0.push(format!("project:{project_id}"));
-        if !self.0.script.project_row {
+        if !self.0.script.project_row.0 {
             return Ok(None);
         }
         Ok(Some(ProjectSnapshot {

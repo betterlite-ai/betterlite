@@ -27,14 +27,7 @@ pub struct HookRequest<'request> {
 // a raise from the callable, already read off the Python exception the way the auth handler reads it
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Raised {
-    Proxy {
-        message: String,
-        error_type: String,
-        param: Option<String>,
-        code: Option<String>,
-        headers: BTreeMap<String, String>,
-        openai_code: Option<String>,
-    },
+    Proxy(ProxyExceptionInit),
     Budget {
         message: String,
         status_code: Option<u16>,
@@ -125,23 +118,8 @@ fn auth_failure(failure: HookFailure) -> AuthFailure {
 // _handle_authentication_error: a ProxyException passes through, a budget keeps its type, an HTTPException its status
 fn raised_failure(raised: Raised) -> AuthFailure {
     match raised {
-        Raised::Proxy {
-            message,
-            error_type,
-            param,
-            code,
-            headers,
-            openai_code,
-        } => AuthFailure::Proxy {
-            exception: ProxyException::new(ProxyExceptionInit {
-                message,
-                error_type,
-                param,
-                code: code.map_or(ExceptionCode::Absent, ExceptionCode::Text),
-                headers,
-                openai_code,
-                provider_specific_fields: BTreeMap::new(),
-            }),
+        Raised::Proxy(init) => AuthFailure::Proxy {
+            exception: ProxyException::new(init),
             invalid_virtual_key: false,
         },
         Raised::Budget {

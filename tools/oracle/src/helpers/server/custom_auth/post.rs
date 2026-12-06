@@ -83,7 +83,7 @@ struct RaisedView {
 pub(super) fn answer(script: Option<&PostScript>) -> HelperResult {
     let script = script.cloned().unwrap_or_default();
     let token = build_token(&script)?;
-    if !script.post_enabled {
+    if !script.post_enabled.0 {
         return Ok(serde_json::to_value(PostAnswer {
             calls: Vec::new(),
             token: token_view(&token)?,
@@ -122,29 +122,42 @@ async fn run(script: &PostScript, token: &UserAPIKeyAuth) -> Result<PostAnswer, 
         end_user_model_budget: &end_user_model_budget,
         projects: &projects,
     };
-    let checks = PostChecks {
-        run_common_checks: script.run_common_checks,
+    let checks = post_checks(script);
+    let mut request_data = JsonObject::new();
+    let outcome =
+        run_post_custom_checks(token.clone(), &mut request_data, ROUTE, &checks, &ports).await;
+    settle(&episode, token, outcome)
+}
+
+fn post_checks(script: &PostScript) -> PostChecks<'_> {
+    PostChecks {
+        run_common_checks: script.run_common_checks.0,
         has_router: true,
         minimum_custom_key_length: MINIMUM_CUSTOM_KEY_LENGTH,
         max_end_user_budget_id: None,
         now: Utc::now().fixed_offset(),
-    };
-    let mut request_data = JsonObject::new();
-    let outcome =
-        run_post_custom_checks(token.clone(), &mut request_data, ROUTE, &checks, &ports).await;
+    }
+}
+
+fn settle(
+    episode: &Episode,
+    token: &UserAPIKeyAuth,
+    outcome: Result<UserAPIKeyAuth, AuthFailure>,
+) -> Result<PostAnswer, Box<HelperError>> {
     let calls = episode.calls();
-    match outcome {
-        Ok(result) => Ok(PostAnswer {
+    let answer = match outcome {
+        Ok(result) => PostAnswer {
             calls,
             token: token_view(&result)?,
             raised: None,
-        }),
-        Err(failure) => Ok(PostAnswer {
+        },
+        Err(failure) => PostAnswer {
             calls,
             token: token_view(token)?,
             raised: Some(raised_view(&failure)),
-        }),
-    }
+        },
+    };
+    Ok(answer)
 }
 
 fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> {
@@ -155,7 +168,7 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
     if let Some(user_id) = &script.user_id {
         fields.insert("user_id".to_owned(), JsonData::String(user_id.clone()));
     }
-    if script.end_user_id {
+    if script.end_user_id.0 {
         fields.insert(
             "end_user_id".to_owned(),
             JsonData::String(END_USER_ID.to_owned()),
@@ -164,10 +177,10 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
     if let Some(expiry) = &script.expiry {
         fields.insert("expires".to_owned(), JsonData::String(expiry.clone()));
     }
-    if script.key_model_max_budget {
+    if script.key_model_max_budget.0 {
         fields.insert("model_max_budget".to_owned(), budget("gpt-4", 5.0));
     }
-    if script.end_user_model_max_budget {
+    if script.end_user_model_max_budget.0 {
         fields.insert("end_user_model_max_budget".to_owned(), budget("gpt-4", 3.0));
     }
     if let Some(project_id) = &script.project_id {
@@ -175,7 +188,7 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
             "project_id".to_owned(),
             JsonData::String(project_id.clone()),
         );
-        if script.start_metadata {
+        if script.start_metadata.0 {
             fields.insert(
                 "project_metadata".to_owned(),
                 JsonData::Object(BTreeMap::from([(
@@ -198,7 +211,7 @@ fn budget(model: &str, value: f64) -> JsonData {
 }
 
 fn token_view(token: &UserAPIKeyAuth) -> Result<TokenView, Box<HelperError>> {
-    let serialized = serde_json::to_value(token)?;
+    let serialized: JsonData = serde_json::from_value(serde_json::to_value(token)?)?;
     Ok(TokenView {
         user_model_max_budget: field(&serialized, "user_model_max_budget"),
         project_metadata: field(&serialized, "project_metadata"),

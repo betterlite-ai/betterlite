@@ -5,7 +5,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server_ops::custom_auth::flags::LogFlags;
+use betterlite_server_ops::custom_auth::flags::{CommonChecks, LogFlags};
 use serde::{Deserialize, Serialize};
 
 #[path = "custom_auth/fakes.rs"]
@@ -50,24 +50,29 @@ struct WarningCall {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct PostScript {
-    pub(super) post_enabled: bool,
-    pub(super) run_common_checks: bool,
-    pub(super) end_user_id: bool,
-    pub(super) end_user_row: bool,
-    pub(super) end_user_budget_exceeded: bool,
-    pub(super) access_denied: bool,
+    pub(super) post_enabled: Flag,
+    pub(super) run_common_checks: Flag,
+    pub(super) end_user_id: Flag,
+    pub(super) end_user_row: Flag,
+    pub(super) end_user_budget_exceeded: Flag,
+    pub(super) access_denied: Flag,
     pub(super) expiry: Option<String>,
     pub(super) models: Vec<String>,
-    pub(super) free: bool,
-    pub(super) key_model_max_budget: bool,
+    pub(super) free: Flag,
+    pub(super) key_model_max_budget: Flag,
     pub(super) token: Option<String>,
     pub(super) user_id: Option<String>,
     pub(super) user_budget: Option<BTreeMap<String, JsonData>>,
-    pub(super) end_user_model_max_budget: bool,
+    pub(super) end_user_model_max_budget: Flag,
     pub(super) project_id: Option<String>,
-    pub(super) project_row: bool,
-    pub(super) start_metadata: bool,
+    pub(super) project_row: Flag,
+    pub(super) start_metadata: Flag,
 }
+
+// a bool in the post-check script; the newtype keeps struct_excessive_bools off the script
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Flag(pub(super) bool);
 
 #[derive(Debug, Serialize)]
 struct LogFlagsAnswer {
@@ -117,10 +122,10 @@ fn log_flags(input: &Input) -> LogFlagsAnswer {
             .iter()
             .map(|call| {
                 flags
-                    .warn_once_if_custom_auth_skips_common_checks(
-                        call.custom_auth_configured,
-                        call.run_common_checks,
-                    )
+                    .warn_once_if_custom_auth_skips_common_checks(CommonChecks {
+                        custom_auth_configured: call.custom_auth_configured,
+                        run_common_checks: call.run_common_checks,
+                    })
                     .map(str::to_owned)
             })
             .collect(),
@@ -162,10 +167,10 @@ fn outcome(response: &JsonData) -> Result<OutcomeView, Box<HelperError>> {
 }
 
 fn accepted(token: &UserAPIKeyAuth) -> Result<OutcomeView, Box<HelperError>> {
-    let serialized = serde_json::to_value(token)?;
+    let serialized: JsonData = serde_json::from_value(serde_json::to_value(token)?)?;
     let fields = VALIDATED_FIELDS
         .iter()
-        .map(|name| ((*name).to_owned(), serialized.get(*name).cloned()))
+        .map(|name| ((*name).to_owned(), optional_field(&serialized, name)))
         .collect();
     Ok(OutcomeView {
         accepted: true,
@@ -175,6 +180,17 @@ fn accepted(token: &UserAPIKeyAuth) -> Result<OutcomeView, Box<HelperError>> {
         param: None,
         authentication_prefix: false,
     })
+}
+
+fn optional_field(serialized: &JsonData, name: &str) -> Option<JsonData> {
+    match serialized {
+        JsonData::Object(map) => map.get(name).cloned(),
+        JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::String(_)
+        | JsonData::Array(_) => None,
+    }
 }
 
 fn rejected(failure: &AuthFailure) -> OutcomeView {
