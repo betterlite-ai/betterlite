@@ -12,7 +12,7 @@ use tower::ServiceExt as _;
 
 use crate::jwt_mapping_api::cache::JwtMappingCache;
 use crate::jwt_mapping_api::fixtures::recording::RecordingCache;
-use crate::jwt_mapping_api::fixtures::rows::{caller, caller_context};
+use crate::jwt_mapping_api::fixtures::rows::{caller, context_for};
 use crate::jwt_mapping_api::fixtures::scripted::ScriptedStore;
 use crate::jwt_mapping_api::http::mount;
 use crate::jwt_mapping_api::service::JwtMappingState;
@@ -26,7 +26,7 @@ pub(super) fn admin() -> UserAPIKeyAuth {
 }
 
 pub(super) fn admin_context() -> AuthContext {
-    caller_context("default_user_id", UserRole::ProxyAdmin).expect("the admin context")
+    context_for(&admin(), "default_user_id")
 }
 
 pub(super) fn state_for(

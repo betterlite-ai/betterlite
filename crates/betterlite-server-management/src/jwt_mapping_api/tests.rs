@@ -458,7 +458,8 @@ async fn unknown_key() {
 #[tokio::test]
 async fn postgres_failure_effects() {
     let (fixture, mappings, port) = failure_setup().await;
-    let created = create_failure_mapping(&mappings).await;
+    let created =
+        create_mapping_row(&mappings, "mapping-failure", "", "sk-postgres", "before").await;
     let state = failing_state(port);
     let mut update_patch = update_request("mapping-failure");
     update_patch.description = Some(Some("after-failure".to_owned()));
@@ -481,7 +482,7 @@ async fn postgres_failure_effects() {
 #[tokio::test]
 async fn postgres_eviction_failure_after_delete() {
     let (fixture, mappings, port) = failure_setup().await;
-    create_failure_mapping(&mappings).await;
+    create_mapping_row(&mappings, "mapping-failure", "", "sk-postgres", "before").await;
     let state = failing_state(port);
     let delete_failure = delete_mapping_op(&state, &admin(), &delete_request("mapping-failure"))
         .await
@@ -514,7 +515,14 @@ async fn postgres_unknown_key_rejected() {
 #[tokio::test]
 async fn postgres_pinned_rows() {
     let (fixture, mappings) = pinned_setup().await;
-    let created = create_pinned_mapping(&mappings).await;
+    let created = create_mapping_row(
+        &mappings,
+        "mapping-pinned",
+        "https://issuer.example",
+        "sk-pinned",
+        "pinned",
+    )
+    .await;
     assert_eq!(created.id, "mapping-pinned");
     assert!(created.is_active);
     assert_eq!(created.token, hash_token("sk-pinned"));
@@ -600,7 +608,14 @@ async fn postgres_pinned_constraints() {
 #[tokio::test]
 async fn postgres_unique_and_foreign_key() {
     let (fixture, mappings) = pinned_setup().await;
-    create_pinned_mapping(&mappings).await;
+    create_mapping_row(
+        &mappings,
+        "mapping-pinned",
+        "https://issuer.example",
+        "sk-pinned",
+        "pinned",
+    )
+    .await;
     let duplicate = mappings
         .create(CreateJwtMapping {
             id: "mapping-duplicate".to_owned(),
@@ -640,7 +655,14 @@ async fn postgres_unique_and_foreign_key() {
 #[tokio::test]
 async fn postgres_pagination_and_update() {
     let (fixture, mappings) = pinned_setup().await;
-    let created = create_pinned_mapping(&mappings).await;
+    let created = create_mapping_row(
+        &mappings,
+        "mapping-pinned",
+        "https://issuer.example",
+        "sk-pinned",
+        "pinned",
+    )
+    .await;
     let page = mappings.find_many(0, 10).await.expect("the first page");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].id, "mapping-pinned");
@@ -812,20 +834,24 @@ async fn failure_setup() -> (
     (fixture, mappings, port)
 }
 
-async fn create_failure_mapping(mappings: &PostgresJwtMappings) -> JwtMappingRow {
-    mappings
-        .create(CreateJwtMapping {
-            id: "mapping-failure".to_owned(),
-            jwt_issuer: String::new(),
-            jwt_claim_name: "sub".to_owned(),
-            jwt_claim_value: "user-1".to_owned(),
-            token: hash_token("sk-postgres"),
-            description: Some("before".to_owned()),
-            created_by: Some("default_user_id".to_owned()),
-            updated_by: Some("default_user_id".to_owned()),
-        })
-        .await
-        .expect("the mapping row")
+async fn create_mapping_row(
+    mappings: &PostgresJwtMappings,
+    id: &str,
+    issuer: &str,
+    token: &str,
+    description: &str,
+) -> JwtMappingRow {
+    let row = CreateJwtMapping {
+        id: id.to_owned(),
+        jwt_issuer: issuer.to_owned(),
+        jwt_claim_name: "sub".to_owned(),
+        jwt_claim_value: "user-1".to_owned(),
+        token: hash_token(token),
+        description: Some(description.to_owned()),
+        created_by: Some("default_user_id".to_owned()),
+        updated_by: Some("default_user_id".to_owned()),
+    };
+    mappings.create(row).await.expect("the mapping row")
 }
 
 async fn pinned_database() -> (PostgresFixture, Arc<PostgresStore>) {
@@ -838,20 +864,4 @@ async fn pinned_setup() -> (PostgresFixture, PostgresJwtMappings) {
     let (fixture, store) = pinned_database().await;
     let mappings = PostgresJwtMappings { store };
     (fixture, mappings)
-}
-
-async fn create_pinned_mapping(mappings: &PostgresJwtMappings) -> JwtMappingRow {
-    mappings
-        .create(CreateJwtMapping {
-            id: "mapping-pinned".to_owned(),
-            jwt_issuer: "https://issuer.example".to_owned(),
-            jwt_claim_name: "sub".to_owned(),
-            jwt_claim_value: "user-1".to_owned(),
-            token: hash_token("sk-pinned"),
-            description: Some("pinned".to_owned()),
-            created_by: Some("default_user_id".to_owned()),
-            updated_by: Some("default_user_id".to_owned()),
-        })
-        .await
-        .expect("the mapping row")
 }

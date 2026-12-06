@@ -16,13 +16,10 @@ use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
 
 use crate::jwt_mapping_api::cache::JwtMappingCache;
 
-#[derive(Default)]
-struct RecordingAuth {
-    writes: Mutex<Vec<String>>,
-}
+struct NoopAuth;
 
 #[async_trait]
-impl AuthInvalidationCache for RecordingAuth {
+impl AuthInvalidationCache for NoopAuth {
     fn redis_handle(&self, _key: &str) -> Option<Arc<dyn RedisMarker>> {
         None
     }
@@ -33,11 +30,10 @@ impl AuthInvalidationCache for RecordingAuth {
 
     async fn write_management(
         &self,
-        key: &str,
+        _key: &str,
         _payload: &Json,
         _ttl: Option<f64>,
     ) -> Result<(), InvalidationError> {
-        self.writes.lock().expect("writes").push(key.to_owned());
         Ok(())
     }
 
@@ -62,13 +58,10 @@ impl AuthInvalidationCache for RecordingAuth {
     }
 }
 
-#[derive(Default)]
-struct RecordingSpend {
-    sets: Mutex<Vec<String>>,
-}
+struct NoopSpend;
 
 #[async_trait]
-impl SpendCounterCache for RecordingSpend {
+impl SpendCounterCache for NoopSpend {
     fn redis_handle(&self) -> Option<Arc<dyn RedisMarker>> {
         None
     }
@@ -79,11 +72,10 @@ impl SpendCounterCache for RecordingSpend {
 
     async fn set_redis(
         &self,
-        key: &str,
+        _key: &str,
         _value: f64,
         _ttl: f64,
     ) -> Result<(), RedisCacheValuesError> {
-        self.sets.lock().expect("sets").push(key.to_owned());
         Ok(())
     }
 
@@ -117,9 +109,9 @@ async fn auth_invalidation_evicts_through_the_transport() {
     let recorder = Arc::new(RecordingTransport::default());
     let transport: Arc<dyn InvalidationTransport> = recorder.clone();
     let invalidation = AuthInvalidation {
-        auth: Arc::new(RecordingAuth::default()),
+        auth: Arc::new(NoopAuth),
         usage: None,
-        spend: Arc::new(RecordingSpend::default()),
+        spend: Arc::new(NoopSpend),
         transport,
         clock: Arc::new(SystemClock),
         access_group_ttl: 60.0,

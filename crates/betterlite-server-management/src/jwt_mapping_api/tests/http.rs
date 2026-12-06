@@ -5,7 +5,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
-use crate::jwt_mapping_api::fixtures::rows::{caller_context, mapping_row};
+use crate::jwt_mapping_api::fixtures::rows::{caller, context_for, mapping_row};
 use crate::jwt_mapping_api::fixtures::scripted::ScriptedStore;
 use crate::jwt_mapping_api::http::{CREATE_PATH, DELETE_PATH, INFO_PATH, LIST_PATH, UPDATE_PATH};
 use crate::jwt_mapping_api::service::{CREATE_FORBIDDEN, DATABASE_MISSING, MAPPING_NOT_FOUND};
@@ -138,7 +138,10 @@ async fn http_validation_and_permission_errors() {
     assert_eq!(missing_info_status, StatusCode::UNPROCESSABLE_ENTITY);
     let (forbidden_status, forbidden_body) = ask(
         Some(store.clone()),
-        &caller_context("ordinary", UserRole::InternalUser).expect("the ordinary caller"),
+        &context_for(
+            &caller("ordinary", UserRole::InternalUser).expect("the ordinary caller"),
+            "ordinary",
+        ),
         "POST",
         CREATE_PATH,
         r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-2", "key": "sk-ordinary"}"#,

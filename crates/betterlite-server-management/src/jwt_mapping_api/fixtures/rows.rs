@@ -47,8 +47,8 @@ pub fn caller(user_id: &str, role: UserRole) -> Result<UserAPIKeyAuth, AuthError
     UserAPIKeyAuth::construct(AuthInput::Dict(fields))
 }
 
-pub fn caller_context(user_id: &str, role: UserRole) -> Result<AuthContext, AuthError> {
-    let auth = caller(user_id, role)?;
+#[must_use]
+pub fn context_for(auth: &UserAPIKeyAuth, user_id: &str) -> AuthContext {
     let projection = Projection {
         auth_method: AuthMethod::ApiKey,
         issuer: None,
@@ -60,7 +60,7 @@ pub fn caller_context(user_id: &str, role: UserRole) -> Result<AuthContext, Auth
         }),
         network: None,
     };
-    Ok(AuthContext {
-        principal: principal_from_key(&auth, projection),
-    })
+    AuthContext {
+        principal: principal_from_key(auth, projection),
+    }
 }
