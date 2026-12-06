@@ -6,6 +6,9 @@ deviations:
   - what: "Each keys entry is the shared token row, so an organization is named org_id and the Prisma relation fields (litellm_organization_table, litellm_project_table, jwt_key_mappings) are absent, while LiteLLM returns the raw Prisma model whose dump names organization_id and carries those relations as null."
     why: B8397's key read decodes into the shared LiteLLMVerificationToken type, which follows LiteLLM's domain model litellm/models/verification_token.py; the raw Prisma columns it does not declare are outside this route's ownership. The seeded fixture has no organization and no relation rows, so the compared values are null on both sides and the HTTP case ignores only the naming gap.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4901
+  - what: "access_group_models, access_group_mcp_server_ids and access_group_agent_ids come out sorted, while LiteLLM builds them from Python sets whose iteration order changes between processes."
+    why: a set has no order to preserve, and LiteLLM itself is not deterministic here, so betterlite sorts for a stable response; access_group_details keeps LiteLLM's first-seen group order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4822
 kept_bugs:
   - what: The keys array keeps each key's hashed token, because the token pop runs on a temporary model_dump inside the loop and never replaces the returned list.
     why: A working setup may read token off /team/info today, so dropping it would break that reader.
