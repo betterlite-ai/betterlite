@@ -86,9 +86,7 @@ impl LiveDeployments {
         let configured_api_base = api_base(params)?;
         let request = ResolutionRequest {
             model: deployment.model,
-            custom_llm_provider: deployment
-                .custom_llm_provider
-                .filter(|name| !name.is_empty()),
+            custom_llm_provider: deployment.custom_llm_provider,
             api_base: Some(configured_api_base),
             api_key: None,
         };
