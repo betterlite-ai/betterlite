@@ -1,0 +1,24 @@
+name: customer-create-new-invalid-duration
+config: |
+  general_settings:
+    master_key: oracle-master-invalid-duration
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-invalid-duration
+  body:
+    user_id: invalid-duration-customer
+    budget_duration: not-a-duration
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: LiteLLM renders its FastAPI detail dict with Python's repr, so only the diagnostic text differs

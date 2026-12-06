@@ -1,0 +1,21 @@
+name: customer-create-block-duplicates
+config: |
+  general_settings:
+    master_key: oracle-master-block-duplicates
+env: {}
+request:
+  method: POST
+  path: /customer/block
+  headers:
+    Authorization: Bearer oracle-master-block-duplicates
+  body:
+    user_ids: [dup-block, dup-block]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

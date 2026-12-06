@@ -1,0 +1,28 @@
+name: customer-create-new-empty-model-budget
+config: |
+  general_settings:
+    master_key: oracle-master-empty-model
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-empty-model
+  body:
+    user_id: empty-model-customer
+    model_max_budget: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run
