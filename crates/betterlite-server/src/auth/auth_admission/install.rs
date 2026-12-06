@@ -65,7 +65,6 @@ pub(crate) async fn install_rule(
     let revision = request_route(request);
     let names = model_names(&setup.state, request, &revision);
     let checks = checks_gate(&setup, &facts, &revision);
-    let state = &setup.state;
     request.extensions_mut().insert(Arc::new(AuthAdmissionRule {
         auth: facts.token.clone(),
         api_key: facts.api_key,
@@ -73,13 +72,13 @@ pub(crate) async fn install_rule(
         path_model: path.model,
         path_model_name: path.name,
         cli_model: facts.cli_model,
-        registry: Arc::new(state.virtual_key_routes.registry_snapshot()),
+        registry: Arc::new(setup.state.virtual_key_routes.registry_snapshot()),
         names,
-        resolve_model: model_resolver(state),
+        resolve_model: model_resolver(&setup.state),
         managed: None,
         checks,
         end_users: Arc::clone(&setup.ports.end_users),
-        state: Arc::clone(state),
+        state: Arc::clone(&setup.state),
         applied: Mutex::new(None),
         recovered: AtomicBool::new(false),
     }));
