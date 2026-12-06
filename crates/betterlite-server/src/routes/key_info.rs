@@ -91,7 +91,7 @@ async fn get_info(
     let server = Arc::clone(&state.server);
     let key = query.key;
     let handler = single_info(
-        &state.database,
+        state.database.as_ref(),
         &tasks,
         &auth,
         server.as_ref(),
@@ -114,7 +114,7 @@ async fn get_info(
 
 // the wrapped handler get_info hands the management wrapper, one key at a time
 async fn single_info(
-    database: &Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
     server: &ServerState,
@@ -139,7 +139,7 @@ fn management_call(source_key: Option<&UserAPIKeyAuth>) -> ManagementCall<'_> {
 
 // the database handle, team lookup and spend read, built with the tracker the server drains at shutdown
 fn request_sources(
-    database: &Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
     durations: &Arc<OwnedDurations>,
 ) -> Result<(Arc<PostgresStore>, TeamLookup, DatabaseSpend), KeyInfoError> {
@@ -169,7 +169,7 @@ enum KeyInfoLookup<'request> {
 }
 
 async fn outcome(
-    database: &Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
     lookup: KeyInfoLookup<'_>,
@@ -247,7 +247,7 @@ async fn post_info_v2(
         Err(error) => return validation_error(&error.to_string()),
     };
     match outcome(
-        &state.database,
+        state.database.as_ref(),
         &tasks,
         &auth,
         KeyInfoLookup::Batch(&request),
