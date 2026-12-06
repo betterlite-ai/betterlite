@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
-use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_auth::sso_resolution::sso_field_env_vars;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -16,8 +15,8 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::env_value_codec::decrypt_env;
 use betterlite_server_management::sso_settings_routes::state::{
-    ConfigOverlayPort, ConfigOverlayPortError, EnvironmentVariablesStore, SharedRuntimeEnvironment,
-    SsoEnvironment, SsoSettingsDatabase, SsoSettingsState, SsoSettingsWriter,
+    ConfigOverlayPort, ConfigOverlayPortError, SharedRuntimeEnvironment, SsoSettingsDatabase,
+    SsoSettingsState,
 };
 use betterlite_server_management::sso_settings_routes::{
     GET_SSO_SETTINGS_PATH, UPDATE_SSO_SETTINGS_PATH, routes,
@@ -69,15 +68,15 @@ fn seeded(call: &Call) -> Result<Seeded, Box<HelperError>> {
     let environment_variables = Arc::new(FakeEnvironmentVariables::new(environment_row(
         &call.environment_variables,
     )?));
-    let rows: Arc<dyn SsoSettingsRows> = Arc::clone(&sso);
-    let writer: Arc<dyn SsoSettingsWriter> = Arc::clone(&sso);
-    let variables: Arc<dyn EnvironmentVariablesStore> = Arc::clone(&environment_variables);
+    let rows = Arc::clone(&sso);
+    let writer = Arc::clone(&sso);
+    let variables = Arc::clone(&environment_variables);
     let database = call.database.then(|| SsoSettingsDatabase {
         rows,
         writer,
         environment_variables: variables,
     });
-    let environment: Arc<dyn SsoEnvironment> = Arc::clone(&runtime);
+    let environment = Arc::clone(&runtime);
     let state = SsoSettingsState {
         database,
         cipher: Arc::clone(&db_cipher),

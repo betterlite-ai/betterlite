@@ -1,4 +1,3 @@
-import json
 import sys
 import types
 from collections.abc import Awaitable, Callable
@@ -88,7 +87,7 @@ class SsoTable:
 
     async def upsert(self, *, where: dict[str, str], data: dict[str, dict[str, str]]) -> SsoRow:
         del where
-        self.row = SsoRow(json.loads(data["create"]["sso_settings"]))
+        self.row = SsoRow(BODY.validate_json(data["create"]["sso_settings"]))
         return self.row
 
 
@@ -130,13 +129,11 @@ class ProxyConfig:
         self.reload_error = reload_error
 
     async def get_config(self) -> dict[str, JsonValue]:
-        match self.reload_error:
-            case None:
-                return {}
-            case "database_unavailable":
-                raise httpx.ConnectError("database unavailable")
-            case "other":
-                raise RuntimeError("the config could not be reloaded")
+        if self.reload_error is None:
+            return {}
+        if self.reload_error == "database_unavailable":
+            raise httpx.ConnectError("database unavailable")
+        raise RuntimeError("the config could not be reloaded")
 
     def _encrypt_env_variables(
         self, environment_variables: dict[str, JsonValue]
@@ -226,8 +223,14 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
     del request
     if PrismaDBExceptionHandler.is_database_service_unavailable_error_in_chain(exc):
         unavailable = PrismaDBExceptionHandler.service_unavailable_proxy_exception(exc)
+        error_fields: dict[str, JsonValue] = {
+            "message": unavailable.message,
+            "type": unavailable.type,
+            "param": unavailable.param,
+            "code": unavailable.code,
+        }
         return JSONResponse(
-            status_code=int(unavailable.code), content={"error": unavailable.to_dict()}
+            status_code=int(unavailable.code), content={"error": error_fields}
         )
     return JSONResponse(
         status_code=500,
