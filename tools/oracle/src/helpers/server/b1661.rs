@@ -61,11 +61,13 @@ async fn answer(call: &Call) -> HelperResult {
     let environment_variables = Arc::new(FakeEnvironmentVariables::new(environment_row(
         &call.environment_variables,
     )?));
+    let rows: Arc<dyn SsoSettingsRows> = Arc::clone(&sso);
+    let writer: Arc<dyn SsoSettingsWriter> = Arc::clone(&sso);
+    let variables: Arc<dyn EnvironmentVariablesStore> = Arc::clone(&environment_variables);
     let database = call.database.then(|| SsoSettingsDatabase {
-        rows: Arc::clone(&sso) as Arc<dyn SsoSettingsRows>,
-        writer: Arc::clone(&sso) as Arc<dyn SsoSettingsWriter>,
-        environment_variables: Arc::clone(&environment_variables)
-            as Arc<dyn EnvironmentVariablesStore>,
+        rows,
+        writer,
+        environment_variables: variables,
     });
     let environment: Arc<dyn SsoEnvironment> = Arc::clone(&runtime);
     let state = SsoSettingsState {
