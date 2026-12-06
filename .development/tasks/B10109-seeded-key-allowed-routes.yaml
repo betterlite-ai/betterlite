@@ -61,7 +61,7 @@ deviations: []
 out_of_scope:
 - The route check (B883), the model grant checks (B886) and key authentication (B052). This task only seeds the fixture and adds the cases.
 - tools/postgres-fixture/fixtures/baseline.sql stays byte for byte, since betterlite-db's identity tests pin it.
-- The organization model denial case and organization seed rows: B10110.
+- The organization model denial case and the organization seed rows, which B10110 adds.
 pitfalls:
 - Every case seeds through KeyRow, so the new field defaults to an empty list and an older case needs no change.
 - allowed_routes, access_group_ids, LiteLLM_BudgetTable.allowed_models and LiteLLM_ProjectTable exist only in the pinned schema. A bare FixtureSeed through provision_with_name_generator still gets the baseline, and crate tests seed keys that way, so write those columns and rows only for a row that sets them, and provision fixture tests that set them through provision_pinned_sync.
