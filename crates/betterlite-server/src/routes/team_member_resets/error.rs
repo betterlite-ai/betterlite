@@ -8,8 +8,7 @@ use betterlite_server_management::team_member_resets::error::ResetError;
 
 use crate::error_handlers::request::failure_facts;
 
-// What a handler can fail with before the route renders it: the reset's own errors and the
-// management default auth, which the wrapper builds before the handler body runs.
+// What a handler can fail with before the route renders it: the reset's own errors and the management default auth, which the wrapper builds before the handler body runs.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ResetRouteError {
     #[error(transparent)]
@@ -65,8 +64,7 @@ fn render_lookup(error: &TeamLookupError) -> Response {
     }
 }
 
-// FastAPI's handlers render HTTPException(detail=...) as {"detail": <detail unchanged>};
-// a dependency failure with no HTTP status keeps the gateway's plain 500.
+// FastAPI's handlers render HTTPException(detail=...) as {"detail": <detail unchanged>}; a dependency failure with no HTTP status keeps the gateway's plain 500.
 #[cfg_attr(test, mutants::skip)]
 fn detail(status: Option<u16>, object: bool, message: String) -> Response {
     let Some(status) = status else {

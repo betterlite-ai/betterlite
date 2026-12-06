@@ -8,8 +8,7 @@ pub const NOT_A_FLOAT: &str = "reset_to must be a float";
 pub const NOT_FINITE: &str = "reset_to must be a finite number >= 0";
 pub const SPEND_RESET_UNAVAILABLE: &str = "Spend was reset in the database, but Redis is unreachable and still holds the pre-reset counter. Retry once Redis is reachable.";
 
-// The errors the two resets raise: LiteLLM's HTTPException details, the lookup's own exception, and
-// the plain dependency failures B003 renders as a 500.
+// The errors the two resets raise: LiteLLM's HTTPException details, the lookup's own exception, and the plain dependency failures B003 renders as a 500.
 #[derive(Debug, thiserror::Error)]
 pub enum ResetError {
     #[error("{NO_DATABASE}")]
@@ -36,8 +35,7 @@ pub enum ResetError {
 }
 
 impl ResetError {
-    // the status of an HTTPException LiteLLM raises here; None is a dependency exception whose
-    // rendering belongs to B003, and the team lookup re-raises its own exception before this
+    // the status of an HTTPException LiteLLM raises here; None is a dependency exception whose rendering belongs to B003, and the team lookup re-raises its own exception before this
     #[must_use]
     pub const fn status(&self) -> Option<u16> {
         match self {

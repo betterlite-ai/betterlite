@@ -109,8 +109,7 @@ fn wall_clock() -> f64 {
         .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
 }
 
-// Without a pubsub endpoint the transport only evicts this process's copies, the same local half
-// LiteLLM's evict_and_broadcast runs before it publishes.
+// Without a pubsub endpoint the transport only evicts this process's copies, the same local half LiteLLM's evict_and_broadcast runs before it publishes.
 struct LocalBroadcast;
 
 #[async_trait]

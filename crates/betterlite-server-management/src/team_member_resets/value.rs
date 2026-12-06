@@ -5,8 +5,7 @@ use rust_decimal::Decimal;
 
 use super::error::{NOT_A_FLOAT, NOT_FINITE, ResetError};
 
-// The target as the two callers hand it over: the HTTP request model's amount, or the helper's raw
-// JSON value, where Python's bool is an int and a bare float can be nonfinite.
+// The target as the two callers hand it over: the HTTP request model's amount, or the helper's raw JSON value, where Python's bool is an int and a bare float can be nonfinite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetTarget {
     Number(Decimal),
