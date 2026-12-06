@@ -1,0 +1,36 @@
+name: team-lists-legacy-memberships-and-keys
+config: |
+  # B813 legacy reads memberships once and keys once per team
+  general_settings:
+    master_key: oracle-b813-legacy-rows
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    memberships: [{user_id: u1, team_id: team-z}]
+    keys:
+      - {token: sk-b813-key-z, user_id: u1, team_id: team-z}
+      - {token: sk-b813-key-a, user_id: u1, team_id: team-a}
+    teams:
+      - {team_id: team-z, team_alias: z}
+      - {team_id: team-a, team_alias: a}
+steps:
+  - request:
+      method: GET
+      path: /team/list
+      headers: {authorization: Bearer oracle-b813-legacy-rows}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /0/keys/0/created_at, why: each peer stamps the key with its own clock}
+        - {pointer: /0/keys/0/updated_at, why: each peer stamps the key with its own clock}
+        - {pointer: /1/keys/0/created_at, why: each peer stamps the key with its own clock}
+        - {pointer: /1/keys/0/updated_at, why: each peer stamps the key with its own clock}

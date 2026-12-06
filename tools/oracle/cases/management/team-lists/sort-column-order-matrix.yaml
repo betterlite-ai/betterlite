@@ -1,0 +1,110 @@
+name: team-lists-sort-column-order-matrix
+config: |
+  # B813 sort columns and order fallbacks
+  general_settings:
+    master_key: oracle-b813-sort-matrix
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: team-1, team_alias: b}
+      - {team_id: team-2, team_alias: a}
+      - {team_id: team-3, team_alias: c}
+steps:
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=team_alias&sort_order=asc
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=team_alias&sort_order=DESC
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=team_alias&sort_order=%20desc
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=team_id&sort_order=desc
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=budget&sort_order=asc
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?sort_by=created_at&sort_order=asc
+      headers: {authorization: Bearer oracle-b813-sort-matrix}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/1/updated_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/2/updated_at, why: each peer stamps the row with its own clock}

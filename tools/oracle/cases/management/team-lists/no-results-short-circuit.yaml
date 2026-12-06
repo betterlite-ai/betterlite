@@ -1,0 +1,45 @@
+name: team-lists-no-results-short-circuit
+config: |
+  # B813 no-results sentinel skips later queries
+  general_settings:
+    master_key: oracle-b813-no-results
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys: [{token: sk-b813-empty-user, user_id: u1, role: internal_user}]
+    teams:
+      - {team_id: team-1, team_alias: One}
+      - {team_id: team-2, team_alias: Two}
+steps:
+  - request:
+      method: GET
+      path: /v2/team/list?page=3&page_size=7
+      headers: {authorization: Bearer sk-b813-empty-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?page=3&page_size=7
+      headers: {authorization: Bearer oracle-b813-no-results}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?team_id=team-1
+      headers: {authorization: Bearer sk-b813-empty-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
