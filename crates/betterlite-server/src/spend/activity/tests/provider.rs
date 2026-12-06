@@ -39,6 +39,24 @@ fn an_api_base_names_the_provider_of_a_bare_unknown_model() {
 }
 
 #[test]
+fn an_api_base_names_its_endpoint_before_a_known_model_name() {
+    let deployments = live(
+        ProxySelection::default(),
+        vec![deployment_spec(
+            "m1",
+            &[
+                ("model", text("gpt-4o")),
+                ("api_base", text("https://api.together.xyz/v1")),
+            ],
+        )],
+    );
+    assert_eq!(
+        deployments.provider_for("m1").unwrap().as_deref(),
+        Some("together_ai")
+    );
+}
+
+#[test]
 fn a_declared_custom_provider_is_resolved_through_the_resolution() {
     let deployments = live(
         ProxySelection::default(),
