@@ -1,9 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_prefetch::permission::store::{BoundedPermissionStore, PermissionTable};
 use betterlite_auth::auth_read::table::ReadContext;
-use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup, TeamRequest, TeamSource};
+use betterlite_auth::auth_team_lookup::lookup::{
+    TeamDatabase, TeamLookup, TeamRequest, TeamSource,
+};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
@@ -13,7 +16,6 @@ use betterlite_auth::membership_load::index::SharedMembershipIndex;
 use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::membership_load::rows::DatabaseTeamMembership;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
@@ -130,9 +132,9 @@ fn membership_lookup(
             }),
             tasks: tasks.clone(),
         })),
-        index: Arc::new(SharedMembershipIndex::new(Arc::new(
-            MembershipInflight::<MembershipLoad>::default(),
-        ))),
+        index: Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
+            MembershipLoad,
+        >::default()))),
         tasks,
     }
 }
@@ -274,10 +276,7 @@ impl AvailableReads for LiveDeps {
             writer_db: None,
             use_writer: false,
         };
-        repository
-            .find_by_id(user_id)
-            .await
-            .map_err(|_error| ())
+        repository.find_by_id(user_id).await.map_err(|_error| ())
     }
 
     async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ()> {

@@ -42,20 +42,14 @@ where
             ));
         }
     };
-    let Some(member) = team
-        .fields
-        .base
-        .members_with_roles
-        .iter()
-        .find(|member| {
-            let by_id = member.base.user_id.as_deref() == Some(user_id);
-            // an email match needs the caller's email too; a stored null email is not a match
-            let by_email = request
-                .caller_user_email
-                .is_some_and(|email| member.base.user_email.as_deref() == Some(email));
-            by_id || by_email
-        })
-    else {
+    let Some(member) = team.fields.base.members_with_roles.iter().find(|member| {
+        let by_id = member.base.user_id.as_deref() == Some(user_id);
+        // an email match needs the caller's email too; a stored null email is not a match
+        let by_email = request
+            .caller_user_email
+            .is_some_and(|email| member.base.user_email.as_deref() == Some(email));
+        by_id || by_email
+    }) else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
             error::not_a_member(user_id, request.team_id),

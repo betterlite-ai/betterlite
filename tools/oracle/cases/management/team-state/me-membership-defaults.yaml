@@ -1,0 +1,45 @@
+name: team-state-me-membership-defaults
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: default_user_id, user_email: admin@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Alpha}
+      - {team_id: team-c, team_alias: Gamma}
+    memberships:
+      - {user_id: default_user_id, team_id: team-c}
+    scim:
+      users:
+        - {user_id: default_user_id, teams: []}
+      teams:
+        - {team_id: team-a, members: [default_user_id], members_with_roles: [{user_id: default_user_id, role: admin}]}
+        - {team_id: team-c, members: [default_user_id], members_with_roles: [{user_id: default_user_id, role: user}]}
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: /team/team-a/members/me
+          headers: {authorization: Bearer sk-oracle-master}
+          body: null
+        compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    - http:
+        request:
+          method: GET
+          path: /team/team-c/members/me
+          headers: {authorization: Bearer sk-oracle-master}
+          body: null
+        compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
