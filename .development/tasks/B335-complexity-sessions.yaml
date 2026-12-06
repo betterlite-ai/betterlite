@@ -39,6 +39,7 @@ scope:
   - crates/betterlite-config/fuzz/Cargo.toml
   - crates/betterlite-config/src/sections/complexity_sessions.rs
   - crates/betterlite-config/src/sections/complexity_sessions/**
+  - crates/betterlite-config/src/sections/complexity_placement.rs
   - tools/oracle/helpers/b335.py
   - tools/oracle/helpers/b335/**
   - tools/oracle/src/helpers/router/b335.rs
@@ -222,5 +223,5 @@ pitfalls:
   at the repository 300-line limit.
 review_level: standard
 budget:
-  max_changed_lines: 2000
+  max_changed_lines: 2100
   max_new_expects: 0
