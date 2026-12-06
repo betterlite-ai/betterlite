@@ -139,8 +139,8 @@ pub(super) fn gemini_query_params(
     api_key: &SecretString,
 ) -> IndexMap<String, String> {
     let mut params = IndexMap::new();
-    if let Some(query) = query {
-        for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+    if let Some(query_text) = query {
+        for (name, value) in form_urlencoded::parse(query_text.as_bytes()) {
             params.insert(name.into_owned(), value.into_owned());
         }
     }

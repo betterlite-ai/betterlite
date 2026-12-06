@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use secrecy::SecretString;
 
 use super::helpers::{
@@ -11,9 +12,9 @@ use super::helpers::{
     gemini_query_params, is_url_streaming, provider_target,
 };
 use super::ports::QueryRouteParams;
-use super::router::{CommonRoutesDeps, route_params};
+use super::router::CommonRoutesDeps;
 use crate::passthrough_openai_routes::helpers::internal_error;
-use crate::passthrough_openai_routes::ports::RouteCall;
+use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
 // gemini_proxy_route: the caller's key authenticates through B052 before the upstream key is read
 pub(super) async fn gemini_route(
@@ -21,11 +22,7 @@ pub(super) async fn gemini_route(
     Path(endpoint): Path<String>,
     mut request: Request,
 ) -> Response {
-    let auth_value = match gemini_caller_key(&request) {
-        Some(key) => SecretString::from(format!("Bearer {key}")),
-        None => SecretString::from("Bearer None".to_owned()),
-    };
-    let key = match deps.key_auth.authenticate(&auth_value, &mut request).await {
+    let key = match authenticate_caller(&deps, &mut request).await {
         Ok(key) => key,
         Err(response) => return response,
     };
@@ -44,13 +41,13 @@ pub(super) async fn gemini_route(
     let query_params = gemini_query_params(request.uri().query(), &api_key);
     let streaming = is_url_streaming(&target);
     let params = QueryRouteParams {
-        route: route_params(
+        route: RouteParams {
             endpoint,
             target,
-            HeaderMap::new(),
-            streaming,
-            Some("gemini".to_owned()),
-        ),
+            custom_headers: HeaderMap::new(),
+            is_streaming_request: streaming,
+            custom_llm_provider: Some("gemini".to_owned()),
+        },
         query_params: Some(query_params),
     };
     deps.gemini_handler
@@ -63,4 +60,16 @@ pub(super) async fn gemini_route(
             },
         )
         .await
+}
+
+// the caller's key in the Bearer form LiteLLM passes, authenticated through B052's port
+async fn authenticate_caller(
+    deps: &CommonRoutesDeps,
+    request: &mut Request,
+) -> Result<UserAPIKeyAuth, Response> {
+    let auth_value = match gemini_caller_key(request) {
+        Some(key) => SecretString::from(format!("Bearer {key}")),
+        None => SecretString::from("Bearer None".to_owned()),
+    };
+    deps.key_auth.authenticate(&auth_value, request).await
 }

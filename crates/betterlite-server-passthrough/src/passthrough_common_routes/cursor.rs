@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -12,8 +13,9 @@ use super::helpers::{
     CURSOR_MISSING_KEY, DEFAULT_CURSOR_BASE, authorization_header, cursor_basic_auth,
     detail_response, environment_base, provider_target,
 };
-use super::router::{CommonRoutesDeps, call_route, route_params};
+use super::router::CommonRoutesDeps;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
+use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
 struct CursorCredential {
     api_key: Option<SecretString>,
@@ -50,24 +52,14 @@ fn cursor_credential(credentials: &[CredentialItem]) -> Option<CursorCredential>
 pub(super) async fn cursor_route(
     State(deps): State<Arc<CommonRoutesDeps>>,
     Path(endpoint): Path<String>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
-    let environment = deps.credentials.environment.as_ref();
-    let mut base = environment_base(environment, "CURSOR_API_BASE", DEFAULT_CURSOR_BASE);
-    let mut api_key = deps.credentials.get_credentials("cursor", None);
-    if api_key.is_none()
-        && let Some(record) = cursor_credential(&deps.cursor_credentials)
-    {
-        api_key = record.api_key;
-        if let Some(api_base) = record.api_base {
-            base = api_base;
-        }
-    }
-    let Some(upstream_key) = api_key else {
-        return detail_response(StatusCode::UNAUTHORIZED, CURSOR_MISSING_KEY);
+    let (base, upstream_key) = match cursor_upstream(&deps) {
+        Ok(upstream) => upstream,
+        Err(response) => return response,
     };
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
@@ -78,6 +70,45 @@ pub(super) async fn cursor_route(
         Ok(headers) => headers,
         Err(response) => return response,
     };
-    let params = route_params(endpoint, target, headers, false, Some("cursor".to_owned()));
-    call_route(deps.handler.as_ref(), params, request, &key).await
+    deps.handler
+        .call_route(
+            RouteParams {
+                endpoint,
+                target,
+                custom_headers: headers,
+                is_streaming_request: false,
+                custom_llm_provider: Some("cursor".to_owned()),
+            },
+            RouteCall {
+                request: &mut request,
+                response: Response::new(Body::empty()),
+                key: &key,
+            },
+        )
+        .await
+}
+
+// the base and upstream key, the first cursor entry filling in what the environment leaves unset
+fn cursor_upstream(deps: &CommonRoutesDeps) -> Result<(String, SecretString), Response> {
+    let mut base = environment_base(
+        deps.credentials.environment.as_ref(),
+        "CURSOR_API_BASE",
+        DEFAULT_CURSOR_BASE,
+    );
+    let mut api_key = deps.credentials.get_credentials("cursor", None);
+    if api_key.is_none()
+        && let Some(record) = cursor_credential(&deps.cursor_credentials)
+    {
+        api_key = record.api_key;
+        if let Some(api_base) = record.api_base {
+            base = api_base;
+        }
+    }
+    match api_key {
+        Some(key) => Ok((base, key)),
+        None => Err(detail_response(
+            StatusCode::UNAUTHORIZED,
+            CURSOR_MISSING_KEY,
+        )),
+    }
 }

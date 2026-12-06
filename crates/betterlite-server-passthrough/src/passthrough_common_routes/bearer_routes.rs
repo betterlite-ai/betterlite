@@ -1,16 +1,20 @@
+use axum::body::Body;
 use axum::extract::Request;
-use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use secrecy::SecretString;
 
 use super::helpers::{
     DEFAULT_COHERE_BASE, DEFAULT_MISTRAL_BASE, DEFAULT_OPENROUTER_BASE, DEFAULT_TYPESAFE_BASE,
     authorization_header, bearer_value, environment_base, is_url_streaming, openrouter_api_root,
     provider_target,
 };
-use super::router::{CommonRoutesDeps, call_route, route_params};
+use super::ports::RequestStreaming;
+use super::router::CommonRoutesDeps;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
+use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
 pub(super) enum BaseJoin {
     Plain,
@@ -83,43 +87,80 @@ pub(super) async fn bearer_route(
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        spec.base_variable,
-        spec.default_base,
-    );
-    let base = match spec.base_join {
-        BaseJoin::Plain => base,
-        BaseJoin::OpenRouterRoot => openrouter_api_root(&base),
-    };
-    let target = match provider_target(deps, &base, &endpoint) {
+    let target = match bearer_target(deps, spec, &endpoint) {
         Ok(target) => target,
         Err(response) => return response,
     };
     let api_key = deps
         .credentials
         .get_credentials(spec.credential_provider, None);
-    let streaming = match spec.streaming {
-        StreamingRule::TargetText => is_url_streaming(&target),
-        StreamingRule::RequestBody => match deps.streaming.is_streaming(&mut request).await {
+    let streaming =
+        match route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await {
             Ok(streaming) => streaming,
             Err(response) => return response,
-        },
-        StreamingRule::Never => false,
-    };
-    let mut headers = match authorization_header(&bearer_value(api_key.as_ref())) {
+        };
+    let headers = match bearer_headers(api_key.as_ref(), spec.content_type) {
         Ok(headers) => headers,
         Err(response) => return response,
     };
-    if let Some(content_type) = spec.content_type {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    }
-    let params = route_params(
-        endpoint,
-        target,
-        headers,
-        streaming,
-        spec.custom_llm_provider.map(str::to_owned),
+    deps.handler
+        .call_route(
+            RouteParams {
+                endpoint,
+                target,
+                custom_headers: headers,
+                is_streaming_request: streaming,
+                custom_llm_provider: spec.custom_llm_provider.map(str::to_owned),
+            },
+            RouteCall {
+                request: &mut request,
+                response: Response::new(Body::empty()),
+                key: &key,
+            },
+        )
+        .await
+}
+
+// the base in its environment variable or the default, joined per the route, then the target URL
+fn bearer_target(
+    deps: &CommonRoutesDeps,
+    spec: &BearerRouteSpec,
+    endpoint: &str,
+) -> Result<String, Response> {
+    let base = environment_base(
+        deps.credentials.environment.as_ref(),
+        spec.base_variable,
+        spec.default_base,
     );
-    call_route(deps.handler.as_ref(), params, request, &key).await
+    let joined_base = match spec.base_join {
+        BaseJoin::Plain => base,
+        BaseJoin::OpenRouterRoot => openrouter_api_root(&base),
+    };
+    provider_target(deps, &joined_base, endpoint)
+}
+
+// the spec's rule: the target text, the request body, or never
+async fn route_streaming(
+    spec: &BearerRouteSpec,
+    target: &str,
+    request: &mut Request,
+    streaming: &dyn RequestStreaming,
+) -> Result<bool, Response> {
+    match spec.streaming {
+        StreamingRule::TargetText => Ok(is_url_streaming(target)),
+        StreamingRule::RequestBody => streaming.is_streaming(request).await,
+        StreamingRule::Never => Ok(false),
+    }
+}
+
+// the provider's bearer header, and the fixed content type on the routes that set one
+fn bearer_headers(
+    api_key: Option<&SecretString>,
+    content_type: Option<&'static str>,
+) -> Result<HeaderMap, Response> {
+    let mut headers = authorization_header(&bearer_value(api_key))?;
+    if let Some(fixed_type) = content_type {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(fixed_type));
+    }
+    Ok(headers)
 }
