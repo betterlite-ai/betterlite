@@ -34,6 +34,7 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
   # internal-user-gets-its-own-key
   - request:
       method: POST
@@ -53,6 +54,7 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
   # internal-user-with-an-unknown-team
   - request:
       method: POST
@@ -84,3 +86,4 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}

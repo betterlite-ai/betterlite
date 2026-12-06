@@ -56,6 +56,7 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
   # service-account-keeps-an-existing-falsey-id
   - request:
       method: POST
@@ -76,6 +77,7 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
   # required-param-policy-runs-after-the-team-read: a proxy admin skips the
   # team key-generation policy, so the existing team is read and the key is
   # minted with a generated service account id and no alias.
@@ -95,4 +97,5 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
         - {pointer: /metadata/service_account_id, why: without an alias each proxy generates its own service account id}
