@@ -7,7 +7,7 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use self::error::OrganizationActivityError;
 use self::scope::{
     ORGANIZATION_ID_FIELD, OrganizationActivityCaller, OrganizationActivityStore,
-    resolve_organization_daily_activity_scope,
+    resolve_daily_activity_scope,
 };
 
 pub mod error;
@@ -29,7 +29,7 @@ pub struct OrganizationActivityQuery {
 }
 
 // everything B3091's get_daily_activity receives for the organization table
-pub struct OrganizationDailyActivityRequest {
+pub struct DailyActivityRequest {
     pub table: DailyActivityTable,
     pub entity_id_field: &'static str,
     pub entity_ids: Option<Vec<String>>,
@@ -53,10 +53,10 @@ pub enum DailyActivityFailure {
 }
 
 // the daily activity page B3091 serves, behind a port so this module stays free of its crate
-pub trait OrganizationDailyActivityService {
+pub trait DailyActivityService {
     fn daily_activity(
         &self,
-        request: OrganizationDailyActivityRequest,
+        request: DailyActivityRequest,
     ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send;
 }
 
@@ -68,7 +68,7 @@ pub async fn organization_daily_activity<S, A>(
 ) -> Result<DailySpendPage, OrganizationActivityError>
 where
     S: OrganizationActivityStore + ?Sized,
-    A: OrganizationDailyActivityService + ?Sized,
+    A: DailyActivityService + ?Sized,
 {
     let Some(store) = database else {
         return Err(OrganizationActivityError::DatabaseNotConnected);
@@ -76,10 +76,8 @@ where
     let organization_ids = split_ids(query.organization_ids.as_deref());
     let exclude_entity_ids =
         split_ids(query.exclude_organization_ids.as_deref()).unwrap_or_default();
-    let scope =
-        resolve_organization_daily_activity_scope(store, caller, organization_ids.as_deref())
-            .await?;
-    let request = OrganizationDailyActivityRequest {
+    let scope = resolve_daily_activity_scope(store, caller, organization_ids.as_deref()).await?;
+    let request = DailyActivityRequest {
         table: DailyActivityTable::Organization,
         entity_id_field: ORGANIZATION_ID_FIELD,
         entity_ids: scope.organization_ids,

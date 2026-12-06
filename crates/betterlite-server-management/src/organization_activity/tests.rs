@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::mem::replace;
 use std::sync::Mutex;
 
 use betterlite_analytics::daily_metrics::DailySpendMetadata;
@@ -10,30 +11,21 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::postgres_store::errors::DbError;
 
 use super::DailyActivityFailure;
+use super::DailyActivityRequest;
+use super::DailyActivityService;
 use super::OrganizationActivityQuery;
-use super::OrganizationDailyActivityRequest;
-use super::OrganizationDailyActivityService;
 use super::error::OrganizationActivityError;
-use super::error::forbidden_detail;
 use super::organization_daily_activity;
 use super::query::decode;
 use super::scope::{
     OrganizationActivityCaller, OrganizationActivityStore, OrganizationMembershipRow,
-    OrganizationMetadataRow, resolve_organization_daily_activity_scope,
+    OrganizationMetadataRow, resolve_daily_activity_scope,
 };
 use super::split_ids;
 
-#[derive(Clone, Copy)]
-enum ScopeOutcome {
-    Rows,
-    Fault,
-}
-
 struct FakeStore {
-    memberships: Mutex<ScopeOutcome>,
-    organizations: Mutex<ScopeOutcome>,
-    membership_rows: Mutex<Vec<OrganizationMembershipRow>>,
-    organization_rows: Mutex<Vec<OrganizationMetadataRow>>,
+    membership_read: Mutex<Result<Vec<OrganizationMembershipRow>, OrganizationActivityError>>,
+    organization_read: Mutex<Result<Vec<OrganizationMetadataRow>, OrganizationActivityError>>,
     calls: Mutex<Vec<StoreCall>>,
 }
 
@@ -46,49 +38,79 @@ enum StoreCall {
 impl FakeStore {
     const fn new() -> Self {
         Self {
-            memberships: Mutex::new(ScopeOutcome::Rows),
-            organizations: Mutex::new(ScopeOutcome::Rows),
-            membership_rows: Mutex::new(Vec::new()),
-            organization_rows: Mutex::new(Vec::new()),
+            membership_read: Mutex::new(Ok(Vec::new())),
+            organization_read: Mutex::new(Ok(Vec::new())),
             calls: Mutex::new(Vec::new()),
         }
     }
 
-    fn with_memberships(self, memberships: &[(&str, Option<&str>)]) -> Self {
-        *self.membership_rows.lock().unwrap() = memberships
-            .iter()
-            .map(|(organization_id, user_role)| OrganizationMembershipRow {
+    fn with_rows(
+        self,
+        memberships: &[(&str, Option<&str>)],
+        organizations: &[(&str, Option<&str>)],
+    ) -> Self {
+        let mut membership_rows = Vec::new();
+        for (organization_id, user_role) in memberships {
+            membership_rows.push(OrganizationMembershipRow {
                 organization_id: (*organization_id).to_owned(),
                 user_role: (*user_role).map(str::to_owned),
-            })
-            .collect();
-        self
-    }
-
-    fn with_organizations(self, organizations: &[(&str, Option<&str>)]) -> Self {
-        *self.organization_rows.lock().unwrap() = organizations
-            .iter()
-            .map(
-                |(organization_id, organization_alias)| OrganizationMetadataRow {
-                    organization_id: Some((*organization_id).to_owned()),
-                    organization_alias: (*organization_alias).map(str::to_owned),
-                },
-            )
-            .collect();
+            });
+        }
+        *self.membership_read.lock().unwrap() = Ok(membership_rows);
+        let mut organization_rows = Vec::new();
+        for (organization_id, organization_alias) in organizations {
+            organization_rows.push(OrganizationMetadataRow {
+                organization_id: Some((*organization_id).to_owned()),
+                organization_alias: (*organization_alias).map(str::to_owned),
+            });
+        }
+        *self.organization_read.lock().unwrap() = Ok(organization_rows);
         self
     }
 
     fn fail_memberships(&self) {
-        *self.memberships.lock().unwrap() = ScopeOutcome::Fault;
+        *self.membership_read.lock().unwrap() =
+            Err(OrganizationActivityError::Database(DbError::NoDbConnected));
     }
 
     fn fail_organizations(&self) {
-        *self.organizations.lock().unwrap() = ScopeOutcome::Fault;
+        *self.organization_read.lock().unwrap() = Err(OrganizationActivityError::Organizations(
+            DbError::NoDbConnected,
+        ));
+    }
+
+    fn record(&self, call: StoreCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn read_memberships(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<OrganizationMembershipRow>, OrganizationActivityError> {
+        self.record(StoreCall::Memberships(user_id.to_owned()));
+        take(&self.membership_read)
+    }
+
+    fn read_organizations(
+        &self,
+        organization_ids: Option<&[String]>,
+    ) -> Result<Vec<OrganizationMetadataRow>, OrganizationActivityError> {
+        self.record(StoreCall::Organizations(
+            organization_ids.map(<[String]>::to_vec),
+        ));
+        take(&self.organization_read)
     }
 
     fn calls(&self) -> Vec<StoreCall> {
         self.calls.lock().unwrap().clone()
     }
+}
+
+fn take<Row>(
+    slot: &Mutex<Result<Vec<Row>, OrganizationActivityError>>,
+) -> Result<Vec<Row>, OrganizationActivityError> {
+    let mut guard = slot.lock().unwrap();
+    replace(&mut *guard, Ok(Vec::new()))
 }
 
 impl OrganizationActivityStore for FakeStore {
@@ -97,15 +119,7 @@ impl OrganizationActivityStore for FakeStore {
         user_id: &str,
     ) -> impl Future<Output = Result<Vec<OrganizationMembershipRow>, OrganizationActivityError>> + Send
     {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(StoreCall::Memberships(user_id.to_owned()));
-        let outcome = match *self.memberships.lock().unwrap() {
-            ScopeOutcome::Rows => Ok(self.membership_rows.lock().unwrap().clone()),
-            ScopeOutcome::Fault => Err(OrganizationActivityError::Database(DbError::NoDbConnected)),
-        };
-        ready(outcome)
+        ready(self.read_memberships(user_id))
     }
 
     fn organizations(
@@ -113,16 +127,7 @@ impl OrganizationActivityStore for FakeStore {
         organization_ids: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<OrganizationMetadataRow>, OrganizationActivityError>> + Send
     {
-        self.calls.lock().unwrap().push(StoreCall::Organizations(
-            organization_ids.map(<[String]>::to_vec),
-        ));
-        let outcome = match *self.organizations.lock().unwrap() {
-            ScopeOutcome::Rows => Ok(self.organization_rows.lock().unwrap().clone()),
-            ScopeOutcome::Fault => Err(OrganizationActivityError::Organizations(
-                DbError::NoDbConnected,
-            )),
-        };
-        ready(outcome)
+        ready(self.read_organizations(organization_ids))
     }
 }
 
@@ -135,7 +140,7 @@ enum ActivityOutcome {
 
 struct FakeActivity {
     outcome: ActivityOutcome,
-    calls: Mutex<Vec<OrganizationDailyActivityRequest>>,
+    calls: Mutex<Vec<DailyActivityRequest>>,
 }
 
 impl FakeActivity {
@@ -151,10 +156,10 @@ impl FakeActivity {
     }
 }
 
-impl OrganizationDailyActivityService for FakeActivity {
+impl DailyActivityService for FakeActivity {
     fn daily_activity(
         &self,
-        request: OrganizationDailyActivityRequest,
+        request: DailyActivityRequest,
     ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send {
         self.calls.lock().unwrap().push(request);
         let outcome = match self.outcome {
@@ -259,8 +264,7 @@ async fn query_defaults_and_passthrough() {
 
     let raw = "organization_ids=org-a&exclude_organization_ids=org-b&start_date=2025-01-02&end_date=2025-01-03&model=gpt-4o&api_key=sk-test&page=7&page_size=3";
     let query = decode(Some(raw)).unwrap();
-    // pydantic's int parsing: underscores, a sign, and a zero fraction are ints; a heavy fraction, a
-    // dangling underscore or an empty fraction is an int_parsing error
+    // pydantic ints accept underscores, a sign and a zero fraction; everything else is int_parsing
     assert_eq!(decode(Some("page=007")).unwrap().page, 7);
     assert_eq!(decode(Some("page=-7")).unwrap().page, -7);
     assert_eq!(decode(Some("page=%2B7")).unwrap().page, 7);
@@ -279,7 +283,7 @@ async fn query_defaults_and_passthrough() {
     assert_eq!(query.page, 7);
     assert_eq!(query.page_size, 3);
 
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha"))]);
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha"))]);
     let activity = FakeActivity::new(ActivityOutcome::Page);
     let admin = OrganizationActivityCaller {
         user_id: None,
@@ -327,7 +331,7 @@ async fn comma_ids_preserve_spaces_empty_segments_duplicates() {
 
 #[tokio::test]
 async fn admin_view_skips_memberships() {
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha"))]);
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha"))]);
     store.fail_memberships();
     let (result, activity) = run(
         &store,
@@ -344,13 +348,16 @@ async fn admin_view_skips_memberships() {
 
 #[tokio::test]
 async fn only_org_admin_memberships_count() {
-    let store = FakeStore::new().with_memberships(&[
-        ("org-a", Some("org_admin")),
-        ("org-b", Some("internal_user")),
-        ("org-c", None),
-        ("org-d", Some("org_admin")),
-        ("org-e", Some("ORG_ADMIN")),
-    ]);
+    let store = FakeStore::new().with_rows(
+        &[
+            ("org-a", Some("org_admin")),
+            ("org-b", Some("internal_user")),
+            ("org-c", None),
+            ("org-d", Some("org_admin")),
+            ("org-e", Some("ORG_ADMIN")),
+        ],
+        &[],
+    );
     let (result, activity) = run(
         &store,
         user_caller("user-1"),
@@ -376,17 +383,20 @@ async fn only_org_admin_memberships_count() {
 
 #[tokio::test]
 async fn first_foreign_id403_exact_detail() {
-    let store = FakeStore::new()
-        .with_memberships(&[("org-a", Some("org_admin")), ("org-b", Some("org_admin"))]);
+    let store = FakeStore::new().with_rows(
+        &[("org-a", Some("org_admin")), ("org-b", Some("org_admin"))],
+        &[],
+    );
     let mut query = default_query();
     query.organization_ids = Some("org-a,org-b,org-c,org-d".to_owned());
     let (result, activity) = run(&store, user_caller("user-1"), query, ActivityOutcome::Page).await;
-    let OrganizationActivityError::Forbidden { organization_id } = result.unwrap_err() else {
+    let error = result.unwrap_err();
+    let OrganizationActivityError::Forbidden { organization_id } = &error else {
         panic!("expected the first foreign organization to be refused");
     };
-    assert_eq!(organization_id, "org-c");
+    assert_eq!(organization_id.as_str(), "org-c");
     assert_eq!(
-        forbidden_detail(&organization_id),
+        error.to_string(),
         "User is not org_admin for Organization= org-c."
     );
     assert_eq!(
@@ -398,7 +408,7 @@ async fn first_foreign_id403_exact_detail() {
 
 #[tokio::test]
 async fn absent_ids_empty_memberships_never_all() {
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha"))]);
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha"))]);
     let (result, activity) = run(
         &store,
         user_caller("user-1"),
@@ -421,8 +431,8 @@ async fn absent_ids_empty_memberships_never_all() {
 
 #[tokio::test]
 async fn explicit_empty_tuple_helper_scope() {
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha"))]);
-    let scope = resolve_organization_daily_activity_scope(&store, admin_caller(), Some(&[]))
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha"))]);
+    let scope = resolve_daily_activity_scope(&store, admin_caller(), Some(&[]))
         .await
         .unwrap();
     assert_eq!(scope.organization_ids, Some(Vec::new()));
@@ -435,7 +445,7 @@ async fn explicit_empty_tuple_helper_scope() {
 
 #[tokio::test]
 async fn admin_absent_ids_all_rows() {
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha")), ("org-b", None)]);
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha")), ("org-b", None)]);
     let (result, activity) = run(
         &store,
         admin_caller(),
@@ -457,7 +467,7 @@ async fn admin_absent_ids_all_rows() {
 
 #[tokio::test]
 async fn metadata_alias_null_and_missing_row() {
-    let store = FakeStore::new().with_organizations(&[("org-a", Some("Alpha")), ("org-b", None)]);
+    let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha")), ("org-b", None)]);
     let mut query = default_query();
     query.organization_ids = Some("org-a,org-b,org-missing".to_owned());
     let (result, activity) = run(&store, admin_caller(), query, ActivityOutcome::Page).await;
@@ -481,9 +491,10 @@ async fn metadata_alias_null_and_missing_row() {
 #[tokio::test]
 async fn activity_table_entity_exclusions_and_pagination() {
     // the caller administers org-b too, so the explicit tuple, not the membership tuple, is the scope
-    let store = FakeStore::new()
-        .with_memberships(&[("org-a", Some("org_admin")), ("org-b", Some("org_admin"))])
-        .with_organizations(&[("org-a", Some("One"))]);
+    let store = FakeStore::new().with_rows(
+        &[("org-a", Some("org_admin")), ("org-b", Some("org_admin"))],
+        &[("org-a", Some("One"))],
+    );
     let mut query = default_query();
     query.organization_ids = Some("org-a".to_owned());
     query.exclude_organization_ids = Some("org-x, org-y,,".to_owned());
@@ -517,59 +528,64 @@ async fn activity_table_entity_exclusions_and_pagination() {
 
 #[tokio::test]
 async fn repository_and_activity_errors_propagate() {
-    let store = FakeStore::new();
-    store.fail_organizations();
-    let error = error_of(
-        &store,
+    let organizations_store = FakeStore::new();
+    organizations_store.fail_organizations();
+    let organizations_error = error_of(
+        &organizations_store,
         admin_caller(),
         default_query(),
         ActivityOutcome::Page,
     )
     .await;
-    assert!(matches!(error, OrganizationActivityError::Organizations(_)));
+    assert!(matches!(
+        organizations_error,
+        OrganizationActivityError::Organizations(_)
+    ));
 
-    let store = FakeStore::new();
-    store.fail_memberships();
-    let error = error_of(
-        &store,
+    let memberships_store = FakeStore::new();
+    memberships_store.fail_memberships();
+    let memberships_error = error_of(
+        &memberships_store,
         user_caller("user-1"),
         default_query(),
         ActivityOutcome::Page,
     )
     .await;
-    assert!(matches!(error, OrganizationActivityError::Database(_)));
+    assert!(matches!(
+        memberships_error,
+        OrganizationActivityError::Database(_)
+    ));
 
-    let store = FakeStore::new();
-    let error = error_of(
-        &store,
+    let activity_store = FakeStore::new();
+    let activity_error = error_of(
+        &activity_store,
         admin_caller(),
         default_query(),
         ActivityOutcome::Failed,
     )
     .await;
     assert!(matches!(
-        error,
+        activity_error,
         OrganizationActivityError::Activity(DailyActivityFailure::Failed { .. })
     ));
 
-    let error = error_of(
-        &store,
+    let invalid_date_error = error_of(
+        &activity_store,
         admin_caller(),
         default_query(),
         ActivityOutcome::InvalidDate,
     )
     .await;
     assert!(matches!(
-        error,
+        invalid_date_error,
         OrganizationActivityError::Activity(DailyActivityFailure::InvalidDate { .. })
     ));
 }
 
 #[tokio::test]
 async fn membership_revocation_effective_next_request() {
-    let store = FakeStore::new()
-        .with_memberships(&[("org-a", Some("org_admin"))])
-        .with_organizations(&[("org-a", Some("One"))]);
+    let store =
+        FakeStore::new().with_rows(&[("org-a", Some("org_admin"))], &[("org-a", Some("One"))]);
     let activity = FakeActivity::new(ActivityOutcome::Page);
     let mut query = default_query();
     query.organization_ids = Some("org-a".to_owned());
@@ -577,12 +593,17 @@ async fn membership_revocation_effective_next_request() {
         .await
         .unwrap();
 
-    *store.membership_rows.lock().unwrap() = Vec::new();
-    let mut query = default_query();
-    query.organization_ids = Some("org-a".to_owned());
-    let error = organization_daily_activity(Some(&store), user_caller("user-1"), query, &activity)
-        .await
-        .unwrap_err();
+    *store.membership_read.lock().unwrap() = Ok(Vec::new());
+    let mut revoked_query = default_query();
+    revoked_query.organization_ids = Some("org-a".to_owned());
+    let error = organization_daily_activity(
+        Some(&store),
+        user_caller("user-1"),
+        revoked_query,
+        &activity,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(
         error,
         OrganizationActivityError::Forbidden { organization_id } if organization_id == "org-a"
@@ -591,9 +612,8 @@ async fn membership_revocation_effective_next_request() {
 
 #[tokio::test]
 async fn no_writes() {
-    let store = FakeStore::new()
-        .with_memberships(&[("org-a", Some("org_admin"))])
-        .with_organizations(&[("org-a", Some("One"))]);
+    let store =
+        FakeStore::new().with_rows(&[("org-a", Some("org_admin"))], &[("org-a", Some("One"))]);
     let activity = FakeActivity::new(ActivityOutcome::Page);
     let mut query = default_query();
     query.organization_ids = Some("org-a".to_owned());
@@ -609,6 +629,4 @@ async fn no_writes() {
         ]
     );
     assert_eq!(activity.call_count(), 1);
-    assert_eq!(store.membership_rows.lock().unwrap().len(), 1);
-    assert_eq!(store.organization_rows.lock().unwrap().len(), 1);
 }

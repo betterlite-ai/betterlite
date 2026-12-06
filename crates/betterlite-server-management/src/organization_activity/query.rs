@@ -60,10 +60,11 @@ fn parse_integer(text: &str) -> Option<i64> {
         || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
         |rest| (true, rest),
     );
-    let (whole, fraction) = match unsigned.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (unsigned, None),
-    };
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
     if let Some(decimals) = fraction
         && (decimals.is_empty() || !decimals.bytes().all(|byte| byte == b'0'))
     {

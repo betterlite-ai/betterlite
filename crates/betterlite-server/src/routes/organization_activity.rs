@@ -21,15 +21,14 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
+use betterlite_server_management::organization_activity::DailyActivityRequest;
+use betterlite_server_management::organization_activity::DailyActivityService;
 use betterlite_server_management::organization_activity::OrganizationActivityQuery;
-use betterlite_server_management::organization_activity::OrganizationDailyActivityRequest;
-use betterlite_server_management::organization_activity::OrganizationDailyActivityService;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
-use betterlite_server_management::organization_activity::error::forbidden_detail;
 use betterlite_server_management::organization_activity::organization_daily_activity;
 use betterlite_server_management::organization_activity::query::decode;
 use betterlite_server_management::organization_activity::scope::OrganizationActivityCaller;
-use betterlite_server_management::organization_activity::store::PostgresOrganizationActivityStore;
+use betterlite_server_management::organization_activity::store::PostgresActivityStore;
 use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::pages::metadata::EntityMetadata;
 use betterlite_server_spend::daily_activity::pages::read::DailyActivityPageRequest;
@@ -64,10 +63,7 @@ type SpendRepository<'db> = DailyActivityRepository<
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
-        .route(
-            ORGANIZATION_ACTIVITY_PATH,
-            get(get_organization_daily_activity),
-        )
+        .route(ORGANIZATION_ACTIVITY_PATH, get(daily_activity))
         .with_state(cli_writer_store(state))
 }
 
@@ -84,7 +80,7 @@ struct ValidationBody {
     detail: [ValidationIssue; 1],
 }
 
-async fn get_organization_daily_activity(
+async fn daily_activity(
     State(database): State<Option<Arc<PostgresStore>>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
@@ -120,7 +116,7 @@ async fn respond(
         reader: store.as_ref(),
         availability: &availability,
     };
-    let scope_store = PostgresOrganizationActivityStore { client: prisma };
+    let scope_store = PostgresActivityStore { client: prisma };
     let session = match store.session().await {
         Ok(session) => session,
         Err(error) => {
@@ -166,8 +162,8 @@ fn database_missing() -> Response {
 fn activity_error(error: OrganizationActivityError) -> Response {
     match error {
         OrganizationActivityError::DatabaseNotConnected => database_missing(),
-        OrganizationActivityError::Forbidden { organization_id } => {
-            detail_error(StatusCode::FORBIDDEN, &forbidden_detail(&organization_id))
+        forbidden @ OrganizationActivityError::Forbidden { .. } => {
+            detail_error(StatusCode::FORBIDDEN, &forbidden.to_string())
         }
         OrganizationActivityError::Activity(DailyActivityFailure::InvalidDate { reason }) => {
             detail_error(StatusCode::BAD_REQUEST, &reason)
@@ -207,10 +203,10 @@ struct SpendDailyActivity<'db> {
     repository: &'db SpendRepository<'db>,
 }
 
-impl OrganizationDailyActivityService for SpendDailyActivity<'_> {
+impl DailyActivityService for SpendDailyActivity<'_> {
     fn daily_activity(
         &self,
-        request: OrganizationDailyActivityRequest,
+        request: DailyActivityRequest,
     ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send {
         spend_daily_activity(self.repository, request)
     }
@@ -218,7 +214,7 @@ impl OrganizationDailyActivityService for SpendDailyActivity<'_> {
 
 async fn spend_daily_activity(
     repository: &SpendRepository<'_>,
-    request: OrganizationDailyActivityRequest,
+    request: DailyActivityRequest,
 ) -> Result<DailySpendPage, DailyActivityFailure> {
     let entity_metadata = organization_metadata(&request.organization_metadata);
     let page_request = DailyActivityPageRequest {
@@ -264,10 +260,10 @@ fn organization_metadata(metadata: &BTreeMap<String, Option<String>>) -> EntityM
         .iter()
         .map(|(organization_id, alias)| {
             let mut fields = IndexMap::new();
-            let alias = alias
+            let alias_value = alias
                 .as_ref()
                 .map_or(DecisionJson::Null, |text| DecisionJson::Text(text.clone()));
-            fields.insert(String::from(ORGANIZATION_ALIAS_FIELD), alias);
+            fields.insert(String::from(ORGANIZATION_ALIAS_FIELD), alias_value);
             (organization_id.clone(), fields)
         })
         .collect()

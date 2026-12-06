@@ -25,12 +25,12 @@ impl TableBinding for OrganizationTableBinding {
     const TABLE: &'static str = "LiteLLM_OrganizationTable";
 }
 
-// the two reads resolve_organization_daily_activity_scope performs over the Prisma client
-pub struct PostgresOrganizationActivityStore<'db> {
+// the two reads the scope resolver performs over the Prisma client
+pub struct PostgresActivityStore<'db> {
     pub client: PrismaClient<'db>,
 }
 
-impl OrganizationActivityStore for PostgresOrganizationActivityStore<'_> {
+impl OrganizationActivityStore for PostgresActivityStore<'_> {
     fn memberships(
         &self,
         user_id: &str,
@@ -67,13 +67,17 @@ async fn membership_rows(
     let rows = session
         .query(ORGANIZATION_MEMBERSHIP_SQL, &[&user_id])
         .await
-        .map_err(database_error)?;
+        .map_err(|source| OrganizationActivityError::Database(backend(source)))?;
     rows.iter().map(membership_row).collect()
 }
 
 fn membership_row(row: &Row) -> Result<OrganizationMembershipRow, OrganizationActivityError> {
-    let organization_id: String = row.try_get("organization_id").map_err(database_error)?;
-    let user_role: Option<String> = row.try_get("user_role").map_err(database_error)?;
+    let organization_id: String = row
+        .try_get("organization_id")
+        .map_err(|source| OrganizationActivityError::Database(backend(source)))?;
+    let user_role: Option<String> = row
+        .try_get("user_role")
+        .map_err(|source| OrganizationActivityError::Database(backend(source)))?;
     Ok(OrganizationMembershipRow {
         organization_id,
         user_role,
@@ -117,8 +121,4 @@ async fn organization_rows(
             organization_alias: row.organization_alias,
         })
         .collect())
-}
-
-fn database_error(source: tokio_postgres::Error) -> OrganizationActivityError {
-    OrganizationActivityError::Database(backend(source))
 }

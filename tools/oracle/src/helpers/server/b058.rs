@@ -6,10 +6,9 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
-use betterlite_server_management::organization_activity::error::forbidden_detail;
 use betterlite_server_management::organization_activity::scope::{
     OrganizationActivityCaller, OrganizationActivityStore, OrganizationDailyActivityScope,
-    OrganizationMembershipRow, OrganizationMetadataRow, resolve_organization_daily_activity_scope,
+    OrganizationMembershipRow, OrganizationMetadataRow, resolve_daily_activity_scope,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,7 +68,7 @@ impl Helper for Op {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
-            let answer = runtime.block_on(resolve_organization_daily_activity_scope(
+            let answer = runtime.block_on(resolve_daily_activity_scope(
                 &store,
                 caller,
                 step.organization_ids.as_deref(),
@@ -134,7 +133,7 @@ impl OrganizationActivityStore for Script {
         organization_ids: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<OrganizationMetadataRow>, OrganizationActivityError>> + Send
     {
-        let Some(organization_ids) = organization_ids else {
+        let Some(ids) = organization_ids else {
             self.events
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -142,7 +141,7 @@ impl OrganizationActivityStore for Script {
             return ready(Ok(self.organizations.clone()));
         };
         let mut unique: Vec<&str> = Vec::new();
-        for organization_id in organization_ids {
+        for organization_id in ids {
             if !unique.iter().any(|seen| *seen == organization_id.as_str()) {
                 unique.push(organization_id);
             }
@@ -175,10 +174,10 @@ fn step_answer(
             "error": Value::Null,
             "events": events,
         })),
-        Err(OrganizationActivityError::Forbidden { organization_id }) => Ok(json!({
+        Err(error @ OrganizationActivityError::Forbidden { .. }) => Ok(json!({
             "organization_ids": Value::Null,
             "metadata": {},
-            "error": {"status": 403, "detail": forbidden_detail(&organization_id)},
+            "error": {"status": 403, "detail": error.to_string()},
             "events": events,
         })),
         Err(
@@ -198,12 +197,12 @@ fn metadata_view(metadata: &BTreeMap<String, Option<String>>) -> Value {
     metadata
         .iter()
         .map(|(organization_id, alias)| {
-            let alias = alias
+            let alias_value = alias
                 .as_ref()
                 .map_or(Value::Null, |text| Value::String(text.clone()));
             (
                 organization_id.clone(),
-                json!({"organization_alias": alias}),
+                json!({"organization_alias": alias_value}),
             )
         })
         .collect()

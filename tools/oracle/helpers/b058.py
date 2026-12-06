@@ -131,31 +131,31 @@ async def resolved_step(
         )
     except HTTPException as raised:
         rejection = TypeAdapter(Rejection).validate_python(raised, from_attributes=True)
-        return JSON.validate_python(
-            {
-                "organization_ids": None,
-                "metadata": {},
-                "error": {
-                    "status": rejection.status_code,
-                    "detail": rejection.detail.error,
-                },
-                "events": list(board.events),
-            }
-        )
-    metadata = {
-        organization_id: dict(fields)
-        for organization_id, fields in scope.organization_metadata.items()
-    }
-    return JSON.validate_python(
-        {
-            "organization_ids": (
-                None if scope.organization_ids is None else list(scope.organization_ids)
-            ),
-            "metadata": metadata,
-            "error": None,
-            "events": list(board.events),
+        rejection_events: list[JsonValue] = list[JsonValue](board.events)
+        error: JsonValue = {
+            "status": rejection.status_code,
+            "detail": rejection.detail.error,
         }
-    )
+        empty_metadata: dict[str, JsonValue] = {}
+        rejection_payload: dict[str, JsonValue] = {
+            "organization_ids": None,
+            "metadata": empty_metadata,
+            "error": error,
+            "events": rejection_events,
+        }
+        return JSON.validate_python(rejection_payload)
+    events: list[JsonValue] = list[JsonValue](board.events)
+    organization_ids: list[JsonValue] | None = None
+    if scope.organization_ids is not None:
+        organization_ids = list[JsonValue](scope.organization_ids)
+    metadata_rows: dict[str, dict[str, object]] = dict(scope.organization_metadata)
+    payload: dict[str, JsonValue] = {
+        "organization_ids": organization_ids,
+        "metadata": JSON.validate_python(metadata_rows),
+        "error": None,
+        "events": events,
+    }
+    return JSON.validate_python(payload)
 
 
 async def step_outputs(
@@ -172,4 +172,5 @@ def run(input_value: Call) -> JsonValue:
     board = Board()
     client = FakePrismaClient(board, input_value)
     steps = asyncio.run(step_outputs(input_value, client, board))
-    return JSON.validate_python({"steps": steps})
+    payload: dict[str, JsonValue] = {"steps": steps}
+    return JSON.validate_python(payload)

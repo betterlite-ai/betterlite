@@ -45,9 +45,8 @@ pub trait OrganizationActivityStore {
     ) -> impl Future<Output = Result<Vec<OrganizationMetadataRow>, OrganizationActivityError>> + Send;
 }
 
-// resolve_organization_daily_activity_scope: admins read every organization, everyone else only
-// the organizations their org_admin memberships name; an empty tuple stays an empty scope
-pub async fn resolve_organization_daily_activity_scope<S>(
+// admins read every organization, everyone else only their org_admin memberships; empty stays empty
+pub async fn resolve_daily_activity_scope<S>(
     store: &S,
     caller: OrganizationActivityCaller<'_>,
     organization_ids: Option<&[String]>,
@@ -77,10 +76,10 @@ async fn user_memberships<S>(
 where
     S: OrganizationActivityStore + ?Sized,
 {
-    match user_id {
-        Some(user_id) => store.memberships(user_id).await,
-        None => Ok(Vec::new()),
-    }
+    let Some(caller_id) = user_id else {
+        return Ok(Vec::new());
+    };
+    store.memberships(caller_id).await
 }
 
 fn org_admin_ids(memberships: &[OrganizationMembershipRow]) -> Vec<String> {
@@ -91,8 +90,7 @@ fn org_admin_ids(memberships: &[OrganizationMembershipRow]) -> Vec<String> {
         .collect()
 }
 
-// every explicit id must be administered before any row is read; otherwise an admin's explicit
-// tuple or a non-admin's own admin memberships become the scope, and None stays unrestricted
+// every explicit id must be administered; then the explicit tuple, the membership tuple, or None
 fn resolved_ids(
     admin_view: bool,
     organization_ids: Option<&[String]>,
