@@ -2,7 +2,6 @@ use std::future::Future;
 
 use deadpool_postgres::GenericClient;
 
-use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
 use crate::access_group_read::protocols::records::{
     AccessGroupChanges, AccessGroupRecord, KeyRecord, NewAccessGroup, TeamRecord,
@@ -92,14 +91,14 @@ impl<C: GenericClient + Sync, E: TransactionEffects + ?Sized> WriteSession
         &self,
         access_group_id: &str,
     ) -> Result<Option<AccessGroupRecord>, AccessGroupWriteError> {
-        forward(self.tables.find_by_id(access_group_id)).await
+        Ok(self.tables.find_by_id(access_group_id).await?)
     }
 
     async fn find_by_name(
         &self,
         access_group_name: &str,
     ) -> Result<Option<AccessGroupRecord>, AccessGroupWriteError> {
-        forward(self.tables.find_by_name(access_group_name)).await
+        Ok(self.tables.find_by_name(access_group_name).await?)
     }
 
     async fn require_teams_exist(&self, team_ids: &[String]) -> Result<(), AccessGroupWriteError> {
@@ -112,21 +111,21 @@ impl<C: GenericClient + Sync, E: TransactionEffects + ?Sized> WriteSession
         &self,
         filter: &TeamWhere,
     ) -> Result<Vec<TeamRecord>, AccessGroupWriteError> {
-        forward(self.tables.find_many(filter)).await
+        Ok(self.tables.find_many(filter).await?)
     }
 
     async fn find_keys_carrying(
         &self,
         access_group_id: &str,
     ) -> Result<Vec<KeyRecord>, AccessGroupWriteError> {
-        forward(KeyTable::find_carrying(self.tables, access_group_id)).await
+        Ok(self.tables.find_carrying(access_group_id).await?)
     }
 
     async fn create_group(
         &self,
         new: &NewAccessGroup,
     ) -> Result<AccessGroupRecord, AccessGroupWriteError> {
-        forward(self.tables.create(new)).await
+        Ok(self.tables.create(new).await?)
     }
 
     async fn update_group(
@@ -134,11 +133,11 @@ impl<C: GenericClient + Sync, E: TransactionEffects + ?Sized> WriteSession
         access_group_id: &str,
         changes: &AccessGroupChanges,
     ) -> Result<AccessGroupRecord, AccessGroupWriteError> {
-        forward(self.tables.update(access_group_id, changes)).await
+        Ok(self.tables.update(access_group_id, changes).await?)
     }
 
     async fn delete_group(&self, access_group_id: &str) -> Result<(), AccessGroupWriteError> {
-        forward(self.tables.delete(access_group_id)).await
+        Ok(self.tables.delete(access_group_id).await?)
     }
 
     async fn set_owner_groups(
@@ -216,12 +215,4 @@ pub(crate) fn without_group(groups: Option<&[String]>, access_group_id: &str) ->
         .filter(|id| id.as_str() != access_group_id)
         .cloned()
         .collect()
-}
-
-// B821's table calls all answer with the store's error, so one adapter serves every forwarding method
-async fn forward<T, Operation>(operation: Operation) -> Result<T, AccessGroupWriteError>
-where
-    Operation: Future<Output = Result<T, AccessGroupStoreError>> + Send,
-{
-    operation.await.map_err(AccessGroupWriteError::from)
 }
