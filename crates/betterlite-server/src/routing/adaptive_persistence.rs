@@ -11,7 +11,6 @@ use thiserror::Error;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
-#[cfg(test)]
 mod tests;
 
 // load_state_from_db's find_many; the order only makes the load deterministic across a replica
