@@ -6,8 +6,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
-// LiteLLM's execute_raw statement verbatim: a null or empty models list starts from the
-// all-proxy-models sentinel, and DISTINCT dedupes the concatenated grants inside one UPDATE.
+// LiteLLM's execute_raw statement verbatim: the sentinel for an empty list, DISTINCT dedupe in one UPDATE.
 const APPEND_SQL: &str = r#"UPDATE "LiteLLM_TeamTable"
 SET models = (
   SELECT ARRAY(SELECT DISTINCT unnest(
@@ -23,8 +22,7 @@ const TOUCH_SQL: &str =
 const WRITE_MODELS_SQL: &str = r#"UPDATE "LiteLLM_TeamTable"
     SET models = $2::text[], updated_at = $3::text::timestamp
     WHERE team_id = $1"#;
-// The update Prisma runs re-reads the row with the relations the auth path caches; a null
-// list column arrives empty, as in model_info_scope.
+// The update re-reads the row with the auth path's relations; a null list column arrives empty.
 const REREAD_SQL: &str = r#"SELECT (to_jsonb(found) || jsonb_build_object(
     'admins', COALESCE(to_jsonb(found.admins), '[]'::jsonb),
     'members', COALESCE(to_jsonb(found.members), '[]'::jsonb),
@@ -55,16 +53,11 @@ pub trait TeamModelStore: Send + Sync {
         models: &[String],
     ) -> Result<(), TeamModelStoreError>;
 
-    async fn write_updated_at(
+    // The single update both mutations run: an absent list touches updated_at only.
+    async fn write(
         &self,
         team_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError>;
-
-    async fn write_models(
-        &self,
-        team_id: &str,
-        models: &[String],
+        models: Option<&[String]>,
         now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError>;
 }
@@ -94,37 +87,30 @@ impl TeamModelStore for PostgresTeamModels<'_> {
         Ok(())
     }
 
-    async fn write_updated_at(
+    async fn write(
         &self,
         team_id: &str,
+        models: Option<&[String]>,
         now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
         let client = self.store.session().await?;
-        let stamp = timestamp_text(now);
-        let parameters: [&(dyn ToSql + Sync); 2] = [&team_id, &stamp];
-        let written = client
-            .execute(TOUCH_SQL, &parameters)
-            .await
-            .map_err(backend)?;
-        if written == 0_u64 {
-            return Ok(None);
-        }
-        read_reread(&client, team_id).await
-    }
-
-    async fn write_models(
-        &self,
-        team_id: &str,
-        models: &[String],
-        now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        let client = self.store.session().await?;
-        let stamp = timestamp_text(now);
-        let parameters: [&(dyn ToSql + Sync); 3] = [&team_id, &models, &stamp];
-        let written = client
-            .execute(WRITE_MODELS_SQL, &parameters)
-            .await
-            .map_err(backend)?;
+        let stamp = now.naive_utc().format("%Y-%m-%dT%H:%M:%S%.f").to_string();
+        let written = match models {
+            Some(models) => {
+                let parameters: [&(dyn ToSql + Sync); 3] = [&team_id, &models, &stamp];
+                client
+                    .execute(WRITE_MODELS_SQL, &parameters)
+                    .await
+                    .map_err(backend)?
+            }
+            None => {
+                let parameters: [&(dyn ToSql + Sync); 2] = [&team_id, &stamp];
+                client
+                    .execute(TOUCH_SQL, &parameters)
+                    .await
+                    .map_err(backend)?
+            }
+        };
         if written == 0_u64 {
             return Ok(None);
         }
@@ -146,8 +132,4 @@ async fn read_reread(
     };
     let stored: String = row.try_get(0).map_err(backend)?;
     Ok(TeamRecord::parse(stored.as_bytes())?)
-}
-
-fn timestamp_text(now: DateTime<Utc>) -> String {
-    now.naive_utc().format("%Y-%m-%dT%H:%M:%S%.f").to_string()
 }

@@ -35,7 +35,7 @@ pub async fn append_team_models(
     now: DateTime<Utc>,
 ) -> Result<LiteLLMTeamTable, TeamModelsError> {
     store.append_models(team_id, models).await?;
-    let row = reread_written(store.write_updated_at(team_id, now).await?, team_id)?;
+    let row = reread_written(store.write(team_id, None, now).await?, team_id)?;
     let team = decode_team_record(Some(&row))?.ok_or(TeamRecordError::NotAnObject)?;
     refresh_cached_team(&row, cache).await?;
     Ok(team)
@@ -55,16 +55,15 @@ pub async fn team_model_delete(
     };
     let team = load_team(database, &request.team_id).await?;
     authorize(access, caller, &team).await?;
-    let remaining: Vec<String> = team
-        .fields
-        .base
-        .models
-        .into_iter()
-        .filter(|model| !request.models.contains(model))
-        .collect();
+    let mut remaining = Vec::new();
+    for model in team.fields.base.models {
+        if !request.models.contains(&model) {
+            remaining.push(model);
+        }
+    }
     let row = reread_written(
         database
-            .write_models(&request.team_id, &remaining, now)
+            .write(&request.team_id, Some(remaining.as_slice()), now)
             .await?,
         &request.team_id,
     )?;
