@@ -1,4 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::cost_settings_routes::decode::CostManagementBody;
@@ -193,39 +194,42 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
     );
 }
 
-#[test]
-fn only_a_json_content_type_sends_the_body_through_pydantic_json() {
+#[rstest]
+#[case::json("application/json")]
+#[case::json_with_charset("application/json; charset=utf-8")]
+#[case::mixed_case("Application/JSON")]
+#[case::vendor_json("application/vnd.api+json")]
+fn json_content_types_send_the_body_through_pydantic_json(#[case] content_type: &str) {
     let json = br#"{"openai": 0.2}"#;
-    for content_type in [
-        "application/json",
-        "application/json; charset=utf-8",
-        "Application/JSON",
-        "application/vnd.api+json",
-    ] {
-        assert!(
-            matches!(
-                decode_request_body(json, Some(content_type), Discount),
-                Ok(CostManagementBody::Discount(_))
-            ),
-            "{content_type}"
-        );
-    }
-    for content_type in [
-        None,
-        Some("text/plain"),
-        Some("text/json"),
-        Some("application/xml"),
-    ] {
-        assert_eq!(
-            decode_request_body(json, content_type, Discount),
-            Err(DecodeError::Validation(vec![issue(
-                "dict_type",
-                &["body"],
-                "Input should be a valid dictionary"
-            )])),
-            "{content_type:?}"
-        );
-    }
+    assert!(
+        matches!(
+            decode_request_body(json, Some(content_type), Discount),
+            Ok(CostManagementBody::Discount(_))
+        ),
+        "{content_type}"
+    );
+}
+
+#[rstest]
+#[case::absent(None)]
+#[case::text_plain(Some("text/plain"))]
+#[case::text_json(Some("text/json"))]
+#[case::application_xml(Some("application/xml"))]
+fn other_content_types_leave_the_body_to_pydantic_as_bytes(#[case] content_type: Option<&str>) {
+    let json = br#"{"openai": 0.2}"#;
+    assert_eq!(
+        decode_request_body(json, content_type, Discount),
+        Err(DecodeError::Validation(vec![issue(
+            "dict_type",
+            &["body"],
+            "Input should be a valid dictionary"
+        )])),
+        "{content_type:?}"
+    );
+}
+
+#[test]
+fn non_json_content_type_envelopes_match_pydantic() {
     assert_eq!(
         decode_request_body(br#"{"enabled": true}"#, Some("text/plain"), BlockUnpriced),
         Err(DecodeError::Validation(vec![issue(
@@ -335,20 +339,27 @@ fn switch_parses_pydantic_boolean_forms() {
     assert_switch(&serde_json::json!({"enabled": "0"}), false);
 }
 
+#[rstest]
+#[case::exponent_without_digits("1e")]
+#[case::letters("1eabc")]
+#[case::two_dots("1.2.3")]
+#[case::leading_underscore("_1")]
+#[case::trailing_underscore("1_")]
+fn numeric_text_shape_rules_match_python_float(#[case] text: &str) {
+    let broken = decode(&serde_json::json!({"openai": text}), Discount);
+    assert_eq!(
+        broken,
+        Err(DecodeError::Validation(vec![issue(
+            "float_parsing",
+            &["body", "openai"],
+            "Input should be a valid number, unable to parse string as a number"
+        )])),
+        "{text}"
+    );
+}
+
 #[test]
-fn numeric_text_shape_rules_match_python_float() {
-    for text in ["1e", "1eabc", "1.2.3", "_1", "1_"] {
-        let broken = decode(&serde_json::json!({"openai": text}), Discount);
-        assert_eq!(
-            broken,
-            Err(DecodeError::Validation(vec![issue(
-                "float_parsing",
-                &["body", "openai"],
-                "Input should be a valid number, unable to parse string as a number"
-            )])),
-            "{text}"
-        );
-    }
+fn a_dotted_overflow_is_unrepresentable_money() {
     let overflow = decode(&serde_json::json!({"openai": "1.0e400"}), Discount);
     assert!(
         matches!(overflow, Err(DecodeError::Unrepresentable { .. })),
