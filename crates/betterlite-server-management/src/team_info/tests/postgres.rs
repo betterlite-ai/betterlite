@@ -330,11 +330,15 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
         .expect("the seeded keys read");
     assert_eq!(limited.len(), 1);
     let all = store.keys("t1", None).await.expect("the seeded keys read");
-    let mut tokens: Vec<&str> = Vec::with_capacity(all.len());
-    for key in &all {
-        let token = key.token.as_ref().expect("every seeded key stores a token");
-        tokens.push(token.expose_secret());
-    }
+    let mut tokens: Vec<&str> = all
+        .iter()
+        .map(|key| {
+            key.token
+                .as_ref()
+                .expect("every seeded key stores a token")
+                .expose_secret()
+        })
+        .collect();
     tokens.sort_unstable();
     assert_eq!(tokens, ["tok-aa", "tok-expired", "tok-zz"]);
     assert!(all.iter().all(|key| key.team_id.as_deref() == Some("t1")));

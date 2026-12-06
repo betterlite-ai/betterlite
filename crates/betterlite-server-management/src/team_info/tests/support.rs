@@ -76,13 +76,22 @@ pub(super) fn settings(fields: Option<&str>) -> GeneralSettingsMap {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum StoreCall {
+enum StoreCall {
     Team(String),
     Keys(String, Option<i64>),
-    Memberships(String),
     Budget(String),
     Users(Vec<String>),
     AccessGroups(Vec<String>),
+}
+
+// The recorded calls by port method, so each test reads the one list it checks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Calls {
+    pub(super) team: Vec<String>,
+    pub(super) keys: Vec<(String, Option<i64>)>,
+    pub(super) budget: Vec<String>,
+    pub(super) users: Vec<Vec<String>>,
+    pub(super) access_groups: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -95,7 +104,7 @@ pub(super) struct FakeStore {
     pub(super) budget_fails: bool,
     pub(super) users: Vec<UserRow>,
     pub(super) groups: BTreeMap<String, AccessGroupTable>,
-    calls: Mutex<Vec<StoreCall>>,
+    calls: Mutex<Calls>,
 }
 
 impl FakeStore {
@@ -109,11 +118,11 @@ impl FakeStore {
             budget_fails: false,
             users: Vec::new(),
             groups: BTreeMap::new(),
-            calls: Mutex::new(Vec::new()),
+            calls: Mutex::new(Calls::default()),
         }
     }
 
-    pub(super) fn calls(&self) -> Vec<StoreCall> {
+    pub(super) fn calls(&self) -> Calls {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -121,10 +130,14 @@ impl FakeStore {
     }
 
     fn record(&self, call: StoreCall) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        match call {
+            StoreCall::Team(team_id) => calls.team.push(team_id),
+            StoreCall::Keys(team_id, limit) => calls.keys.push((team_id, limit)),
+            StoreCall::Budget(budget_id) => calls.budget.push(budget_id),
+            StoreCall::Users(ids) => calls.users.push(ids),
+            StoreCall::AccessGroups(ids) => calls.access_groups.push(ids),
+        }
     }
 }
 
@@ -149,9 +162,8 @@ impl TeamInfoStore for FakeStore {
 
     async fn memberships(
         &self,
-        team_id: &str,
+        _team_id: &str,
     ) -> Result<Vec<LiteLLMTeamMembership>, TeamInfoStoreError> {
-        self.record(StoreCall::Memberships(team_id.to_owned()));
         Ok(self.memberships.clone())
     }
 
@@ -266,8 +278,7 @@ impl TeamBudgetPolicy for FixturePolicy {
     }
 }
 
-// The caller, its access port and B801's setting view, bundled so run and run_store stay under five
-// parameters. Copy keeps it cheap to pass into both.
+// The caller, its access port and B801's setting view, bundled so run and run_store stay under five parameters.
 #[derive(Clone, Copy)]
 pub(super) struct Call<'call> {
     pub(super) auth: &'call UserAPIKeyAuth,
@@ -318,20 +329,14 @@ where
 pub(super) fn key_read_limits(store: &FakeStore, team_id: &str) -> Vec<Option<i64>> {
     store
         .calls()
+        .keys
         .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Keys(read_team, limit) => {
-                assert_eq!(
-                    read_team, team_id,
-                    "the key read targets the requested team"
-                );
-                Some(limit)
-            }
-            StoreCall::Team(_)
-            | StoreCall::Memberships(_)
-            | StoreCall::Budget(_)
-            | StoreCall::Users(_)
-            | StoreCall::AccessGroups(_) => None,
+        .map(|(read_team, limit)| {
+            assert_eq!(
+                read_team, team_id,
+                "the key read targets the requested team"
+            );
+            limit
         })
         .collect()
 }
@@ -366,22 +371,6 @@ pub(super) fn member_triples(
                 member.user_email.as_deref(),
                 member.user_alias.as_deref(),
             )
-        })
-        .collect()
-}
-
-// The user ids each hydration query bound, in call order.
-pub(super) fn user_calls(store: &FakeStore) -> Vec<Vec<String>> {
-    store
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Users(ids) => Some(ids),
-            StoreCall::Team(_)
-            | StoreCall::Keys(_, _)
-            | StoreCall::Memberships(_)
-            | StoreCall::Budget(_)
-            | StoreCall::AccessGroups(_) => None,
         })
         .collect()
 }
@@ -450,22 +439,6 @@ pub(super) fn budget_table_id(response: &TeamInfoResponse) -> Option<&str> {
         .team_member_budget_table
         .as_ref()
         .and_then(|table| table.budget.budget_id.as_deref())
-}
-
-// The budget ids the one default-budget lookup asked for, in call order.
-pub(super) fn budget_lookups(store: &FakeStore) -> Vec<String> {
-    store
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            StoreCall::Budget(budget_id) => Some(budget_id),
-            StoreCall::Team(_)
-            | StoreCall::Keys(_, _)
-            | StoreCall::Memberships(_)
-            | StoreCall::Users(_)
-            | StoreCall::AccessGroups(_) => None,
-        })
-        .collect()
 }
 
 pub(super) fn budget_memberships() -> Vec<LiteLLMTeamMembership> {

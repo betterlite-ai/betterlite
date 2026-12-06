@@ -15,10 +15,10 @@ use crate::team_info::response::MemberBudgetSource;
 use crate::team_info::source::{DATABASE_NOT_CONNECTED, UserRow};
 
 use support::{
-    BudgetScenario, Call, FakeStore, FixedSpends, OrgRolesFake, StoreCall, access,
-    access_group_detail_ids, auth, budget, budget_lookups, budget_memberships, budget_store,
-    budget_table_id, data, groups_fixture, key_read_limits, member_triples, run, run_store,
-    serialized_keys, settings, token, user_calls, user_row,
+    BudgetScenario, Call, Calls, FakeStore, FixedSpends, OrgRolesFake, access,
+    access_group_detail_ids, auth, budget, budget_memberships, budget_store, budget_table_id, data,
+    groups_fixture, key_read_limits, member_triples, run, run_store, serialized_keys, settings,
+    token, user_row,
 };
 
 const ADMIN: &str = r#"{"user_role":"proxy_admin","user_id":"admin"}"#;
@@ -63,7 +63,7 @@ async fn missing_team_id() {
         .await
         .expect_err("no team id is a 422");
     assert_eq!(error.failure().status, 422);
-    assert!(store.calls().is_empty());
+    assert_eq!(store.calls(), Calls::default());
     let exception = error.into_proxy_exception();
     assert_eq!(
         exception.message,
@@ -116,7 +116,7 @@ async fn lookup_failure_404(#[case] fails: bool) {
         .await
         .expect_err("a missing or failed team read is a 404");
     assert_eq!(error.failure().status, 404);
-    assert!(store.calls().contains(&StoreCall::Team("t1".to_owned())));
+    assert_eq!(store.calls().team, [String::from("t1")]);
     let exception = error.into_proxy_exception();
     assert_eq!(exception.message, "Team not found, passed team id: t1.");
     assert_eq!(exception.error_type, "auth_error");
@@ -143,7 +143,7 @@ async fn undecodable_team_row_is_400() {
         error.failure().message,
         "Authentication Error, the stored team row is not a JSON object"
     );
-    assert_eq!(store.calls(), vec![StoreCall::Team(String::from("t1"))]);
+    assert_eq!(store.calls().team, [String::from("t1")]);
 }
 
 #[derive(Clone, Copy)]
@@ -383,14 +383,7 @@ async fn key_collection_projection() {
     assert_eq!(serialized[0].team_id.as_deref(), Some("t1"));
     assert_eq!(serialized[0].budget_id.as_deref(), Some("b1"));
     assert_eq!(serialized[1].token.as_deref(), Some("hashed-b"));
-    assert_eq!(
-        store
-            .calls()
-            .into_iter()
-            .filter(|recorded| matches!(recorded, StoreCall::Keys(_, _)))
-            .count(),
-        1
-    );
+    assert_eq!(store.calls().keys.len(), 1);
 }
 
 #[rstest]
@@ -475,7 +468,7 @@ async fn default_budget_found_missing_error(#[case] scenario: BudgetScenario) {
         .iter()
         .map(|budget_id| String::from(*budget_id))
         .collect();
-    assert_eq!(budget_lookups(&store), expected);
+    assert_eq!(store.calls().budget, expected);
     assert_eq!(
         response.team_memberships[0].budget_source,
         scenario.expected_source
@@ -605,11 +598,14 @@ async fn access_groups_are_read_once() {
         .await
         .expect("the team reads");
     assert_eq!(response.team_info.base.team_id, "t1");
-    assert!(store.calls().contains(&StoreCall::AccessGroups(vec![
-        String::from("g2"),
-        String::from("g1"),
-        String::from("g2"),
-    ])));
+    assert_eq!(
+        store.calls().access_groups,
+        [vec![
+            String::from("g2"),
+            String::from("g1"),
+            String::from("g2"),
+        ]]
+    );
 }
 
 #[tokio::test]
@@ -655,12 +651,7 @@ async fn no_access_group_ids_leave_fields_untouched() {
         .expect("the team reads");
     assert!(response.team_info.extra.access_group_details.is_none());
     assert!(response.team_info.extra.access_group_models.is_none());
-    assert!(
-        !store
-            .calls()
-            .iter()
-            .any(|recorded| matches!(recorded, StoreCall::AccessGroups(_)))
-    );
+    assert!(store.calls().access_groups.is_empty());
 }
 
 #[rstest]
@@ -728,7 +719,7 @@ async fn member_hydration_one_query(
         .iter()
         .map(|ids| ids.iter().map(|id| String::from(*id)).collect())
         .collect();
-    assert_eq!(user_calls(&store), expected);
+    assert_eq!(store.calls().users, expected);
 }
 
 #[tokio::test]
