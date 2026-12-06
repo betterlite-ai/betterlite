@@ -94,6 +94,7 @@ fn issue(error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
 
 impl BodyError {
     // a route-level issue for a field the declared model accepted but the route refuses
+    #[must_use]
     pub fn value_error(path: &[&str], message: String) -> Self {
         Self {
             issue_type: "value_error",
