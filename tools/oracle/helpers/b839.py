@@ -121,7 +121,7 @@ async def invoke(
         groups = UpdatePublicModelGroupsRequest(model_groups=call["model_groups"])
         groups_body: JsonValue = BODY.validate_python(await update_public_model_groups(request=groups, user_api_key_dict=caller))  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2789-L2792
         return 200, groups_body
-    links = UpdateUsefulLinksRequest.model_validate({"useful_links": call["useful_links"]})  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/model_management_endpoints.py#L16-L20
+    links = UpdateUsefulLinksRequest.model_validate({"useful_links": call["useful_links"]})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/model_management_endpoints.py#L16-L20
     links_body: JsonValue = BODY.validate_python(await update_useful_links(request=links, user_api_key_dict=caller))  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2876-L2879
     return 200, links_body
 
