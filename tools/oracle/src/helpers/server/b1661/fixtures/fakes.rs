@@ -37,7 +37,7 @@ pub(crate) struct FakeSso {
 }
 
 impl FakeSso {
-    pub(crate) fn new(row: Option<String>) -> Self {
+    pub(crate) const fn new(row: Option<String>) -> Self {
         Self {
             row: Mutex::new(row),
         }
@@ -71,7 +71,7 @@ pub(crate) struct FakeEnvironmentVariables {
 }
 
 impl FakeEnvironmentVariables {
-    pub(crate) fn new(row: Option<JsonData>) -> Self {
+    pub(crate) const fn new(row: Option<JsonData>) -> Self {
         Self {
             row: Mutex::new(row),
         }
