@@ -469,16 +469,6 @@ fn key_hash_record() -> AccessGroupRecord {
     record
 }
 
-fn alias_store(counters: Arc<Counters>) -> FakeNameStore {
-    FakeNameStore {
-        mcp: BTreeMap::new(),
-        agents: BTreeMap::new(),
-        keys: BTreeMap::from([("hash-a".to_owned(), "alias-a".to_owned())]),
-        failure: Failure::None,
-        counters,
-    }
-}
-
 #[tokio::test]
 async fn key_hash_and_alias_projection() {
     let counters = Arc::new(Counters::default());
@@ -488,7 +478,14 @@ async fn key_hash_and_alias_projection() {
         failure: Failure::None,
         counters: Arc::clone(&counters),
     };
-    let state = read_state(Some(db), alias_store(Arc::clone(&counters)));
+    let names = FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::from([("hash-a".to_owned(), "alias-a".to_owned())]),
+        failure: Failure::None,
+        counters: Arc::clone(&counters),
+    };
+    let state = read_state(Some(db), names);
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -541,10 +538,8 @@ async fn enrichment_failure_propagates(#[case] failure: Failure) {
 
 fn failing_database(failure: Failure) -> FakeDatabase {
     FakeDatabase {
-        groups: Vec::new(),
-        teams: Vec::new(),
         failure,
-        counters: Arc::new(Counters::default()),
+        ..database(Vec::new(), Vec::new())
     }
 }
 
