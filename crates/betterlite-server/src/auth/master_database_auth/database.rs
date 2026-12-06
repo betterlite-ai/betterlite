@@ -33,9 +33,6 @@ use crate::state::ServerState;
 
 mod tests;
 
-// The key read runs behind B738's loop gate, one semaphore per runtime, as the lookup's tests compose it.
-const LOOKUP_PERMITS: usize = 8;
-
 // Virtual keys read straight from the configured database until B870's identity store is installed.
 pub(super) struct DatabaseResolver {
     lookups: KeyLookups,
@@ -44,20 +41,28 @@ pub(super) struct DatabaseResolver {
 impl DatabaseResolver {
     pub(super) fn for_state(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
         let store = cli_writer_store(state)?;
-        let deadline = state.config.sections.database_failures.deadline_seconds;
-        let resolver: Arc<dyn MasterKeyResolver> = Arc::new(Self::with_store(store, deadline));
+        let failures = state.config.sections.database_failures;
+        let resolver: Arc<dyn MasterKeyResolver> = Arc::new(Self::with_store(
+            store,
+            failures.max_concurrency,
+            failures.deadline_seconds,
+        ));
         Some(resolver)
     }
 
-    // B738's reader owns the deadline, the gate and the one reconnect retry; this stopgap adds only the source.
-    fn with_store(store: Arc<PostgresStore>, deadline_seconds: f64) -> Self {
+    // B738's reader owns the configured gate, the deadline and the one reconnect retry; this stopgap adds only the source.
+    fn with_store(
+        store: Arc<PostgresStore>,
+        max_concurrency: usize,
+        deadline_seconds: f64,
+    ) -> Self {
         Self {
             lookups: KeyLookups {
                 reader: Some(Arc::new(KeyReader {
                     source: Arc::new(PostgresKeySource { store }),
                     reconnect: None,
                     gate: Arc::new(LoopBoundSemaphore {
-                        value: LOOKUP_PERMITS,
+                        value: max_concurrency,
                         slot: Mutex::new(None),
                     }),
                     tracker: Arc::new(DbLookupStallTracker {

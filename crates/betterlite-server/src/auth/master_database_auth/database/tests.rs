@@ -130,6 +130,7 @@ fn resolver_with(pool: &Pool) -> DatabaseResolver {
         Arc::new(PostgresStore {
             pool: Some(pool.clone()),
         }),
+        25_usize,
         5.0_f64,
     )
 }
@@ -193,7 +194,8 @@ async fn the_unwired_ports_answer_the_lookup() {
 
 #[tokio::test]
 async fn missing_pool_surfaces_a_connect_failure() {
-    let resolver = DatabaseResolver::with_store(Arc::new(PostgresStore { pool: None }), 5.0_f64);
+    let resolver =
+        DatabaseResolver::with_store(Arc::new(PostgresStore { pool: None }), 25_usize, 5.0_f64);
     let failure = resolver
         .resolve("hash-1")
         .await
@@ -212,6 +214,7 @@ async fn a_stalled_pool_is_a_deadline_failure() {
         Arc::new(PostgresStore {
             pool: Some(pool.clone()),
         }),
+        25_usize,
         0.05_f64,
     );
     let failure = resolver
