@@ -311,6 +311,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "claude_plugin_access"
+path = "fuzz_targets/claude_plugin_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "claude_plugin_read"
 path = "fuzz_targets/claude_plugin_read.rs"
 test = false
