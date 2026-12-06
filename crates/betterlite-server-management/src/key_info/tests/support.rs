@@ -55,11 +55,11 @@ pub(super) fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap()
 }
 
-pub(super) fn context<'a>(
-    teams: &'a TeamLookup,
+pub(super) fn context<'lookup>(
+    teams: &'lookup TeamLookup,
     now: DateTime<Utc>,
-    durations: &'a (dyn DurationParser + Sync),
-) -> KeyInfoContext<'a> {
+    durations: &'lookup (dyn DurationParser + Sync),
+) -> KeyInfoContext<'lookup> {
     KeyInfoContext {
         teams,
         now,

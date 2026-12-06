@@ -65,10 +65,10 @@ pub struct KeyInfoResponse {
 }
 
 // the team lookup, request time and duration parser both projections read
-pub struct KeyInfoContext<'a> {
-    pub teams: &'a TeamLookup,
+pub struct KeyInfoContext<'lookup> {
+    pub teams: &'lookup TeamLookup,
     pub now: DateTime<Utc>,
-    pub durations: &'a (dyn DurationParser + Sync),
+    pub durations: &'lookup (dyn DurationParser + Sync),
 }
 
 enum StoredKey {
@@ -241,7 +241,7 @@ pub(super) fn resolved_model_max_budget(
     }
 }
 
-fn status_text(status: KeyStatus) -> &'static str {
+const fn status_text(status: KeyStatus) -> &'static str {
     match status {
         KeyStatus::Active => "active",
         KeyStatus::Expired => "expired",
