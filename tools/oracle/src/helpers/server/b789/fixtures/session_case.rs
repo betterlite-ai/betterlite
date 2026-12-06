@@ -153,11 +153,10 @@ async fn session_step(world: &World, step: &Step, action: SessionAction) -> Help
     let revocation = revocation_for(world, step);
     match action {
         SessionAction::Revoke => {
-            let user_id = step.caller.user_id.as_deref().unwrap_or_default();
             let revoked = revoke_ui_session_keys(
                 &revocation,
                 &caller,
-                user_id,
+                step.caller.user_id.as_deref().unwrap_or_default(),
                 step.keep_hashed_token.as_deref(),
                 step.changed_by.as_deref(),
             )
@@ -173,7 +172,7 @@ async fn session_step(world: &World, step: &Step, action: SessionAction) -> Help
             match logout(&closing, &caller).await {
                 Ok(outcome) => Ok(json!({
                     "function": "logout",
-                    "status": 200,
+                    "status": 200_i32,
                     "body": {"message": outcome.message},
                     "set_cookie": CLEAR_SESSION_COOKIE,
                 })),
@@ -187,7 +186,7 @@ fn change_answer(outcome: Result<ChangePasswordResponse, UiSessionError>) -> Val
     match outcome {
         Ok(answer) => json!({
             "function": "change_password",
-            "status": 200,
+            "status": 200_i32,
             "body": {"user_id": answer.user_id, "message": answer.message},
         }),
         Err(error) => error_answer("change_password", &error),

@@ -196,13 +196,16 @@ impl UiSessionRows for World {
             "session delete",
             format!("delete:{}", hashed_tokens.join(",")),
         )?;
-        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        rows.retain(|row| match row.token.as_ref() {
-            Some(token) => !hashed_tokens
-                .iter()
-                .any(|deleted| deleted == token.expose_secret()),
-            None => true,
-        });
+        self.rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|row| {
+                row.token.as_ref().is_none_or(|token| {
+                    !hashed_tokens
+                        .iter()
+                        .any(|deleted| deleted == token.expose_secret())
+                })
+            });
         Ok(())
     }
 }
