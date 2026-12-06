@@ -1,0 +1,17 @@
+kind: helper
+name: model-group-read-database-before-queries
+call:
+  b2341:
+    calls:
+      - function: list
+        access_group: null
+        database: false
+        deployments: []
+        budget_rows: []
+      - function: info
+        access_group: alpha
+        database: false
+        deployments: []
+        budget_rows: []
+env: {}
+compare: {ignore: []}
