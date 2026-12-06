@@ -38,8 +38,7 @@ use crate::error_body::unauthenticated;
 use crate::error_handlers::request::failure_facts;
 use crate::lens_access::scope::caller_key;
 use crate::management_effects::wrapper::{
-    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
-    management_endpoint_wrapper, no_effect_deps,
+    ManagementCall, ManagementFailure, NoEffects, management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
 
@@ -86,19 +85,18 @@ async fn wrapped(
     query: &UserActivityQuery,
     pages: &SpendPages,
 ) -> Response {
-    let default_auth = match default_management_auth(Some(auth)) {
-        Ok(default_auth) => default_auth,
-        Err(error) => {
-            return render(&UserActivityError::Internal {
-                message: error.to_string(),
-            });
-        }
-    };
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &default_auth);
-    let call = management_call(auth);
+    let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
+    let call = ManagementCall {
+        function_name: FUNCTION,
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: Some(auth),
+        parent_otel_span: None,
+        http_request: None,
+    };
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
         let database = cli_writer_store(state);
@@ -115,18 +113,6 @@ async fn wrapped(
         NoEffects,
     >(call, deps, handler);
     finish(Box::pin(result).await)
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
-    ManagementCall {
-        function_name: FUNCTION,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: Some(auth),
-        parent_otel_span: None,
-        http_request: None,
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]
