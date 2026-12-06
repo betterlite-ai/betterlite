@@ -169,6 +169,22 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
             encrypted_task: task.as_ref(),
         })
         .collect();
+    let results = run_steps(&service, &completion, &clock, &steps, &requests).await?;
+    let calls: Vec<CallOut> = completion.calls().iter().map(call_out).collect();
+    Ok(Fields {
+        outcomes: results.into_iter().flatten().collect(),
+        calls,
+    })
+}
+
+// every step in order; a detached call stays in flight until the scripted provider is released
+async fn run_steps<'run>(
+    service: &ClassifierService,
+    completion: &Completion,
+    clock: &AtomicU64,
+    steps: &[Step],
+    requests: &[ClassifierRequest<'run>],
+) -> Result<Vec<Option<Outcome>>, OperationError> {
     let mut results: Vec<Option<Outcome>> = steps.iter().map(|_step| None).collect();
     let mut pending: Vec<(usize, Detached<'_>)> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
@@ -193,11 +209,7 @@ async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     for (index, call) in pending {
         results[index] = Some(recorded(call.await)?);
     }
-    let calls: Vec<CallOut> = completion.calls().iter().map(call_out).collect();
-    Ok(Fields {
-        outcomes: results.into_iter().flatten().collect(),
-        calls,
-    })
+    Ok(results)
 }
 
 fn recorded(result: Result<ClassifierOutcome, ClassifierError>) -> Result<Outcome, OperationError> {
