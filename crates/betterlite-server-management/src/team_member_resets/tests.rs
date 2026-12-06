@@ -59,6 +59,21 @@ async fn no_database() {
 }
 
 #[tokio::test]
+async fn budget_no_database() {
+    let harness = Harness {
+        database: false,
+        ..Harness::new(None, None)
+    };
+    let error = harness
+        .budget(&admin(), "t", "u")
+        .await
+        .expect_err("no database");
+    assert_eq!(error.status(), Some(500));
+    assert!(matches!(error, ResetError::NoDatabase));
+    assert!(harness.teams.reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn team_scope_denied() {
     let harness = Harness {
         access: FakeAccess::new(false),
@@ -66,6 +81,22 @@ async fn team_scope_denied() {
     };
     let error = harness
         .spend(&admin(), "t", "u", ResetTarget::Number(Decimal::ZERO))
+        .await
+        .expect_err("not an admin");
+    assert_eq!(error.status(), Some(403));
+    assert!(matches!(error, ResetError::AccessDenied));
+    assert_eq!(*harness.access.calls.lock().unwrap(), 1);
+    assert!(harness.db.member_reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn budget_scope_denied() {
+    let harness = Harness {
+        access: FakeAccess::new(false),
+        ..harness_with_membership("5", None)
+    };
+    let error = harness
+        .budget(&admin(), "t", "u")
         .await
         .expect_err("not an admin");
     assert_eq!(error.status(), Some(403));
@@ -93,6 +124,28 @@ async fn member_missing() {
     assert_eq!(error.status(), Some(404));
     assert_eq!(error.to_string(), "User u is not a member of team t.");
     assert!(harness.db.spend_writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn budget_member_missing() {
+    let harness = Harness::new(
+        Some(team_object("t", None).expect("the test team row")),
+        Some(membership_object(
+            "u",
+            "other",
+            Some(Decimal::ZERO),
+            None,
+            None,
+        )),
+    );
+    let error = harness
+        .budget(&admin(), "t", "u")
+        .await
+        .expect_err("not a member");
+    assert_eq!(error.status(), Some(404));
+    assert_eq!(error.to_string(), "User u is not a member of team t.");
+    assert!(harness.db.budget_writes.lock().unwrap().is_empty());
+    assert!(harness.db.budget_reads.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
