@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,8 @@ fn outbound() -> ProxiedClient {
 
 fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> ChatExecutor {
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: outbound(),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
@@ -78,6 +81,16 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
 
 fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: String::from("sum"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {

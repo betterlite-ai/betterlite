@@ -8,6 +8,7 @@ use crate::compatible_chat_call::send::CompatibleChatOutcome;
 use crate::model_garden_call::ModelGardenCall;
 use crate::model_garden_call::completion as garden_completion;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_vertex::model_policy::error::VertexAiError;
@@ -19,16 +20,25 @@ use uuid::Uuid;
 impl VertexPartnerHandlers for ProductionHandlers {
     async fn codestral_fim(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        super::fim::execute(&self.client, call).await
+        super::fim::execute(client, call).await
     }
 
-    async fn claude(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
-        claude::execute(&self.client, call).await
+    async fn claude(
+        &self,
+        client: &ProxiedClient,
+        call: &HandlerCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        claude::execute(client, call).await
     }
 
-    async fn openai_like(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
+    async fn openai_like(
+        &self,
+        client: &ProxiedClient,
+        call: &HandlerCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
         use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 
         let requested = &call.optional_params;
@@ -43,21 +53,30 @@ impl VertexPartnerHandlers for ProductionHandlers {
             Llama3Config::map_params(&call.model, requested, &mut options, &capabilities);
         }
         if options.get("stream") == Some(&serde_json::json!(true)) {
-            return compatible_chat(&self.client, call, &options, true).await;
+            return compatible_chat(client, call, &options, true).await;
         }
-        llama3_response(&self.client, call, &options).await
+        llama3_response(client, call, &options).await
     }
 
-    async fn compatible(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
-        compatible_chat(&self.client, call, &call.optional_params, false).await
+    async fn compatible(
+        &self,
+        client: &ProxiedClient,
+        call: &HandlerCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        compatible_chat(client, call, &call.optional_params, false).await
     }
 
-    async fn gemma(&self, call: &EndpointCall) -> Result<VertexPartnerResult, VertexAiError> {
-        gemma::execute(&self.client, call).await
+    async fn gemma(
+        &self,
+        client: &ProxiedClient,
+        call: &EndpointCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        gemma::execute(client, call).await
     }
 
     async fn model_garden(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
         use betterlite_openai::compatible_line_stream::Mode;
@@ -80,7 +99,7 @@ impl VertexPartnerHandlers for ProductionHandlers {
             identifier: Uuid::new_v4,
             clock: system_clock,
         };
-        match garden_completion(&request, &self.client, &mut logging.state, &env).await? {
+        match garden_completion(&request, client, &mut logging.state, &env).await? {
             CompatibleChatOutcome::Reply(reply) => {
                 Ok(VertexPartnerResult::Chat(Box::new(reply.response)))
             }
@@ -92,9 +111,10 @@ impl VertexPartnerHandlers for ProductionHandlers {
 
     async fn count_tokens(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        let result = count::execute(&self.client, call).await?;
+        let result = count::execute(client, call).await?;
         Ok(VertexPartnerResult::Count(Box::new(result)))
     }
 }
