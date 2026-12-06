@@ -1,5 +1,6 @@
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
+use rstest::rstest;
 
 use crate::ui_settings_routes::patch::{PatchCaller, patch_response};
 use crate::ui_settings_routes::ports::UiSettingsConfig as _;
@@ -246,31 +247,31 @@ async fn patch_rejects_enterprise_fields_after_validation() {
     assert_eq!(validation_status, 422);
 }
 
+#[rstest]
+#[case::bool_parsing(
+    r#"{"enable_chat_ui": 2}"#,
+    r#"{"detail": [{"type": "bool_parsing", "loc": ["enable_chat_ui"], "msg": "Input should be a valid boolean, unable to interpret input"}]}"#
+)]
+#[case::list_type(
+    r#"{"enabled_ui_pages_internal_users": 5}"#,
+    r#"{"detail": [{"type": "list_type", "loc": ["enabled_ui_pages_internal_users"], "msg": "Input should be a valid list"}]}"#
+)]
+#[case::sequence_str(
+    r#"{"team_admin_editable_team_fields": "abc"}"#,
+    r#"{"detail": [{"type": "sequence_str", "loc": ["team_admin_editable_team_fields"], "msg": "'str' instances are not allowed as a Sequence value"}]}"#
+)]
+#[case::string_type(
+    r#"{"team_admin_editable_team_fields": [1]}"#,
+    r#"{"detail": [{"type": "string_type", "loc": ["team_admin_editable_team_fields", 0], "msg": "Input should be a valid string"}]}"#
+)]
 #[tokio::test]
-async fn patch_answers_422_with_public_validation_issues() {
+async fn patch_answers_422_with_public_validation_issues(
+    #[case] request: &str,
+    #[case] expected: &str,
+) {
     let harness = Harness::new(None, "{}", true);
-    let cases = [
-        (
-            r#"{"enable_chat_ui": 2}"#,
-            r#"{"detail": [{"type": "bool_parsing", "loc": ["enable_chat_ui"], "msg": "Input should be a valid boolean, unable to interpret input"}]}"#,
-        ),
-        (
-            r#"{"enabled_ui_pages_internal_users": 5}"#,
-            r#"{"detail": [{"type": "list_type", "loc": ["enabled_ui_pages_internal_users"], "msg": "Input should be a valid list"}]}"#,
-        ),
-        (
-            r#"{"team_admin_editable_team_fields": "abc"}"#,
-            r#"{"detail": [{"type": "sequence_str", "loc": ["team_admin_editable_team_fields"], "msg": "'str' instances are not allowed as a Sequence value"}]}"#,
-        ),
-        (
-            r#"{"team_admin_editable_team_fields": [1]}"#,
-            r#"{"detail": [{"type": "string_type", "loc": ["team_admin_editable_team_fields", 0], "msg": "Input should be a valid string"}]}"#,
-        ),
-    ];
-    for (request, expected) in cases {
-        let answer = rejected_body(&harness, request).await;
-        assert_eq!(answer, json(expected));
-    }
+    let answer = rejected_body(&harness, request).await;
+    assert_eq!(answer, json(expected));
 }
 
 #[tokio::test]
