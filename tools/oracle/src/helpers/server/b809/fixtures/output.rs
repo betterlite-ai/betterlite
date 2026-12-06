@@ -57,10 +57,13 @@ async fn budget(input: &Input) -> Result<Answer, Box<HelperError>> {
     answer_of(reset.await, &harness)
 }
 
-fn answer_of<T: Serialize>(
+fn answer_of<T>(
     result: Result<T, ResetError>,
     harness: &Harness,
-) -> Result<Answer, Box<HelperError>> {
+) -> Result<Answer, Box<HelperError>>
+where
+    T: Serialize,
+{
     match result {
         Ok(response) => Ok(Answer::rendered(serde_json::to_value(response)?, harness)),
         Err(error) => Ok(Answer::from_error(&error, Some(harness))),
