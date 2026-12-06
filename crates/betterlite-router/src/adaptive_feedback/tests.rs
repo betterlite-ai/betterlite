@@ -228,7 +228,7 @@ fn attributes_feedback_to_the_previous_model() {
             "fast",
             "s1",
             "write a python function to add",
-            "here you go",
+            "here you go now",
             T0,
         ),
     ));
@@ -238,7 +238,7 @@ fn attributes_feedback_to_the_previous_model() {
             "fast",
             "s1",
             "write a rust function to subtract",
-            "there it is",
+            "here you go now",
             T0.saturating_add(1),
         ),
     ));
@@ -265,6 +265,7 @@ fn attributes_feedback_to_the_previous_model() {
     let counters = service.counters();
     assert_eq!(counters.attributed, 1);
     assert_eq!(counters.cross_model, 1);
+    assert_eq!(counters.response_updates, 1);
 }
 
 fn code_and_general_turns() -> AdaptiveFeedback {
@@ -320,24 +321,24 @@ fn keeps_the_original_type_on_a_general_turn() {
 
 fn honors_explicit_session_ids() {
     let mut service = feedback();
-    let mut fields = IndexMap::new();
-    fields.insert("metadata".to_owned(), metadata("fast", Some("nested"), &[]));
-    fields.insert("litellm_session_id".to_owned(), text("top"));
+    let mut params_fields = IndexMap::new();
+    params_fields.insert("metadata".to_owned(), metadata("fast", Some("nested"), &[]));
+    params_fields.insert("litellm_session_id".to_owned(), text("top"));
     let observation = call_observation(
-        Json::Object(fields),
+        Json::Object(params_fields),
         vec![message("user", text("hi"))],
         Some("hello"),
         Vec::new(),
     );
     let recorded = service.record_success(&observation, T0).unwrap();
     assert_eq!(recorded.session_key, "top");
-    let mut metadata = IndexMap::new();
-    metadata.insert(CHOSEN_MODEL_KEY.to_owned(), text("fast"));
-    metadata.insert("litellm_session_id".to_owned(), text("meta"));
-    let mut fields = IndexMap::new();
-    fields.insert("metadata".to_owned(), Json::Object(metadata));
+    let mut metadata_fields = IndexMap::new();
+    metadata_fields.insert(CHOSEN_MODEL_KEY.to_owned(), text("fast"));
+    metadata_fields.insert("litellm_session_id".to_owned(), text("meta"));
+    let mut nested_fields = IndexMap::new();
+    nested_fields.insert("metadata".to_owned(), Json::Object(metadata_fields));
     let observation = call_observation(
-        Json::Object(fields),
+        Json::Object(nested_fields),
         vec![message("user", text("hi"))],
         Some("hello"),
         Vec::new(),
@@ -495,6 +496,7 @@ fn records_an_initial_failure_from_tool_results() {
     );
     let results = recent_tool_results(&observation.messages);
     assert_eq!(results.len(), 1);
+    assert_eq!(results[0].content.as_deref(), Some("boom"));
     assert!(results[0].is_error);
 }
 
@@ -543,9 +545,9 @@ fn awards_clean_credit_once() {
 }
 
 fn reads_the_adaptive_model_header() {
-    let mut metadata = IndexMap::new();
-    metadata.insert(CHOSEN_MODEL_KEY.to_owned(), text("smart"));
-    let headers = response_headers(Some(&Json::Object(metadata))).unwrap();
+    let mut metadata_fields = IndexMap::new();
+    metadata_fields.insert(CHOSEN_MODEL_KEY.to_owned(), text("smart"));
+    let headers = response_headers(Some(&Json::Object(metadata_fields))).unwrap();
     assert_eq!(
         headers.get(ADAPTIVE_MODEL_HEADER).map(String::as_str),
         Some("smart")
