@@ -25,7 +25,13 @@ pub fn normalize_definition(
     let name = raw.name.trim().to_owned();
     let companion = companion_name(&name);
     let config = section::Config {
-        tier_definitions: Some(vec![raw.clone(), companion_definition(&companion)]),
+        tier_definitions: Some(vec![
+            raw.clone(),
+            section::TierDefinition {
+                name: companion.clone(),
+                description: Some(COMPANION_DESCRIPTION.to_owned()),
+            },
+        ]),
         non_reasoning_tier: false,
         tier_labels: BTreeMap::new(),
         tier_models: Some(synthetic_pools(&name, &companion)),
@@ -61,13 +67,6 @@ fn companion_name(name: &str) -> String {
         companion.push('_');
     }
     companion
-}
-
-fn companion_definition(companion: &str) -> section::TierDefinition {
-    section::TierDefinition {
-        name: companion.to_owned(),
-        description: Some(COMPANION_DESCRIPTION.to_owned()),
-    }
 }
 
 fn synthetic_pools(name: &str, companion: &str) -> BTreeMap<String, section::TierPool> {

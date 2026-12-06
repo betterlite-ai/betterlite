@@ -38,34 +38,25 @@ impl PreviewError {
     #[must_use]
     pub fn response(&self) -> PreviewErrorResponse {
         match self {
-            Self::NegativeContextWindow => response_of(
-                400,
-                ProxyErrorTypes::BadRequestError,
-                Some(CONTEXT_WINDOW_SIZE_PARAM),
-                "400",
-            ),
-            Self::Labels(_) => response_of(
-                400,
-                ProxyErrorTypes::BadRequestError,
-                Some(TIER_LABELS_PARAM),
-                "400",
-            ),
-            Self::Prompt(_) => response_of(500, ProxyErrorTypes::InternalServerError, None, "500"),
+            Self::NegativeContextWindow => PreviewErrorResponse {
+                status: 400,
+                error_type: ProxyErrorTypes::BadRequestError,
+                param: Some(CONTEXT_WINDOW_SIZE_PARAM.to_owned()),
+                code: "400".to_owned(),
+            },
+            Self::Labels(_) => PreviewErrorResponse {
+                status: 400,
+                error_type: ProxyErrorTypes::BadRequestError,
+                param: Some(TIER_LABELS_PARAM.to_owned()),
+                code: "400".to_owned(),
+            },
+            Self::Prompt(_) => PreviewErrorResponse {
+                status: 500,
+                error_type: ProxyErrorTypes::InternalServerError,
+                param: None,
+                code: "500".to_owned(),
+            },
         }
-    }
-}
-
-fn response_of(
-    status: u16,
-    error_type: ProxyErrorTypes,
-    param: Option<&'static str>,
-    code: &'static str,
-) -> PreviewErrorResponse {
-    PreviewErrorResponse {
-        status,
-        error_type,
-        param: param.map(str::to_owned),
-        code: code.to_owned(),
     }
 }
 
