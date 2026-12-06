@@ -125,7 +125,10 @@ async fn execute(request: FacetRequest<'_>) -> Response {
         page: facet.page,
         page_size: facet.page_size,
     };
-    if !native_offset_fits(&facet_query) {
+    // LiteLLM's driver cannot bind an offset past a bigint; the 10000-row scan makes such a page empty
+    let skipped_pages = facet_query.page.saturating_sub(1);
+    let offset = skipped_pages.saturating_mul(facet_query.page_size);
+    if offset > i64::MAX.unsigned_abs() {
         return page_response(&facet_query, &decoded.pairs, request.path, Vec::new());
     }
     match store.facet_values(&facet_query).await {
@@ -135,12 +138,6 @@ async fn execute(request: FacetRequest<'_>) -> Response {
             problem_response(&problem::internal(request.column))
         }
     }
-}
-
-// LiteLLM's driver cannot bind an offset past a bigint; the 10000-row scan makes such a page empty
-fn native_offset_fits(query: &store::FacetQuery) -> bool {
-    let offset = query.page.saturating_sub(1).saturating_mul(query.page_size);
-    i64::try_from(offset).is_ok()
 }
 
 fn page_response(

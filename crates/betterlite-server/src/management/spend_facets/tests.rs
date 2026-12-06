@@ -747,6 +747,15 @@ async fn handler_page_past_the_native_offset_answers_the_empty_page() {
 }
 
 #[tokio::test]
+async fn handler_page_at_the_bigint_offset_limit_reaches_the_store() {
+    let store = recording_store(values(0));
+    let uri = users_uri("&page=9223372036854775808&page_size=1");
+    let (status, _, _) = call(state(Some(Arc::clone(&store)), None), &uri, Some(admin())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(store.seen.lock().expect("the store lock").len(), 1);
+}
+
+#[tokio::test]
 async fn handler_page_past_u64_answers_the_empty_page() {
     let store = recording_store(values(0));
     let uri = users_uri("&page=18446744073709551616");
