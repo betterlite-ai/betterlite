@@ -12,10 +12,9 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::model_management::deprecation::deprecations;
 use betterlite_server_management::model_management::group_info::{
-    GroupInfoRequest, model_group_info as group_info_rows,
+    GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
 };
 use serde::Serialize;
 
@@ -76,7 +75,7 @@ async fn handler_group_info(
     };
     if state.model_list_empty || state.router.is_none() {
         return Json(DataBody {
-            data: Vec::<JsonObject>::new(),
+            data: Vec::<ModelGroupInfoProxy>::new(),
         })
         .into_response();
     }
@@ -96,7 +95,7 @@ async fn handler_group_info(
 
 #[derive(Serialize)]
 struct DataBody {
-    data: Vec<JsonObject>,
+    data: Vec<ModelGroupInfoProxy>,
 }
 
 // read_query keeps Starlette's last-value-wins rule and decodes the pair's bytes as form data.

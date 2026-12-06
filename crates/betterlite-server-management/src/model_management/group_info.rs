@@ -3,15 +3,19 @@ use std::collections::BTreeMap;
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
 use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
-use betterlite_models::decisions::Json;
+use betterlite_models::metadata::levels::ReasoningEffort;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::model_group_info::group::ModelGroupInfo;
+use betterlite_router::model_group_info::group::{Capability, ClientsideAuth, ModelGroupInfo};
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
+use serde::Serialize;
 
 use super::error::DependencyError;
 use super::ports::{CatalogRequest, GroupInfoPorts};
 use crate::model_listing::access::KeyModelFields;
 use crate::model_listing::available::AvailableModelsRequest;
+use crate::ui_discovery::WireFlag;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GroupInfoRequest<'request> {
@@ -20,12 +24,136 @@ pub struct GroupInfoRequest<'request> {
     pub infer_model_from_keys: bool,
 }
 
+// ModelGroupInfoProxy: one /model_group/info row, ModelGroupInfo plus the public and health markers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelGroupInfoProxy {
+    pub model_group: String,
+    pub providers: Vec<String>,
+    pub max_input_tokens: Option<f64>,
+    pub max_output_tokens: Option<f64>,
+    pub input_cost_per_token: Option<f64>,
+    pub output_cost_per_token: Option<f64>,
+    pub input_cost_per_pixel: Option<f64>,
+    pub mode: Option<String>,
+    pub tpm: Option<i64>,
+    pub rpm: Option<i64>,
+    pub itpm: Option<i64>,
+    pub otpm: Option<i64>,
+    pub supports_parallel_function_calling: WireFlag,
+    pub supports_vision: WireFlag,
+    pub supports_web_search: WireFlag,
+    pub supports_url_context: WireFlag,
+    pub supports_reasoning: WireFlag,
+    pub supports_function_calling: WireFlag,
+    pub supports_fast_mode: WireFlag,
+    pub supported_reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    pub supported_openai_params: Option<Vec<String>>,
+    pub configurable_clientside_auth_params: Option<Vec<ClientsideAuthParam>>,
+    pub is_public_model_group: WireFlag,
+    pub health_status: Option<String>,
+    pub health_response_time: Option<f64>,
+    pub health_checked_at: Option<String>,
+}
+
+// One configurable_clientside_auth_params entry: a parameter name or an api_base object.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ClientsideAuthParam {
+    Name(String),
+    Item(JsonObject),
+}
+
+impl ModelGroupInfoProxy {
+    // The row for a group the router knows: every ModelGroupInfo field, plus the proxy markers.
+    #[must_use]
+    pub fn from_group(info: &ModelGroupInfo, is_public: bool) -> Self {
+        Self {
+            model_group: info.model_group.clone(),
+            providers: info.providers.clone(),
+            max_input_tokens: info.max_input_tokens.as_ref().and_then(Decimal::to_f64),
+            max_output_tokens: info.max_output_tokens.as_ref().and_then(Decimal::to_f64),
+            input_cost_per_token: info.input_cost_per_token.as_ref().and_then(Decimal::to_f64),
+            output_cost_per_token: info
+                .output_cost_per_token
+                .as_ref()
+                .and_then(Decimal::to_f64),
+            input_cost_per_pixel: info.input_cost_per_pixel.as_ref().and_then(Decimal::to_f64),
+            mode: info.mode.clone(),
+            tpm: info.tpm,
+            rpm: info.rpm,
+            itpm: info.itpm,
+            otpm: info.otpm,
+            supports_parallel_function_calling: WireFlag(
+                info.capabilities
+                    .contains(&Capability::ParallelFunctionCalling),
+            ),
+            supports_vision: WireFlag(info.capabilities.contains(&Capability::Vision)),
+            supports_web_search: WireFlag(info.capabilities.contains(&Capability::WebSearch)),
+            supports_url_context: WireFlag(info.capabilities.contains(&Capability::UrlContext)),
+            supports_reasoning: WireFlag(info.capabilities.contains(&Capability::Reasoning)),
+            supports_function_calling: WireFlag(
+                info.capabilities.contains(&Capability::FunctionCalling),
+            ),
+            supports_fast_mode: WireFlag(info.supports_fast_mode),
+            supported_reasoning_efforts: info.supported_reasoning_efforts.clone(),
+            supported_openai_params: info.supported_openai_params.clone(),
+            configurable_clientside_auth_params: clientside_params(info.clientside_auth.as_deref()),
+            is_public_model_group: WireFlag(is_public),
+            health_status: None,
+            health_response_time: None,
+            health_checked_at: None,
+        }
+    }
+
+    // ModelGroupInfoProxy(model_group=name, providers=[]) with every schema default the class declares.
+    #[must_use]
+    pub fn missing(model_group: &str, is_public: bool) -> Self {
+        Self {
+            model_group: model_group.to_owned(),
+            providers: Vec::new(),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            input_cost_per_token: None,
+            output_cost_per_token: None,
+            input_cost_per_pixel: None,
+            mode: Some(String::from("chat")),
+            tpm: None,
+            rpm: None,
+            itpm: None,
+            otpm: None,
+            supports_parallel_function_calling: WireFlag(false),
+            supports_vision: WireFlag(false),
+            supports_web_search: WireFlag(false),
+            supports_url_context: WireFlag(false),
+            supports_reasoning: WireFlag(false),
+            supports_function_calling: WireFlag(false),
+            supports_fast_mode: WireFlag(false),
+            supported_reasoning_efforts: None,
+            supported_openai_params: Some(Vec::new()),
+            configurable_clientside_auth_params: None,
+            is_public_model_group: WireFlag(is_public),
+            health_status: None,
+            health_response_time: None,
+            health_checked_at: None,
+        }
+    }
+}
+
+impl From<&ClientsideAuth> for ClientsideAuthParam {
+    fn from(entry: &ClientsideAuth) -> Self {
+        match entry {
+            ClientsideAuth::Name(name) => Self::Name(name.clone()),
+            ClientsideAuth::Item(fields) => Self::Item(fields.clone()),
+        }
+    }
+}
+
 // model_group_info: the caller's listed groups, filtered by discovery, the exact name and the listing callbacks.
 pub async fn model_group_info(
     source: Option<&dyn GroupInfoPorts>,
     auth: &UserAPIKeyAuth,
     request: &GroupInfoRequest<'_>,
-) -> Result<Vec<JsonObject>, DependencyError> {
+) -> Result<Vec<ModelGroupInfoProxy>, DependencyError> {
     let Some(ports) = source else {
         return Ok(Vec::new());
     };
@@ -83,7 +211,7 @@ async fn build_rows(
     ports: &dyn GroupInfoPorts,
     names: Vec<String>,
     request: &GroupInfoRequest<'_>,
-) -> Result<Vec<JsonObject>, DependencyError> {
+) -> Result<Vec<ModelGroupInfoProxy>, DependencyError> {
     let public = ports.public_model_groups();
     let mut rows = Vec::new();
     for name in unique_names(names) {
@@ -93,77 +221,25 @@ async fn build_rows(
         {
             continue;
         }
-        let metadata = ports.model_group_metadata(&name).await?;
         let marked = public
             .as_ref()
             .is_some_and(|groups| groups.iter().any(|group| group == &name));
-        let Some(info) = metadata else {
-            rows.push(default_row(&name, marked));
-            continue;
+        let row = match ports.model_group_metadata(&name).await? {
+            Some(info) => ModelGroupInfoProxy::from_group(&info, marked),
+            None => ModelGroupInfoProxy::missing(&name, marked),
         };
-        rows.push(proxy_row(&info, marked));
+        rows.push(row);
     }
     Ok(rows)
-}
-
-// The proxy extras ModelGroupInfoProxy adds over the router's aggregate.
-fn proxy_row(info: &ModelGroupInfo, is_public: bool) -> JsonObject {
-    let mut row = info.to_json();
-    insert_proxy_fields(&mut row, is_public);
-    row
-}
-
-// ModelGroupInfoProxy(model_group=model, providers=[]) with every schema default the class declares.
-fn default_row(model_group: &str, is_public: bool) -> JsonObject {
-    let mut row = JsonObject::new();
-    row.insert("model_group".to_owned(), Json::Text(model_group.to_owned()));
-    row.insert("providers".to_owned(), Json::List(Vec::new()));
-    for field in [
-        "max_input_tokens",
-        "max_output_tokens",
-        "input_cost_per_token",
-        "output_cost_per_token",
-        "input_cost_per_pixel",
-        "tpm",
-        "rpm",
-        "itpm",
-        "otpm",
-        "supported_reasoning_efforts",
-        "configurable_clientside_auth_params",
-    ] {
-        row.insert(field.to_owned(), Json::Null);
-    }
-    row.insert("mode".to_owned(), Json::Text(String::from("chat")));
-    for field in [
-        "supports_parallel_function_calling",
-        "supports_vision",
-        "supports_web_search",
-        "supports_url_context",
-        "supports_reasoning",
-        "supports_function_calling",
-        "supports_fast_mode",
-    ] {
-        row.insert(field.to_owned(), Json::Bool(false));
-    }
-    row.insert("supported_openai_params".to_owned(), Json::List(Vec::new()));
-    insert_proxy_fields(&mut row, is_public);
-    row
-}
-
-fn insert_proxy_fields(row: &mut JsonObject, is_public: bool) {
-    row.insert("is_public_model_group".to_owned(), Json::Bool(is_public));
-    row.insert("health_status".to_owned(), Json::Null);
-    row.insert("health_response_time".to_owned(), Json::Null);
-    row.insert("health_checked_at".to_owned(), Json::Null);
 }
 
 // _names_hidden_by_listing_callbacks over the public names, then the filter by those names over the original rows.
 async fn filter_listing_callbacks(
     ports: &dyn GroupInfoPorts,
     auth: &UserAPIKeyAuth,
-    rows: Vec<JsonObject>,
+    rows: Vec<ModelGroupInfoProxy>,
     translator: &BTreeMap<String, String>,
-) -> Result<Vec<JsonObject>, DependencyError> {
+) -> Result<Vec<ModelGroupInfoProxy>, DependencyError> {
     let public_names: Vec<String> = rows
         .iter()
         .map(|row| row_public_name(row, translator))
@@ -180,14 +256,11 @@ async fn filter_listing_callbacks(
 }
 
 // internal_to_public.get(group.model_group, group.model_group)
-fn row_public_name(row: &JsonObject, translator: &BTreeMap<String, String>) -> String {
-    let Some(Json::Text(internal)) = row.get("model_group") else {
-        return String::new();
-    };
+fn row_public_name(row: &ModelGroupInfoProxy, translator: &BTreeMap<String, String>) -> String {
     translator
-        .get(internal)
+        .get(&row.model_group)
         .cloned()
-        .unwrap_or_else(|| internal.clone())
+        .unwrap_or_else(|| row.model_group.clone())
 }
 
 fn unique_names(names: Vec<String>) -> Vec<String> {
@@ -198,4 +271,8 @@ fn unique_names(names: Vec<String>) -> Vec<String> {
         }
     }
     unique
+}
+
+fn clientside_params(entries: Option<&[ClientsideAuth]>) -> Option<Vec<ClientsideAuthParam>> {
+    entries.map(|items| items.iter().map(ClientsideAuthParam::from).collect())
 }

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use super::deprecation::{DeprecationSource, deprecations};
 use super::error::DependencyError;
-use super::group_info::{GroupInfoRequest, model_group_info};
+use super::group_info::{GroupInfoRequest, ModelGroupInfoProxy, model_group_info};
 use super::ports::{CatalogRequest, GroupInfoPorts};
 use crate::model_deprecation::types::{
     DeprecationStatus, ModelDeprecationInfo, ModelDeprecationResponse,
@@ -221,7 +221,7 @@ fn group(name: &str) -> ModelGroupInfo {
     }
 }
 
-const fn request<'request>(model_group: Option<&'request str>) -> GroupInfoRequest<'request> {
+const fn request(model_group: Option<&str>) -> GroupInfoRequest<'_> {
     GroupInfoRequest {
         model_group,
         user_model: None,
@@ -241,13 +241,13 @@ const fn listing_flags(infer_model_from_keys: bool) -> ListingFlags {
     }
 }
 
-fn row_names(rows: &[JsonObject]) -> Vec<String> {
-    rows.iter()
-        .map(|row| match row.get("model_group") {
-            Some(Json::Text(name)) => name.clone(),
-            _ => String::new(),
-        })
-        .collect()
+fn row_names(rows: &[ModelGroupInfoProxy]) -> Vec<String> {
+    rows.iter().map(|row| row.model_group.clone()).collect()
+}
+
+fn wire(row: &ModelGroupInfoProxy) -> JsonObject {
+    let text = serde_json::to_string(row).unwrap();
+    serde_json::from_str(&text).unwrap()
 }
 
 fn text_field(row: &JsonObject, field: &str) -> Option<String> {
@@ -299,12 +299,12 @@ fn source() -> RecordingSource {
 fn deprecation_alias_default30_negative_and_custom_window() {
     let recorded = source();
     let default = deprecations(&recorded, None);
-    assert_eq!(default.warn_within_days, 30);
-    let negative = deprecations(&recorded, Some(-1));
-    assert_eq!(negative.warn_within_days, -1);
-    let custom = deprecations(&recorded, Some(7));
-    assert_eq!(custom.warn_within_days, 7);
-    assert_eq!(*recorded.windows.lock().unwrap(), [30, -1, 7]);
+    assert_eq!(default.warn_within_days, 30_i32);
+    let negative = deprecations(&recorded, Some(-1_i32));
+    assert_eq!(negative.warn_within_days, -1_i32);
+    let custom = deprecations(&recorded, Some(7_i32));
+    assert_eq!(custom.warn_within_days, 7_i32);
+    assert_eq!(*recorded.windows.lock().unwrap(), [30_i32, -1_i32, 7_i32]);
 }
 
 #[test]
@@ -427,7 +427,11 @@ async fn undiscoverable_before_group_lookup() {
         .iter()
         .filter_map(|call| match call {
             Call::Metadata { model_group } => Some(model_group.clone()),
-            _ => None,
+            Call::RouterNames
+            | Call::Catalog { .. }
+            | Call::Available { .. }
+            | Call::Undiscoverable { .. }
+            | Call::Hidden { .. } => None,
         })
         .collect();
     assert_eq!(looked_up, ["alpha", "gamma"]);
@@ -468,16 +472,16 @@ async fn missing_group_metadata_default_row() {
     let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
-    let row = &rows[0];
-    assert_eq!(text_field(row, "model_group").as_deref(), Some("ghost"));
+    let row = wire(&rows[0]);
+    assert_eq!(text_field(&row, "model_group").as_deref(), Some("ghost"));
     assert_eq!(row.get("providers"), Some(&Json::List(Vec::new())));
-    assert_eq!(text_field(row, "mode").as_deref(), Some("chat"));
+    assert_eq!(text_field(&row, "mode").as_deref(), Some("chat"));
     assert_eq!(
         row.get("supported_openai_params"),
         Some(&Json::List(Vec::new()))
     );
-    assert_fields(row, &FALSE_DEFAULT_FIELDS, &Json::Bool(false));
-    assert_fields(row, &NULL_DEFAULT_FIELDS, &Json::Null);
+    assert_fields(&row, &FALSE_DEFAULT_FIELDS, &Json::Bool(false));
+    assert_fields(&row, &NULL_DEFAULT_FIELDS, &Json::Null);
 }
 
 const FALSE_DEFAULT_FIELDS: [&str; 8] = [
@@ -517,16 +521,12 @@ async fn public_group_marking_not_authorization() {
         .await
         .unwrap();
     assert_eq!(row_names(&rows), ["listed", "other"]);
+    let listed = wire(&rows[0]);
+    let other = wire(&rows[1]);
+    assert_eq!(listed.get("is_public_model_group"), Some(&Json::Bool(true)));
+    assert_eq!(other.get("is_public_model_group"), Some(&Json::Bool(false)));
     assert_eq!(
-        rows[0].get("is_public_model_group"),
-        Some(&Json::Bool(true))
-    );
-    assert_eq!(
-        rows[1].get("is_public_model_group"),
-        Some(&Json::Bool(false))
-    );
-    assert_eq!(
-        rows[1].get("providers"),
+        other.get("providers"),
         Some(&Json::List(vec![Json::Text(String::from("openai"))]))
     );
 }
@@ -559,7 +559,11 @@ async fn callback_unique_public_names_original_group_objects() {
         .into_iter()
         .find_map(|call| match call {
             Call::Hidden { public_names } => Some(public_names),
-            _ => None,
+            Call::RouterNames
+            | Call::Catalog { .. }
+            | Call::Available { .. }
+            | Call::Undiscoverable { .. }
+            | Call::Metadata { .. } => None,
         })
         .unwrap();
     assert_eq!(hidden, ["p1", "p3"]);
@@ -580,9 +584,9 @@ async fn dependency_errors_not_locally_wrapped() {
         .await
         .unwrap_err();
     assert!(matches!(
-        lookup_error,
+        &lookup_error,
         DependencyError::Group(GroupInfoError::Lookup(LookupError::MalformedAlias {
-            ref alias,
+            alias,
             field: "model",
         })) if alias == "alias-a"
     ));
@@ -614,7 +618,7 @@ async fn authenticated_routes_no_database_writes() {
     let _rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
         .unwrap();
-    let _deprecations = deprecations(&source(), Some(3));
+    let _deprecations = deprecations(&source(), Some(3_i32));
     let calls = ports.calls();
     assert!(calls.iter().all(|call| matches!(
         call,
