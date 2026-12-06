@@ -38,9 +38,9 @@ pub struct RecordedCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct TurnRequest<'a> {
-    pub session_id: &'a str,
-    pub model_name: &'a str,
+pub struct TurnRequest<'request> {
+    pub session_id: &'request str,
+    pub model_name: &'request str,
     pub request_type: RequestType,
     pub turn: Turn,
     pub now_millis: u64,

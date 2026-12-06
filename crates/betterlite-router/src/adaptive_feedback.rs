@@ -95,7 +95,7 @@ impl AdaptiveFeedback {
         }
         if self.sessions.len() >= SESSION_STATE_MAX_RECORDS {
             let evicted = self.sessions.shift_remove_index(0);
-            if let Some((evicted_session_id, evicted_model_name)) = evicted {
+            if let Some(((evicted_session_id, evicted_model_name), _entry)) = evicted {
                 tracing::warn!(
                     router = %self.router_name,
                     session_id = %evicted_session_id,

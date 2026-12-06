@@ -17,9 +17,12 @@ impl AdaptiveFeedback {
     pub(super) fn begin_turn(&mut self, request: &TurnRequest<'_>) -> TurnState {
         self.sweep_expired_contexts(request.now_millis);
         let previous = self.feedback_contexts.shift_remove(request.session_id);
-        let effective_request_type = match (&previous, request.request_type) {
-            (Some(previous), RequestType::General) => previous.request_type,
-            (Some(_previous), other_type) | (None, other_type) => other_type,
+        let effective_request_type = if request.request_type == RequestType::General {
+            previous
+                .as_ref()
+                .map_or(request.request_type, |previous| previous.request_type)
+        } else {
+            request.request_type
         };
         self.get_or_create_session_state(
             request.session_id,

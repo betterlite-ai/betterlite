@@ -21,21 +21,21 @@ use crate::adaptive_classification::request_type::RequestType;
 const T0: u64 = 1_700_000_000_000;
 const TTL: u64 = OWNER_CACHE_TTL_MILLIS;
 
-struct CallInput<'a> {
-    chosen: &'a str,
-    session: &'a str,
-    user: &'a str,
-    assistant: &'a str,
+struct CallInput<'input> {
+    chosen: &'input str,
+    session: &'input str,
+    user: &'input str,
+    assistant: &'input str,
     now_millis: u64,
 }
 
-fn call<'a>(
-    chosen: &'a str,
-    session: &'a str,
-    user: &'a str,
-    assistant: &'a str,
+fn call<'input>(
+    chosen: &'input str,
+    session: &'input str,
+    user: &'input str,
+    assistant: &'input str,
     now_millis: u64,
-) -> CallInput<'a> {
+) -> CallInput<'input> {
     CallInput {
         chosen,
         session,
@@ -283,6 +283,7 @@ fn attributes_feedback_to_the_previous_model() {
     .unwrap();
     assert_eq!(third.request_type, RequestType::General);
     let fast_delta = third
+        .turn
         .bandit_deltas
         .iter()
         .find(|delta| delta.model_name == "fast")
@@ -702,7 +703,7 @@ fn gates_satisfaction_before_three_turns() {
         "three four",
         T0.saturating_add(1),
     );
-    assert_eq!(second.combined_delta.satisfaction, 0);
+    assert_eq!(second.turn.combined_delta.satisfaction, 0);
     assert_eq!(
         service
             .session_state("s", "fast")
@@ -727,7 +728,7 @@ fn awards_satisfaction_at_three_turns() {
         "five six",
         T0.saturating_add(2),
     );
-    assert_eq!(third.combined_delta.satisfaction, 1);
+    assert_eq!(third.turn.combined_delta.satisfaction, 1);
     assert_eq!(
         service
             .session_state("s", "fast")
