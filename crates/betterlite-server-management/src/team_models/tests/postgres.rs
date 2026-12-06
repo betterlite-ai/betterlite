@@ -97,7 +97,7 @@ async fn stored_models(client: &Client, team_id: &str) -> Option<Vec<String>> {
         )
         .await
         .unwrap();
-    rows.map(|row| row.get::<_, Option<Vec<String>>>(0))
+    rows.and_then(|row| row.get::<_, Option<Vec<String>>>(0))
 }
 
 fn sorted(mut models: Vec<String>) -> Vec<String> {

@@ -16,7 +16,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
@@ -85,11 +84,7 @@ async fn team_model_handler(
                 .into_response();
         }
     };
-    let operation = if is_add(uri.path()) {
-        Operation::Add
-    } else {
-        Operation::Delete
-    };
+    let operation = Operation::for_path(uri.path());
     match run(&state, &context, request, operation).await {
         Ok(team) => Json(team).into_response(),
         Err(error) => error.into_response(),
@@ -156,11 +151,15 @@ enum Operation {
     Delete,
 }
 
-fn is_add(path: &str) -> bool {
-    if path == ADD_PATH {
-        return true;
+impl Operation {
+    // Each route registers one path, so the path names its operation
+    fn for_path(path: &str) -> Self {
+        if path == ADD_PATH {
+            Self::Add
+        } else {
+            Self::Delete
+        }
     }
-    false
 }
 
 // The auth cache object the refresh writes; until B734 wires the shared cache this write is a no-op.

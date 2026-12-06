@@ -13,7 +13,7 @@ use betterlite_server_management::team_models::request::TeamModelsRequest;
 
 use super::error::RouteError;
 use super::{
-    ADD_PATH, DELETE_PATH, LocSegment, Operation, TeamModelsState, decode_request, is_add, run,
+    ADD_PATH, DELETE_PATH, LocSegment, Operation, TeamModelsState, decode_request, run,
     team_model_handler,
 };
 
@@ -41,8 +41,11 @@ fn request(models: &[&str]) -> TeamModelsRequest {
 
 #[test]
 fn paths_select_their_operation() {
-    assert!(is_add(ADD_PATH));
-    assert!(!is_add(DELETE_PATH));
+    assert!(matches!(Operation::for_path(ADD_PATH), Operation::Add));
+    assert!(matches!(
+        Operation::for_path(DELETE_PATH),
+        Operation::Delete
+    ));
 }
 
 #[tokio::test]
