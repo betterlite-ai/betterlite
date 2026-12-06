@@ -36,7 +36,12 @@ where
     };
     let team = match reads.team(request.team_id).await {
         Ok(Some(team)) => team.team,
-        Ok(None) | Err(()) => return Err(missing_team(request.team_id)),
+        Ok(None) => return Err(missing_team(request.team_id)),
+        Err(source) => {
+            // get_team_object relabels every team read failure as this same 404 detail
+            tracing::error!(error = ?source, "the team read failed");
+            return Err(missing_team(request.team_id));
+        }
     };
     let Some(member) = find_member(&team, user_id, request.caller_user_email) else {
         return Err(missing_member(user_id, request.team_id));
@@ -46,14 +51,8 @@ where
         MemberRole::User => "user",
     }
     .to_owned();
-    let membership = reads
-        .membership(user_id, request.team_id)
-        .await
-        .map_err(|()| TeamStateError::internal())?;
-    let user = reads
-        .user(user_id)
-        .await
-        .map_err(|()| TeamStateError::internal())?;
+    let membership = reads.membership(user_id, request.team_id).await?;
+    let user = reads.user(user_id).await?;
     Ok(TeamMemberInfoResponse {
         membership: membership.unwrap_or_else(|| default_membership(user_id, request.team_id)),
         role: Some(role),

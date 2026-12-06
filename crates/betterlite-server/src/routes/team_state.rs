@@ -70,8 +70,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route("/team/unblock", post(handlers::set_block))
         .route(
             "/team/metadata_schema",
-            get(|State(routes): State<TeamStateRoutes>| async move {
-                Json(read_metadata_schema(&routes.metadata))
+            get(|State(state_routes): State<TeamStateRoutes>| async move {
+                Json(read_metadata_schema(&state_routes.metadata))
             }),
         )
         .route("/team/available", get(handlers::available_teams))
@@ -139,7 +139,7 @@ fn failure(error: TeamStateError) -> ManagementFailure<TeamStateError> {
     let message = match &error.body {
         TeamStateBody::DetailError { detail } => detail.error.clone(),
         TeamStateBody::DetailText { detail } => detail.clone(),
-        TeamStateBody::Internal { error } => error.message.clone(),
+        TeamStateBody::Internal { error: internal } => internal.message.clone(),
     };
     let exception = failure_facts(class, message, Some(status.as_u16()));
     ManagementFailure { exception, error }

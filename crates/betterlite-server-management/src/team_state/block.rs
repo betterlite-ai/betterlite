@@ -18,31 +18,20 @@ where
     if !store.connected() {
         return Err(TeamStateError::internal());
     }
-    let Some(team) = store
-        .record(team_id)
-        .await
-        .map_err(|()| TeamStateError::internal())?
-    else {
+    let Some(team) = store.record(team_id).await? else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
             format!("Team not found, passed team_id={team_id}"),
         ));
     };
-    let allowed = store
-        .allowed(caller, &team.fields.base)
-        .await
-        .map_err(|()| TeamStateError::internal())?;
+    let allowed = store.allowed(caller, &team.fields.base).await?;
     if !allowed {
         return Err(TeamStateError::detail_text(
             StatusCode::FORBIDDEN,
             error::ACCESS_DENIED.to_owned(),
         ));
     }
-    let Some(record) = store
-        .set_blocked(team_id, blocked)
-        .await
-        .map_err(|()| TeamStateError::internal())?
-    else {
+    let Some(record) = store.set_blocked(team_id, blocked).await? else {
         return Err(TeamStateError::internal());
     };
     Ok(TeamBlockResponse::from(record))

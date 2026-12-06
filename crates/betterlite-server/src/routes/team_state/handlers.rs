@@ -34,17 +34,22 @@ pub(crate) async fn member_me(
 ) -> Result<Json<TeamMemberInfoResponse>, TeamStateError> {
     let identity = caller_identity(caller.as_ref())?;
     let live = Arc::clone(&routes.live);
-    let response = manage(caller, "team_member_me", None, move |_auth| async move {
-        read_own_membership(
-            live.as_ref(),
-            MemberMeRequest {
-                team_id: &team_id,
-                caller_user_id: identity.user_id.as_deref(),
-                caller_user_email: identity.user_email.as_deref(),
-            },
-        )
-        .await
-    })
+    let response = Box::pin(manage(
+        caller,
+        "team_member_me",
+        None,
+        move |_auth| async move {
+            read_own_membership(
+                live.as_ref(),
+                MemberMeRequest {
+                    team_id: &team_id,
+                    caller_user_id: identity.user_id.as_deref(),
+                    caller_user_email: identity.user_email.as_deref(),
+                },
+            )
+            .await
+        },
+    ))
     .await?;
     Ok(Json(response))
 }
@@ -66,10 +71,16 @@ pub(crate) async fn set_block(
     } else {
         "unblock_team"
     };
-    let response = manage(caller, function_name, Some(&data), move |auth| async move {
-        write_block(live.as_ref(), &auth, &payload.team_id, blocked).await
-    })
-    .await?;
+    let response =
+        Box::pin(manage(
+            caller,
+            function_name,
+            Some(&data),
+            move |auth| async move {
+                write_block(live.as_ref(), &auth, &payload.team_id, blocked).await
+            },
+        ))
+        .await?;
     Ok(Json(response))
 }
 
@@ -95,10 +106,9 @@ pub(crate) async fn available_teams(
 
 // The UserAPIKeyAuth projection these handlers read: the caller's user_id and user_email
 fn caller_identity(caller: Option<&Extension<AuthContext>>) -> Result<Caller, TeamStateError> {
-    match caller.and_then(|extension| extension.0.principal.source_key.0.as_ref()) {
-        Some(key) => Caller::from_auth(key),
-        None => Ok(Caller::default()),
-    }
+    caller
+        .and_then(|extension| extension.0.principal.source_key.0.as_ref())
+        .map_or_else(|| Ok(Caller::default()), Caller::from_auth)
 }
 
 // FastAPI's request validation and LiteLLM's HTTPException share one response path

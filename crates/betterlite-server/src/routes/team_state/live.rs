@@ -32,7 +32,9 @@ use tokio_util::task::TaskTracker;
 use crate::app::spend::cli_writer_store;
 use crate::routes::team_state::caches::Uncached;
 use crate::state::ServerState;
-use betterlite_server_management::team_state::ports::{AvailableReads, BlockStore, MemberMeReads};
+use betterlite_server_management::team_state::ports::{
+    AvailableReads, BlockStore, MemberMeReads, ReadError,
+};
 
 const RECORD_SQL: &str =
     "SELECT row_to_json(team)::TEXT FROM \"LiteLLM_TeamTable\" team WHERE team.team_id = $1";
@@ -56,10 +58,10 @@ impl LiveDeps {
         let store = cli_writer_store(state);
         let teams = store
             .as_ref()
-            .map(|store| Arc::new(team_lookup(store, deadline, tasks.clone())));
+            .map(|database| Arc::new(team_lookup(database, deadline, tasks.clone())));
         let memberships = store
             .as_ref()
-            .map(|store| Arc::new(membership_lookup(store, deadline, tasks.clone())));
+            .map(|database| Arc::new(membership_lookup(database, deadline, tasks.clone())));
         Self {
             state: Arc::clone(state),
             store,
@@ -135,10 +137,10 @@ fn membership_lookup(
     }
 }
 
-fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ()> {
+fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ReadError> {
     match serde_json::from_str::<JsonData>(text) {
-        Ok(value) => LiteLLMTeamTable::try_from(value).map_err(|_error| ()),
-        Err(_error) => Err(()),
+        Ok(value) => LiteLLMTeamTable::try_from(value).map_err(ReadError::TeamRow),
+        Err(error) => Err(ReadError::Decode(error)),
     }
 }
 
@@ -146,16 +148,16 @@ async fn read_team_text(
     store: &PostgresStore,
     sql: &str,
     team_id: &str,
-) -> Result<Option<String>, ()> {
-    let client = store.session().await.map_err(|_error| ())?;
+) -> Result<Option<String>, ReadError> {
+    let client = store.session().await.map_err(ReadError::Session)?;
     let found = client
         .query_opt(sql, &[&team_id])
         .await
-        .map_err(|_error| ())?;
+        .map_err(ReadError::Query)?;
     let Some(row) = found else {
         return Ok(None);
     };
-    row.try_get(0).map_err(|_error| ())
+    row.try_get(0).map_err(ReadError::Query)
 }
 
 #[async_trait]
@@ -164,8 +166,8 @@ impl MemberMeReads for LiveDeps {
         self.store.is_some()
     }
 
-    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ()> {
-        let teams = self.teams.as_deref().ok_or(())?;
+    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ReadError> {
+        let teams = self.teams.as_deref().ok_or(ReadError::Unavailable)?;
         let object = get_team_object(
             teams,
             TeamRequest {
@@ -175,7 +177,7 @@ impl MemberMeReads for LiveDeps {
             },
         )
         .await
-        .map_err(|_error| ())?;
+        .map_err(ReadError::TeamLookup)?;
         Ok(Some(object))
     }
 
@@ -183,20 +185,20 @@ impl MemberMeReads for LiveDeps {
         &self,
         user_id: &str,
         team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, ()> {
-        let memberships = self.memberships.as_deref().ok_or(())?;
+    ) -> Result<Option<LiteLLMTeamMembership>, ReadError> {
+        let memberships = self.memberships.as_deref().ok_or(ReadError::Unavailable)?;
         memberships
             .get_team_membership(Some(user_id), Some(team_id))
             .await
-            .map_err(|_error| ())
+            .map_err(ReadError::MembershipLookup)
     }
 
-    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ()> {
+    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ReadError> {
         let lookup = self
             .state
             .auth_key_validation
             .user_lookup(&self.state, Some(&self.tasks))
-            .ok_or(())?;
+            .ok_or(ReadError::Unavailable)?;
         lookup
             .get_user_object(UserLookupRequest {
                 user_id: Some(user_id),
@@ -206,7 +208,7 @@ impl MemberMeReads for LiveDeps {
                 check_db_only: None,
             })
             .await
-            .map_err(|_error| ())
+            .map_err(ReadError::UserLookup)
     }
 }
 
@@ -216,9 +218,9 @@ impl BlockStore for LiveDeps {
         self.store.is_some()
     }
 
-    async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ()> {
+    async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ReadError> {
         let Some(store) = self.store.as_ref() else {
-            return Err(());
+            return Err(ReadError::Unavailable);
         };
         let text = read_team_text(store, RECORD_SQL, team_id).await?;
         text.map(|body| decode_team(&body)).transpose()
@@ -228,32 +230,36 @@ impl BlockStore for LiveDeps {
         &self,
         team_id: &str,
         blocked: bool,
-    ) -> Result<Option<LiteLLMTeamTable>, ()> {
-        let store = self.store.as_ref().ok_or(())?;
-        let client = store.session().await.map_err(|_error| ())?;
+    ) -> Result<Option<LiteLLMTeamTable>, ReadError> {
+        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = store.session().await.map_err(ReadError::Session)?;
         let found = client
             .query_opt(BLOCK_SQL, &[&team_id, &blocked])
             .await
-            .map_err(|_error| ())?;
+            .map_err(ReadError::Query)?;
         let Some(row) = found else {
             return Ok(None);
         };
-        let text: String = row.try_get(0).map_err(|_error| ())?;
+        let text: String = row.try_get(0).map_err(ReadError::Query)?;
         Ok(Some(decode_team(&text)?))
     }
 
-    async fn allowed(&self, caller: &UserAPIKeyAuth, team: &TeamBase<String>) -> Result<bool, ()> {
+    async fn allowed(
+        &self,
+        caller: &UserAPIKeyAuth,
+        team: &TeamBase<String>,
+    ) -> Result<bool, ReadError> {
         let lookup = self
             .state
             .auth_key_validation
             .user_lookup(&self.state, Some(&self.tasks))
-            .ok_or(())?;
+            .ok_or(ReadError::Unavailable)?;
         let access = TeamAccess::from(lookup);
-        let team_caller = TeamCaller::try_from(caller).map_err(|_error| ())?;
+        let team_caller = TeamCaller::try_from(caller).map_err(ReadError::Access)?;
         access
             .allows(&team_caller, team, &TEAM_OR_ORG_ADMIN)
             .await
-            .map_err(|_error| ())
+            .map_err(ReadError::Access)
     }
 }
 
@@ -263,31 +269,34 @@ impl AvailableReads for LiveDeps {
         self.store.is_some()
     }
 
-    async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ()> {
-        let Some(user_id) = user_id else {
+    async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ReadError> {
+        let Some(caller_id) = user_id else {
             return Ok(None);
         };
-        let store = self.store.as_ref().ok_or(())?;
-        let client = store.session().await.map_err(|_error| ())?;
+        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = store.session().await.map_err(ReadError::Session)?;
         let repository = UserRepository {
             db: Some(&client),
             writer_db: None,
             use_writer: false,
         };
-        repository.find_by_id(user_id).await.map_err(|_error| ())
+        repository
+            .find_by_id(caller_id)
+            .await
+            .map_err(ReadError::UserRow)
     }
 
-    async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ()> {
-        let store = self.store.as_ref().ok_or(())?;
-        let client = store.session().await.map_err(|_error| ())?;
+    async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ReadError> {
+        let store = self.store.as_ref().ok_or(ReadError::Unavailable)?;
+        let client = store.session().await.map_err(ReadError::Session)?;
         let ids: Vec<String> = team_ids.to_vec();
         let rows = client
             .query(TEAMS_SQL, &[&ids])
             .await
-            .map_err(|_error| ())?;
+            .map_err(ReadError::Query)?;
         let mut teams = Vec::with_capacity(rows.len());
         for row in &rows {
-            let text: String = row.try_get(0).map_err(|_error| ())?;
+            let text: String = row.try_get(0).map_err(ReadError::Query)?;
             teams.push(decode_team(&text)?);
         }
         Ok(teams)

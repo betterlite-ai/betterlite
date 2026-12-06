@@ -26,11 +26,7 @@ where
     let Some(configured) = request.available_teams else {
         return Ok(Vec::new());
     };
-    let Some(user) = reads
-        .user(request.caller_user_id)
-        .await
-        .map_err(|()| TeamStateError::internal())?
-    else {
+    let Some(user) = reads.user(request.caller_user_id).await? else {
         return Err(TeamStateError::detail_error(
             StatusCode::NOT_FOUND,
             error::USER_NOT_FOUND.to_owned(),
@@ -41,8 +37,5 @@ where
         .filter(|team_id| !user.teams.contains(team_id))
         .cloned()
         .collect();
-    reads
-        .teams_by_ids(&remaining)
-        .await
-        .map_err(|()| TeamStateError::internal())
+    reads.teams_by_ids(&remaining).await
 }

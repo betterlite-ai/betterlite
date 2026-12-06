@@ -26,7 +26,7 @@ use crate::team_state::error::{
 };
 use crate::team_state::member_me::{MemberMeRequest, member_me};
 use crate::team_state::metadata::metadata_schema;
-use crate::team_state::ports::{AvailableReads, BlockStore, MemberMeReads};
+use crate::team_state::ports::{AvailableReads, BlockStore, MemberMeReads, ReadError};
 use crate::team_state::response::TeamBlockResponse;
 
 // Which read the fake fails, if any; one field keeps clippy's struct_excessive_bools off the fake
@@ -90,10 +90,10 @@ impl MemberMeReads for Fake {
         self.connected
     }
 
-    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ()> {
+    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ReadError> {
         self.record_call(format!("team:{team_id}"));
         if matches!(self.fault, Fault::Team) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         Ok(self.team.clone())
     }
@@ -102,19 +102,19 @@ impl MemberMeReads for Fake {
         &self,
         user_id: &str,
         team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, ()> {
+    ) -> Result<Option<LiteLLMTeamMembership>, ReadError> {
         if matches!(self.fault, Fault::Membership) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         let key = format!("membership:{user_id}:{team_id}");
         self.record_call(key);
         Ok(self.membership.clone())
     }
 
-    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ()> {
+    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ReadError> {
         self.record_call(format!("user:{user_id}"));
         if matches!(self.fault, Fault::User) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         Ok(self.user_row.clone())
     }
@@ -126,10 +126,10 @@ impl BlockStore for Fake {
         self.connected
     }
 
-    async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ()> {
+    async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ReadError> {
         self.record_call(format!("record:{team_id}"));
         if matches!(self.fault, Fault::Record) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         Ok(self.record.clone())
     }
@@ -138,20 +138,24 @@ impl BlockStore for Fake {
         &self,
         team_id: &str,
         blocked: bool,
-    ) -> Result<Option<LiteLLMTeamTable>, ()> {
+    ) -> Result<Option<LiteLLMTeamTable>, ReadError> {
         self.record_call(format!("set_blocked:{team_id}:{blocked}"));
         if matches!(self.fault, Fault::Update) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         Ok(self.updated.clone())
     }
 
     // B800's TeamAccess over a roster: a proxy admin, or an admin listed on this team
-    async fn allowed(&self, caller: &UserAPIKeyAuth, team: &TeamBase<String>) -> Result<bool, ()> {
-        let caller = Caller::from_auth(caller).map_err(|_error| ())?;
-        let user_id = caller.user_id.clone().unwrap_or_default();
+    async fn allowed(
+        &self,
+        caller: &UserAPIKeyAuth,
+        team: &TeamBase<String>,
+    ) -> Result<bool, ReadError> {
+        let projected = Caller::from_auth(caller).map_err(|_error| ReadError::Unavailable)?;
+        let user_id = projected.user_id.clone().unwrap_or_default();
         self.record_call(format!("allowed:{user_id}"));
-        if caller.user_role == Some(UserRole::ProxyAdmin) {
+        if projected.user_role == Some(UserRole::ProxyAdmin) {
             return Ok(true);
         }
         Ok(team.members_with_roles.iter().any(|member| {
@@ -166,15 +170,15 @@ impl AvailableReads for Fake {
         self.connected
     }
 
-    async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ()> {
+    async fn user(&self, user_id: Option<&str>) -> Result<Option<LiteLLMUserTable>, ReadError> {
         self.record_call(format!("user:{}", user_id.unwrap_or_default()));
         if matches!(self.fault, Fault::User) {
-            return Err(());
+            return Err(ReadError::Unavailable);
         }
         Ok(self.user_row.clone())
     }
 
-    async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ()> {
+    async fn teams_by_ids(&self, team_ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, ReadError> {
         self.record_call(format!("teams_by_ids:{}", team_ids.join(",")));
         Ok(self
             .teams
@@ -208,8 +212,8 @@ fn user_row(text: &str) -> LiteLLMUserTable {
     serde_json::from_str(text).unwrap()
 }
 
-fn team_json(team_id: &str, alias: Option<&str>, members: &str) -> String {
-    let alias = alias.map_or_else(|| "null".to_owned(), |alias| format!("\"{alias}\""));
+fn team_json(team_id: &str, team_alias: Option<&str>, members: &str) -> String {
+    let alias = team_alias.map_or_else(|| "null".to_owned(), |text| format!("\"{text}\""));
     format!(r#"{{"team_id":"{team_id}","team_alias":{alias},"members_with_roles":{members}}}"#)
 }
 
@@ -808,4 +812,11 @@ fn assert_prisma_record(response: &TeamBlockResponse) {
         Some(&JsonData::Null)
     );
     assert_eq!(fields.get("projects"), Some(&JsonData::Null));
+    // the typed row model names both member identities, so the stored null email is explicit here
+    assert_eq!(
+        fields.get("members_with_roles"),
+        Some(&parse(
+            r#"[{"user_id":"team-admin","user_email":null,"role":"admin"}]"#
+        ))
+    );
 }
