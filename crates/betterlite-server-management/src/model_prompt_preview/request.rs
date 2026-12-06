@@ -120,8 +120,8 @@ fn normalized_section(
     section: OperatorSection,
     text: &str,
 ) -> Result<String, ClassifierVerdictError> {
-    match normalize_section(section, Some(text))? {
-        Some(normalized) => Ok(normalized),
-        None => Ok(text.to_owned()),
-    }
+    let Some(normalized) = normalize_section(section, Some(text))? else {
+        return Ok(text.to_owned());
+    };
+    Ok(normalized)
 }
