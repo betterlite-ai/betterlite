@@ -12,6 +12,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_spend::finops::cloudzero::schedule::dry_run::{DryRunExport, DryRunSummary};
+use betterlite_server_spend::finops::cloudzero::schedule::error::CloudZeroExportError;
 use betterlite_server_spend::finops::cloudzero_routes::backend::{
     CloudZeroBackend, CloudZeroRunError, CloudZeroStoreError, ExportRequest,
 };
@@ -103,7 +104,9 @@ impl CloudZeroBackend for FakeCloudZero {
         if key.is_some() && connection.is_some() {
             return Ok(());
         }
-        Err(CloudZeroRunError::MissingConfiguration)
+        Err(CloudZeroRunError::Export(Box::new(
+            CloudZeroExportError::MissingConfiguration,
+        )))
     }
 }
 
