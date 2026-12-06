@@ -1,0 +1,103 @@
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{RawQuery, State};
+use axum::response::{IntoResponse as _, Response};
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::claude_plugin_access::{
+    ClaudePluginAccessInput, ClaudePluginAccessResult, MarketplacePluginRow,
+};
+use betterlite_core::api::claude_plugin_policy::{PluginRecord, skill_visibility};
+
+use super::error::ClaudePluginAccessError;
+use super::store::{ClaudePluginAccessStore, StoredMarketplacePlugin};
+use super::wire::{self, MarketplaceQuery};
+use super::{ClaudePluginAccessDecodeError, ClaudePluginAccessState, decode_claude_plugin_access};
+
+pub(super) async fn marketplace(
+    State(state): State<Arc<ClaudePluginAccessState>>,
+    RawQuery(raw_query): RawQuery,
+) -> Response {
+    let query = wire::decode(raw_query.as_deref());
+    match market(state.as_ref(), &query).await {
+        Ok(result) => {
+            for skipped in &result.skipped {
+                tracing::warn!(plugin = %skipped.name, "Plugin has no source field, skipping");
+            }
+            Json(result.catalog).into_response()
+        }
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn market(
+    state: &ClaudePluginAccessState,
+    query: &MarketplaceQuery,
+) -> Result<ClaudePluginAccessResult, ClaudePluginAccessError> {
+    let store: Arc<dyn ClaudePluginAccessStore> = state.connected_store()?;
+    // get_marketplace authenticates the key only when the parameter holds one
+    let caller = match query.key.as_deref() {
+        Some(key) if !key.is_empty() => state.key_auth.caller(key).await?,
+        Some(_) | None => None,
+    };
+    let visibility = skill_visibility(caller.as_ref());
+    let rows = store.list(&visibility.where_clause()).await?;
+    let mut plugins = Vec::with_capacity(rows.len());
+    for row in rows {
+        let identity = plugin_record(&row);
+        if !visibility.allows(&identity) {
+            continue;
+        }
+        match plugin_row(row, &state.limits) {
+            Ok(entry) => plugins.push(entry),
+            Err(error) => warn_skipped(&identity.name, &error),
+        }
+    }
+    Ok(ClaudePluginAccessInput { caller, plugins }.run())
+}
+
+fn plugin_record(row: &StoredMarketplacePlugin) -> PluginRecord {
+    PluginRecord {
+        name: row.name.clone(),
+        enabled: row.enabled,
+    }
+}
+
+fn plugin_row(
+    row: StoredMarketplacePlugin,
+    limits: &ApiLimits,
+) -> Result<MarketplacePluginRow, ClaudePluginAccessDecodeError> {
+    let StoredMarketplacePlugin {
+        name,
+        version,
+        description,
+        manifest_json,
+        enabled,
+    } = row;
+    let bytes = manifest_json.as_deref().unwrap_or_default().as_bytes();
+    let manifest = decode_claude_plugin_access(bytes, limits)?;
+    Ok(MarketplacePluginRow {
+        name,
+        version,
+        description,
+        enabled,
+        manifest,
+    })
+}
+
+fn warn_skipped(name: &str, error: &ClaudePluginAccessDecodeError) {
+    match error {
+        ClaudePluginAccessDecodeError::TooLarge { observed, limit } => tracing::warn!(
+            plugin = name,
+            observed = %observed,
+            limit = %limit,
+            "Plugin manifest is over the size limit, skipping"
+        ),
+        ClaudePluginAccessDecodeError::Invalid { .. } => {
+            tracing::warn!(plugin = name, "Plugin has invalid manifest JSON, skipping");
+        }
+        ClaudePluginAccessDecodeError::Shape(_) => {
+            tracing::warn!(plugin = name, "Plugin has no source field, skipping");
+        }
+    }
+}
