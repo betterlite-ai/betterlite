@@ -37,6 +37,8 @@ enum Boundary {
     CancelledProbeReopensHalfOpen,
     DroppedCallRecordsFailure,
     DroppedHalfOpenProbeReopens,
+    ConfiguredTimeoutExpires,
+    NonPositiveTimeoutFallsBackBeforeTheCall,
 }
 
 #[rstest]
@@ -60,6 +62,10 @@ enum Boundary {
 #[case::cancelled_probe_reopens_half_open(Boundary::CancelledProbeReopensHalfOpen)]
 #[case::dropped_call_records_failure(Boundary::DroppedCallRecordsFailure)]
 #[case::dropped_half_open_probe_reopens(Boundary::DroppedHalfOpenProbeReopens)]
+#[case::configured_timeout_expires(Boundary::ConfiguredTimeoutExpires)]
+#[case::non_positive_timeout_falls_back_before_the_call(
+    Boundary::NonPositiveTimeoutFallsBackBeforeTheCall
+)]
 #[tokio::test]
 async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -117,8 +123,8 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
         }
         Boundary::HybridExactlyAtMargin => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
-                .with_weights(0.7, 0.0)
-                .with_boundaries([0.25, 0.9, 1.5], 0.1);
+                .with_weights(1.0, 0.0)
+                .with_boundaries([0.25, 0.9, 1.5], 0.25);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -150,7 +156,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
         Boundary::NoSignalNeverShortCircuits => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
                 .with_weights(0.0, 0.0)
-                .with_margin(1.0);
+                .with_margin(0.05);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -386,6 +392,54 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
                 RoutingDecisionCause::LlmClassifier
             );
             assert_eq!(completion.call_count(), 3);
+        }
+        Boundary::ConfiguredTimeoutExpires => {
+            let fixture = Fixture::new(section::ClassifierType::Llm).with_timeout(5);
+            let (service, completion, _clock) = harness(&fixture, vec![Reply::Slow]);
+            let first = timeout(
+                Duration::from_secs(5),
+                service.classify(&request("api", &[], None)),
+            )
+            .await
+            .expect("the configured timeout ends the provider call")
+            .unwrap();
+            assert_eq!(
+                classified(&first).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            assert_eq!(completion.call_count(), 1);
+            let denied = service.classify(&request("api", &[], None)).await.unwrap();
+            let classification = classified(&denied);
+            assert_eq!(classification.cause, RoutingDecisionCause::HeuristicScorer);
+            assert!(
+                classification
+                    .signals
+                    .contains(&"classifier-circuit-open".to_owned())
+            );
+            assert_eq!(completion.call_count(), 1);
+        }
+        Boundary::NonPositiveTimeoutFallsBackBeforeTheCall => {
+            let fixture = Fixture::new(section::ClassifierType::Llm).with_timeout(-1);
+            let (service, completion, _clock) = harness(
+                &fixture,
+                vec![Reply::Verdict {
+                    content: "{\"tier\": \"COMPLEX\"}",
+                    cost: None,
+                }],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&first).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            assert_eq!(completion.call_count(), 0);
+            let denied = service.classify(&request("api", &[], None)).await.unwrap();
+            assert!(
+                classified(&denied)
+                    .signals
+                    .contains(&"classifier-circuit-open".to_owned())
+            );
+            assert_eq!(completion.call_count(), 0);
         }
     }
 }

@@ -15,10 +15,8 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::time::timeout;
 
-use crate::classifier_context::images::ClassifierGate;
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::call::RequestKwargs;
-use crate::classifier_verdict::prompt::built_in_tier_prompt;
 use crate::complexity_scoring::classify::Scorer;
 use crate::complexity_scoring::config as scoring_config;
 use crate::complexity_scoring::decision::RoutingDecisionCause;
@@ -129,6 +127,10 @@ struct Fixture {
     fallback_tier: Option<String>,
     llm_configured: bool,
     breaker: bool,
+    system_prompt: Option<&'static str>,
+    rubric: Option<section::Rubric>,
+    effort: Option<section::ReasoningEffort>,
+    timeout_ms: i64,
 }
 
 impl Fixture {
@@ -145,6 +147,10 @@ impl Fixture {
             fallback_tier: None,
             llm_configured: true,
             breaker: true,
+            system_prompt: None,
+            rubric: None,
+            effort: None,
+            timeout_ms: section::DEFAULT_TIMEOUT_MS,
         }
     }
 
@@ -194,6 +200,26 @@ impl Fixture {
         self.breaker = breaker;
         self
     }
+
+    fn with_system_prompt(mut self, prompt: &'static str) -> Self {
+        self.system_prompt = Some(prompt);
+        self
+    }
+
+    fn with_rubric(mut self, rubric: section::Rubric) -> Self {
+        self.rubric = Some(rubric);
+        self
+    }
+
+    fn with_reasoning_effort(mut self, effort: section::ReasoningEffort) -> Self {
+        self.effort = Some(effort);
+        self
+    }
+
+    fn with_timeout(mut self, timeout_ms: i64) -> Self {
+        self.timeout_ms = timeout_ms;
+        self
+    }
 }
 
 fn fixture(f: &Fixture) -> (Settings, Scorer) {
@@ -231,12 +257,12 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
                 enabled: f.vision,
                 max_images: 1,
             },
-            reasoning_effort: None,
-            timeout_ms: section::DEFAULT_TIMEOUT_MS,
+            reasoning_effort: f.effort,
+            timeout_ms: f.timeout_ms,
             circuit_breaker_enabled: f.breaker,
             cooldown_seconds: section::DEFAULT_COOLDOWN_SECONDS,
-            classification_rubric: None,
-            system_prompt: None,
+            classification_rubric: f.rubric,
+            system_prompt: f.system_prompt.map(str::to_owned),
         })
     } else {
         None
@@ -312,7 +338,7 @@ fn request<'request>(
         request_kwargs: kwargs,
         messages,
         markers: &[],
-        encrypted_task: false,
+        encrypted_task: None,
     }
 }
 
@@ -393,6 +419,13 @@ enum Behavior {
     CustomFallbackTierWins,
     HeuristicKindSkipsClassifier,
     BreakerDisabledStillCallsLlm,
+    ReasoningEffortReachesProvider,
+    EncryptedTaskUsesResponses,
+    UnknownTierFallsBack,
+    NonJsonVerdictFallsBack,
+    ProviderFailureKeepsCircuitClosed,
+    FallbackTierKeepsCircuitWarning,
+    DefaultModelFallbackKeepsCircuitWarning,
 }
 
 #[rstest]
@@ -414,6 +447,15 @@ enum Behavior {
 #[case::custom_fallback_tier_wins(Behavior::CustomFallbackTierWins)]
 #[case::heuristic_kind_skips_classifier(Behavior::HeuristicKindSkipsClassifier)]
 #[case::breaker_disabled_still_calls_llm(Behavior::BreakerDisabledStillCallsLlm)]
+#[case::reasoning_effort_reaches_provider(Behavior::ReasoningEffortReachesProvider)]
+#[case::encrypted_task_uses_responses(Behavior::EncryptedTaskUsesResponses)]
+#[case::unknown_tier_falls_back(Behavior::UnknownTierFallsBack)]
+#[case::non_json_verdict_falls_back(Behavior::NonJsonVerdictFallsBack)]
+#[case::provider_failure_keeps_circuit_closed(Behavior::ProviderFailureKeepsCircuitClosed)]
+#[case::fallback_tier_keeps_circuit_warning(Behavior::FallbackTierKeepsCircuitWarning)]
+#[case::default_model_fallback_keeps_circuit_warning(
+    Behavior::DefaultModelFallbackKeepsCircuitWarning
+)]
 #[tokio::test]
 async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
     match behavior {
@@ -760,29 +802,185 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert_eq!(completion.call_count(), 1);
         }
+        Behavior::ReasoningEffortReachesProvider => {
+            let fixture = Fixture::new(section::ClassifierType::Llm)
+                .with_reasoning_effort(section::ReasoningEffort::High);
+            let (service, completion, _clock) = harness(
+                &fixture,
+                vec![Reply::Verdict {
+                    content: "{\"tier\": \"COMPLEX\"}",
+                    cost: None,
+                }],
+            );
+            let outcome = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            let call = completion.last_call();
+            assert_eq!(call.reasoning_effort, Some("high".to_owned()));
+            let proxy = object(&call.proxy_server_request);
+            let body = object(proxy.get("body").expect("the classifier body"));
+            assert_eq!(
+                body.get("reasoning_effort"),
+                Some(&Json::Text("high".to_owned()))
+            );
+        }
+        Behavior::EncryptedTaskUsesResponses => {
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![Reply::Verdict {
+                    content: "{\"tier\": \"COMPLEX\"}",
+                    cost: None,
+                }],
+            );
+            let task: Json = serde_json::from_str(
+                r#"{"type":"agent_message","id":"item-1","content":[{"type":"input_text","text":"hello"},{"type":"encrypted_content","encrypted_content":"blob"}]}"#,
+            )
+            .expect("the encrypted task");
+            let request_value = ClassifierRequest {
+                prompt: "",
+                system_prompt: None,
+                request_kwargs: None,
+                messages: &[],
+                markers: &[],
+                encrypted_task: Some(&task),
+            };
+            let outcome = service.classify(&request_value).await.unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            let call = completion.last_call();
+            let native = call.native.as_ref().expect("the Responses payload");
+            assert_eq!(native.input.last(), Some(&task));
+            assert!(!native.store);
+            assert!(native.require_encrypted_task_support);
+            assert!(native.text.is_some());
+            let proxy = object(&call.proxy_server_request);
+            let body = object(proxy.get("body").expect("the classifier body"));
+            assert_eq!(
+                body.get("model"),
+                Some(&Json::Text("judge-model".to_owned()))
+            );
+            assert_eq!(body.get("input"), Some(&Json::List(native.input.clone())));
+            assert_eq!(body.get("store"), Some(&Json::Bool(false)));
+            assert_eq!(
+                body.get("_require_encrypted_task_support"),
+                Some(&Json::Bool(true))
+            );
+            assert!(!body.contains_key("messages"));
+        }
+        Behavior::UnknownTierFallsBack => {
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![
+                    Reply::Verdict {
+                        content: "{\"tier\": \"BANANA\"}",
+                        cost: Some("0.5"),
+                    },
+                    Reply::Verdict {
+                        content: "{\"tier\": \"COMPLEX\"}",
+                        cost: None,
+                    },
+                ],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            let classification = classified(&first);
+            assert_eq!(classification.cause, RoutingDecisionCause::HeuristicScorer);
+            assert_eq!(classification.classifier_cost, None);
+            let second = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&second).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 2);
+        }
+        Behavior::NonJsonVerdictFallsBack => {
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![
+                    Reply::Verdict {
+                        content: "not a verdict",
+                        cost: Some("0.5"),
+                    },
+                    Reply::Verdict {
+                        content: "{\"tier\": \"COMPLEX\"}",
+                        cost: None,
+                    },
+                ],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            let classification = classified(&first);
+            assert_eq!(classification.cause, RoutingDecisionCause::HeuristicScorer);
+            assert_eq!(classification.classifier_cost, None);
+            let second = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&second).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 2);
+        }
+        Behavior::ProviderFailureKeepsCircuitClosed => {
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![
+                    Reply::Failed,
+                    Reply::Verdict {
+                        content: "{\"tier\": \"COMPLEX\"}",
+                        cost: None,
+                    },
+                ],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&first).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            let second = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&second).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 2);
+        }
+        Behavior::FallbackTierKeepsCircuitWarning => {
+            let fixture = Fixture::new(section::ClassifierType::Llm).with_fallback_tier("PREMIUM");
+            let (service, completion, _clock) = harness(&fixture, vec![Reply::Timeout]);
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&first).signals,
+                vec!["classifier-fallback:PREMIUM".to_owned()]
+            );
+            let second = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&second).signals,
+                vec![
+                    "classifier-fallback:PREMIUM".to_owned(),
+                    "classifier-circuit-open".to_owned(),
+                ]
+            );
+            assert_eq!(completion.call_count(), 1);
+        }
+        Behavior::DefaultModelFallbackKeepsCircuitWarning => {
+            let fixture = Fixture::new(section::ClassifierType::Llm)
+                .with_fallback(section::ClassifierFallback::DefaultModel);
+            let (service, _completion, _clock) = harness(&fixture, vec![Reply::Timeout]);
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                first,
+                ClassifierOutcome::DefaultModelFallback { signal: None }
+            );
+            let second = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                second,
+                ClassifierOutcome::DefaultModelFallback {
+                    signal: Some("classifier-circuit-open".to_owned()),
+                }
+            );
+        }
     }
 }
 
 mod boundaries;
-
-#[test]
-fn llm_classifier_settings() {
-    let (settings, _llm_scorer) = fixture(&Fixture::new(section::ClassifierType::Llm));
-    let tiers = build_tiers(None);
-    let window = u64::try_from(ContextSettings::default().window_size).unwrap_or(u64::MAX);
-    let expected = built_in_tier_prompt(None, window, &tiers.labeled_tiers(), None, None)
-        .expect("the built-in classifier prompt builds");
-    let llm = settings.llm.as_ref().expect("the llm settings resolve");
-    assert_eq!(llm.system_prompt, expected);
-    assert_eq!(settings.gate, ClassifierGate::CallsLlm);
-    assert_eq!(
-        settings.circuit_cooldown_seconds,
-        Some(section::DEFAULT_COOLDOWN_SECONDS)
-    );
-    let (heuristic, _heuristic_scorer) = fixture(&Fixture::new(section::ClassifierType::Heuristic));
-    assert_eq!(heuristic.gate, ClassifierGate::DoesNotCallLlm);
-    assert_eq!(heuristic.circuit_cooldown_seconds, None);
-    let disabled = Fixture::new(section::ClassifierType::Llm).with_breaker(false);
-    let (open, _breaker_scorer) = fixture(&disabled);
-    assert_eq!(open.circuit_cooldown_seconds, None);
-}
+mod settings;
