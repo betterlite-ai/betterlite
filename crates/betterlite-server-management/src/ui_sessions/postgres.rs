@@ -1,0 +1,206 @@
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_db::database_availability::chain::{Chain, Failure, Origin};
+use betterlite_db::database_availability::projection::service_unavailable_error;
+use betterlite_db::database_faults::{DbError as Fault, ErrorType};
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_repository::decode::{TokenDecodeError, decode_token_record};
+use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
+use betterlite_server_base::audit_events::identity::CallerIdentity;
+use deadpool_postgres::GenericClient as _;
+
+use super::error::{StoreError, UiSessionError};
+use super::ports::{SessionArchive, UiSessionRows, UserPasswords};
+use crate::key_archive::clock::SystemArchiveClock;
+use crate::key_archive::persist_deleted_verification_tokens;
+
+const USER_PASSWORD_SQL: &str =
+    r#"SELECT "password" FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
+// The three update fields of LiteLLM's password write, in one row write.
+const WRITE_PASSWORD_SQL: &str = r#"UPDATE "LiteLLM_UserTable" SET "password" = $2, "password_reset_required" = false, "last_breach_check_at" = NULL WHERE "user_id" = $1"#;
+const USER_SESSIONS_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_VerificationToken" AS entry WHERE "user_id" = $1 AND "team_id" = $2"#;
+const SESSION_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_VerificationToken" AS entry WHERE "token" = $1"#;
+const DELETE_SESSIONS_SQL: &str =
+    r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = ANY($1::text[])"#;
+
+// The UI session tables a route owns, read and written through the writer store cli_writer_store resolves.
+pub struct PostgresUiSessions {
+    pub store: Arc<PostgresStore>,
+}
+
+impl PostgresUiSessions {
+    async fn session(&self) -> Result<deadpool_postgres::Client, UiSessionError> {
+        self.store.session().await.map_err(store_failure)
+    }
+}
+
+#[async_trait]
+impl UserPasswords for PostgresUiSessions {
+    async fn stored_password(&self, user_id: &str) -> Result<Option<String>, UiSessionError> {
+        let client = self.session().await?;
+        let row = client
+            .query_opt(USER_PASSWORD_SQL, &[&user_id])
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let password: Option<String> = row
+            .try_get(0)
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        Ok(password)
+    }
+
+    async fn write_password(&self, user_id: &str, hash: &str) -> Result<(), UiSessionError> {
+        let client = self.session().await?;
+        client
+            .execute(WRITE_PASSWORD_SQL, &[&user_id, &hash])
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl UiSessionRows for PostgresUiSessions {
+    async fn sessions_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
+        let client = self.session().await?;
+        let rows = client
+            .query(USER_SESSIONS_SQL, &[&user_id, &UI_TEAM_ID])
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        decode_rows(&rows)
+    }
+
+    async fn find_session(
+        &self,
+        hashed_token: &str,
+    ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
+        let client = self.session().await?;
+        let row = client
+            .query_opt(SESSION_SQL, &[&hashed_token])
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let text: String = row
+            .try_get(0)
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        decode_token_record(text.as_bytes())
+            .map(Some)
+            .map_err(decode_failure)
+    }
+
+    async fn delete_sessions(&self, hashed_tokens: &[String]) -> Result<(), UiSessionError> {
+        let client = self.session().await?;
+        let tokens = hashed_tokens.to_vec();
+        client
+            .execute(DELETE_SESSIONS_SQL, &[&tokens])
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SessionArchive for PostgresUiSessions {
+    async fn archive(
+        &self,
+        rows: &[LiteLLMVerificationToken],
+        caller: &CallerIdentity,
+        litellm_changed_by: Option<&str>,
+    ) -> Result<(), UiSessionError> {
+        let mut client = self.session().await?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        persist_deleted_verification_tokens(
+            &transaction,
+            rows,
+            caller,
+            litellm_changed_by,
+            &SystemArchiveClock,
+        )
+        .await
+        .map_err(|error| UiSessionError::Store(StoreError::new(error, false)))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))
+    }
+}
+
+fn decode_rows(
+    rows: &[tokio_postgres::Row],
+) -> Result<Vec<LiteLLMVerificationToken>, UiSessionError> {
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let text: String = row
+            .try_get(0)
+            .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
+        sessions.push(decode_token_record(text.as_bytes()).map_err(decode_failure)?);
+    }
+    Ok(sessions)
+}
+
+fn decode_failure(error: TokenDecodeError) -> UiSessionError {
+    UiSessionError::Store(StoreError::new(error, false))
+}
+
+fn store_failure<E>(error: DbError<E>) -> UiSessionError
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let chain = outage_chain(&error);
+    let outage = chain.is_some();
+    let mut store = StoreError::new(error, outage);
+    if let Some(chain) = chain {
+        store = store.with_unavailable(service_unavailable_error(&chain));
+    }
+    UiSessionError::Store(store)
+}
+
+// B731 classifies a driver failure through the shared availability chain; a pool, a driver backend
+// failure or a transport SQLSTATE is the outage the route answers 503 for.
+fn outage_chain<E>(error: &DbError<E>) -> Option<Chain> {
+    let fault = match error {
+        DbError::Pool { source } => Some(fault_of(ErrorType::Connect, source.to_string())),
+        DbError::Backend { source } => Some(fault_of(ErrorType::Read, source.to_string())),
+        DbError::SqlState { source, .. } => {
+            Some(fault_of(ErrorType::Prisma, source.driver.to_string()))
+        }
+        DbError::NoDbConnected
+        | DbError::InvalidRecord { .. }
+        | DbError::CreateNull
+        | DbError::UniqueViolation { .. } => None,
+    };
+    let chain = Chain {
+        failures: vec![Failure {
+            origin: Origin::Database(fault?),
+            message: error.to_string(),
+            cause: None,
+            context: None,
+        }],
+    };
+    chain.find_outage().is_some().then_some(chain)
+}
+
+fn fault_of(error_type: ErrorType, message: String) -> Fault {
+    Fault {
+        error_type,
+        message,
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    }
+}
