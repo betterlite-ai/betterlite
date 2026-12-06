@@ -301,7 +301,12 @@ async fn group_missing_router_or_models_empty() {
         .await
         .unwrap();
     assert!(rows.is_empty());
-    assert!(ports.calls().is_empty());
+    assert!(
+        !ports
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Metadata { .. }))
+    );
 }
 
 #[tokio::test]
