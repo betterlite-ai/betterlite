@@ -162,6 +162,8 @@ fn timeout_exception() -> ProxyException {
     })
 }
 
+// a JsonObject turns into JsonData without failing, so no test reaches this mapping
+#[cfg_attr(test, mutants::skip)]
 fn encode_failure(source: &serde_json::Error) -> AuthFailure {
     AuthFailure::Other {
         message: source.to_string(),

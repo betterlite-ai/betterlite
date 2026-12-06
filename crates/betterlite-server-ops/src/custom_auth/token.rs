@@ -68,6 +68,8 @@ impl PostToken {
     }
 }
 
+// a token always serializes to an object, so no test reaches these two mappings
+#[cfg_attr(test, mutants::skip)]
 fn encode_failure(source: &serde_json::Error) -> AuthFailure {
     AuthFailure::Other {
         message: source.to_string(),
@@ -75,6 +77,7 @@ fn encode_failure(source: &serde_json::Error) -> AuthFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn not_an_object() -> AuthFailure {
     AuthFailure::Other {
         message: "the custom auth token is not a JSON object".to_owned(),
