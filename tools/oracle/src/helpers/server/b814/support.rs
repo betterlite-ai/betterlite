@@ -32,13 +32,13 @@ struct FakeRow {
 
 impl FakeStore {
     pub(super) fn new(team: Option<&TeamInput>) -> Self {
-        let row = team.map(|team| FakeRow {
-            team_id: team.team_id.clone(),
-            models: team.models.clone(),
-            team_admin: team.team_admin.clone(),
-            organization_id: team.organization_id.clone(),
-            litellm_model_table: team.litellm_model_table,
-            object_permission: team.object_permission,
+        let row = team.map(|input| FakeRow {
+            team_id: input.team_id.clone(),
+            models: input.models.clone(),
+            team_admin: input.team_admin.clone(),
+            organization_id: input.organization_id.clone(),
+            litellm_model_table: input.litellm_model_table,
+            object_permission: input.object_permission,
         });
         Self {
             row: Mutex::new(row),
@@ -70,6 +70,8 @@ impl TeamModelStore for FakeStore {
             Some(_) | None => vec![String::from("all-proxy-models")],
         };
         row.models = Some(union(base, models));
+        // significant_drop_tightening cannot see that row borrows the guard through the union write
+        drop(guard);
         Ok(())
     }
 
@@ -83,10 +85,13 @@ impl TeamModelStore for FakeStore {
         let Some(row) = guard.as_mut().filter(|row| row.team_id == team_id) else {
             return Ok(None);
         };
-        if let Some(models) = models {
-            row.models = Some(models.to_vec());
+        if let Some(updated) = models {
+            row.models = Some(updated.to_vec());
         }
-        Ok(Some(record(row)))
+        let written = record(row);
+        // significant_drop_tightening cannot see that row borrows the guard through the record read
+        drop(guard);
+        Ok(Some(written))
     }
 }
 
@@ -113,7 +118,7 @@ impl FakeCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|seen| {
+            .map_or(Value::Null, |seen| {
                 json!({
                     "team_id": seen.team_id,
                     "models": seen.models,
@@ -121,7 +126,6 @@ impl FakeCache {
                     "object_permission": seen.object_permission,
                 })
             })
-            .unwrap_or(Value::Null)
     }
 }
 

@@ -75,20 +75,20 @@ fn the_route_match_stage_admits_both_writes() {
 
 #[tokio::test]
 async fn handlers_require_auth() {
-    let add = team_model_handler(
+    let add = Box::pin(team_model_handler(
         State(Arc::clone(&state())),
         None,
         Uri::from_static(ADD_PATH),
         Bytes::from_static(b"{}"),
-    )
+    ))
     .await;
     assert_eq!(add.status(), StatusCode::UNAUTHORIZED);
-    let delete = team_model_handler(
+    let delete = Box::pin(team_model_handler(
         State(Arc::clone(&state())),
         None,
         Uri::from_static(DELETE_PATH),
         Bytes::from_static(b"{}"),
-    )
+    ))
     .await;
     assert_eq!(delete.status(), StatusCode::UNAUTHORIZED);
 }

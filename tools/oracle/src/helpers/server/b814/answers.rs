@@ -69,9 +69,11 @@ fn team_caller(input: &CallerInput) -> Result<TeamCaller, Box<HelperError>> {
 fn outcome(result: Result<LiteLLMTeamTable, TeamModelsError>) -> (bool, Option<u16>, Value) {
     match result {
         Ok(_) => (true, Some(200_u16), Value::Null),
-        Err(error @ TeamModelsError::NoDatabase)
-        | Err(error @ TeamModelsError::TeamNotFound { .. })
-        | Err(error @ TeamModelsError::Forbidden) => (
+        Err(
+            error @ (TeamModelsError::NoDatabase
+            | TeamModelsError::TeamNotFound { .. }
+            | TeamModelsError::Forbidden),
+        ) => (
             false,
             Some(error.status_code().as_u16()),
             json!({ "error": error.to_string() }),
