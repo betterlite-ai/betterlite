@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use rstest::rstest;
 
 use super::support::FakeStore;
 use super::support::admin;
@@ -179,19 +180,24 @@ async fn validation_update_rejects_broken_json() {
     assert_eq!(issue.msg, "JSON decode error");
 }
 
+#[rstest]
+#[case::array("[]")]
+#[case::null("null")]
+#[case::string("\"abc\"")]
+#[case::number("5")]
+#[case::boolean("true")]
+#[case::array_of_strings("[\"a\",\"b\",\"c\"]")]
 #[tokio::test]
-async fn validation_rejects_a_non_object_body() {
-    for body in ["[]", "null", "\"abc\"", "5", "true", "[\"a\",\"b\",\"c\"]"] {
-        let app = app(
-            Some(configured_store()),
-            loggers_with(VantageCallbackList::Success),
-        );
-        let reply = call(app, with_caller(update_request(body), Some(&admin()))).await;
-        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-        let issue = single_issue(&reply);
-        assert_eq!(issue.kind, "model_attributes_type");
-        assert_eq!(loc_names(&issue), vec!["body"]);
-    }
+async fn validation_rejects_a_non_object_body(#[case] body: &str) {
+    let app = app(
+        Some(configured_store()),
+        loggers_with(VantageCallbackList::Success),
+    );
+    let reply = call(app, with_caller(update_request(body), Some(&admin()))).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issue = single_issue(&reply);
+    assert_eq!(issue.kind, "model_attributes_type");
+    assert_eq!(loc_names(&issue), vec!["body"]);
 }
 
 #[tokio::test]
