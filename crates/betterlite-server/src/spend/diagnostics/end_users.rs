@@ -4,6 +4,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use chrono::Days;
+use secrecy::ExposeSecret;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::spend::totals::responses::detail_error;
@@ -43,10 +44,11 @@ fn spend_window<'request>(
         .start_time
         .unwrap_or_else(|| now.checked_sub_days(Days::new(30)).unwrap_or(now));
     let end = request.end_time.unwrap_or_else(|| state.clock.now());
+    let api_key = request.api_key.as_ref().map(ExposeSecret::expose_secret);
     EndUserSpendRequest {
         start,
         end,
-        api_key: request.api_key.as_deref(),
+        api_key,
     }
 }
 

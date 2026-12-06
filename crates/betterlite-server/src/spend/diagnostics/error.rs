@@ -40,31 +40,6 @@ pub(super) fn caught_failure(error: &dyn Display) -> Response {
     internal_error()
 }
 
-#[derive(Serialize)]
-struct ValidationIssue {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    loc: [&'static str; 2],
-    msg: &'static str,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
-// FastAPI rejects the missing required model_group query parameter before the handler runs
-pub(super) fn missing_model_group() -> Response {
-    let body = ValidationBody {
-        detail: [ValidationIssue {
-            kind: "missing",
-            loc: ["query", "model_group"],
-            msg: "Field required",
-        }],
-    };
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-}
-
 // the ProxyException raised before the try block keeps its own type and param, and its code renders as text
 pub(super) fn prisma_not_initialized() -> Response {
     let body = ErrorResponse {

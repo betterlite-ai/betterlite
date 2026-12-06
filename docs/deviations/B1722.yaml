@@ -9,12 +9,12 @@ deviations:
       it. The native materialized-view test proves the refresh succeeds against a real view.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L3779-L3787
   - what: >-
-      An end-user spend body that fails validation answers loc, type and msg built from serde's error text; pydantic
-      names its own types such as string_type or datetime_parsing and adds an input field.
+      An end-user spend body that fails validation answers loc, type and msg built from the decoder's error text;
+      pydantic names its own types such as string_type or datetime_parsing and adds an input field.
     why: >-
-      Pydantic does not exist in betterlite, so the per-field message comes from serde. The HTTP status (422), the
-      single-issue {"detail":[...]} shape, the ["body", field] loc and the "missing"/"Field required" case for a
-      required query parameter are preserved.
+      Pydantic does not exist in betterlite, so the per-field message comes from serde or speedate. The HTTP status
+      (422), the single-issue {"detail":[...]} shape, the ["body", field] loc and the "missing"/"Field required" case
+      for a required query parameter are preserved.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L2213-L2216
   - what: >-
       A database failure caught by either exception chart answers {"detail":{"error": message}} with the message

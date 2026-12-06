@@ -66,11 +66,28 @@ pub struct ChartRequest<'request> {
 }
 
 // the end-user window bound as $1 and $2 and the optional literal api_key as $3
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EndUserSpendRequest<'request> {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub api_key: Option<&'request str>,
+}
+
+// the request types know their $1, $2 and $3 binds, in order
+trait QueryParameters {
+    fn parameters(&self) -> [&(dyn ToSql + Sync); 3];
+}
+
+impl QueryParameters for ChartRequest<'_> {
+    fn parameters(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.start, &self.end, &self.model_group]
+    }
+}
+
+impl QueryParameters for EndUserSpendRequest<'_> {
+    fn parameters(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.start, &self.end, &self.api_key]
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +151,22 @@ impl PostgresDiagnosticsStore {
             .await
             .map_err(|source| DiagnosticsStoreError::Database(backend(source)))
     }
+
+    // a chart query answers None when it selected no rows
+    async fn decoded<T: ChartRow, Q: QueryParameters>(
+        &self,
+        query: &Q,
+    ) -> Result<Option<Vec<T>>, DiagnosticsStoreError> {
+        let rows = self.fetch(T::SQL, &query.parameters()).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut values = Vec::with_capacity(rows.len());
+        for row in &rows {
+            values.push(T::decode(row)?);
+        }
+        Ok(Some(values))
+    }
 }
 
 // Postgres prints some double sums in exponent notation, which Decimal::from_str refuses
@@ -152,45 +185,62 @@ fn spend_amount(row: &Row, column: &'static str) -> Result<Option<Decimal>, Diag
         .map_err(|source| DiagnosticsStoreError::Amount { column, source })
 }
 
+// each row type names the query that produces it and decodes one row of that result
+trait ChartRow: Sized {
+    const SQL: &'static str;
+
+    fn decode(row: &Row) -> Result<Self, DiagnosticsStoreError>;
+}
+
+impl ChartRow for DeploymentExceptionRow {
+    const SQL: &'static str = DEPLOYMENT_EXCEPTIONS_SQL;
+
+    fn decode(row: &Row) -> Result<Self, DiagnosticsStoreError> {
+        Ok(Self {
+            api_base: row.try_get("api_base").map_err(backend)?,
+            date: row.try_get("date").map_err(backend)?,
+            num_rate_limit_exceptions: row.try_get("num_rate_limit_exceptions").map_err(backend)?,
+        })
+    }
+}
+
+impl ChartRow for ExceptionRow {
+    const SQL: &'static str = EXCEPTIONS_SQL;
+
+    fn decode(row: &Row) -> Result<Self, DiagnosticsStoreError> {
+        Ok(Self {
+            date: row.try_get("date").map_err(backend)?,
+            num_rate_limit_exceptions: row.try_get("num_rate_limit_exceptions").map_err(backend)?,
+        })
+    }
+}
+
+impl ChartRow for EndUserSpendRow {
+    const SQL: &'static str = END_USER_SPEND_SQL;
+
+    fn decode(row: &Row) -> Result<Self, DiagnosticsStoreError> {
+        Ok(Self {
+            end_user: row.try_get("end_user").map_err(backend)?,
+            total_count: row.try_get("total_count").map_err(backend)?,
+            total_spend: spend_amount(row, "total_spend")?,
+        })
+    }
+}
+
 #[async_trait]
 impl DiagnosticsStore for PostgresDiagnosticsStore {
     async fn deployment_exceptions(
         &self,
         request: ChartRequest<'_>,
     ) -> Result<Option<Vec<DeploymentExceptionRow>>, DiagnosticsStoreError> {
-        let parameters: [&(dyn ToSql + Sync); 3] =
-            [&request.start, &request.end, &request.model_group];
-        let rows = self.fetch(DEPLOYMENT_EXCEPTIONS_SQL, &parameters).await?;
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            decoded.push(DeploymentExceptionRow {
-                api_base: row.try_get("api_base").map_err(backend)?,
-                date: row.try_get("date").map_err(backend)?,
-                num_rate_limit_exceptions: row
-                    .try_get("num_rate_limit_exceptions")
-                    .map_err(backend)?,
-            });
-        }
-        Ok(Some(decoded))
+        self.decoded::<DeploymentExceptionRow, _>(&request).await
     }
 
     async fn exceptions(
         &self,
         request: ChartRequest<'_>,
     ) -> Result<Option<Vec<ExceptionRow>>, DiagnosticsStoreError> {
-        let parameters: [&(dyn ToSql + Sync); 3] =
-            [&request.start, &request.end, &request.model_group];
-        let rows = self.fetch(EXCEPTIONS_SQL, &parameters).await?;
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            decoded.push(ExceptionRow {
-                date: row.try_get("date").map_err(backend)?,
-                num_rate_limit_exceptions: row
-                    .try_get("num_rate_limit_exceptions")
-                    .map_err(backend)?,
-            });
-        }
-        Ok(Some(decoded))
+        self.decoded::<ExceptionRow, _>(&request).await
     }
 
     async fn all_end_users(&self) -> Result<Option<Vec<Option<String>>>, DiagnosticsStoreError> {
@@ -206,17 +256,8 @@ impl DiagnosticsStore for PostgresDiagnosticsStore {
         &self,
         request: EndUserSpendRequest<'_>,
     ) -> Result<Vec<EndUserSpendRow>, DiagnosticsStoreError> {
-        let parameters: [&(dyn ToSql + Sync); 3] = [&request.start, &request.end, &request.api_key];
-        let rows = self.fetch(END_USER_SPEND_SQL, &parameters).await?;
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            decoded.push(EndUserSpendRow {
-                end_user: row.try_get("end_user").map_err(backend)?,
-                total_count: row.try_get("total_count").map_err(backend)?,
-                total_spend: spend_amount(row, "total_spend")?,
-            });
-        }
-        Ok(decoded)
+        let rows = self.decoded::<EndUserSpendRow, _>(&request).await?;
+        Ok(rows.unwrap_or_default())
     }
 
     async fn reset_key_spends(&self) -> Result<(), DiagnosticsStoreError> {

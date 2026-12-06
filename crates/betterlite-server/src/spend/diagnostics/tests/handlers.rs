@@ -5,7 +5,9 @@ use chrono::{DateTime, Days, TimeZone as _, Utc};
 use rstest::rstest;
 
 use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
-use crate::spend::diagnostics::rows::{DeploymentExceptionChart, ExceptionChart};
+use crate::spend::diagnostics::rows::{
+    DeploymentExceptionChart, DeploymentExceptionRow, ExceptionChart,
+};
 use crate::spend::diagnostics::tests::support::{
     DetailBody, InternalBody, ValidationBody, call, day, deployment_row, end_user_row,
     exception_row, fake_refresh, fake_store, fixed_now, master_key, state,
@@ -180,8 +182,7 @@ async fn a_none_chart_result_is_an_empty_array(#[case] path: &str) {
     assert_eq!(reply.text(), "[]");
 }
 
-#[tokio::test]
-async fn the_deployment_chart_ranks_deployments_and_keeps_the_top_ten() {
+fn ranked_deployment_rows() -> Vec<DeploymentExceptionRow> {
     let mut rows = vec![
         deployment_row("https://alpha", day(1, 23), 2),
         deployment_row("https://alpha", day(1, 22), 1),
@@ -195,8 +196,13 @@ async fn the_deployment_chart_ranks_deployments_and_keeps_the_top_ten() {
         ));
     }
     rows.push(deployment_row("https://zero", day(1, 22), 0));
+    rows
+}
+
+#[tokio::test]
+async fn the_deployment_chart_ranks_deployments_and_keeps_the_top_ten() {
     let mut store = fake_store();
-    store.deployment = Some(rows);
+    store.deployment = Some(ranked_deployment_rows());
     let store = Arc::new(store);
     let reply = call(
         Method::GET,

@@ -314,10 +314,9 @@ async fn a_tiny_spend_reads_back_through_its_exponent() {
     );
 }
 
-#[tokio::test]
-async fn the_end_user_report_keeps_the_top_hundred() {
+fn spend_rows(count: u32) -> String {
     let mut rows = String::new();
-    for index in 0_u32..101 {
+    for index in 0_u32..count {
         writeln!(
             rows,
             r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user)
@@ -325,7 +324,12 @@ async fn the_end_user_report_keeps_the_top_hundred() {
         )
         .unwrap();
     }
-    let (_fixture, store) = database(&rows).await;
+    rows
+}
+
+#[tokio::test]
+async fn the_end_user_report_keeps_the_top_hundred() {
+    let (_fixture, store) = database(&spend_rows(101)).await;
     let report = store
         .end_user_spend(EndUserSpendRequest {
             start: midnight(2024, 1, 1),

@@ -6,6 +6,7 @@ use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{TimeZone as _, Utc};
 use rstest::rstest;
+use secrecy::ExposeSecret;
 
 use crate::spend::diagnostics::query::{
     ChartQuery, DecodedSpendDiagnostics, EndUserSpendBody, decode_chart_query,
@@ -42,7 +43,8 @@ fn the_end_user_body_parses_an_offset_and_a_date_only() {
         br#"{"startTime":"2024-01-02T03:04:05+02:00","endTime":"2024-01-03","api_key":"sk-kept"}"#,
     )
     .unwrap();
-    assert_eq!(decoded.api_key.as_deref(), Some("sk-kept"));
+    let api_key = decoded.api_key.as_ref().map(ExposeSecret::expose_secret);
+    assert_eq!(api_key, Some("sk-kept"));
     assert_eq!(
         decoded.start_time,
         Some(Utc.with_ymd_and_hms(2024, 1, 2, 1, 4, 5).unwrap())

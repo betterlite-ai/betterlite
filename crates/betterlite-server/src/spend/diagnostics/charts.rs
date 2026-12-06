@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::date::parse_date;
@@ -11,7 +12,7 @@ use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
 use crate::spend::totals::responses::detail_error;
 use crate::tracing_routes::router::unauthenticated;
 
-use super::error::{MISSING_DATES, internal_error, missing_model_group};
+use super::error::{MISSING_DATES, internal_error};
 use super::query::decode_chart_query;
 use super::rows::{
     DeploymentExceptionChart, DeploymentExceptionDay, DeploymentExceptionRow, ExceptionChart,
@@ -53,6 +54,19 @@ enum ChartFailure {
     MalformedDates,
 }
 
+#[derive(Serialize)]
+struct ValidationIssue {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    loc: [&'static str; 2],
+    msg: &'static str,
+}
+
+#[derive(Serialize)]
+struct ValidationBody {
+    detail: [ValidationIssue; 1],
+}
+
 // FastAPI validates model_group first, then the handler checks the dates before the database
 fn chart_input(raw: &[u8]) -> Result<ChartInput, ChartFailure> {
     let query = decode_chart_query(raw);
@@ -74,9 +88,20 @@ fn chart_input(raw: &[u8]) -> Result<ChartInput, ChartFailure> {
     })
 }
 
+// FastAPI rejects the missing required model_group query parameter before the handler runs
 fn chart_failure(failure: ChartFailure) -> Response {
     match failure {
-        ChartFailure::MissingModelGroup => missing_model_group(),
+        ChartFailure::MissingModelGroup => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ValidationBody {
+                detail: [ValidationIssue {
+                    kind: "missing",
+                    loc: ["query", "model_group"],
+                    msg: "Field required",
+                }],
+            }),
+        )
+            .into_response(),
         ChartFailure::MissingDates => detail_error(StatusCode::BAD_REQUEST, MISSING_DATES),
         ChartFailure::MalformedDates => internal_error(),
     }

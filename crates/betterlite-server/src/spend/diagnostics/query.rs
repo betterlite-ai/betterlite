@@ -4,7 +4,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeZone as _, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use serde_json::error::Category;
 use serde_path_to_error::Segment;
@@ -16,6 +17,8 @@ const JSON_DECODE_ERROR: &str = "JSON decode error";
 const MODEL_GROUP_PARAM: &str = "model_group";
 const START_DATE_PARAM: &str = "start_date";
 const END_DATE_PARAM: &str = "end_date";
+const START_TIME_FIELD: &str = "startTime";
+const END_TIME_FIELD: &str = "endTime";
 
 // the two required-for-chart date strings and the required model group, read as plain query strings
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -37,22 +40,38 @@ pub fn decode_chart_query(raw: &[u8]) -> ChartQuery {
 }
 
 // GlobalEndUsersSpend: the nullable key and the two nullable timestamps
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default)]
 pub struct EndUserSpendBody {
-    #[serde(default)]
-    pub api_key: Option<String>,
-    #[serde(
-        default,
-        rename = "startTime",
-        deserialize_with = "deserialize_optional_time"
-    )]
+    pub api_key: Option<SecretString>,
     pub start_time: Option<DateTime<Utc>>,
-    #[serde(
-        default,
-        rename = "endTime",
-        deserialize_with = "deserialize_optional_time"
-    )]
     pub end_time: Option<DateTime<Utc>>,
+}
+
+impl PartialEq for EndUserSpendBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.start_time == other.start_time
+            && self.end_time == other.end_time
+            && same_api_key(&self.api_key, &other.api_key)
+    }
+}
+
+fn same_api_key(left: &Option<SecretString>, right: &Option<SecretString>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.expose_secret() == right.expose_secret(),
+        (None, Some(_)) | (Some(_), None) => false,
+    }
+}
+
+// the body as JSON carries a string, number or null per timestamp, and a string key
+#[derive(Deserialize)]
+struct RawEndUserSpendBody {
+    #[serde(default)]
+    api_key: Option<SecretString>,
+    #[serde(default, rename = "startTime")]
+    start_time: Option<TimeInput>,
+    #[serde(default, rename = "endTime")]
+    end_time: Option<TimeInput>,
 }
 
 #[derive(Deserialize)]
@@ -63,14 +82,18 @@ enum TimeInput {
 }
 
 // pydantic reads a datetime from an ISO string, a date, a numeric epoch or null
-fn deserialize_optional_time<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<TimeInput>::deserialize(deserializer)?;
-    value
-        .map(|input| parse_time(input).map_err(serde::de::Error::custom))
-        .transpose()
+fn optional_time(
+    value: Option<TimeInput>,
+    field: &'static str,
+) -> Result<Option<DateTime<Utc>>, BodyError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    parse_time(value).map(Some).map_err(|source| BodyError {
+        issue_type: "value_error",
+        loc: vec![BODY.to_owned(), field.to_owned()],
+        msg: source.to_string(),
+    })
 }
 
 fn parse_time(input: TimeInput) -> Result<DateTime<Utc>, speedate::ParseError> {
@@ -153,10 +176,14 @@ pub fn decode_end_users_body(bytes: &[u8]) -> Result<EndUserSpendBody, BodyError
         return Ok(EndUserSpendBody::default());
     }
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let body =
+    let raw: RawEndUserSpendBody =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| body_issue(&error))?;
     deserializer.end().map_err(|_trailing| BodyError::json())?;
-    Ok(body)
+    Ok(EndUserSpendBody {
+        api_key: raw.api_key,
+        start_time: optional_time(raw.start_time, START_TIME_FIELD)?,
+        end_time: optional_time(raw.end_time, END_TIME_FIELD)?,
+    })
 }
 
 #[derive(Debug, PartialEq)]
