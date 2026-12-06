@@ -1,0 +1,47 @@
+# A soft budget above the max budget is accepted; no cross-field check exists.
+name: budget-api-create-soft-above-max
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /budget/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    budget_id: soft-above
+    max_budget: 5
+    soft_budget: 10
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+      - {user_id: viewer-user}
+      - {user_id: ordinary-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer-user, role: proxy_admin_viewer}
+      - {token: sk-ordinary, user_id: ordinary-user, role: internal_user}
+    budgets:
+      - {budget_id: dup-budget, user_id: admin-user}
+      - {budget_id: delete-target, user_id: admin-user}
+      - {budget_id: info-a, user_id: admin-user, max_budget: 1}
+      - {budget_id: info-b, user_id: admin-user, max_budget: 2}
+      - {budget_id: settings-stored, user_id: admin-user, max_budget: 12.5}
+      - {budget_id: update-duration, user_id: admin-user, max_budget: 8}
+      - {budget_id: update-explicit, user_id: admin-user, max_budget: 10}
+      - {budget_id: update-null, user_id: admin-user, max_budget: 6, soft_budget: 3}
+      - {budget_id: update-omitted, user_id: admin-user, max_budget: 4}
+      - {budget_id: viewer-denied-target, user_id: admin-user}
