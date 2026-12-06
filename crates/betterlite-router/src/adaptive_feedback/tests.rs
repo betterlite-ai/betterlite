@@ -1,0 +1,754 @@
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::{FunctionCall, ToolCall};
+use indexmap::IndexMap;
+use rstest::rstest;
+use sha2::{Digest as _, Sha256};
+
+use super::observation::{
+    AssistantObservation, CallObservation, ObservedMessage, chosen_model, failure_status,
+    last_user_content, recent_tool_results, resolve_session_key, response_headers,
+};
+use super::record::RecordedCall;
+use super::{
+    AdaptiveFeedback, FEEDBACK_CONTEXT_MAX_ENTRIES, OWNER_CACHE_TTL_MILLIS,
+    SESSION_STATE_MAX_RECORDS, SESSION_STATE_SWEEP_THRESHOLD,
+};
+use crate::adaptive_classification::constants::{ADAPTIVE_MODEL_HEADER, CHOSEN_MODEL_KEY};
+use crate::adaptive_classification::request_type::RequestType;
+
+const T0: u64 = 1_700_000_000_000;
+const TTL: u64 = OWNER_CACHE_TTL_MILLIS;
+
+struct CallInput<'a> {
+    chosen: &'a str,
+    session: &'a str,
+    user: &'a str,
+    assistant: &'a str,
+    now_millis: u64,
+    failure_status: Option<i64>,
+}
+
+fn call<'a>(
+    chosen: &'a str,
+    session: &'a str,
+    user: &'a str,
+    assistant: &'a str,
+    now_millis: u64,
+) -> CallInput<'a> {
+    CallInput {
+        chosen,
+        session,
+        user,
+        assistant,
+        now_millis,
+        failure_status: None,
+    }
+}
+
+fn feedback() -> AdaptiveFeedback {
+    AdaptiveFeedback::new("probe".to_owned()).unwrap()
+}
+
+fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
+}
+
+fn message(role: &str, content: Json) -> ObservedMessage {
+    ObservedMessage {
+        role: Some(role.to_owned()),
+        content: Some(content),
+        is_error: false,
+    }
+}
+
+fn tool_message(content: &str, is_error: bool) -> ObservedMessage {
+    ObservedMessage {
+        role: Some("tool".to_owned()),
+        content: Some(text(content)),
+        is_error,
+    }
+}
+
+fn metadata(chosen: &str, session: Option<&str>, identity: &[(&str, &str)]) -> Json {
+    let mut fields = IndexMap::new();
+    fields.insert(CHOSEN_MODEL_KEY.to_owned(), text(chosen));
+    if let Some(session) = session {
+        fields.insert("session_id".to_owned(), text(session));
+    }
+    for (name, value) in identity {
+        fields.insert((*name).to_owned(), text(value));
+    }
+    Json::Object(fields)
+}
+
+fn params(chosen: &str, session: Option<&str>, identity: &[(&str, &str)]) -> Json {
+    let mut fields = IndexMap::new();
+    fields.insert("metadata".to_owned(), metadata(chosen, session, identity));
+    Json::Object(fields)
+}
+
+fn call_observation(
+    parameters: Json,
+    messages: Vec<ObservedMessage>,
+    assistant: Option<&str>,
+    tool_calls: Vec<ToolCall>,
+) -> CallObservation {
+    CallObservation {
+        litellm_params: Some(parameters),
+        messages,
+        response: Some(AssistantObservation {
+            content: assistant.map(str::to_owned),
+            tool_calls,
+        }),
+        response_status: None,
+        exception_status: None,
+    }
+}
+
+fn record_success(service: &mut AdaptiveFeedback, input: &CallInput<'_>) -> Option<RecordedCall> {
+    let observation = call_observation(
+        params(input.chosen, Some(input.session), &[]),
+        vec![message("user", text(input.user))],
+        Some(input.assistant),
+        Vec::new(),
+    );
+    service.record_success(&observation, input.now_millis)
+}
+
+fn record_failure(service: &mut AdaptiveFeedback, input: &CallInput<'_>) -> Option<RecordedCall> {
+    let observation = CallObservation {
+        litellm_params: Some(params(input.chosen, Some(input.session), &[])),
+        messages: vec![message("user", text(input.user))],
+        response: None,
+        response_status: input.failure_status,
+        exception_status: input.failure_status,
+    };
+    service.record_failure(&observation, input.now_millis)
+}
+
+fn read_file_call() -> ToolCall {
+    ToolCall {
+        id: "call_1".to_owned(),
+        kind: "function".to_owned(),
+        function: FunctionCall {
+            name: Some("read_file".to_owned()),
+            arguments: "path=main.py".to_owned(),
+        },
+        passthrough: IndexMap::new(),
+    }
+}
+
+fn transcript_observation() -> CallObservation {
+    CallObservation {
+        litellm_params: Some(params("fast", Some("s1"), &[])),
+        messages: vec![
+            message("user", text("please fix the error in my code")),
+            tool_message("ok", false),
+        ],
+        response: Some(AssistantObservation {
+            content: Some("the bug is in line 3".to_owned()),
+            tool_calls: vec![read_file_call()],
+        }),
+        response_status: None,
+        exception_status: None,
+    }
+}
+
+#[rstest]
+#[case::resolves_the_session_key(derives_the_session_key_from_the_first_four_messages)]
+#[case::attributes_feedback(attributes_feedback_to_the_previous_model)]
+#[case::keeps_the_original_type(keeps_the_original_type_on_a_general_turn)]
+#[case::honors_explicit_ids(honors_explicit_session_ids)]
+#[case::isolates_callers(isolates_callers_with_identical_messages)]
+#[case::records_failures(records_failures_with_their_status)]
+#[case::snapshots_exclude_text(snapshots_leave_transcript_fields_out)]
+#[case::counts_a_context_miss(records_without_context_only_counts_the_miss)]
+#[case::initial_failure(records_an_initial_failure_from_tool_results)]
+#[case::awards_credit_once(awards_clean_credit_once)]
+#[case::reads_headers(reads_the_adaptive_model_header)]
+fn adaptive_feedback_behaviors(#[case] scenario: fn()) {
+    scenario();
+}
+
+#[rstest]
+#[case::context_ttl(expires_contexts_at_the_ttl_boundary)]
+#[case::state_ttl(expires_session_states_at_the_ttl_boundary)]
+#[case::sweep_threshold(sweeps_expired_states_at_the_sweep_threshold)]
+#[case::session_cap(caps_session_records_with_lru_eviction)]
+#[case::context_cap(caps_feedback_contexts)]
+#[case::satisfaction_gate(gates_satisfaction_before_three_turns)]
+#[case::satisfaction_awarded(awards_satisfaction_at_three_turns)]
+#[case::message_gate(gates_derived_session_keys_on_four_messages)]
+#[case::failure_status(maps_failure_statuses)]
+fn adaptive_feedback_boundaries(#[case] scenario: fn()) {
+    scenario();
+}
+
+fn derives_the_session_key_from_the_first_four_messages() {
+    let mut parts = IndexMap::new();
+    parts.insert("type".to_owned(), text("text"));
+    parts.insert("text".to_owned(), text("hello there"));
+    let messages = vec![
+        message("system", text("policy")),
+        message("user", Json::List(vec![Json::Object(parts)])),
+        ObservedMessage {
+            role: Some("assistant".to_owned()),
+            content: None,
+            is_error: false,
+        },
+        message("user", text("write a python function to sort")),
+    ];
+    let observation = call_observation(
+        params("fast", None, &[]),
+        messages,
+        Some("def sort(): pass"),
+        Vec::new(),
+    );
+    let key = resolve_session_key(&observation).unwrap();
+    let anchor = "[{\"content\": \"policy\", \"role\": \"system\"}, \
+{\"content\": [{\"text\": \"hello there\", \"type\": \"text\"}], \"role\": \"user\"}, \
+{\"content\": null, \"role\": \"assistant\"}, \
+{\"content\": \"write a python function to sort\", \"role\": \"user\"}]";
+    let expected = hex::encode(Sha256::digest(format!(":::|{anchor}").as_bytes()));
+    assert_eq!(key, expected);
+    let mut service = feedback();
+    let recorded = service.record_success(&observation, T0).unwrap();
+    assert_eq!(recorded.session_key, expected);
+    assert_eq!(recorded.request_type, RequestType::CodeGeneration);
+    assert!(service.session_state(&expected, "fast").is_some());
+}
+
+fn attributes_feedback_to_the_previous_model() {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s1",
+            "write a python function to add",
+            "here you go",
+            T0,
+        ),
+    ));
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s1",
+            "write a rust function to subtract",
+            "there it is",
+            T0.saturating_add(1),
+        ),
+    ));
+    let third = record_success(
+        &mut service,
+        &call(
+            "smart",
+            "s1",
+            "thanks, that worked perfectly",
+            "you are welcome",
+            T0.saturating_add(2),
+        ),
+    )
+    .unwrap();
+    assert_eq!(third.request_type, RequestType::General);
+    let fast_delta = third
+        .bandit_deltas
+        .iter()
+        .find(|delta| delta.model_name == "fast")
+        .unwrap();
+    assert_eq!(fast_delta.request_type, RequestType::CodeGeneration);
+    assert_eq!(fast_delta.values.alpha.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(fast_delta.values.beta.to_bits(), 0.0_f64.to_bits());
+    let counters = service.counters();
+    assert_eq!(counters.attributed, 1);
+    assert_eq!(counters.cross_model, 1);
+}
+
+fn code_and_general_turns() -> AdaptiveFeedback {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s1",
+            "write a python function to sort",
+            "def sort(): pass",
+            T0,
+        ),
+    ));
+    drop(record_success(
+        &mut service,
+        &call(
+            "smart",
+            "s1",
+            "ok do that again",
+            "done",
+            T0.saturating_add(1),
+        ),
+    ));
+    service
+}
+
+fn keeps_the_original_type_on_a_general_turn() {
+    let mut service = code_and_general_turns();
+    assert_eq!(
+        service
+            .session_state("s1", "smart")
+            .unwrap()
+            .classified_type,
+        RequestType::CodeGeneration
+    );
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s1",
+            "draft an email to my boss",
+            "Dear boss",
+            T0.saturating_add(2),
+        ),
+    ));
+    let context = service.feedback_context("s1").unwrap();
+    assert_eq!(context.request_type, RequestType::Writing);
+    let fast_state = service.session_state("s1", "fast").unwrap();
+    assert_eq!(fast_state.classified_type, RequestType::CodeGeneration);
+    assert_eq!(fast_state.turn_count, 2);
+}
+
+fn honors_explicit_session_ids() {
+    let mut service = feedback();
+    let mut fields = IndexMap::new();
+    fields.insert("metadata".to_owned(), metadata("fast", Some("nested"), &[]));
+    fields.insert("litellm_session_id".to_owned(), text("top"));
+    let observation = call_observation(
+        Json::Object(fields),
+        vec![message("user", text("hi"))],
+        Some("hello"),
+        Vec::new(),
+    );
+    let recorded = service.record_success(&observation, T0).unwrap();
+    assert_eq!(recorded.session_key, "top");
+    let mut metadata = IndexMap::new();
+    metadata.insert(CHOSEN_MODEL_KEY.to_owned(), text("fast"));
+    metadata.insert("litellm_session_id".to_owned(), text("meta"));
+    let mut fields = IndexMap::new();
+    fields.insert("metadata".to_owned(), Json::Object(metadata));
+    let observation = call_observation(
+        Json::Object(fields),
+        vec![message("user", text("hi"))],
+        Some("hello"),
+        Vec::new(),
+    );
+    let recorded = service
+        .record_success(&observation, T0.saturating_add(1))
+        .unwrap();
+    assert_eq!(recorded.session_key, "meta");
+    let observation = call_observation(
+        params("fast", Some("explicit"), &[]),
+        vec![message("user", text("hi"))],
+        Some("hello"),
+        Vec::new(),
+    );
+    let recorded = service
+        .record_success(&observation, T0.saturating_add(2))
+        .unwrap();
+    assert_eq!(recorded.session_key, "explicit");
+}
+
+fn isolates_callers_with_identical_messages() {
+    let first_identity = [
+        ("user_api_key_hash", "hash-a"),
+        ("user_api_key_user_id", "user-1"),
+    ];
+    let second_identity = [
+        ("user_api_key_hash", "hash-b"),
+        ("user_api_key_user_id", "user-1"),
+    ];
+    let hash_first = derived_key_for(&first_identity);
+    let hash_other = derived_key_for(&second_identity);
+    let hash_repeated = derived_key_for(&first_identity);
+    assert_ne!(hash_first, hash_other);
+    assert_eq!(hash_first, hash_repeated);
+}
+
+fn derived_key_for(identity: &[(&str, &str)]) -> String {
+    let messages = vec![
+        message("system", text("policy")),
+        message("user", text("hello there")),
+        message("assistant", text("hi")),
+        message("user", text("write a python function")),
+    ];
+    let observation = call_observation(
+        params("fast", None, identity),
+        messages,
+        Some("ok"),
+        Vec::new(),
+    );
+    resolve_session_key(&observation).unwrap()
+}
+
+fn records_failures_with_their_status() {
+    let mut service = feedback();
+    let mut failed = call("fast", "s1", "alpha beta", "", T0);
+    failed.failure_status = Some(429);
+    let recorded = record_failure(&mut service, &failed).unwrap();
+    assert_eq!(recorded.response_status, 429);
+    let state = service.session_state("s1", "fast").unwrap();
+    assert_eq!(state.terminal_status, Some(429));
+    assert_eq!(state.exhaustion_count, 1);
+    assert_eq!(state.failure_count, 0);
+    let success = record_success(
+        &mut service,
+        &call("fast", "s2", "gamma delta", "one two", T0.saturating_add(1)),
+    )
+    .unwrap();
+    assert_eq!(success.response_status, 200);
+    let mut observation = CallObservation {
+        litellm_params: Some(params("fast", Some("s3"), &[])),
+        messages: vec![message("user", text("hello"))],
+        response: None,
+        response_status: Some(502),
+        exception_status: Some(429),
+    };
+    let recorded = service
+        .record_failure(&observation, T0.saturating_add(2))
+        .unwrap();
+    assert_eq!(recorded.response_status, 502);
+    observation.response_status = None;
+    let recorded = service
+        .record_failure(&observation, T0.saturating_add(3))
+        .unwrap();
+    assert_eq!(recorded.response_status, 429);
+}
+
+fn snapshots_leave_transcript_fields_out() {
+    let mut service = feedback();
+    let recorded = service
+        .record_success(&transcript_observation(), T0)
+        .unwrap();
+    let serialized = serde_json::to_string(&recorded.turn.snapshots[0]).unwrap();
+    for sensitive in [
+        "last_user_content",
+        "last_assistant_content",
+        "tool_call_history",
+        "pending_tool_calls",
+    ] {
+        assert!(!serialized.contains(sensitive));
+    }
+    assert!(serialized.contains("turn_count"));
+    let state = service.session_state("s1", "fast").unwrap();
+    assert_eq!(
+        state.last_user_content.as_deref(),
+        Some("please fix the error in my code")
+    );
+    assert_eq!(
+        state.tool_call_history,
+        vec!["read_file(path=main.py)".to_owned()]
+    );
+}
+
+fn records_without_context_only_counts_the_miss() {
+    let mut service = feedback();
+    let recorded =
+        record_success(&mut service, &call("fast", "s1", "forget it", "ok", T0)).unwrap();
+    assert_eq!(recorded.turn.combined_delta.disengagement, 1);
+    assert_eq!(recorded.turn.combined_delta.failure, 0);
+    let state = service.session_state("s1", "fast").unwrap();
+    assert_eq!(state.disengagement_count, 0);
+    assert_eq!(state.failure_count, 0);
+    let counters = service.counters();
+    assert_eq!(counters.without_context, 1);
+    assert_eq!(counters.attributed, 0);
+}
+
+fn records_an_initial_failure_from_tool_results() {
+    let mut service = feedback();
+    let observation = CallObservation {
+        litellm_params: Some(params("fast", Some("s2"), &[])),
+        messages: vec![
+            message("user", text("alpha beta")),
+            tool_message("boom", true),
+        ],
+        response: None,
+        response_status: None,
+        exception_status: None,
+    };
+    let recorded = service.record_success(&observation, T0).unwrap();
+    let failure_delta = recorded
+        .turn
+        .bandit_deltas
+        .iter()
+        .find(|delta| delta.model_name == "fast")
+        .unwrap();
+    assert_eq!(failure_delta.values.alpha.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(failure_delta.values.beta.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(
+        service.session_state("s2", "fast").unwrap().failure_count,
+        1
+    );
+    assert_eq!(
+        last_user_content(&observation.messages).as_deref(),
+        Some("alpha beta")
+    );
+    let results = recent_tool_results(&observation.messages);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_error);
+}
+
+fn awards_clean_credit_once() {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call("fast", "s", "write a python function", "def f(): pass", T0),
+    ));
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "add two numbers to it",
+            "def f(): return 1",
+            T0.saturating_add(1),
+        ),
+    ));
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "thanks, that worked",
+            "good",
+            T0.saturating_add(2),
+        ),
+    ));
+    let fourth = record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "appreciate it",
+            "welcome",
+            T0.saturating_add(3),
+        ),
+    )
+    .unwrap();
+    assert_eq!(fourth.turn.combined_delta.satisfaction, 0);
+    let state = service.session_state("s", "fast").unwrap();
+    assert_eq!(state.satisfaction_count, 1);
+    assert!(state.clean_credit_awarded);
+    assert_eq!(service.counters().attributed, 1);
+}
+
+fn reads_the_adaptive_model_header() {
+    let mut metadata = IndexMap::new();
+    metadata.insert(CHOSEN_MODEL_KEY.to_owned(), text("smart"));
+    let headers = response_headers(Some(&Json::Object(metadata))).unwrap();
+    assert_eq!(
+        headers.get(ADAPTIVE_MODEL_HEADER).map(String::as_str),
+        Some("smart")
+    );
+    assert!(response_headers(Some(&Json::Null)).is_none());
+    assert!(response_headers(Some(&text("smart"))).is_none());
+    let mut empty = IndexMap::new();
+    empty.insert("other".to_owned(), text("value"));
+    assert!(response_headers(Some(&Json::Object(empty))).is_none());
+    let observation = call_observation(
+        params("fast", Some("s"), &[]),
+        vec![message("user", text("hi"))],
+        Some("hello"),
+        Vec::new(),
+    );
+    assert_eq!(chosen_model(&observation), Some("fast"));
+}
+
+fn expires_contexts_at_the_ttl_boundary() {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call("fast", "a", "alpha beta", "one two", T0),
+    ));
+    let boundary = T0.saturating_add(TTL);
+    assert_eq!(
+        service.live_feedback_context_count(boundary.saturating_sub(1)),
+        1
+    );
+    assert_eq!(service.live_feedback_context_count(boundary), 0);
+    assert_eq!(
+        service.live_feedback_context_count(boundary.saturating_add(1)),
+        0
+    );
+    assert!(service.feedback_context("a").is_some());
+    drop(record_success(
+        &mut service,
+        &call("fast", "b", "gamma delta", "three four", boundary),
+    ));
+    assert_eq!(service.feedback_contexts().len(), 1);
+    assert!(service.feedback_context("a").is_none());
+    assert!(service.feedback_context("b").is_some());
+}
+
+fn expires_session_states_at_the_ttl_boundary() {
+    let mut service = feedback();
+    service.get_or_create_session_state("keep", "fast", RequestType::General, T0);
+    let boundary = T0.saturating_add(TTL);
+    service.evict_expired_session_states(boundary.saturating_sub(1));
+    assert!(service.session_state("keep", "fast").is_some());
+    service.evict_expired_session_states(boundary);
+    assert!(service.session_state("keep", "fast").is_none());
+}
+
+fn sweeps_expired_states_at_the_sweep_threshold() {
+    let mut service = feedback();
+    for index in 0..SESSION_STATE_SWEEP_THRESHOLD {
+        service.get_or_create_session_state(&format!("s{index}"), "fast", RequestType::General, T0);
+    }
+    assert_eq!(
+        service.session_states().len(),
+        SESSION_STATE_SWEEP_THRESHOLD
+    );
+    let boundary = T0.saturating_add(TTL);
+    service.get_or_create_session_state("fresh", "fast", RequestType::General, boundary);
+    assert_eq!(service.session_states().len(), 1);
+    assert!(service.session_state("fresh", "fast").is_some());
+    assert!(service.session_state("s0", "fast").is_none());
+}
+
+fn caps_session_records_with_lru_eviction() {
+    let mut service = feedback();
+    for index in 0..SESSION_STATE_MAX_RECORDS {
+        service.get_or_create_session_state(&format!("s{index}"), "fast", RequestType::General, T0);
+    }
+    service.get_or_create_session_state("s0", "fast", RequestType::General, T0.saturating_add(1));
+    service.get_or_create_session_state(
+        "extra",
+        "fast",
+        RequestType::General,
+        T0.saturating_add(2),
+    );
+    assert_eq!(service.session_states().len(), SESSION_STATE_MAX_RECORDS);
+    assert!(service.session_state("s0", "fast").is_some());
+    assert!(service.session_state("s1", "fast").is_none());
+    assert!(service.session_state("extra", "fast").is_some());
+}
+
+fn caps_feedback_contexts() {
+    let mut service = feedback();
+    for index in 0..FEEDBACK_CONTEXT_MAX_ENTRIES {
+        drop(record_success(
+            &mut service,
+            &call("fast", &format!("c{index}"), "alpha beta", "one two", T0),
+        ));
+    }
+    assert_eq!(
+        service.feedback_contexts().len(),
+        FEEDBACK_CONTEXT_MAX_ENTRIES
+    );
+    drop(record_success(
+        &mut service,
+        &call("fast", "overflow", "alpha beta", "one two", T0),
+    ));
+    assert_eq!(
+        service.feedback_contexts().len(),
+        FEEDBACK_CONTEXT_MAX_ENTRIES
+    );
+    assert!(service.feedback_context("c0").is_none());
+    assert!(service.feedback_context("overflow").is_some());
+}
+
+fn gates_satisfaction_before_three_turns() {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call("fast", "s", "alpha beta", "one two", T0),
+    ));
+    let second = record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "thanks, that worked",
+            "three four",
+            T0.saturating_add(1),
+        ),
+    )
+    .unwrap();
+    assert_eq!(second.combined_delta.satisfaction, 0);
+    assert_eq!(
+        service
+            .session_state("s", "fast")
+            .unwrap()
+            .satisfaction_count,
+        0
+    );
+}
+
+fn awards_satisfaction_at_three_turns() {
+    let mut service = feedback();
+    drop(record_success(
+        &mut service,
+        &call("fast", "s", "alpha beta", "one two", T0),
+    ));
+    drop(record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "gamma delta",
+            "three four",
+            T0.saturating_add(1),
+        ),
+    ));
+    let third = record_success(
+        &mut service,
+        &call(
+            "fast",
+            "s",
+            "thanks, that worked",
+            "five six",
+            T0.saturating_add(2),
+        ),
+    )
+    .unwrap();
+    assert_eq!(third.combined_delta.satisfaction, 1);
+    assert_eq!(
+        service
+            .session_state("s", "fast")
+            .unwrap()
+            .satisfaction_count,
+        1
+    );
+}
+
+fn gates_derived_session_keys_on_four_messages() {
+    let messages = vec![
+        message("system", text("policy")),
+        message("user", text("hello")),
+        message("assistant", text("hi")),
+    ];
+    let short = call_observation(
+        params("fast", None, &[]),
+        messages.clone(),
+        Some("hello"),
+        Vec::new(),
+    );
+    assert!(resolve_session_key(&short).is_none());
+    let explicit = call_observation(
+        params("fast", Some("explicit"), &[]),
+        vec![message("user", text("hello"))],
+        Some("hi"),
+        Vec::new(),
+    );
+    assert_eq!(resolve_session_key(&explicit).as_deref(), Some("explicit"));
+    let mut longer = messages;
+    longer.push(message("user", text("write a python function")));
+    let derived = call_observation(params("fast", None, &[]), longer, Some("ok"), Vec::new());
+    assert_eq!(resolve_session_key(&derived).unwrap().len(), 64);
+}
+
+fn maps_failure_statuses() {
+    assert_eq!(failure_status(None, None), 500);
+    assert_eq!(failure_status(None, Some(429)), 429);
+    assert_eq!(failure_status(Some(502), Some(429)), 502);
+    assert_eq!(failure_status(Some(0), None), 0);
+}
