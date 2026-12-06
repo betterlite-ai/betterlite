@@ -11,6 +11,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
 
+use crate::list_api::plan::query::decode_list_query;
+
 use self::handlers::handle;
 use super::decode::{DecodeError, TypedValue, decode_jwt_mapping_request};
 use super::error::JwtMappingFailure;
@@ -141,14 +143,10 @@ fn caller_auth(context: &AuthContext) -> Result<UserAPIKeyAuth, JwtMappingFailur
 }
 
 fn query_pairs(raw: Option<&str>) -> BTreeMap<String, String> {
-    let mut pairs = BTreeMap::new();
     let Some(text) = raw else {
-        return pairs;
+        return BTreeMap::new();
     };
-    for (key, value) in form_urlencoded::parse(text.as_bytes()) {
-        pairs.entry(key.into_owned()).or_insert(value.into_owned());
-    }
-    pairs
+    decode_list_query(text.as_bytes()).last_value
 }
 
 fn int_param(

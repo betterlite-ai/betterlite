@@ -54,7 +54,7 @@ async fn create_mapping() {
     let cache = Arc::new(RecordingCache::new());
     let state = state_for(Some(store.clone()), Some(cache.clone()));
     let mut request = create_request("sub", "user-1");
-    request.key = Some("sk-plaintext".to_owned());
+    request.key = Some(SecretString::from("sk-plaintext"));
     request.jwt_issuer = Some("https://issuer.example".to_owned());
     request.description = Some("a mapping".to_owned());
     let response = create_mapping_op(&state, &admin(), &request)

@@ -182,7 +182,7 @@ pub async fn create_mapping(
     let (store, identity) = prepare(state, caller, CREATE_FORBIDDEN)?;
     let new = new_mapping(
         request,
-        token_hash_for_create(request.key.as_deref(), request.token.as_deref())?,
+        token_hash_for_create(request.key.as_ref(), request.token.as_deref())?,
         &identity,
     );
     let created = create_row(store, new, request).await?;
@@ -195,7 +195,7 @@ pub async fn update_mapping(
     request: &UpdateJwtMappingRequest,
 ) -> Result<JwtMappingResponse, JwtMappingFailure> {
     let (store, identity) = prepare(state, caller, UPDATE_FORBIDDEN)?;
-    let token = token_hash_for_update(request.key.as_deref(), request.token.as_deref())?;
+    let token = token_hash_for_update(request.key.as_ref(), request.token.as_deref())?;
     let change = JwtMappingChange {
         jwt_issuer: issuer_change(&request.jwt_issuer),
         description: request.description.clone(),

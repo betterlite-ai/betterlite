@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use chrono::{DateTime, Utc};
+use secrecy::SecretString;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,11 +69,11 @@ fn nullable_bool(
     ))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CreateJwtMappingRequest {
     pub jwt_claim_name: String,
     pub jwt_claim_value: String,
-    pub key: Option<String>,
+    pub key: Option<SecretString>,
     pub token: Option<String>,
     pub jwt_issuer: Option<String>,
     pub description: Option<String>,
@@ -84,17 +85,19 @@ pub fn create_request(
     Ok(CreateJwtMappingRequest {
         jwt_claim_name: required_string(fields.get("jwt_claim_name"), "jwt_claim_name")?,
         jwt_claim_value: required_string(fields.get("jwt_claim_value"), "jwt_claim_value")?,
-        key: nullable_string(fields, "key")?.flatten(),
+        key: nullable_string(fields, "key")?
+            .flatten()
+            .map(SecretString::from),
         token: nullable_string(fields, "token")?.flatten(),
         jwt_issuer: nullable_string(fields, "jwt_issuer")?.flatten(),
         description: nullable_string(fields, "description")?.flatten(),
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct UpdateJwtMappingRequest {
     pub id: String,
-    pub key: Option<String>,
+    pub key: Option<SecretString>,
     pub token: Option<String>,
     pub jwt_issuer: Option<Option<String>>,
     pub description: Option<Option<String>>,
@@ -105,7 +108,9 @@ pub fn update_request(
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<UpdateJwtMappingRequest, RequestError> {
     let id = required_string(fields.get("id"), "id")?;
-    let key = nullable_string(fields, "key")?.flatten();
+    let key = nullable_string(fields, "key")?
+        .flatten()
+        .map(SecretString::from);
     let token = nullable_string(fields, "token")?.flatten();
     let jwt_issuer = nullable_string(fields, "jwt_issuer")?;
     let description = nullable_string(fields, "description")?;

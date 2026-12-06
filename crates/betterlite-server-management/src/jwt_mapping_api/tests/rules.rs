@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::key_digest::hashing::hash_token;
+use secrecy::SecretString;
 
 use crate::jwt_mapping_api::fixtures::rows::mapping_row;
 use crate::jwt_mapping_api::fixtures::scripted::ScriptedStore;
@@ -63,7 +64,7 @@ async fn identifier_rules() {
     let store = Arc::new(ScriptedStore::new());
     let state = state_for(Some(store), None);
     let mut both_create = create_request("sub", "u1");
-    both_create.key = Some("sk-a".to_owned());
+    both_create.key = Some(SecretString::from("sk-a"));
     both_create.token = Some("a".repeat(64));
     let both_create_failure = create_mapping(&state, &admin(), &both_create)
         .await
@@ -99,7 +100,7 @@ async fn update_identifier_rules() {
     )]));
     let update_state = state_for(Some(update_store.clone()), None);
     let mut both_update = update_request("m1");
-    both_update.key = Some("sk-a".to_owned());
+    both_update.key = Some(SecretString::from("sk-a"));
     both_update.token = Some("a".repeat(64));
     let both_update_failure = update_mapping(&update_state, &admin(), &both_update)
         .await
@@ -116,7 +117,7 @@ async fn update_identifier_rules() {
     assert_eq!(non_hex_failure.detail, TOKEN_HASH_DETAIL);
 
     let mut new_key_update = update_request("m1");
-    new_key_update.key = Some("sk-new".to_owned());
+    new_key_update.key = Some(SecretString::from("sk-new"));
     let new_key_response = update_mapping(&update_state, &admin(), &new_key_update)
         .await
         .expect("a plaintext key is hashed once");
@@ -128,7 +129,7 @@ async fn update_identifier_rules() {
 async fn database_check_precedes_identifier_check() {
     let no_database = state_for(None, None);
     let mut no_database_create = create_request("sub", "u1");
-    no_database_create.key = Some("sk-a".to_owned());
+    no_database_create.key = Some(SecretString::from("sk-a"));
     no_database_create.token = Some("a".repeat(64));
     let no_database_failure = create_mapping(&no_database, &admin(), &no_database_create)
         .await

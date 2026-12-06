@@ -12,7 +12,9 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::jwt_mapping_api::cache::JwtMappingCache;
 use betterlite_server_management::jwt_mapping_api::fixtures::recording::RecordingCache;
-use betterlite_server_management::jwt_mapping_api::fixtures::rows::{caller_context, fixed_time};
+use betterlite_server_management::jwt_mapping_api::fixtures::rows::{
+    caller, context_for, fixed_time,
+};
 use betterlite_server_management::jwt_mapping_api::fixtures::scripted::{
     FailureKind, Operation, ScriptedStore,
 };
@@ -80,7 +82,8 @@ fn recording_cache(call: &Call) -> Arc<RecordingCache> {
 fn caller_for(call: &Call) -> Result<AuthContext, Box<HelperError>> {
     let role =
         UserRole::from_str(&call.caller.user_role).map_err(|error| failure(error.to_string()))?;
-    caller_context(&call.caller.user_id, role).map_err(|error| failure(error.to_string()))
+    let auth = caller(&call.caller.user_id, role).map_err(|error| failure(error.to_string()))?;
+    Ok(context_for(&auth, &call.caller.user_id))
 }
 
 async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {

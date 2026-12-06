@@ -129,6 +129,38 @@ async fn list_accepts_size_at_the_maximum() {
 }
 
 #[tokio::test]
+async fn list_keeps_the_last_repeated_page() {
+    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+        "m1", "sub", "u1",
+    )]));
+    let uri = format!("{LIST_PATH}?page=0&page=1&size=50");
+    let (status, listed) = ask(Some(store), &admin_context(), "GET", &uri, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(int_field(&listed, "current_page"), 1);
+}
+
+#[tokio::test]
+async fn list_rejects_a_repeated_page_ending_in_zero() {
+    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+        "m1", "sub", "u1",
+    )]));
+    let uri = format!("{LIST_PATH}?page=1&page=0");
+    let (status, _) = ask(Some(store), &admin_context(), "GET", &uri, "").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn info_keeps_the_last_repeated_id() {
+    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+        "m1", "sub", "u1",
+    )]));
+    let uri = format!("{INFO_PATH}?id=missing&id=m1");
+    let (status, info) = ask(Some(store), &admin_context(), "GET", &uri, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text_field(&info, "id"), "m1");
+}
+
+#[tokio::test]
 async fn http_validation_and_permission_errors() {
     let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
         "m1", "sub", "u1",

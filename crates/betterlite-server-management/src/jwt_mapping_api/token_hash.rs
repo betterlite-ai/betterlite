@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use betterlite_models::key_digest::hashing::hash_token;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::error::JwtMappingFailure;
 
@@ -37,18 +38,18 @@ pub fn validated_token_hash(token: &str) -> Result<String, JwtMappingFailure> {
 }
 
 pub fn token_hash_for_create(
-    key: Option<&str>,
+    key: Option<&SecretString>,
     token: Option<&str>,
 ) -> Result<String, JwtMappingFailure> {
     match (key, token) {
-        (Some(plaintext), None) => Ok(hash_token(plaintext)),
+        (Some(plaintext), None) => Ok(hash_token(plaintext.expose_secret())),
         (None, Some(hash)) => validated_token_hash(hash),
         (Some(_), Some(_)) | (None, None) => Err(refusal(EXACTLY_ONE_IDENTIFIER)),
     }
 }
 
 pub fn token_hash_for_update(
-    key: Option<&str>,
+    key: Option<&SecretString>,
     token: Option<&str>,
 ) -> Result<Option<String>, JwtMappingFailure> {
     if key.is_some() && token.is_some() {
@@ -58,7 +59,7 @@ pub fn token_hash_for_update(
         return Ok(Some(validated_token_hash(hash)?));
     }
     if let Some(plaintext) = key {
-        return Ok(Some(hash_token(plaintext)));
+        return Ok(Some(hash_token(plaintext.expose_secret())));
     }
     Ok(None)
 }
