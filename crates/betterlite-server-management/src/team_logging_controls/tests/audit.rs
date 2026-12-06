@@ -13,10 +13,7 @@ async fn changed_by_audit() {
     let cipher = cipher();
     let header = caller(Some(UserRole::ProxyAdmin), Some("u1"));
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &header,
         Some("ops-bot"),
         "team-1",
@@ -26,10 +23,7 @@ async fn changed_by_audit() {
     .unwrap();
     let empty_header = caller(Some(UserRole::ProxyAdmin), Some("u1"));
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &empty_header,
         Some(""),
         "team-1",
@@ -39,10 +33,7 @@ async fn changed_by_audit() {
     .unwrap();
     let nobody = caller(Some(UserRole::ProxyAdmin), None);
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &nobody,
         None,
         "team-1",
@@ -88,10 +79,7 @@ async fn postwrite_failure_keeps_row() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     let response = run_disable(
-        Some(&store),
-        &team_access(false),
-        &failing_cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &failing_cache, &audit),
         &caller,
         None,
         "team-1",
@@ -106,10 +94,7 @@ async fn postwrite_failure_keeps_row() {
     let cache = RecordingCache::new(Arc::clone(&events));
     let (failing_audit, tasks) = audit_with_writer(Arc::new(FailingWriter));
     let response = run_disable(
-        Some(&second),
-        &team_access(false),
-        &cache,
-        &failing_audit,
+        &disable_deps(Some(&second), &team_access(false), &cache, &failing_audit),
         &caller,
         None,
         "team-1",

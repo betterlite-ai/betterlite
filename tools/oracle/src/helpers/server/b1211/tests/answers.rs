@@ -94,10 +94,10 @@ fn run_step(
         team_metadata: None,
         team_service_account: false,
     };
-    let store_ref: Option<&dyn TeamLoggingStore> = match &store {
-        Some(store) => Some(store),
-        None => None,
-    };
+    let store_ref: Option<&dyn TeamLoggingStore> = store.as_ref().map(|case_store| {
+        let port: &dyn TeamLoggingStore = case_store;
+        port
+    });
     let outcome = match step.function {
         Function::Disable => Outcome::Disable(runtime.block_on(disable_team_logging(
             &DisableDeps {

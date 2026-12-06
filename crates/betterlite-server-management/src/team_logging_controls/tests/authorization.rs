@@ -15,7 +15,11 @@ async fn get_and_disable_no_db() {
         .unwrap_err();
     assert_eq!(read_error.failure(), no_db_failure());
     let disable_error = run_disable(
-        None, &access, &cache, &audit, &caller, None, "team-1", &cipher,
+        &disable_deps(None, &access, &cache, &audit),
+        &caller,
+        None,
+        "team-1",
+        &cipher,
     )
     .await
     .unwrap_err();
@@ -68,10 +72,7 @@ async fn disable_missing_team_404(#[case] role: Option<UserRole>) {
     let cipher = cipher();
     let caller = caller(role, Some("u2"));
     let error = run_disable(
-        Some(&store),
-        &access,
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &access, &cache, &audit),
         &caller,
         None,
         "team-9",
@@ -96,10 +97,7 @@ async fn scoped_admin_allowed() {
     let cipher = cipher();
     let roster_admin = caller(Some(UserRole::InternalUser), Some("u1"));
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &roster_admin,
         None,
         "team-1",
@@ -110,10 +108,7 @@ async fn scoped_admin_allowed() {
     assert_eq!(store.written().len(), 1);
     let org_admin = caller(Some(UserRole::InternalUser), Some("u2"));
     run_disable(
-        Some(&store),
-        &team_access(true),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(true), &cache, &audit),
         &org_admin,
         None,
         "team-1",
@@ -147,10 +142,7 @@ async fn unrelated_caller_denied() {
         .unwrap_err();
     assert_eq!(read_error.failure(), denied_failure());
     let disable_error = run_disable(
-        Some(&store),
-        &access,
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &access, &cache, &audit),
         &caller,
         None,
         "team-1",

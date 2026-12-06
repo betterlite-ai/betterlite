@@ -87,10 +87,7 @@ impl TeamLoggingError {
 }
 
 fn access_status(error: &TeamAccessError) -> Option<StatusCode> {
-    error
-        .status()
-        .and_then(|status| u16::try_from(status).ok())
-        .and_then(|status| StatusCode::from_u16(status).ok())
+    StatusCode::from_u16(error.status()?).ok()
 }
 
 // the endpoint's except block: anything else logs and becomes a 500 internal_server_error, param "None"

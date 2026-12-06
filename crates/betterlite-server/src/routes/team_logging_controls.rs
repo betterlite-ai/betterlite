@@ -64,9 +64,9 @@ struct TeamLoggingState {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let writer = cli_writer_store(state);
     let store: Option<Arc<dyn TeamLoggingStore>> = writer.as_ref().map(|connection| {
-        Arc::new(PostgresTeamLoggingStore {
-            store: PostgresStore::clone(connection),
-        }) as Arc<dyn TeamLoggingStore>
+        let cloned = PostgresStore::clone(connection);
+        let built: Arc<dyn TeamLoggingStore> = Arc::new(PostgresTeamLoggingStore { store: cloned });
+        built
     });
     let audit_store = writer.as_ref().map_or_else(
         || PostgresStore { pool: None },
@@ -181,7 +181,7 @@ fn manage<'run, R, Call, Fut>(
 ) -> Pin<Box<dyn Future<Output = Result<R, TeamLoggingError>> + Send + 'run>>
 where
     R: Serialize + Send + Sync + 'run,
-    Call: FnOnce(UserAPIKeyAuth) -> Fut + 'run,
+    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'run,
     Fut: Future<Output = Result<R, TeamLoggingError>> + Send + 'run,
 {
     Box::pin(async move {

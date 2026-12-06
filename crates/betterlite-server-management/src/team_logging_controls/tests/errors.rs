@@ -33,10 +33,7 @@ async fn http_error_passthrough() {
     assert_eq!(detail_failure.message(), "teapot");
     assert_eq!(detail_failure.status(), Some(418));
     let disable_error = run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -55,10 +52,7 @@ async fn http_error_passthrough() {
     let mut update_store = fake_store(Some(team("team-1", METADATA)));
     update_store.update_failure = Some(StoreFailure::Http(update_probe.clone()));
     let error = run_disable(
-        Some(&update_store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&update_store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -105,10 +99,7 @@ async fn proxy_error_passthrough() {
     assert_eq!(raised.message(), "proxy exploded");
     assert_eq!(raised.status(), Some(422));
     let disable_error = run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -123,10 +114,7 @@ async fn proxy_error_passthrough() {
     let mut update_store = fake_store(Some(team("team-1", METADATA)));
     update_store.update_failure = Some(StoreFailure::Proxy(probe.clone()));
     let error = run_disable(
-        Some(&update_store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&update_store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -162,10 +150,7 @@ async fn generic_error_500() {
     let mut update_store = fake_store(Some(team("team-1", METADATA)));
     update_store.update_failure = Some(StoreFailure::Failed(String::from("boom")));
     let disable_error = run_disable(
-        Some(&update_store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&update_store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",

@@ -10,10 +10,7 @@ async fn null_metadata_starts_from_empty_object() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     let response = run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -48,10 +45,7 @@ async fn object_permission_retained() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -83,10 +77,7 @@ async fn null_update_404() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     let error = run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -114,10 +105,7 @@ async fn refresh_then_audit() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",

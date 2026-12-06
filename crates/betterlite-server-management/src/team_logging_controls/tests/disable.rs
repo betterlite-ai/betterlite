@@ -9,10 +9,7 @@ async fn disable_clears_both_slots() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     let response = run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -50,10 +47,7 @@ async fn disable_preserves_other_metadata() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -87,10 +81,7 @@ async fn encrypt_before_store() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let cipher = cipher();
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -109,10 +100,7 @@ async fn encrypt_before_store() {
     let sealed = r#"{"callback_settings": {"callback_vars": {"langfuse_secret_key": "litellm_enc::SEALED"}}}"#;
     let second = fake_store(Some(team("team-1", sealed)));
     run_disable(
-        Some(&second),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&second), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",
@@ -136,10 +124,7 @@ async fn cipher_failure_matches_dependency() {
     let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
     let broken = broken_cipher();
     run_disable(
-        Some(&store),
-        &team_access(false),
-        &cache,
-        &audit,
+        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
         &caller,
         None,
         "team-1",

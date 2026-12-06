@@ -21,10 +21,10 @@ impl OrgRoles for NoOrgRoles {
 
 #[must_use]
 pub fn team_access(user_lookup: Option<Arc<UserLookup>>) -> TeamAccess {
-    match user_lookup {
-        Some(lookup) => TeamAccess::from(lookup),
-        None => TeamAccess {
+    user_lookup.map_or_else(
+        || TeamAccess {
             org_roles: Arc::new(NoOrgRoles),
         },
-    }
+        TeamAccess::from,
+    )
 }

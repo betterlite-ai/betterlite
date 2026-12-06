@@ -387,37 +387,37 @@ fn audit_recording(
 }
 
 fn logging_store(store: Option<&FakeStore>) -> Option<&dyn TeamLoggingStore> {
-    match store {
-        Some(store) => Some(store),
-        None => None,
+    let fake = store?;
+    Some(fake)
+}
+
+fn disable_deps<'deps>(
+    store: Option<&'deps FakeStore>,
+    access: &'deps TeamAccess,
+    cache: &'deps RecordingCache,
+    audit: &'deps TeamCallbackAudit,
+) -> DisableDeps<'deps> {
+    DisableDeps {
+        store: logging_store(store),
+        access,
+        cache,
+        audit,
     }
 }
 
 async fn run_disable(
-    store: Option<&FakeStore>,
-    access: &TeamAccess,
-    cache: &RecordingCache,
-    audit: &TeamCallbackAudit,
+    deps: &DisableDeps<'_>,
     caller: &LoggingCaller,
     header: Option<&str>,
     team_id: &str,
     cipher: &DbCipher,
 ) -> Result<DisableResponse, TeamLoggingError> {
-    disable_team_logging(
-        &DisableDeps {
-            store: logging_store(store),
-            access,
-            cache,
-            audit,
-        },
-        &DisableCall {
-            team_id,
-            caller,
-            litellm_changed_by: header,
-        },
-        cipher,
-    )
-    .await
+    let call = DisableCall {
+        team_id,
+        caller,
+        litellm_changed_by: header,
+    };
+    disable_team_logging(deps, &call, cipher).await
 }
 
 async fn run_read(

@@ -36,10 +36,9 @@ where
     let Json::Object(mut metadata) = before.clone() else {
         return Err(TeamLoggingError::NotMetadataObject);
     };
-    let settings = match metadata.get(CALLBACK_SETTINGS_KEY) {
-        None => Json::Object(IndexMap::new()),
-        Some(raw) => raw.clone(),
-    };
+    let settings = metadata
+        .get(CALLBACK_SETTINGS_KEY)
+        .map_or_else(|| Json::Object(IndexMap::new()), Clone::clone);
     let mut settings = TeamCallbackMetadata::from_value(&settings)
         .map_err(|source| TeamCallbackError::CallbackSettings { source })?;
     settings.success_callback = Vec::new();
