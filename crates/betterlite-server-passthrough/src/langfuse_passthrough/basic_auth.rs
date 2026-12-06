@@ -23,8 +23,8 @@ pub enum BasicAuthError {
 }
 
 // the Langfuse secret key from the Basic value, assuming the key is passed as the second piece, as LiteLLM does
-pub fn gateway_key(header: Option<&HeaderValue>) -> Result<String, BasicAuthError> {
-    let Some(header) = header else {
+pub fn gateway_key(authorization: Option<&HeaderValue>) -> Result<String, BasicAuthError> {
+    let Some(header) = authorization else {
         return Err(BasicAuthError::Missing);
     };
     let text = header.to_str().map_err(BasicAuthError::Text)?;

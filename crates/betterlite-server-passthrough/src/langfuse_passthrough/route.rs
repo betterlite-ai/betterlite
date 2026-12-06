@@ -138,8 +138,8 @@ fn target_with_headers(
 }
 
 // dict(request.query_params): the last value of a repeated name wins at the name's first position
-fn query_params(query: Option<&str>) -> IndexMap<String, String> {
-    let Some(query) = query else {
+fn query_params(raw_query: Option<&str>) -> IndexMap<String, String> {
+    let Some(query) = raw_query else {
         return IndexMap::new();
     };
     form_urlencoded::parse(query.as_bytes())
