@@ -49,7 +49,7 @@ pub fn team_user_spend_sql(team_count: usize, restrict_to_user: bool) -> String 
 }
 
 // _TeamUserSpendDbRow
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamUserSpendDbRow {
     pub team_id: String,
     pub user_id: Option<String>,
@@ -187,11 +187,7 @@ pub async fn team_user_spend_response(
             results: Vec::new(),
         });
     };
-    let own_user_id = if scope.api_key_filter.is_some() {
-        Some(caller_user_id)
-    } else {
-        None
-    };
+    let own_user_id = scope.api_key_filter.is_some().then_some(caller_user_id);
     let rows = read_team_user_spend(store, start_date, end_date, team_ids, own_user_id).await?;
     Ok(spend_rows_response(
         &scope.team_alias_metadata,

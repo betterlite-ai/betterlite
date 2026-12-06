@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
-use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -36,14 +35,14 @@ use support::{
 
 async fn scope_of(
     fixture: &Fixture,
-    users: &UserLookup,
     caller: &UserAPIKeyAuth,
     team_ids: Option<&str>,
     exclude_team_ids: Option<&str>,
     api_key_hash: Option<&str>,
 ) -> Result<TeamDailyActivityScope, TeamActivityError> {
+    let users = lookup(&fixture.store);
     resolve_team_activity_scope(
-        users,
+        &users,
         caller,
         Some(fixture.client()),
         TeamScopeRequest {
@@ -85,10 +84,9 @@ async fn raw_comma_filters() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("dave");
 
-    let error = scope_of(&fixture, &users, &caller, Some("team-red,"), None, None)
+    let error = scope_of(&fixture, &caller, Some("team-red,"), None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -113,30 +111,19 @@ async fn admin_view_all() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = admin_caller();
 
-    let scope = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let scope = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(scope.team_ids, None);
     assert_eq!(scope.exclude_team_ids, None);
     assert_eq!(scope.api_key_filter, None);
     assert_eq!(scope.team_alias_metadata.len(), 2);
     assert_eq!(
-        scope
-            .team_alias_metadata
-            .get("team-red")
-            .unwrap()
-            .get("team_alias"),
+        scope.team_alias_metadata["team-red"].get("team_alias"),
         Some(&Json::Text("Red".to_owned()))
     );
     assert_eq!(
-        scope
-            .team_alias_metadata
-            .get("team-blue")
-            .unwrap()
-            .get("team_alias"),
+        scope.team_alias_metadata["team-blue"].get("team_alias"),
         Some(&Json::Text("Blue".to_owned()))
     );
     fixture.close().await;
@@ -145,10 +132,9 @@ async fn admin_view_all() {
 #[tokio::test]
 async fn missing_user() {
     let fixture = database("").await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("ghost");
 
-    let error = scope_of(&fixture, &users, &caller, None, None, None)
+    let error = scope_of(&fixture, &caller, None, None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -171,10 +157,9 @@ async fn explicit_membership_404() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("bob");
 
-    let error = scope_of(&fixture, &users, &caller, Some("team-blue"), None, None)
+    let error = scope_of(&fixture, &caller, Some("team-blue"), None, None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -201,12 +186,9 @@ async fn all_teams_must_allow_full_view() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("carol");
 
-    let scope = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let scope = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(
         key_tokens(scope.api_key_filter),
         vec!["k-carol-1".to_owned(), "k-carol-2".to_owned()]
@@ -215,9 +197,7 @@ async fn all_teams_must_allow_full_view() {
     fixture
         .execute(&permission_update("team-blue", "/team/daily/activity"))
         .await;
-    let permitted = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let permitted = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(permitted.api_key_filter, None);
 
     fixture
@@ -229,9 +209,7 @@ async fn all_teams_must_allow_full_view() {
     fixture
         .execute(&roster_update("team-blue", &[("carol", "admin")]))
         .await;
-    let one_team_only = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let one_team_only = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(
         key_tokens(one_team_only.api_key_filter),
         vec!["k-carol-1".to_owned(), "k-carol-2".to_owned()]
@@ -250,10 +228,9 @@ async fn own_keys_and_empty_keys() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
 
     let dave = member_caller("dave");
-    let own = scope_of(&fixture, &users, &dave, Some("team-red"), None, None)
+    let own = scope_of(&fixture, &dave, Some("team-red"), None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -262,7 +239,7 @@ async fn own_keys_and_empty_keys() {
     );
 
     let eve = member_caller("eve");
-    let empty = scope_of(&fixture, &users, &eve, Some("team-blue"), None, None)
+    let empty = scope_of(&fixture, &eve, Some("team-blue"), None, None)
         .await
         .unwrap();
     assert_eq!(empty.api_key_filter, Some(ApiKeyFilter::Many(Vec::new())));
@@ -278,37 +255,22 @@ async fn requested_key_intersection() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("erin");
 
-    let foreign = scope_of(
-        &fixture,
-        &users,
-        &caller,
-        Some("team-red"),
-        None,
-        Some("k-bob"),
-    )
-    .await
-    .unwrap();
+    let foreign = scope_of(&fixture, &caller, Some("team-red"), None, Some("k-bob"))
+        .await
+        .unwrap();
     assert_eq!(foreign.api_key_filter, Some(ApiKeyFilter::Many(Vec::new())));
 
-    let allowed = scope_of(
-        &fixture,
-        &users,
-        &caller,
-        Some("team-red"),
-        None,
-        Some("k-erin"),
-    )
-    .await
-    .unwrap();
+    let allowed = scope_of(&fixture, &caller, Some("team-red"), None, Some("k-erin"))
+        .await
+        .unwrap();
     assert_eq!(
         allowed.api_key_filter,
         Some(ApiKeyFilter::One("k-erin".to_owned()))
     );
 
-    let falsey = scope_of(&fixture, &users, &caller, Some("team-red"), None, Some(""))
+    let falsey = scope_of(&fixture, &caller, Some("team-red"), None, Some(""))
         .await
         .unwrap();
     assert_eq!(
@@ -317,7 +279,7 @@ async fn requested_key_intersection() {
     );
 
     let admin = admin_caller();
-    let unchanged = scope_of(&fixture, &users, &admin, None, None, Some("anything"))
+    let unchanged = scope_of(&fixture, &caller, Some("team-red"), None, Some("anything"))
         .await
         .unwrap();
     assert_eq!(
@@ -335,25 +297,18 @@ async fn empty_or_missing_team_rows() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = admin_caller();
 
-    let scope = scope_of(&fixture, &users, &caller, Some("team-ghost"), None, None)
+    let scope = scope_of(&fixture, &caller, Some("team-ghost"), None, None)
         .await
         .unwrap();
     assert_eq!(scope.team_ids, Some(vec!["team-ghost".to_owned()]));
     assert!(scope.team_alias_metadata.is_empty());
 
-    let unfiltered = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let unfiltered = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(unfiltered.team_alias_metadata.len(), 2);
     assert_eq!(
-        unfiltered
-            .team_alias_metadata
-            .get("team-blue")
-            .unwrap()
-            .get("team_alias"),
+        unfiltered.team_alias_metadata["team-blue"].get("team_alias"),
         Some(&Json::Null)
     );
     fixture.close().await;
@@ -385,12 +340,9 @@ async fn no_teams_keeps_the_unrestricted_key_list() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = member_caller("nora");
 
-    let scope = scope_of(&fixture, &users, &caller, None, None, None)
-        .await
-        .unwrap();
+    let scope = scope_of(&fixture, &caller, None, None, None).await.unwrap();
     assert_eq!(scope.team_ids, Some(Vec::new()));
     assert_eq!(scope.api_key_filter, None);
     fixture.close().await;
@@ -404,12 +356,10 @@ async fn daily_defaults_and_forwarded_scope() {
     ]
     .concat();
     let fixture = database(&seed).await;
-    let users = lookup(&fixture.store);
     let caller = admin_caller();
 
     let scope = scope_of(
         &fixture,
-        &users,
         &caller,
         Some("team-red,,team-blue"),
         Some("team-blue,"),
@@ -528,51 +478,25 @@ fn canonical_dates_and_400_boundary() {
 
 #[tokio::test]
 async fn spend_timestamp_edges() {
+    let mut start_row = SpendRow::success("r-start", "2024-01-10 00:00:00", "1.5");
+    start_row.prompt_tokens = 10;
+    start_row.completion_tokens = 20;
+    let mut end_row = SpendRow::success("r-end", "2024-01-10 23:59:59", "2.5");
+    end_row.prompt_tokens = 30;
+    end_row.completion_tokens = 40;
     let seed = [
-        spend_insert(&SpendRow {
-            request_id: "r-out-before",
-            moment: "2024-01-09 23:59:59",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "10.0",
-            prompt_tokens: 1,
-            completion_tokens: 1,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-start",
-            moment: "2024-01-10 00:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "1.5",
-            prompt_tokens: 10,
-            completion_tokens: 20,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-end",
-            moment: "2024-01-10 23:59:59",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "2.5",
-            prompt_tokens: 30,
-            completion_tokens: 40,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-out-after",
-            moment: "2024-01-11 00:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "10.0",
-            prompt_tokens: 1,
-            completion_tokens: 1,
-        }),
+        spend_insert(&SpendRow::success(
+            "r-out-before",
+            "2024-01-09 23:59:59",
+            "10.0",
+        )),
+        spend_insert(&start_row),
+        spend_insert(&end_row),
+        spend_insert(&SpendRow::success(
+            "r-out-after",
+            "2024-01-11 00:00:00",
+            "10.0",
+        )),
     ]
     .concat();
     let fixture = database(&seed).await;
@@ -597,29 +521,17 @@ async fn spend_timestamp_edges() {
 
 #[tokio::test]
 async fn deleted_user_left_join() {
+    let mut null_row = SpendRow::success("r-null", "2024-01-10 12:00:00", "2.0");
+    null_row.user = None;
+    null_row.prompt_tokens = 2;
+    null_row.completion_tokens = 2;
     let seed = [
-        spend_insert(&SpendRow {
-            request_id: "r-deleted",
-            moment: "2024-01-10 12:00:00",
-            user: Some("deleted-user"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "1.0",
-            prompt_tokens: 1,
-            completion_tokens: 1,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-null",
-            moment: "2024-01-10 12:00:00",
-            user: None,
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "2.0",
-            prompt_tokens: 2,
-            completion_tokens: 2,
-        }),
+        spend_insert(&SpendRow::success(
+            "r-deleted",
+            "2024-01-10 12:00:00",
+            "1.0",
+        )),
+        spend_insert(&null_row),
     ]
     .concat();
     let fixture = database(&seed).await;
@@ -652,40 +564,19 @@ async fn deleted_user_left_join() {
 
 #[tokio::test]
 async fn failure_status_counts() {
+    let mut failed_row = SpendRow::success("r-failure", "2024-01-10 10:00:00", "1.0");
+    failed_row.status = Some("failure");
+    let mut success_row = SpendRow::success("r-success", "2024-01-10 11:00:00", "2.0");
+    success_row.prompt_tokens = 2;
+    success_row.completion_tokens = 2;
+    let mut null_row = SpendRow::success("r-null-status", "2024-01-10 12:00:00", "3.0");
+    null_row.status = None;
+    null_row.prompt_tokens = 3;
+    null_row.completion_tokens = 3;
     let seed = [
-        spend_insert(&SpendRow {
-            request_id: "r-failure",
-            moment: "2024-01-10 10:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("failure"),
-            api_key: "",
-            spend: "1.0",
-            prompt_tokens: 1,
-            completion_tokens: 1,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-success",
-            moment: "2024-01-10 11:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "",
-            spend: "2.0",
-            prompt_tokens: 2,
-            completion_tokens: 2,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-null-status",
-            moment: "2024-01-10 12:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: None,
-            api_key: "",
-            spend: "3.0",
-            prompt_tokens: 3,
-            completion_tokens: 3,
-        }),
+        spend_insert(&failed_row),
+        spend_insert(&success_row),
+        spend_insert(&null_row),
     ]
     .concat();
     let fixture = database(&seed).await;
@@ -708,40 +599,21 @@ async fn failure_status_counts() {
 
 #[tokio::test]
 async fn user_restriction_not_key_filter() {
+    let mut own_key_row = SpendRow::success("r-alice-own-key", "2024-01-10 10:00:00", "1.0");
+    own_key_row.api_key = "hash-alice";
+    let mut other_key_row = SpendRow::success("r-alice-other-key", "2024-01-10 11:00:00", "2.0");
+    other_key_row.api_key = "hash-bob";
+    other_key_row.prompt_tokens = 2;
+    other_key_row.completion_tokens = 2;
+    let mut bob_row = SpendRow::success("r-bob", "2024-01-10 12:00:00", "4.0");
+    bob_row.user = Some("bob");
+    bob_row.api_key = "hash-bob";
+    bob_row.prompt_tokens = 4;
+    bob_row.completion_tokens = 4;
     let seed = [
-        spend_insert(&SpendRow {
-            request_id: "r-alice-own-key",
-            moment: "2024-01-10 10:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "hash-alice",
-            spend: "1.0",
-            prompt_tokens: 1,
-            completion_tokens: 1,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-alice-other-key",
-            moment: "2024-01-10 11:00:00",
-            user: Some("alice"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "hash-bob",
-            spend: "2.0",
-            prompt_tokens: 2,
-            completion_tokens: 2,
-        }),
-        spend_insert(&SpendRow {
-            request_id: "r-bob",
-            moment: "2024-01-10 12:00:00",
-            user: Some("bob"),
-            team_id: "team-red",
-            status: Some("success"),
-            api_key: "hash-bob",
-            spend: "4.0",
-            prompt_tokens: 4,
-            completion_tokens: 4,
-        }),
+        spend_insert(&own_key_row),
+        spend_insert(&other_key_row),
+        spend_insert(&bob_row),
     ]
     .concat();
     let fixture = database(&seed).await;

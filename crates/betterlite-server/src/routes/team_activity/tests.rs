@@ -22,8 +22,8 @@ use super::{
 
 #[test]
 fn caller_auth_reads_the_source_key_of_a_caller() {
-    assert!(caller_auth(&Some(Extension(master_caller()))).is_some());
-    assert!(caller_auth(&None).is_none());
+    assert!(caller_auth(Some(&Extension(master_caller()))).is_some());
+    assert!(caller_auth(None).is_none());
 }
 
 #[test]

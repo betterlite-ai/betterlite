@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
+use std::fmt::Display;
 
 // the `{"detail": {"error": ...}}` envelope _daily_activity_error builds for both team activity routes
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,7 +39,7 @@ impl TeamActivityError {
     #[must_use]
     pub fn internal<Error>(error: &Error) -> Self
     where
-        Error: std::fmt::Display + ?Sized,
+        Error: Display + ?Sized,
     {
         Self::Internal {
             message: error.to_string(),

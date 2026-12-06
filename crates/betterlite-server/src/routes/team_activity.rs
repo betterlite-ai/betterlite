@@ -60,8 +60,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 type Caller = Option<Extension<AuthContext>>;
 
-fn caller_auth(caller: &Caller) -> Option<&UserAPIKeyAuth> {
-    let Some(extension) = caller.as_ref() else {
+fn caller_auth(caller: Option<&Extension<AuthContext>>) -> Option<&UserAPIKeyAuth> {
+    let Some(extension) = caller else {
         return None;
     };
     extension.0.principal.source_key.0.as_ref()
@@ -95,7 +95,7 @@ async fn team_daily_activity(
     caller: Caller,
     Query(query): Query<DailyActivityQuery>,
 ) -> Result<Response, TeamActivityError> {
-    let Some((auth, store, lookup)) = request_parts(&caller, &state)? else {
+    let Some((auth, store, lookup)) = request_parts(caller.as_ref(), &state)? else {
         return Ok(unauthenticated());
     };
     let page = daily_page(store, lookup, auth, &query).await?;
@@ -104,7 +104,7 @@ async fn team_daily_activity(
 
 // the caller and the two dependencies, or None when the request carries no caller at all
 fn request_parts<'state>(
-    caller: &'state Caller,
+    caller: Option<&'state Extension<AuthContext>>,
     state: &'state TeamActivityState,
 ) -> Result<
     Option<(
@@ -202,7 +202,7 @@ async fn team_spend_by_user(
     caller: Caller,
     Query(query): Query<SpendByUserParams>,
 ) -> Result<Response, TeamActivityError> {
-    let Some((auth, store, lookup)) = request_parts(&caller, &state)? else {
+    let Some((auth, store, lookup)) = request_parts(caller.as_ref(), &state)? else {
         return Ok(unauthenticated());
     };
     let validated = validate_spend_by_user(SpendByUserQuery {

@@ -48,8 +48,8 @@ pub async fn user_tokens(
         let token: Option<String> = row
             .try_get(0)
             .map_err(|error| TeamActivityError::internal(&error))?;
-        if let Some(token) = token.filter(|value| !value.is_empty()) {
-            tokens.push(token);
+        if let Some(stored) = token.filter(|value| !value.is_empty()) {
+            tokens.push(stored);
         }
     }
     Ok(tokens)

@@ -77,10 +77,12 @@ pub fn team_alias_metadata(teams: &[LiteLLMTeamTable]) -> BTreeMap<String, Index
     let mut metadata = BTreeMap::new();
     for team in teams {
         let mut fields = IndexMap::new();
-        let alias = match team.fields.base.team_alias.as_deref() {
-            Some(alias) => Json::Text(alias.to_owned()),
-            None => Json::Null,
-        };
+        let alias = team
+            .fields
+            .base
+            .team_alias
+            .as_deref()
+            .map_or(Json::Null, |text| Json::Text(text.to_owned()));
         fields.insert("team_alias".to_owned(), alias);
         metadata.insert(team.fields.base.team_id.clone(), fields);
     }
@@ -98,17 +100,17 @@ async fn user_team_scope(
     }
     let identity = key_identity(auth);
     let user = lookup_user(lookup, identity.user_id.as_deref()).await?;
-    let Some(target_teams) = target_teams else {
+    let Some(member_teams) = target_teams else {
         return Ok(Some(user.teams));
     };
-    for team_id in &target_teams {
+    for team_id in &member_teams {
         if !user.teams.contains(team_id) {
             return Err(TeamActivityError::TeamMembership {
                 team_id: team_id.clone(),
             });
         }
     }
-    Ok(Some(target_teams))
+    Ok(Some(member_teams))
 }
 
 // full view needs the roster admin or the explicit permission on every fetched team, with no org-admin shortcut
@@ -144,17 +146,17 @@ fn scoped_api_key_filter(
     requested: Option<&str>,
     user_api_keys: Option<Vec<String>>,
 ) -> Option<ApiKeyFilter> {
-    match user_api_keys {
-        None => requested.map(|key| ApiKeyFilter::One(key.to_owned())),
-        Some(keys) => match requested.filter(|key| !key.is_empty()) {
-            Some(key) => Some(if keys.iter().any(|owned| owned == key) {
-                ApiKeyFilter::One(key.to_owned())
-            } else {
-                ApiKeyFilter::Many(Vec::new())
-            }),
-            None => Some(ApiKeyFilter::Many(keys)),
-        },
-    }
+    let Some(keys) = user_api_keys else {
+        return requested.map(|key| ApiKeyFilter::One(key.to_owned()));
+    };
+    let Some(key) = requested.filter(|value| !value.is_empty()) else {
+        return Some(ApiKeyFilter::Many(keys));
+    };
+    Some(if keys.iter().any(|owned| owned == key) {
+        ApiKeyFilter::One(key.to_owned())
+    } else {
+        ApiKeyFilter::Many(Vec::new())
+    })
 }
 
 // resolve_team_activity_scope: membership, team aliases, the every-team full-view rule and the key filter

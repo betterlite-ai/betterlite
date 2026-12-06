@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
@@ -57,10 +57,10 @@ impl BudgetResetCalculator for UnusedReset {
 }
 
 pub(super) fn auth(fields: &str) -> UserAPIKeyAuth {
-    let JsonData::Object(fields) = serde_json::from_str(fields).unwrap() else {
+    let JsonData::Object(object) = serde_json::from_str(fields).unwrap() else {
         panic!("the caller fixture must be a JSON object");
     };
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+    UserAPIKeyAuth::construct(AuthInput::Dict(object)).unwrap()
 }
 
 pub(super) fn lookup(store: &PostgresStore) -> UserLookup {
@@ -74,7 +74,7 @@ pub(super) fn lookup(store: &PostgresStore) -> UserLookup {
             default_deadline_seconds: 5.0_f64,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: SystemClock,
-                last_hit: std::sync::Mutex::new(None),
+                last_hit: Mutex::new(None),
             }),
             tasks: TaskTracker::new(),
         })),
@@ -213,6 +213,26 @@ pub(super) struct SpendRow<'row> {
     pub(super) spend: &'row str,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
+}
+
+impl<'row> SpendRow<'row> {
+    pub(super) const fn success(
+        request_id: &'row str,
+        moment: &'row str,
+        spend: &'row str,
+    ) -> Self {
+        Self {
+            request_id,
+            moment,
+            user: Some("alice"),
+            team_id: "team-red",
+            status: Some("success"),
+            api_key: "",
+            spend,
+            prompt_tokens: 1,
+            completion_tokens: 1,
+        }
+    }
 }
 
 pub(super) fn spend_insert_basic(
