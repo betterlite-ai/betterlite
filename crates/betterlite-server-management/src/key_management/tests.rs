@@ -282,11 +282,10 @@ impl KeyManagementEffects for Fake {
         project_id: Option<&str>,
         _data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure> {
-        if team.is_some() {
-            self.limit_result("team_limits".to_owned())?;
-        }
-        if let Some(requested_project) = project_id {
-            self.limit_result(format!("project_limits:{requested_project}"))?;
+        let team_step = team.map(|_| "team_limits".to_owned());
+        let project_step = project_id.map(|requested| format!("project_limits:{requested}"));
+        for step in team_step.into_iter().chain(project_step) {
+            self.limit_result(step)?;
         }
         Ok(())
     }
