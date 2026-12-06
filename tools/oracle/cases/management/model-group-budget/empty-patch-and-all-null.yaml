@@ -1,0 +1,37 @@
+kind: helper
+name: model-access-group-budget-empty-patch-and-all-null
+call:
+  b825:
+    calls:
+      - method: put
+        access_group: production-models
+        body: '{}'
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets: []
+          links: []
+        caller: {user_id: user-1}
+      - method: put
+        access_group: production-models
+        body: '{"max_budget": null, "soft_budget": null, "budget_duration": null, "budget_id": null}'
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets: []
+          links: []
+        caller: {user_id: user-1}
+      - method: put
+        access_group: production-models
+        body: 'null'
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets: []
+          links: []
+        caller: {user_id: user-1}
+env: {}
+compare: {ignore: []}

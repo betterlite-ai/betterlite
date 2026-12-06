@@ -18,6 +18,13 @@ libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
 
 [[bin]]
+name = "access_group_budget"
+path = "fuzz_targets/access_group_budget.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bucket_config_yaml"
 path = "fuzz_targets/bucket_config_yaml.rs"
 test = false
