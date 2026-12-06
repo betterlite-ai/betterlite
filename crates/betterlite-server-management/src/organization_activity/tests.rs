@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::future::{Future, ready};
 use std::mem::replace;
 use std::sync::Mutex;
@@ -101,7 +102,19 @@ impl FakeStore {
         self.record(StoreCall::Organizations(
             organization_ids.map(<[String]>::to_vec),
         ));
-        take(&self.organization_read)
+        let rows = take(&self.organization_read)?;
+        let Some(ids) = organization_ids else {
+            return Ok(rows);
+        };
+        let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                row.organization_id
+                    .as_deref()
+                    .is_some_and(|id| wanted.contains(id))
+            })
+            .collect())
     }
 
     fn calls(&self) -> Vec<StoreCall> {
