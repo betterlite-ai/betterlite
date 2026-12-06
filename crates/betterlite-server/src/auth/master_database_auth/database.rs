@@ -22,6 +22,7 @@ use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::diagnostics::DriverError;
+use betterlite_db::postgres_store::errors::DbError as SessionError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{NaiveDateTime, Utc};
 use opentelemetry::trace::SpanContext;
@@ -120,7 +121,10 @@ async fn combined_view(
     store: &PostgresStore,
     hashed_token: &str,
 ) -> Result<Option<CombinedKeyView>, KeyReadError> {
-    let session = store.session().await.map_err(connect_failure)?;
+    let session = store
+        .session()
+        .await
+        .map_err(|error| connect_failure(&error))?;
     let hash = KeyHash::from(hashed_token);
     let found = session
         .query_opt(COMBINED_KEY_SQL, &[&hash])
@@ -162,7 +166,10 @@ async fn deprecated_token(
     store: &PostgresStore,
     hashed_token: &str,
 ) -> Result<Option<DeprecatedToken>, KeyReadError> {
-    let session = store.session().await.map_err(connect_failure)?;
+    let session = store
+        .session()
+        .await
+        .map_err(|error| connect_failure(&error))?;
     let hash = KeyHash::from(hashed_token);
     let now = Utc::now().naive_utc();
     let found = session
@@ -179,18 +186,15 @@ async fn deprecated_token(
         .map_err(|error| database_failure(ErrorType::Data, error.to_string()))
 }
 
-fn connect_failure(error: DbError) -> KeyReadError {
-    KeyReadError::Database(DatabaseFailure::Reported(fault(
-        ErrorType::Connect,
-        error.to_string(),
-    )))
+fn connect_failure(error: &SessionError) -> KeyReadError {
+    database_failure(ErrorType::Connect, error.to_string())
 }
 
 fn driver_failure(driver: tokio_postgres::Error) -> KeyReadError {
     KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
 }
 
-fn database_failure(error_type: ErrorType, message: String) -> KeyReadError {
+const fn database_failure(error_type: ErrorType, message: String) -> KeyReadError {
     KeyReadError::Database(DatabaseFailure::Reported(fault(error_type, message)))
 }
 
