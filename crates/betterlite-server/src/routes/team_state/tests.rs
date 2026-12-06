@@ -43,6 +43,13 @@ CREATE TABLE "LiteLLM_TeamTable" (
     "team_id" TEXT PRIMARY KEY,
     "team_alias" TEXT,
     "blocked" BOOLEAN NOT NULL DEFAULT FALSE,
+    "admins" TEXT[],
+    "members" TEXT[],
+    "models" TEXT[],
+    "team_member_permissions" TEXT[],
+    "access_group_ids" TEXT[],
+    "policies" TEXT[],
+    "default_team_member_models" TEXT[],
     "updated_at" TIMESTAMP
 );
 "#;
@@ -214,6 +221,49 @@ async fn live_reads_connect_when_a_database_url_is_configured() {
         BlockStore::record(&live, "team-a").await,
         Err(ReadError::Session(_))
     ));
+}
+
+// a raw LiteLLM row leaves the array columns NULL, which the prisma model reads as [], on both reads
+#[tokio::test]
+async fn live_team_reads_fill_the_null_array_columns() {
+    let (fixture, pool) = database().await;
+    execute(&pool, TEAM_SEED).await;
+    execute(
+        &pool,
+        r#"INSERT INTO "LiteLLM_TeamTable" ("team_id","team_alias","admins","models") VALUES ('team-b','Beta',ARRAY['alice'],ARRAY['gpt-4'])"#,
+    )
+    .await;
+    let config = config_with_database(fixture.options.url.expose_secret());
+    let state = state_for(&config);
+    let live = LiveDeps::resolve(&state);
+    let record = BlockStore::record(&live, "team-a").await.unwrap().unwrap();
+    let teams = AvailableReads::teams_by_ids(&live, &["team-a".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(teams, vec![record]);
+    for team in &teams {
+        assert!(team.fields.base.admins.is_empty());
+        assert!(team.fields.base.members.is_empty());
+        assert!(team.fields.base.models.is_empty());
+        assert_eq!(
+            team.fields.base.team_member_permissions,
+            Some(Vec::<String>::new())
+        );
+        assert_eq!(
+            team.fields.base.access_group_ids,
+            Some(Vec::<String>::new())
+        );
+        assert_eq!(team.fields.base.policies, Some(Vec::<String>::new()));
+        assert_eq!(
+            team.fields.base.default_team_member_models,
+            Some(Vec::<String>::new())
+        );
+    }
+    let filled = BlockStore::record(&live, "team-b").await.unwrap().unwrap();
+    assert_eq!(filled.fields.base.admins, vec!["alice".to_owned()]);
+    assert_eq!(filled.fields.base.models, vec!["gpt-4".to_owned()]);
+    pool.close();
+    fixture.close_async().await.expect("fixture close");
 }
 
 // the path picks the value LiteLLM writes, unblock clearing the flag block sets

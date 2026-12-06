@@ -131,11 +131,30 @@ fn membership_lookup(
     }
 }
 
-fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ReadError> {
-    match serde_json::from_str::<JsonData>(text) {
-        Ok(value) => LiteLLMTeamTable::try_from(value).map_err(ReadError::TeamRow),
-        Err(error) => Err(ReadError::Decode(error)),
+// The prisma model reads a NULL array column as [], so a raw row without those columns still validates
+fn fill_null_arrays(value: &mut JsonData) {
+    let JsonData::Object(fields) = value else {
+        return;
+    };
+    for field in [
+        "admins",
+        "members",
+        "models",
+        "team_member_permissions",
+        "access_group_ids",
+        "policies",
+        "default_team_member_models",
+    ] {
+        if matches!(fields.get(field), Some(JsonData::Null)) {
+            fields.insert(field.to_owned(), JsonData::Array(Vec::new()));
+        }
     }
+}
+
+fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ReadError> {
+    let mut value = serde_json::from_str::<JsonData>(text).map_err(ReadError::Decode)?;
+    fill_null_arrays(&mut value);
+    LiteLLMTeamTable::try_from(value).map_err(ReadError::TeamRow)
 }
 
 async fn read_team_text(
