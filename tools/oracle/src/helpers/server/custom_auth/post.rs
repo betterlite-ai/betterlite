@@ -165,7 +165,12 @@ fn settle(
 fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     principal_fields(script, &mut fields);
-    budget_fields(script, &mut fields);
+    if script.key_model_max_budget.0 {
+        fields.insert("model_max_budget".to_owned(), model_budget(5.0));
+    }
+    if script.end_user_model_max_budget.0 {
+        fields.insert("end_user_model_max_budget".to_owned(), model_budget(3.0));
+    }
     project_fields(script, &mut fields);
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
@@ -185,15 +190,6 @@ fn principal_fields(script: &PostScript, fields: &mut BTreeMap<String, JsonData>
     }
     if let Some(expiry) = &script.expiry {
         fields.insert("expires".to_owned(), JsonData::String(expiry.clone()));
-    }
-}
-
-fn budget_fields(script: &PostScript, fields: &mut BTreeMap<String, JsonData>) {
-    if script.key_model_max_budget.0 {
-        fields.insert("model_max_budget".to_owned(), model_budget(5.0));
-    }
-    if script.end_user_model_max_budget.0 {
-        fields.insert("end_user_model_max_budget".to_owned(), model_budget(3.0));
     }
 }
 

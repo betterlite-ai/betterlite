@@ -53,19 +53,17 @@ pub(super) struct Rig {
 impl Rig {
     pub(super) fn new() -> Self {
         let log = shared();
-        let (end_users, end_user_budget, access, models, zero) = input_ports(&log);
-        let (key_budget, user_budget, user_model, end_user_model, projects) = budget_ports(&log);
         Self {
-            end_users,
-            end_user_budget,
-            access,
-            models,
-            zero,
-            key_budget,
-            user_budget,
-            user_model,
-            end_user_model,
-            projects,
+            end_users: ScriptedEndUsers::new(&log),
+            end_user_budget: ScriptedEndUserBudget::new(&log),
+            access: ScriptedAccess::new(&log),
+            models: ScriptedModels::new(&log),
+            zero: ScriptedZeroCost::new(&log),
+            key_budget: ScriptedKeyBudget::new(&log),
+            user_budget: ScriptedUserBudget::new(&log),
+            user_model: ScriptedUserModelBudget::new(&log),
+            end_user_model: ScriptedEndUserModelBudget::new(&log),
+            projects: ScriptedProjects::new(&log),
             log,
         }
     }
@@ -94,73 +92,6 @@ impl Rig {
     }
 }
 
-type InputPorts = (
-    ScriptedEndUsers,
-    ScriptedEndUserBudget,
-    ScriptedAccess,
-    ScriptedModels,
-    ScriptedZeroCost,
-);
-
-fn input_ports(log: &SharedLog) -> InputPorts {
-    (
-        ScriptedEndUsers {
-            log: Arc::clone(log),
-            row: None,
-            fault: None,
-        },
-        ScriptedEndUserBudget {
-            log: Arc::clone(log),
-            failure: None,
-        },
-        ScriptedAccess {
-            log: Arc::clone(log),
-            failure: None,
-        },
-        ScriptedModels {
-            log: Arc::clone(log),
-            replies: Mutex::new(VecDeque::new()),
-        },
-        ScriptedZeroCost {
-            log: Arc::clone(log),
-            zero: false,
-        },
-    )
-}
-
-type BudgetPorts = (
-    ScriptedKeyBudget,
-    ScriptedUserBudget,
-    ScriptedUserModelBudget,
-    ScriptedEndUserModelBudget,
-    ScriptedProjects,
-);
-
-fn budget_ports(log: &SharedLog) -> BudgetPorts {
-    (
-        ScriptedKeyBudget {
-            log: Arc::clone(log),
-            failure: None,
-        },
-        ScriptedUserBudget {
-            log: Arc::clone(log),
-            answer: None,
-        },
-        ScriptedUserModelBudget {
-            log: Arc::clone(log),
-            failure: None,
-        },
-        ScriptedEndUserModelBudget {
-            log: Arc::clone(log),
-            failure: None,
-        },
-        ScriptedProjects {
-            log: Arc::clone(log),
-            row: None,
-        },
-    )
-}
-
 pub(super) enum LookupFault {
     Budget,
     Other,
@@ -170,6 +101,16 @@ pub(super) struct ScriptedEndUsers {
     log: SharedLog,
     pub(super) row: Option<LiteLLMEndUserTable>,
     pub(super) fault: Option<LookupFault>,
+}
+
+impl ScriptedEndUsers {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            row: None,
+            fault: None,
+        }
+    }
 }
 
 #[async_trait]
@@ -207,6 +148,15 @@ pub(super) struct ScriptedEndUserBudget {
     pub(super) failure: Option<AuthFailure>,
 }
 
+impl ScriptedEndUserBudget {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            failure: None,
+        }
+    }
+}
+
 #[async_trait]
 impl EndUserBudgetCheck for ScriptedEndUserBudget {
     async fn check(&self, end_user: &LiteLLMEndUserTable, route: &str) -> Result<(), AuthFailure> {
@@ -221,6 +171,15 @@ impl EndUserBudgetCheck for ScriptedEndUserBudget {
 pub(super) struct ScriptedAccess {
     log: SharedLog,
     pub(super) failure: Option<AuthFailure>,
+}
+
+impl ScriptedAccess {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            failure: None,
+        }
+    }
 }
 
 #[async_trait]
@@ -241,6 +200,15 @@ struct ScriptedModels {
     replies: Mutex<VecDeque<Option<RequestedModels>>>,
 }
 
+impl ScriptedModels {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            replies: Mutex::new(VecDeque::new()),
+        }
+    }
+}
+
 impl RequestModels for ScriptedModels {
     fn model(
         &self,
@@ -258,6 +226,15 @@ pub(super) struct ScriptedZeroCost {
     pub(super) zero: bool,
 }
 
+impl ScriptedZeroCost {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            zero: false,
+        }
+    }
+}
+
 impl ZeroCostProbe for ScriptedZeroCost {
     fn is_zero(&self, _model: &RequestedModels) -> bool {
         record(&self.log, "zero_cost".to_owned());
@@ -268,6 +245,15 @@ impl ZeroCostProbe for ScriptedZeroCost {
 struct ScriptedKeyBudget {
     log: SharedLog,
     failure: Option<AuthFailure>,
+}
+
+impl ScriptedKeyBudget {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            failure: None,
+        }
+    }
 }
 
 #[async_trait]
@@ -292,6 +278,15 @@ pub(super) struct ScriptedUserBudget {
     pub(super) answer: Option<BTreeMap<String, JsonData>>,
 }
 
+impl ScriptedUserBudget {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            answer: None,
+        }
+    }
+}
+
 #[async_trait]
 impl UserModelBudgetLookup for ScriptedUserBudget {
     async fn read(&self, user_id: Option<&str>) -> Option<BTreeMap<String, JsonData>> {
@@ -308,16 +303,12 @@ struct ScriptedUserModelBudget {
     failure: Option<ErrorClass>,
 }
 
-#[async_trait]
-impl UserModelBudgetLimiter for ScriptedUserModelBudget {
-    async fn is_user_within_model_budget(
-        &self,
-        user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        record(&self.log, format!("user_model:{user_id}:{model}"));
-        self.failure.clone().map_or(Ok(true), Err)
+impl ScriptedUserModelBudget {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            failure: None,
+        }
     }
 }
 
@@ -326,25 +317,61 @@ pub(super) struct ScriptedEndUserModelBudget {
     pub(super) failure: Option<ErrorClass>,
 }
 
-#[async_trait]
-impl EndUserModelBudgetLimiter for ScriptedEndUserModelBudget {
-    async fn is_end_user_within_model_budget(
-        &self,
-        end_user_id: &str,
-        end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        record(&self.log, format!("end_user_model:{end_user_id}:{model}"));
-        let Some(_limit) = end_user_model_max_budget.get(model) else {
-            return Ok(false);
-        };
-        self.failure.clone().map_or(Ok(true), Err)
+impl ScriptedEndUserModelBudget {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            failure: None,
+        }
     }
 }
+
+// the post checks ignore the boolean answer unless it raises, as LiteLLM's limiter raises
+macro_rules! scripted_limiter {
+    ($fake:ident, $port:ident, $method:ident, $id:ident, $label:literal) => {
+        #[async_trait]
+        impl $port for $fake {
+            async fn $method(
+                &self,
+                $id: &str,
+                _budget: &BTreeMap<String, JsonData>,
+                model: &str,
+            ) -> Result<bool, ErrorClass> {
+                record(&self.log, format!($label));
+                self.failure.clone().map_or(Ok(true), Err)
+            }
+        }
+    };
+}
+
+scripted_limiter!(
+    ScriptedUserModelBudget,
+    UserModelBudgetLimiter,
+    is_user_within_model_budget,
+    user_id,
+    "user_model:{user_id}:{model}"
+);
+
+scripted_limiter!(
+    ScriptedEndUserModelBudget,
+    EndUserModelBudgetLimiter,
+    is_end_user_within_model_budget,
+    end_user_id,
+    "end_user_model:{end_user_id}:{model}"
+);
 
 pub(super) struct ScriptedProjects {
     log: SharedLog,
     pub(super) row: Option<(Option<Payload>, Option<String>)>,
+}
+
+impl ScriptedProjects {
+    fn new(log: &SharedLog) -> Self {
+        Self {
+            log: Arc::clone(log),
+            row: None,
+        }
+    }
 }
 
 #[async_trait]

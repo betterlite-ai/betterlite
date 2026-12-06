@@ -149,38 +149,44 @@ impl UserModelBudgetLookup for UserBudget {
 
 pub(super) struct UserModelLimiter(pub(super) Arc<Episode>);
 
-#[async_trait]
-impl UserModelBudgetLimiter for UserModelLimiter {
-    async fn is_user_within_model_budget(
-        &self,
-        user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        self.0.push(format!("user_model:{user_id}:{model}"));
-        Ok(true)
-    }
-}
-
 pub(super) struct EndUserModelLimiter(pub(super) Arc<Episode>);
 
-#[async_trait]
-impl EndUserModelBudgetLimiter for EndUserModelLimiter {
-    // ast-grep-ignore: no-long-names
-    async fn is_end_user_within_model_budget(
-        &self,
-        end_user_id: &str,
-        end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        self.0.push(format!("end_user_model:{end_user_id}"));
-        let listed = end_user_model_max_budget.contains_key(model);
-        if !listed {
-            return Ok(false);
+// LiteLLM raises on an exceeded model budget and ignores the boolean, so both limiters only record the call
+macro_rules! model_limiter {
+    ($fake:ident, $port:ident, $method:ident, $id:ident, $model:ident, $label:literal) => {
+        #[async_trait]
+        impl $port for $fake {
+            async fn $method(
+                &self,
+                $id: &str,
+                _budget: &BTreeMap<String, JsonData>,
+                $model: &str,
+            ) -> Result<bool, ErrorClass> {
+                self.0.push(format!($label));
+                Ok(true)
+            }
         }
-        Ok(true)
-    }
+    };
 }
+
+model_limiter!(
+    UserModelLimiter,
+    UserModelBudgetLimiter,
+    is_user_within_model_budget,
+    user_id,
+    model,
+    "user_model:{user_id}:{model}"
+);
+
+model_limiter!(
+    EndUserModelLimiter,
+    EndUserModelBudgetLimiter,
+    // ast-grep-ignore: no-long-names
+    is_end_user_within_model_budget,
+    end_user_id,
+    _model,
+    "end_user_model:{end_user_id}"
+);
 
 pub(super) struct Projects(pub(super) Arc<Episode>);
 
