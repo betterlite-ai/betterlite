@@ -80,8 +80,8 @@ pub trait KeySpend {
 }
 
 // B2325 reads duration specs in the proxy's default time zone, and the reseed shares that parser
-struct OwnedDurations {
-    zones: TimeZoneDatabase,
+pub struct OwnedDurations {
+    pub zones: TimeZoneDatabase,
 }
 
 impl DurationParser for OwnedDurations {
@@ -105,7 +105,11 @@ pub struct DatabaseSpend {
 }
 
 impl DatabaseSpend {
-    pub fn new(store: PostgresStore, tasks: TaskTracker) -> Result<Self, KeySpendError> {
+    pub fn new(
+        store: PostgresStore,
+        durations: Arc<dyn DurationParser + Send + Sync>,
+        tasks: TaskTracker,
+    ) -> Result<Self, KeySpendError> {
         let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -127,16 +131,9 @@ impl DatabaseSpend {
         Ok(Self {
             store,
             cache,
-            durations: Arc::new(OwnedDurations {
-                zones: TimeZoneDatabase::from_env(),
-            }),
+            durations,
             tasks,
         })
-    }
-
-    #[must_use]
-    pub fn durations(&self) -> &(dyn DurationParser + Send + Sync) {
-        self.durations.as_ref()
     }
 }
 

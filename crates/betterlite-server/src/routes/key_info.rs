@@ -19,6 +19,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
+use jiff::tz::TimeZoneDatabase;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -33,7 +34,7 @@ use crate::key_info::access_support::team_lookup;
 use crate::key_info::info::{
     KeyInfoContext, KeyInfoError, KeyInfoResponse, info, not_found_exception,
 };
-use crate::key_info::spend::DatabaseSpend;
+use crate::key_info::spend::{DatabaseSpend, OwnedDurations};
 use crate::key_info::v2::{info_v2, malformed_request_exception};
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
@@ -140,6 +141,7 @@ fn management_call(source_key: Option<&UserAPIKeyAuth>) -> ManagementCall<'_> {
 fn request_sources(
     database: &Option<Arc<PostgresStore>>,
     tasks: &TaskTracker,
+    durations: &Arc<OwnedDurations>,
 ) -> Result<(Arc<PostgresStore>, TeamLookup, DatabaseSpend), KeyInfoError> {
     let Some(store) = database.as_ref() else {
         return Err(KeyInfoError::Unavailable {
@@ -147,15 +149,16 @@ fn request_sources(
         });
     };
     let teams = team_lookup(store.as_ref(), 5.0_f64, tasks.clone());
-    let spend = match DatabaseSpend::new(store.as_ref().clone(), tasks.clone()) {
-        Ok(spend) => spend,
-        Err(error) => {
-            tracing::error!(%error, "the key info spend cache cannot be built");
-            return Err(KeyInfoError::Unavailable {
-                message: String::from(NO_DATABASE),
-            });
-        }
-    };
+    let spend =
+        match DatabaseSpend::new(store.as_ref().clone(), Arc::clone(durations), tasks.clone()) {
+            Ok(spend) => spend,
+            Err(error) => {
+                tracing::error!(%error, "the key info spend cache cannot be built");
+                return Err(KeyInfoError::Unavailable {
+                    message: String::from(NO_DATABASE),
+                });
+            }
+        };
     Ok((Arc::clone(store), teams, spend))
 }
 
@@ -171,7 +174,10 @@ async fn outcome(
     auth: &UserAPIKeyAuth,
     lookup: KeyInfoLookup<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (store, teams, spend) = request_sources(database, tasks)?;
+    let durations = Arc::new(OwnedDurations {
+        zones: TimeZoneDatabase::from_env(),
+    });
+    let (store, teams, spend) = request_sources(database, tasks, &durations)?;
     let availability = Availability::default();
     let client = PrismaClient {
         writer: store.as_ref(),
@@ -181,7 +187,7 @@ async fn outcome(
     let context = KeyInfoContext {
         teams: &teams,
         now: Utc::now(),
-        durations: spend.durations(),
+        durations: durations.as_ref(),
     };
     match lookup {
         KeyInfoLookup::Single { key } => info(&client, &spend, auth, key, &context).await,

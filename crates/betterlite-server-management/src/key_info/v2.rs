@@ -141,7 +141,7 @@ where
     Ok(Some(JsonData::Object(value)))
 }
 
-// k.model_dump(), falling back to k.dict() when the typed projection cannot be written
+// k.model_dump(), falling back to dict(k) when the typed projection cannot be written
 pub(super) fn dump_or_row<T>(
     token: &T,
     row: BTreeMap<String, JsonData>,
@@ -149,21 +149,11 @@ pub(super) fn dump_or_row<T>(
 where
     T: Serialize,
 {
-    typed_object(token).unwrap_or(row)
-}
-
-fn typed_object<T>(token: &T) -> Result<BTreeMap<String, JsonData>, KeyInfoError>
-where
-    T: Serialize,
-{
-    let text = serde_json::to_string(token).map_err(KeyInfoError::Row)?;
-    let value: JsonData = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
-    match value {
-        JsonData::Object(fields) => Ok(fields),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Array(_) => Err(KeyInfoError::RowObject),
-    }
+    let Ok(text) = serde_json::to_string(token) else {
+        return row;
+    };
+    let Ok(JsonData::Object(fields)) = serde_json::from_str::<JsonData>(&text) else {
+        return row;
+    };
+    fields
 }
