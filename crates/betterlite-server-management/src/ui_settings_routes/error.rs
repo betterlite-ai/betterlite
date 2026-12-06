@@ -1,11 +1,9 @@
 use std::fmt::Display;
 
-use axum::Json;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Json, http::StatusCode};
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::database_availability::chain::Chain;
-use betterlite_db::database_availability::projection::service_unavailable_error;
+use betterlite_db::database_availability::{chain::Chain, projection::service_unavailable_error};
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
@@ -107,9 +105,10 @@ impl IntoResponse for UiSettingsRouteError {
                 (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
             }
             Self::Table(error) => {
-                if let TableError::Database(source) = error
-                    && is_native_transport_error(source)
-                {
+                if matches!(
+                    error,
+                    TableError::Database(source) if is_native_transport_error(source)
+                ) {
                     // B1217's projection, whose status is the 503 constant
                     let unavailable = service_unavailable_error(&Chain::default());
                     let body = ErrorResponse {
