@@ -30,10 +30,7 @@ async fn answer_call(call: &Call) -> HelperResult {
 }
 async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
     let store = FakeStore::new(call.team.as_ref());
-    let database = call
-        .has_database
-        .then_some(&store)
-        .map(|found| found as &dyn TeamModelStore);
+    let database: Option<&dyn TeamModelStore> = call.has_database.then_some(&store);
     let cache = FakeCache::new();
     let access = access(&call.caller);
     let team_caller = team_caller(&call.caller)?;
