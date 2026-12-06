@@ -35,15 +35,16 @@ pub(super) async fn get_settings(
 ) -> Result<Json<VantageSettingsView>, VantageRoutesError> {
     let context = authenticated(caller)?;
     auth::require_admin_view(&context)?;
-    let store = state
-        .store
-        .as_deref()
-        .ok_or(VantageRoutesError::DbNotConnected)?;
-    let settings = store
-        .load()
-        .await
-        .map_err(|source| VantageRoutesError::store(RETRIEVE_FAILED, source))?;
-    Ok(Json(settings_view(settings.as_ref())))
+    Ok(Json(settings_view(
+        state
+            .store
+            .as_deref()
+            .ok_or(VantageRoutesError::DbNotConnected)?
+            .load()
+            .await
+            .map_err(|source| VantageRoutesError::store(RETRIEVE_FAILED, source))?
+            .as_ref(),
+    )))
 }
 
 pub(super) async fn update_settings(
@@ -54,7 +55,10 @@ pub(super) async fn update_settings(
     let context = authenticated(caller)?;
     let request: VantageSettingsUpdate = decode(&body)?;
     auth::require_proxy_admin(&context)?;
-    if !has_update_fields(&request) {
+    if request.api_key.is_none()
+        && request.integration_token.is_none()
+        && request.base_url.is_none()
+    {
         return Err(VantageRoutesError::NoFields);
     }
     let store = state
@@ -84,16 +88,15 @@ pub(super) async fn init_settings(
     let context = authenticated(caller)?;
     let request: VantageInitRequest = decode(&body)?;
     auth::require_proxy_admin(&context)?;
-    let store = state
-        .store
-        .as_deref()
-        .ok_or(VantageRoutesError::DbNotConnected)?;
     let write = VantageSettingsWrite {
         api_key: request.api_key,
         integration_token: request.integration_token,
         base_url: request.base_url,
     };
-    store
+    state
+        .store
+        .as_deref()
+        .ok_or(VantageRoutesError::DbNotConnected)?
         .save(&write)
         .await
         .map_err(|source| VantageRoutesError::store(INITIALIZE_FAILED, source))?;
@@ -133,10 +136,6 @@ fn authenticated(
     caller
         .map(|extension| extension.0)
         .ok_or(VantageRoutesError::Unauthenticated)
-}
-
-const fn has_update_fields(request: &VantageSettingsUpdate) -> bool {
-    request.api_key.is_some() || request.integration_token.is_some() || request.base_url.is_some()
 }
 
 fn merge_update(

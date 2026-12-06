@@ -15,7 +15,7 @@ deviations:
   - what: A request body with both credentials blank reports only the api_key issue, where pydantic reports one issue per invalid field.
     why: B3079's TryFrom validation stops at the first rejected credential.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/vantage_endpoints.py#L21-L26
-  - what: Validation issues carry only type, loc and msg, and unparseable JSON reports loc ["body"] instead of FastAPI's ["body", 0] with its input, ctx and url fields.
+  - what: Validation issues carry only type, loc and msg, and unparsable JSON reports loc ["body"] instead of FastAPI's ["body", 0] with its input, ctx and url fields.
     why: The issue document is FastAPI's serialization of pydantic errors, not a LiteLLM type, and docs/compatibility.md stops parity at the types LiteLLM declares.
     link: ""
 kept_bugs:

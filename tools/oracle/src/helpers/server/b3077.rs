@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -31,6 +31,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
 type Failure = Box<HelperError>;
@@ -104,20 +105,17 @@ impl MemoryStore {
             settings: Mutex::new(row.map(Row::settings)),
         }
     }
-
-    fn lock(&self) -> MutexGuard<'_, Option<VantageSettings>> {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 #[async_trait]
 impl VantageSettingsStore for MemoryStore {
     async fn load(&self) -> Result<Option<VantageSettings>, VantageStoreError> {
-        Ok(self.lock().clone())
+        Ok(self.settings.lock().await.clone())
     }
 
     async fn save(&self, settings: &VantageSettingsWrite) -> Result<(), VantageStoreError> {
-        *self.lock() = Some(VantageSettings {
+        let mut guard = self.settings.lock().await;
+        *guard = Some(VantageSettings {
             api_key: Some(settings.api_key.clone()),
             integration_token: Some(settings.integration_token.clone()),
             base_url: Some(settings.base_url.clone()),
@@ -126,7 +124,7 @@ impl VantageSettingsStore for MemoryStore {
     }
 
     async fn delete(&self) -> Result<bool, VantageStoreError> {
-        Ok(self.lock().take().is_some())
+        Ok(self.settings.lock().await.take().is_some())
     }
 }
 
@@ -253,12 +251,16 @@ fn caller(role: &str) -> AuthContext {
 }
 
 fn roles(role: &str) -> Vec<Role> {
-    match role {
-        "proxy_admin" => vec![Role::PlatformAdmin],
-        "proxy_admin_viewer" => vec![Role::PlatformViewer],
-        "org_admin" => vec![Role::OrgAdmin],
-        _ => Vec::new(),
+    if role == "proxy_admin" {
+        return vec![Role::PlatformAdmin];
     }
+    if role == "proxy_admin_viewer" {
+        return vec![Role::PlatformViewer];
+    }
+    if role == "org_admin" {
+        return vec![Role::OrgAdmin];
+    }
+    Vec::new()
 }
 
 fn route_request(call: &Call, context: &AuthContext) -> Result<Request<Body>, Failure> {

@@ -109,7 +109,7 @@ fn field_message_issue(message: &str) -> Option<Issue> {
 }
 
 fn value_issue(source: &serde_path_to_error::Error<serde_json::Error>, message: &str) -> Issue {
-    let loc = body_loc(source);
+    let loc = body_loc(source.path());
     if message.starts_with("invalid type") {
         let (kind, detail) = if loc.len() == 1 {
             ("model_attributes_type", MODEL_ATTRIBUTES_MESSAGE)
@@ -144,9 +144,9 @@ fn empty_credential_field(message: &str) -> Option<String> {
     None
 }
 
-fn body_loc(source: &serde_path_to_error::Error<serde_json::Error>) -> Vec<LocPart> {
+fn body_loc(path: &serde_path_to_error::Path) -> Vec<LocPart> {
     let mut loc = vec![LocPart::Field("body".to_owned())];
-    for segment in source.path() {
+    for segment in path {
         match segment {
             Segment::Seq { index } => loc.push(LocPart::Index(*index)),
             Segment::Map { key } => loc.push(LocPart::Field(key.clone())),

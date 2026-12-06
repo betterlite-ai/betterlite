@@ -7,6 +7,7 @@ from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
 import litellm
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.vantage.vantage_logger import VantageLogger
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
@@ -167,10 +168,12 @@ def stored_json(row: SettingsRow) -> str:
     values: dict[str, JsonValue] = {}
     api_key = row["api_key"]
     if api_key is not None:
-        values["api_key"] = encrypt_value_helper(api_key)
+        key_secret: str = encrypt_value_helper(api_key)
+        values["api_key"] = key_secret
     integration_token = row["integration_token"]
     if integration_token is not None:
-        values["integration_token"] = encrypt_value_helper(integration_token)
+        token_secret: str = encrypt_value_helper(integration_token)
+        values["integration_token"] = token_secret
     base_url = row["base_url"]
     if base_url is not None:
         values["base_url"] = base_url
@@ -185,23 +188,17 @@ def table_for(row: SettingsRow | None) -> ConfigTable:
 
 def prepare_loggers(*, registered: bool) -> None:
     if registered:
-        litellm.callbacks = [
-            VantageLogger(
-                api_key="oracle-key-123456789",
-                integration_token="oracle-token-123456789",
-                base_url="https://api.vantage.sh",
-            )
-        ]
+        litellm.callbacks = [VantageLogger()]
         return
     litellm.callbacks = []
 
 
 def callbacks_registered() -> bool:
-    return bool(
-        litellm.logging_callback_manager.get_custom_loggers_for_type(
-            callback_type=VantageLogger
-        )
+    logger_type: type[CustomLogger] = VantageLogger
+    found = litellm.logging_callback_manager.get_custom_loggers_for_type(
+        callback_type=logger_type
     )
+    return bool(found)
 
 
 def request_of(call: RouteCall) -> tuple[str, str, bytes | None]:
