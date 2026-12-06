@@ -73,29 +73,19 @@ impl TeamModelStore for FakeStore {
         Ok(())
     }
 
-    async fn write_updated_at(
+    async fn write(
         &self,
         team_id: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
-        let guard = self.row.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(guard
-            .as_ref()
-            .filter(|row| row.team_id == team_id)
-            .map(record))
-    }
-
-    async fn write_models(
-        &self,
-        team_id: &str,
-        models: &[String],
+        models: Option<&[String]>,
         _now: DateTime<Utc>,
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
         let mut guard = self.row.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(row) = guard.as_mut().filter(|row| row.team_id == team_id) else {
             return Ok(None);
         };
-        row.models = Some(models.to_vec());
+        if let Some(models) = models {
+            row.models = Some(models.to_vec());
+        }
         Ok(Some(record(row)))
     }
 }
