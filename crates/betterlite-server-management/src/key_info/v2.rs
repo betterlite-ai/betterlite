@@ -10,12 +10,10 @@ use serde::Serialize;
 use crate::proxy_request_contracts::key::KeyRequest;
 
 use super::access::can_user_query_key_info;
-use super::info::{
-    KeyInfoContext, KeyInfoError, KeyInfoResponse, attach_budget_limits_usage,
-    attach_model_max_budget_usage, decode_live,
-};
+use super::info::{KeyInfoContext, KeyInfoError, KeyInfoResponse, decode_live};
 use super::source::{KeyInfoRow, KeyInfoSource};
 use super::spend::KeySpend;
+use super::usage::{attach_budget_limits_usage, attach_model_max_budget_usage};
 
 pub const MALFORMED_REQUEST: &str = "Malformed request. No keys passed in.";
 

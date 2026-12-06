@@ -13,6 +13,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
 use serde_json::Number;
 
+use super::info::{KeyInfoContext, KeyInfoError, resolved_model_max_budget};
 use super::spend::{KeySpend, WindowSpendRequest};
 
 const SPEND_DECIMAL_PLACES: u32 = 4;
@@ -117,4 +118,45 @@ fn usage_entry(current: Decimal) -> Result<JsonData, UsageError> {
     let text = rounded.to_string();
     let number = Number::from_str(&text).map_err(|_error| UsageError::Amount { value: text })?;
     Ok(JsonData::Number(number))
+}
+
+// the row's model_max_budget_usage, read when the row carries a budget and a token hash
+pub(super) async fn attach_model_max_budget_usage<W>(
+    spend: &W,
+    info: &mut BTreeMap<String, JsonData>,
+    api_key_hash: Option<&str>,
+) -> Result<(), KeyInfoError>
+where
+    W: KeySpend,
+{
+    let model_max_budget = resolved_model_max_budget(info)?;
+    if let (Some(budgets), Some(hash)) = (&model_max_budget, api_key_hash)
+        && !budgets.is_empty()
+    {
+        let usage = spend.model_spend(hash, budgets).await?;
+        let text = serde_json::to_string(&usage).map_err(KeyInfoError::Row)?;
+        let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
+        info.insert(String::from("model_max_budget_usage"), usage_json);
+    }
+    Ok(())
+}
+
+// the row's budget_limits_usage, one counter read per stored window
+pub(super) async fn attach_budget_limits_usage<W>(
+    spend: &W,
+    info: &mut BTreeMap<String, JsonData>,
+    api_key_hash: &str,
+    context: &KeyInfoContext<'_>,
+) -> Result<(), KeyInfoError>
+where
+    W: KeySpend,
+{
+    let limits = info.get("budget_limits");
+    if let Some(usage) =
+        build_budget_limits_usage(spend, limits, api_key_hash, context.now, context.durations)
+            .await?
+    {
+        info.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
+    }
+    Ok(())
 }

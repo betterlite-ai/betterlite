@@ -97,40 +97,16 @@ async fn get_info(
         Err(error) => return validation_error(&error.to_string()),
     };
     let auth = source_key.clone().unwrap_or_else(|| default_auth.clone());
-    management_result(
-        &state,
-        &auth,
-        &default_auth,
-        source_key.as_ref(),
-        query.key.as_deref(),
-    )
-    .await
-}
-
-// the wrapper call get_info makes: the built deps around the projected outcome
-async fn management_result(
-    state: &RouteState,
-    auth: &UserAPIKeyAuth,
-    default_auth: &UserAPIKeyAuth,
-    source_key: Option<&UserAPIKeyAuth>,
-    key: Option<&str>,
-) -> Response {
     let limits = ApiLimits::default();
     let effects = NoEffects;
     let body_settings = &state.server.config.sections.request_body;
-    let deps = no_effect_deps(body_settings, &limits, &effects, default_auth);
-    let call = ManagementCall {
-        function_name: "info_key_fn",
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_key,
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let deps = no_effect_deps(body_settings, &limits, &effects, &default_auth);
+    let call = management_call(source_key.as_ref());
     let server = Arc::clone(&state.server);
     let database = state.database.clone();
     let teams = state.teams.clone();
     let spend = state.spend.clone();
+    let key = query.key;
     let result = management_endpoint_wrapper::<
         KeyInfoResponse,
         Response,
@@ -139,7 +115,7 @@ async fn management_result(
         NoEffects,
         NoEffects,
     >(call, deps, async move {
-        match get_outcome(database, teams, spend, auth, key).await {
+        match get_outcome(database, teams, spend, &auth, key.as_deref()).await {
             Ok(response) => Ok(response),
             Err(error) => Err(failure(&server, error)),
         }
@@ -148,6 +124,18 @@ async fn management_result(
     match result {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,
+    }
+}
+
+// the management call get_info hands the wrapper: key info reads nothing from the request
+fn management_call(source_key: Option<&UserAPIKeyAuth>) -> ManagementCall<'_> {
+    ManagementCall {
+        function_name: "info_key_fn",
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: source_key,
+        parent_otel_span: None,
+        http_request: None,
     }
 }
 

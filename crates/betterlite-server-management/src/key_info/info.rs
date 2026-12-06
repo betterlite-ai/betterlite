@@ -18,7 +18,10 @@ use super::access::can_user_query_key_info;
 use super::deleted::find_deleted_key_info;
 use super::source::{KeyInfoRow, KeyInfoSource, KeyInfoSourceError};
 use super::spend::{KeySpend, KeySpendError};
-use super::usage::{UsageError, build_budget_limits_usage};
+use super::usage::{
+    UsageError, attach_budget_limits_usage, attach_model_max_budget_usage,
+    build_budget_limits_usage,
+};
 
 // the UserAPIKeyAuth fields these routes read; the auth struct keeps them crate-private
 #[derive(Deserialize)]
@@ -221,47 +224,6 @@ fn token_hash(stored: &StoredKey) -> Option<String> {
         .token
         .as_ref()
         .map(|secret| secret.expose_secret().to_owned())
-}
-
-// the row's model_max_budget_usage, read when the row carries a budget and a token hash
-pub(super) async fn attach_model_max_budget_usage<W>(
-    spend: &W,
-    info: &mut BTreeMap<String, JsonData>,
-    api_key_hash: Option<&str>,
-) -> Result<(), KeyInfoError>
-where
-    W: KeySpend,
-{
-    let model_max_budget = resolved_model_max_budget(info)?;
-    if let (Some(budgets), Some(hash)) = (&model_max_budget, api_key_hash)
-        && !budgets.is_empty()
-    {
-        let usage = spend.model_spend(hash, budgets).await?;
-        let text = serde_json::to_string(&usage).map_err(KeyInfoError::Row)?;
-        let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
-        info.insert(String::from("model_max_budget_usage"), usage_json);
-    }
-    Ok(())
-}
-
-// the row's budget_limits_usage, one counter read per stored window
-pub(super) async fn attach_budget_limits_usage<W>(
-    spend: &W,
-    info: &mut BTreeMap<String, JsonData>,
-    api_key_hash: &str,
-    context: &KeyInfoContext<'_>,
-) -> Result<(), KeyInfoError>
-where
-    W: KeySpend,
-{
-    let limits = info.get("budget_limits");
-    if let Some(usage) =
-        build_budget_limits_usage(spend, limits, api_key_hash, context.now, context.durations)
-            .await?
-    {
-        info.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
-    }
-    Ok(())
 }
 
 pub(super) fn decode_live(row: KeyInfoRow) -> Result<LiteLLMVerificationToken, KeyInfoError> {
