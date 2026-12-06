@@ -328,11 +328,16 @@ struct Harness {
 impl Harness {
     fn router(&self) -> Router {
         let environment: Arc<dyn EnvironmentLookup> = Arc::new(self.environment.clone());
-        let key_auth: Arc<dyn KeyAuthPort> = Arc::clone(&self.key_auth);
-        let logging_settings: Arc<dyn LoggingSettingsPort> = Arc::clone(&self.logging);
-        let secrets: Arc<dyn SecretPort> = Arc::clone(&self.secrets);
-        let url_guard: Arc<dyn UrlGuardPort> = Arc::clone(&self.guard);
-        let relay: Arc<dyn LangfuseRelay> = Arc::clone(&self.relay);
+        let key_auth_handle: Arc<FakeKeyAuth> = Arc::clone(&self.key_auth);
+        let key_auth: Arc<dyn KeyAuthPort> = key_auth_handle;
+        let logging_handle: Arc<FakeLogging> = Arc::clone(&self.logging);
+        let logging_settings: Arc<dyn LoggingSettingsPort> = logging_handle;
+        let secrets_handle: Arc<FakeSecrets> = Arc::clone(&self.secrets);
+        let secrets: Arc<dyn SecretPort> = secrets_handle;
+        let guard_handle: Arc<FakeGuard> = Arc::clone(&self.guard);
+        let url_guard: Arc<dyn UrlGuardPort> = guard_handle;
+        let relay_handle: Arc<FakeRelay> = Arc::clone(&self.relay);
+        let relay: Arc<dyn LangfuseRelay> = relay_handle;
         langfuse_router(LangfuseDeps {
             relay,
             user_url_validation: self.user_url_validation,

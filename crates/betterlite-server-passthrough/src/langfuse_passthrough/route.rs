@@ -25,7 +25,6 @@ use super::target::TargetPolicy;
 pub const ROUTE: &str = "/langfuse/{*endpoint}";
 
 // the api_route registration: the five methods Langfuse SDKs call, and HEAD through get as Starlette adds it
-#[must_use]
 pub fn langfuse_router(deps: LangfuseDeps) -> Router {
     Router::new()
         .route(
