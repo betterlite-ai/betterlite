@@ -57,15 +57,18 @@ deviations:
       still reaches the database, as LiteLLM's does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L620-L710
   - what: >-
-      A create or PUT failure that LiteLLM's catch re-raises answers 500 with betterlite's envelope
-      {"error":{"message":"Internal server error","type":"internal_server_error"}}, where FastAPI's
-      plain 500 body is the text "Internal Server Error". DELETE's own 500 keeps LiteLLM's string
-      detail "Failed to delete access group. Please try again.".
+      A create or PUT whose transaction store call fails on a database outage answers 500 with type
+      internal_server_error, where LiteLLM's global unhandled-exception handler answers 503 with type
+      no_db_connection and code 503 when the exception chain names a database outage. A create or PUT
+      failure outside an outage answers the same JSON body LiteLLM's global handler builds.
     why: >-
-      These handlers render their own local error bodies and never reach betterlite's unhandled-error
-      projection; B821 records the same envelope for its write-side counterparts. Status 500 and the
-      re-raise boundary (cache and enrichment work stays outside the create/PUT catch) are kept.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L550-L559
+      create_response renders every Store failure as the handler's local internal envelope, so the
+      failure never reaches betterlite's unhandled-error projection
+      (crates/betterlite-server/src/error_handlers/unhandled.rs), the only place
+      betterlite_db::database_availability builds the 503 no_db_connection proxy exception. B821 records
+      the same difference for the read routes; B3160 and B1726 record it for theirs. DELETE keeps
+      LiteLLM's own 503 detail body because LiteLLM's DELETE catch answers that itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2053-L2057
   - what: >-
       A write request that reaches the handler without an AuthContext answers 500 "Internal Server
       Error"; LiteLLM has no such branch because user_api_key_auth always supplies the caller.
