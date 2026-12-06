@@ -13,7 +13,7 @@ use super::store::JwtMappingStore;
 use super::token_hash::{token_hash_for_create, token_hash_for_update};
 use super::types::{
     CreateJwtMapping, CreateJwtMappingRequest, DeleteJwtMappingRequest, JwtMappingChange,
-    JwtMappingDeleteResponse, JwtMappingResponse, JwtMappingRow, UpdateJwtMappingRequest,
+    JwtMappingDeleteResponse, JwtMappingResponse, JwtMappingRow, Nullable, UpdateJwtMappingRequest,
 };
 
 pub mod read;
@@ -143,12 +143,11 @@ fn settled(
     }
 }
 
-fn issuer_change(issuer: &Option<Option<String>>) -> Option<String> {
-    match issuer {
-        None => None,
-        Some(None) => Some(String::new()),
-        Some(Some(value)) => Some(value.clone()),
-    }
+fn issuer_change(issuer: Option<&Nullable<String>>) -> Option<String> {
+    issuer.map(|patch| match patch {
+        Nullable::Null => String::new(),
+        Nullable::Value(value) => value.clone(),
+    })
 }
 
 async fn finish(
@@ -197,9 +196,9 @@ pub async fn update_mapping(
     let (store, identity) = prepare(state, caller, UPDATE_FORBIDDEN)?;
     let token = token_hash_for_update(request.key.as_ref(), request.token.as_deref())?;
     let change = JwtMappingChange {
-        jwt_issuer: issuer_change(&request.jwt_issuer),
-        description: request.description.clone(),
-        is_active: request.is_active,
+        jwt_issuer: issuer_change(request.jwt_issuer.as_ref()),
+        description: request.description.as_ref().map(Nullable::to_option),
+        is_active: request.is_active.as_ref().map(Nullable::to_option),
         token,
         updated_by: identity.user_id.clone(),
     };

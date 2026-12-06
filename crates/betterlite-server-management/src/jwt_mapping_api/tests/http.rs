@@ -17,8 +17,14 @@ async fn http_routes_return_redacted_json() {
     let store = Arc::new(ScriptedStore::new());
     let context = admin_context();
     let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext", "jwt_issuer": "https://issuer.example", "description": "a mapping"}"#;
-    let (created_status, created) =
-        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    let (created_status, created) = ask(
+        Some(Arc::clone(&store)),
+        &context,
+        "POST",
+        CREATE_PATH,
+        body,
+    )
+    .await;
     assert_eq!(created_status, StatusCode::OK);
     assert_eq!(fields(&created).len(), 10);
     assert!(!fields(&created).contains_key("token"));
@@ -52,13 +58,19 @@ async fn http_routes_read_and_update() {
     let store = Arc::new(ScriptedStore::new());
     let context = admin_context();
     let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext"}"#;
-    let (created_status, created) =
-        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    let (created_status, created) = ask(
+        Some(Arc::clone(&store)),
+        &context,
+        "POST",
+        CREATE_PATH,
+        body,
+    )
+    .await;
     assert_eq!(created_status, StatusCode::OK);
     let id = text_field(&created, "id").to_owned();
 
     let (info_status, info) = ask(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         &context,
         "GET",
         &format!("{INFO_PATH}?id={id}"),
@@ -86,8 +98,14 @@ async fn http_routes_delete() {
     let store = Arc::new(ScriptedStore::new());
     let context = admin_context();
     let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext"}"#;
-    let (created_status, created) =
-        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    let (created_status, created) = ask(
+        Some(Arc::clone(&store)),
+        &context,
+        "POST",
+        CREATE_PATH,
+        body,
+    )
+    .await;
     assert_eq!(created_status, StatusCode::OK);
     let id = text_field(&created, "id").to_owned();
     let (deleted_status, deleted) = ask(
@@ -166,10 +184,11 @@ async fn http_validation_and_permission_errors() {
         "m1", "sub", "u1",
     )]));
     let context = admin_context();
-    let (missing_info_status, _) = ask(Some(store.clone()), &context, "GET", INFO_PATH, "").await;
+    let (missing_info_status, _) =
+        ask(Some(Arc::clone(&store)), &context, "GET", INFO_PATH, "").await;
     assert_eq!(missing_info_status, StatusCode::UNPROCESSABLE_ENTITY);
     let (forbidden_status, forbidden_body) = ask(
-        Some(store.clone()),
+        Some(Arc::clone(&store)),
         &context_for(
             &caller("ordinary", UserRole::InternalUser).expect("the ordinary caller"),
             "ordinary",

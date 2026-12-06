@@ -107,7 +107,7 @@ impl InvalidationTransport for RecordingTransport {
 #[tokio::test]
 async fn auth_invalidation_evicts_through_the_transport() {
     let recorder = Arc::new(RecordingTransport::default());
-    let transport: Arc<dyn InvalidationTransport> = recorder.clone();
+    let transport: Arc<dyn InvalidationTransport> = Arc::clone(&recorder);
     let invalidation = AuthInvalidation {
         auth: Arc::new(NoopAuth),
         usage: None,

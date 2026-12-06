@@ -137,7 +137,10 @@ fn parse_write(
     }
 }
 
-fn respond<T: Serialize>(result: Result<T, JwtMappingFailure>) -> Response {
+fn respond<T>(result: Result<T, JwtMappingFailure>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(response) => Json(response).into_response(),
         Err(failure) => detail(failure),

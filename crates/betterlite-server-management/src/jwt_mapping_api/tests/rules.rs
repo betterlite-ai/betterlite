@@ -14,7 +14,7 @@ use crate::jwt_mapping_api::service::{
 use crate::jwt_mapping_api::token_hash::{
     AT_MOST_ONE_IDENTIFIER, EXACTLY_ONE_IDENTIFIER, TOKEN_HASH_DETAIL,
 };
-use crate::jwt_mapping_api::types::update_request as parse_update_request;
+use crate::jwt_mapping_api::types::{Nullable, update_request as parse_update_request};
 
 use super::support::{admin, create_request, state_for, update_request};
 
@@ -23,7 +23,7 @@ async fn update_unset_vs_null() {
     let mut row = mapping_row("m1", "sub", "user-1");
     row.description = Some("before".to_owned());
     let store = Arc::new(ScriptedStore::with_rows(vec![row]));
-    let state = state_for(Some(store.clone()), None);
+    let state = state_for(Some(Arc::clone(&store)), None);
     let response = update_mapping(&state, &admin(), &update_request("m1"))
         .await
         .expect("the empty patch succeeds");
@@ -35,14 +35,14 @@ async fn update_unset_vs_null() {
     );
 
     let mut null_description = update_request("m1");
-    null_description.description = Some(None);
+    null_description.description = Some(Nullable::Null);
     let nulled_response = update_mapping(&state, &admin(), &null_description)
         .await
         .expect("the explicit null clears the description");
     assert_eq!(nulled_response.description, None);
 
     let mut empty_issuer = update_request("m1");
-    empty_issuer.jwt_issuer = Some(Some(String::new()));
+    empty_issuer.jwt_issuer = Some(Nullable::Value(String::new()));
     let global_response = update_mapping(&state, &admin(), &empty_issuer)
         .await
         .expect("the empty issuer is stored as the global scope");
@@ -50,7 +50,7 @@ async fn update_unset_vs_null() {
     assert_eq!(store.rows()[0].jwt_issuer, "");
 
     let mut null_active = update_request("m1");
-    null_active.is_active = Some(None);
+    null_active.is_active = Some(Nullable::Null);
     let failure = update_mapping(&state, &admin(), &null_active)
         .await
         .expect_err("a null is_active reaches the not-null column");
@@ -98,7 +98,7 @@ async fn update_identifier_rules() {
     let update_store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
         "m1", "sub", "u1",
     )]));
-    let update_state = state_for(Some(update_store.clone()), None);
+    let update_state = state_for(Some(Arc::clone(&update_store)), None);
     let mut both_update = update_request("m1");
     both_update.key = Some(SecretString::from("sk-a"));
     both_update.token = Some("a".repeat(64));
@@ -147,7 +147,7 @@ fn update_parses_the_active_flag() {
     false_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
     false_fields.insert("is_active".to_owned(), JsonData::Bool(false));
     let false_request = parse_update_request(&false_fields).expect("the inactive flag parses");
-    assert_eq!(false_request.is_active, Some(Some(false)));
+    assert_eq!(false_request.is_active, Some(Nullable::Value(false)));
 
     let mut absent_fields = BTreeMap::new();
     absent_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
@@ -158,7 +158,7 @@ fn update_parses_the_active_flag() {
     null_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
     null_fields.insert("is_active".to_owned(), JsonData::Null);
     let null_request = parse_update_request(&null_fields).expect("the null flag parses");
-    assert_eq!(null_request.is_active, Some(None));
+    assert_eq!(null_request.is_active, Some(Nullable::Null));
 
     let mut typed_fields = BTreeMap::new();
     typed_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));

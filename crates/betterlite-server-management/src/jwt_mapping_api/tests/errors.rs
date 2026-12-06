@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use secrecy::SecretString;
 
 use crate::jwt_mapping_api::fixtures::rows::mapping_row;
 use crate::jwt_mapping_api::fixtures::scripted::{FailureKind, Operation, ScriptedStore};
@@ -41,7 +42,9 @@ async fn operation_errors() {
 async fn write_failures_are_internal_errors() {
     let create_store = Arc::new(ScriptedStore::failing(Operation::Create));
     let create_state = state_for(Some(create_store), None);
-    let write_failure = create_mapping(&create_state, &admin(), &create_request("sub", "u1"))
+    let mut create_patch = create_request("sub", "u1");
+    create_patch.key = Some(SecretString::from("sk-failing"));
+    let write_failure = create_mapping(&create_state, &admin(), &create_patch)
         .await
         .expect_err("the create write fails");
     assert_eq!(write_failure.status, StatusCode::INTERNAL_SERVER_ERROR);

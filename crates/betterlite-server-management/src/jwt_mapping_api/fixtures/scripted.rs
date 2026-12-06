@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_db::postgres_store::errors::DbError;
@@ -75,10 +76,9 @@ impl ScriptedStore {
     #[must_use]
     pub fn with_rows(rows: Vec<JwtMappingRow>) -> Self {
         let store = Self::new();
-        {
-            let mut state = lock(&store.state);
-            state.rows = rows;
-        }
+        let mut state = lock(&store.state);
+        state.rows = rows;
+        drop(state);
         store
     }
 
@@ -90,10 +90,9 @@ impl ScriptedStore {
     #[must_use]
     pub fn failing_with(operation: Operation, kind: FailureKind) -> Self {
         let store = Self::new();
-        {
-            let mut state = lock(&store.state);
-            state.failing = Some((operation, kind));
-        }
+        let mut state = lock(&store.state);
+        state.failing = Some((operation, kind));
+        drop(state);
         store
     }
 
@@ -166,6 +165,7 @@ impl JwtMappingStore for ScriptedStore {
             updated_by: new.updated_by,
         };
         state.rows.push(row.clone());
+        drop(state);
         Ok(row)
     }
 
@@ -209,8 +209,13 @@ impl JwtMappingStore for ScriptedStore {
             row.token = token;
         }
         row.updated_by = change.updated_by;
-        row.updated_at += Duration::hours(1);
-        Ok(Some(row.clone()))
+        row.updated_at = row
+            .updated_at
+            .checked_add_signed(Duration::hours(1))
+            .unwrap_or(row.updated_at);
+        let updated = row.clone();
+        drop(state);
+        Ok(Some(updated))
     }
 
     async fn delete(&self, id: &str) -> Result<(), JwtMappingStoreError> {
@@ -219,6 +224,7 @@ impl JwtMappingStore for ScriptedStore {
             return Err(Self::failing_error(kind));
         }
         state.rows.retain(|row| row.id != id);
+        drop(state);
         Ok(())
     }
 
@@ -232,7 +238,8 @@ impl JwtMappingStore for ScriptedStore {
             return Err(Self::failing_error(kind));
         }
         let mut rows = state.rows.clone();
-        rows.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        drop(state);
+        rows.sort_by_key(|row| Reverse(row.created_at));
         let start = usize::try_from(skip).unwrap_or(usize::MAX);
         let limit = usize::try_from(take).unwrap_or(0);
         Ok(rows.into_iter().skip(start).take(limit).collect())

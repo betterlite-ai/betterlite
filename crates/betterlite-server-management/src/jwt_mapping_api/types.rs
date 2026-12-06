@@ -38,29 +38,50 @@ fn required_string(value: Option<&JsonData>, name: &'static str) -> Result<Strin
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Nullable<T> {
+    Null,
+    Value(T),
+}
+
+impl<T> Nullable<T>
+where
+    T: Clone,
+{
+    pub(crate) fn to_option(&self) -> Option<T> {
+        match self {
+            Self::Null => None,
+            Self::Value(value) => Some(value.clone()),
+        }
+    }
+}
+
 fn nullable_string(
     fields: &BTreeMap<String, JsonData>,
     name: &'static str,
-) -> Result<Option<Option<String>>, RequestError> {
+) -> Result<Option<Nullable<String>>, RequestError> {
     match fields.get(name) {
         None => Ok(None),
-        Some(JsonData::Null) => Ok(Some(None)),
-        Some(_) => Ok(Some(Some(required_string(fields.get(name), name)?))),
+        Some(JsonData::Null) => Ok(Some(Nullable::Null)),
+        Some(_) => Ok(Some(Nullable::Value(required_string(
+            fields.get(name),
+            name,
+        )?))),
     }
 }
 
 fn nullable_bool(
     fields: &BTreeMap<String, JsonData>,
     name: &'static str,
-) -> Result<Option<Option<bool>>, RequestError> {
+) -> Result<Option<Nullable<bool>>, RequestError> {
     let Some(value) = fields.get(name) else {
         return Ok(None);
     };
     if let JsonData::Bool(flag) = value {
-        return Ok(Some(Some(*flag)));
+        return Ok(Some(Nullable::Value(*flag)));
     }
-    if let JsonData::Null = value {
-        return Ok(Some(None));
+    if matches!(value, JsonData::Null) {
+        return Ok(Some(Nullable::Null));
     }
     Err(type_error(
         name,
@@ -86,11 +107,18 @@ pub fn create_request(
         jwt_claim_name: required_string(fields.get("jwt_claim_name"), "jwt_claim_name")?,
         jwt_claim_value: required_string(fields.get("jwt_claim_value"), "jwt_claim_value")?,
         key: nullable_string(fields, "key")?
-            .flatten()
+            .as_ref()
+            .and_then(Nullable::to_option)
             .map(SecretString::from),
-        token: nullable_string(fields, "token")?.flatten(),
-        jwt_issuer: nullable_string(fields, "jwt_issuer")?.flatten(),
-        description: nullable_string(fields, "description")?.flatten(),
+        token: nullable_string(fields, "token")?
+            .as_ref()
+            .and_then(Nullable::to_option),
+        jwt_issuer: nullable_string(fields, "jwt_issuer")?
+            .as_ref()
+            .and_then(Nullable::to_option),
+        description: nullable_string(fields, "description")?
+            .as_ref()
+            .and_then(Nullable::to_option),
     })
 }
 
@@ -99,9 +127,9 @@ pub struct UpdateJwtMappingRequest {
     pub id: String,
     pub key: Option<SecretString>,
     pub token: Option<String>,
-    pub jwt_issuer: Option<Option<String>>,
-    pub description: Option<Option<String>>,
-    pub is_active: Option<Option<bool>>,
+    pub jwt_issuer: Option<Nullable<String>>,
+    pub description: Option<Nullable<String>>,
+    pub is_active: Option<Nullable<bool>>,
 }
 
 pub fn update_request(
@@ -109,9 +137,12 @@ pub fn update_request(
 ) -> Result<UpdateJwtMappingRequest, RequestError> {
     let id = required_string(fields.get("id"), "id")?;
     let key = nullable_string(fields, "key")?
-        .flatten()
+        .as_ref()
+        .and_then(Nullable::to_option)
         .map(SecretString::from);
-    let token = nullable_string(fields, "token")?.flatten();
+    let token = nullable_string(fields, "token")?
+        .as_ref()
+        .and_then(Nullable::to_option);
     let jwt_issuer = nullable_string(fields, "jwt_issuer")?;
     let description = nullable_string(fields, "description")?;
     let is_active = nullable_bool(fields, "is_active")?;

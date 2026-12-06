@@ -72,7 +72,6 @@ const SIZE_BOUND: IntBound = IntBound {
     maximum: Some(100),
 };
 
-#[must_use]
 pub fn mount(state: JwtMappingState) -> Router {
     Router::new()
         .route(CREATE_PATH, post(handle))

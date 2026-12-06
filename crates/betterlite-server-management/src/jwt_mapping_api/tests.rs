@@ -40,7 +40,7 @@ use super::service::{
 };
 use super::store::JwtMappingStore;
 use super::store::postgres::PostgresJwtMappings;
-use super::types::{CreateJwtMapping, JwtMappingChange, JwtMappingRow};
+use super::types::{CreateJwtMapping, JwtMappingChange, JwtMappingRow, Nullable};
 
 mod errors;
 mod http;
@@ -52,7 +52,7 @@ mod support;
 async fn create_mapping() {
     let store = Arc::new(ScriptedStore::new());
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store.clone()), Some(cache.clone()));
+    let state = state_for(Some(Arc::clone(&store)), Some(Arc::clone(&cache)));
     let mut request = create_request("sub", "user-1");
     request.key = Some(SecretString::from("sk-plaintext"));
     request.jwt_issuer = Some("https://issuer.example".to_owned());
@@ -86,7 +86,7 @@ async fn create_mapping() {
 async fn create_mapping_from_hash() {
     let store = Arc::new(ScriptedStore::new());
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store.clone()), Some(cache.clone()));
+    let state = state_for(Some(Arc::clone(&store)), Some(Arc::clone(&cache)));
     let hash = "a".repeat(64);
     let mut request = create_request("email", "user@example.com");
     request.token = Some(hash.clone());
@@ -110,7 +110,9 @@ async fn duplicate_issuer_claim() {
         FailureKind::Unique,
     ));
     let state = state_for(Some(store), None);
-    let failure = create_mapping_op(&state, &admin(), &create_request("sub", "user-1"))
+    let mut request = create_request("sub", "user-1");
+    request.key = Some(SecretString::from("sk-a"));
+    let failure = create_mapping_op(&state, &admin(), &request)
         .await
         .expect_err("the duplicate is refused");
     assert_eq!(failure.status, StatusCode::CONFLICT);
@@ -124,9 +126,10 @@ async fn duplicate_issuer_claim() {
         FailureKind::Unique,
     ));
     let unique_state = state_for(Some(unique_store), None);
-    let mut request = create_request("sub", "user-1");
-    request.jwt_issuer = Some("issuer-a".to_owned());
-    let unique_failure = create_mapping_op(&unique_state, &admin(), &request)
+    let mut issuer_request = create_request("sub", "user-1");
+    issuer_request.key = Some(SecretString::from("sk-b"));
+    issuer_request.jwt_issuer = Some("issuer-a".to_owned());
+    let unique_failure = create_mapping_op(&unique_state, &admin(), &issuer_request)
         .await
         .expect_err("the duplicate is refused");
     assert_eq!(
@@ -141,7 +144,7 @@ async fn duplicate_update_is_refused() {
         "m1", "sub", "u1",
     )]));
     update_store.set_failing_with(Operation::Update, FailureKind::Unique);
-    let update_state = state_for(Some(update_store.clone()), None);
+    let update_state = state_for(Some(Arc::clone(&update_store)), None);
     let update_failure = update_mapping(&update_state, &admin(), &update_request("m1"))
         .await
         .expect_err("the duplicate update is refused");
@@ -168,9 +171,9 @@ async fn update_invalidates_old() {
     row.jwt_issuer = "issuer-a".to_owned();
     let store = Arc::new(ScriptedStore::with_rows(vec![row]));
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store.clone()), Some(cache.clone()));
+    let state = state_for(Some(Arc::clone(&store)), Some(Arc::clone(&cache)));
     let mut request = update_request("m1");
-    request.jwt_issuer = Some(Some("issuer-b".to_owned()));
+    request.jwt_issuer = Some(Nullable::Value("issuer-b".to_owned()));
     let response = update_mapping(&state, &admin(), &request)
         .await
         .expect("the issuer changes");
@@ -195,9 +198,9 @@ async fn update_evicts_description() {
     row.jwt_issuer = "issuer-b".to_owned();
     let store = Arc::new(ScriptedStore::with_rows(vec![row]));
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store), Some(cache.clone()));
+    let state = state_for(Some(store), Some(Arc::clone(&cache)));
     let mut request = update_request("m1");
-    request.description = Some(Some("changed".to_owned()));
+    request.description = Some(Nullable::Value("changed".to_owned()));
     let response = update_mapping(&state, &admin(), &request)
         .await
         .expect("the description changes");
@@ -214,9 +217,9 @@ async fn update_resets_issuer() {
     row.jwt_issuer = "issuer-b".to_owned();
     let store = Arc::new(ScriptedStore::with_rows(vec![row]));
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store.clone()), Some(cache.clone()));
+    let state = state_for(Some(Arc::clone(&store)), Some(Arc::clone(&cache)));
     let mut request = update_request("m1");
-    request.jwt_issuer = Some(None);
+    request.jwt_issuer = Some(Nullable::Null);
     let response = update_mapping(&state, &admin(), &request)
         .await
         .expect("the issuer resets");
@@ -238,9 +241,9 @@ async fn update_keeps_issuer() {
     row.jwt_issuer = "issuer-c".to_owned();
     let store = Arc::new(ScriptedStore::with_rows(vec![row]));
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store), Some(cache.clone()));
+    let state = state_for(Some(store), Some(Arc::clone(&cache)));
     let mut request = update_request("m2");
-    request.description = Some(Some("kept issuer".to_owned()));
+    request.description = Some(Nullable::Value("kept issuer".to_owned()));
     let response = update_mapping(&state, &admin(), &request)
         .await
         .expect("the issuer is untouched");
@@ -259,7 +262,7 @@ async fn delete_mapping() {
         "m1", "sub", "u1",
     )]));
     let cache = Arc::new(RecordingCache::new());
-    let state = state_for(Some(store.clone()), Some(cache.clone()));
+    let state = state_for(Some(Arc::clone(&store)), Some(Arc::clone(&cache)));
     let response = delete_mapping_op(&state, &admin(), &delete_request("m1"))
         .await
         .expect("the mapping is deleted");
@@ -295,7 +298,7 @@ async fn delete_write_failures_are_internal_errors() {
         "m1", "sub", "u1",
     )]));
     failed_delete_store.set_failing_with(Operation::Delete, FailureKind::Database);
-    let failed_delete_state = state_for(Some(failed_delete_store.clone()), None);
+    let failed_delete_state = state_for(Some(Arc::clone(&failed_delete_store)), None);
     let delete_failure = delete_mapping_op(&failed_delete_state, &admin(), &delete_request("m1"))
         .await
         .expect_err("the delete fails");
@@ -314,7 +317,7 @@ async fn paginated_list() {
         })
         .collect();
     let store = Arc::new(ScriptedStore::with_rows(rows));
-    let state = state_for(Some(store.clone()), None);
+    let state = state_for(Some(Arc::clone(&store)), None);
     let viewer = caller("viewer", UserRole::ProxyAdminViewer).expect("the viewer caller");
     let page = list_mappings(&state, &viewer, 1, 2)
         .await
@@ -430,7 +433,7 @@ async fn unknown_key() {
         Operation::Create,
         FailureKind::ForeignKey,
     ));
-    let state = state_for(Some(store.clone()), None);
+    let state = state_for(Some(Arc::clone(&store)), None);
     let mut request = create_request("sub", "u1");
     request.token = Some("b".repeat(64));
     let failure = create_mapping_op(&state, &admin(), &request)
@@ -462,7 +465,7 @@ async fn postgres_failure_effects() {
         create_mapping_row(&mappings, "mapping-failure", "", "sk-postgres", "before").await;
     let state = failing_state(port);
     let mut update_patch = update_request("mapping-failure");
-    update_patch.description = Some(Some("after-failure".to_owned()));
+    update_patch.description = Some(Nullable::Value("after-failure".to_owned()));
     let update_failure = update_mapping(&state, &admin(), &update_patch)
         .await
         .expect_err("the eviction fails after the commit");
@@ -606,7 +609,7 @@ async fn postgres_pinned_constraints() {
 }
 
 #[tokio::test]
-async fn postgres_unique_and_foreign_key() {
+async fn postgres_unique_constraint() {
     let (fixture, mappings) = pinned_setup().await;
     create_mapping_row(
         &mappings,
@@ -630,7 +633,12 @@ async fn postgres_unique_and_foreign_key() {
         .await
         .expect_err("the unique constraint refuses the duplicate");
     assert!(matches!(duplicate, JwtMappingStoreError::Unique(_)));
+    fixture.close_async().await.expect("the fixture teardown");
+}
 
+#[tokio::test]
+async fn postgres_foreign_key_constraint() {
+    let (fixture, mappings) = pinned_setup().await;
     let missing = "e".repeat(64);
     let foreign_failure = mappings
         .create(CreateJwtMapping {
@@ -828,7 +836,7 @@ async fn failure_setup() -> (
     let token = hash_token("sk-postgres");
     seed_verification_token(&store, &token).await;
     let mappings = PostgresJwtMappings {
-        store: store.clone(),
+        store: Arc::clone(&store),
     };
     let port: Arc<dyn JwtMappingStore> = Arc::new(PostgresJwtMappings { store });
     (fixture, mappings, port)

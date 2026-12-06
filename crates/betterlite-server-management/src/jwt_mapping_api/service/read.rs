@@ -39,7 +39,8 @@ pub async fn list_mappings(
     } else {
         total_count
             .saturating_add(size.saturating_sub(1))
-            .saturating_div(size)
+            .checked_div(size)
+            .unwrap_or_default()
     };
     Ok(JwtMappingListResponse {
         mappings,

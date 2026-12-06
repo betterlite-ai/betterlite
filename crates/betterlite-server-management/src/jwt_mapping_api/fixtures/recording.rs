@@ -52,6 +52,7 @@ impl JwtMappingCache for RecordingCache {
         if state.failing {
             return Err(JwtMappingCacheError);
         }
+        drop(state);
         Ok(())
     }
 }
