@@ -151,7 +151,7 @@ async fn answer(request: Request) -> (StatusCode, HeaderMap, Vec<u8>) {
     let status = response.status();
     let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, headers, body)
+    (status, headers, body.to_vec())
 }
 
 async fn send(path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {

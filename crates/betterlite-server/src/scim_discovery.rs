@@ -22,9 +22,12 @@ pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
         .route(
             "/scim/v2/Schemas",
             get(|| async {
-                Ok::<Response, DiscoveryError>(handlers::scim_json(handlers::list_body(
-                    &catalog::load()?.schemas,
-                )))
+                let data = catalog::load()?;
+                Ok::<Response, DiscoveryError>(handlers::scim_json(handlers::ListBody {
+                    schemas: [handlers::LIST_RESPONSE_SCHEMA],
+                    total_results: data.schemas.len(),
+                    resources: &data.schemas,
+                }))
             }),
         )
         .route("/scim/v2/Schemas/{*schema_id}", get(handlers::schema))
