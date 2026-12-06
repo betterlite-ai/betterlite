@@ -143,13 +143,6 @@ fn settled(
     }
 }
 
-fn issuer_change(issuer: Option<&Nullable<String>>) -> Option<String> {
-    issuer.map(|patch| match patch {
-        Nullable::Null => String::new(),
-        Nullable::Value(value) => value.clone(),
-    })
-}
-
 async fn finish(
     state: &JwtMappingState,
     cache_keys: &[String],
@@ -196,7 +189,10 @@ pub async fn update_mapping(
     let (store, identity) = prepare(state, caller, UPDATE_FORBIDDEN)?;
     let token = token_hash_for_update(request.key.as_ref(), request.token.as_deref())?;
     let change = JwtMappingChange {
-        jwt_issuer: issuer_change(request.jwt_issuer.as_ref()),
+        jwt_issuer: request.jwt_issuer.as_ref().map(|patch| match patch {
+            Nullable::Null => String::new(),
+            Nullable::Value(value) => value.clone(),
+        }),
         description: request.description.as_ref().map(Nullable::to_option),
         is_active: request.is_active.as_ref().map(Nullable::to_option),
         token,
