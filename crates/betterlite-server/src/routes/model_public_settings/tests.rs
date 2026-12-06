@@ -200,3 +200,22 @@ async fn section_not_object_gets_proxy_exception() {
         br#"{"error":{"message":"Error updating public model groups: the stored litellm_settings are not an object","type":"internal_server_error","param":null,"code":"500"}}"#
     );
 }
+
+// LiteLLM's useful-links catch-all keeps the copy-pasted public-model-groups text
+#[tokio::test]
+async fn useful_links_failure_keeps_the_public_groups_text() {
+    let store = Arc::new(Store::seeded(JsonData::Array(Vec::new())));
+    let settings = service(store, true);
+    let response = invoke(
+        &settings,
+        Operation::UsefulLinks,
+        Some(caller("admin-user", UserRole::ProxyAdmin)),
+        br#"{"useful_links":{"Docs":"https://example.com/docs"}}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        &*body_of(response).await,
+        br#"{"error":{"message":"Error updating public model groups: the stored litellm_settings are not an object","type":"internal_server_error","param":null,"code":"500"}}"#
+    );
+}
