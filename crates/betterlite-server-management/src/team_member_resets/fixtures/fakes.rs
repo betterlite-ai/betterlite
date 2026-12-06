@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -17,7 +17,10 @@ use crate::team_member_resets::ports::{
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 pub struct FakeTeams {
@@ -122,7 +125,11 @@ impl FakeDb {
 
     #[must_use]
     pub fn spend(&self) -> Option<Decimal> {
-        lock(&self.membership).as_ref().and_then(|row| row.spend.0)
+        let membership = lock(&self.membership);
+        match membership.as_ref() {
+            Some(row) => row.spend.0,
+            None => None,
+        }
     }
 }
 

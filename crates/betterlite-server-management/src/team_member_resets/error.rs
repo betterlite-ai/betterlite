@@ -50,13 +50,6 @@ impl ResetError {
             Self::TeamLookup(_) | Self::Access(_) | Self::Database { .. } => None,
         }
     }
-
-    // team_access_denied raises HTTPException(detail="..."), every _raise_reset_spend_error raises
-    // HTTPException(detail={"error": message})
-    #[must_use]
-    pub const fn object_detail(&self) -> bool {
-        !matches!(self, Self::AccessDenied)
-    }
 }
 
 // the membership read, write or budget check failed; LiteLLM lets the Prisma error propagate

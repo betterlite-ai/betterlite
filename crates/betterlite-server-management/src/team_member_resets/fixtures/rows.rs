@@ -9,9 +9,10 @@ use rust_decimal::Decimal;
 pub fn team_object(
     team_id: &str,
     metadata: Option<BTreeMap<String, JsonData>>,
-) -> LiteLLMTeamTableCachedObj {
-    let team = serde_json::json!({"team_id": team_id, "metadata": metadata});
-    serde_json::from_value(team).expect("the test team row")
+) -> Result<LiteLLMTeamTableCachedObj, serde_json::Error> {
+    let value = serde_json::json!({"team_id": team_id, "metadata": metadata});
+    let row = serde_json::from_value(value)?;
+    Ok(row)
 }
 
 // the membership row as the spend include and the plain budget read hand it over

@@ -45,13 +45,13 @@ impl IntoResponse for ResetRouteError {
 fn render(error: ResetError) -> Response {
     match error {
         ResetError::TeamLookup(lookup) => render_lookup(&lookup),
-        ResetError::Access(access) => access.status().map_or_else(internal_error, |status| {
-            detail(status, true, access.to_string())
-        }),
+        ResetError::Access(access) => detail(access.status(), true, access.to_string()),
         ResetError::RequestValidation { message } => validation(&message),
-        other => other.status().map_or_else(internal_error, |status| {
-            detail(status, other.object_detail(), other.to_string())
-        }),
+        other => detail(
+            other.status(),
+            !matches!(other, ResetError::AccessDenied),
+            other.to_string(),
+        ),
     }
 }
 
@@ -59,15 +59,19 @@ fn render(error: ResetError) -> Response {
 #[cfg_attr(test, mutants::skip)]
 fn render_lookup(error: &TeamLookupError) -> Response {
     match error.http() {
-        Some((status, Detail::Error)) => detail(status, true, error.to_string()),
-        Some((status, Detail::Text)) => detail(status, false, error.to_string()),
-        None => internal_error(),
+        Some((status, Detail::Error)) => detail(Some(status), true, error.to_string()),
+        Some((status, Detail::Text)) => detail(Some(status), false, error.to_string()),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
     }
 }
 
-// FastAPI's handlers render HTTPException(detail=...) as {"detail": <detail unchanged>}.
+// FastAPI's handlers render HTTPException(detail=...) as {"detail": <detail unchanged>};
+// a dependency failure with no HTTP status keeps the gateway's plain 500.
 #[cfg_attr(test, mutants::skip)]
-fn detail(status: u16, object: bool, message: String) -> Response {
+fn detail(status: Option<u16>, object: bool, message: String) -> Response {
+    let Some(status) = status else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
+    };
     let detail = if object {
         serde_json::json!({ "error": message })
     } else {
@@ -103,9 +107,4 @@ fn validation(message: &str) -> Response {
         Json(serde_json::json!({ "detail": [issue] })),
     )
         .into_response()
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn internal_error() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }

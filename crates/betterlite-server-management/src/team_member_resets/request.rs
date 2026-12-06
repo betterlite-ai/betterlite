@@ -8,7 +8,7 @@ use crate::proxy_request_contracts::key::ResetSpendRequest;
 // that never reaches the reset's ordered checks.
 pub fn reset_spend_target(value: &JsonValue) -> Result<ResetTarget, ResetError> {
     ResetSpendRequest::from_value(value)
-        .map(|request| ResetTarget::from_amount(request.reset_to))
+        .map(|request| ResetTarget::Number(request.reset_to))
         .map_err(|error| ResetError::RequestValidation {
             message: error.to_string(),
         })

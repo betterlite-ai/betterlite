@@ -10,7 +10,7 @@ use super::error::{ResetDatabaseError, ResetError};
 use super::ports::{
     ResetAccess, ResetInvalidation, ResetMembershipDb, ResetTeamDefaults, ResetTeams,
 };
-use super::value::{ResetTarget, membership_max_budget, membership_spend, validate_reset_spend};
+use super::value::{ResetTarget, membership_max_budget, validate_reset_spend};
 
 // reset_team_member_spend_fn's dict, in its field order
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -54,7 +54,7 @@ impl MemberResets<'_> {
         user_id: &str,
         target: ResetTarget,
     ) -> Result<SpendResetResponse, ResetError> {
-        let database = self.open_database()?;
+        let database = self.database.ok_or(ResetError::NoDatabase)?;
         self.team_with_access(caller, team_id).await?;
         if caller.user_id.as_deref() == Some(user_id)
             && caller.user_role != Some(UserRole::ProxyAdmin)
@@ -63,7 +63,7 @@ impl MemberResets<'_> {
         }
         let membership = membership(database, user_id, team_id, true).await?;
         let reset_to = validate_reset_spend(target, &membership)?;
-        let previous_spend = membership_spend(&membership);
+        let previous_spend = membership.spend.0.unwrap_or(Decimal::ZERO);
         database
             .set_spend(user_id, team_id, reset_to)
             .await
@@ -88,7 +88,7 @@ impl MemberResets<'_> {
         team_id: &str,
         user_id: &str,
     ) -> Result<BudgetResetResponse, ResetError> {
-        let database = self.open_database()?;
+        let database = self.database.ok_or(ResetError::NoDatabase)?;
         let team = self.team_with_access(caller, team_id).await?;
         let membership = membership(database, user_id, team_id, false).await?;
         let budget_id = existing_team_default_budget_id(self.defaults, database, &team).await?;
@@ -110,10 +110,6 @@ impl MemberResets<'_> {
             previous_budget_id: membership.budget_id,
             budget_source,
         })
-    }
-
-    fn open_database(&self) -> Result<&dyn ResetMembershipDb, ResetError> {
-        self.database.ok_or(ResetError::NoDatabase)
     }
 
     // get_team_object(check_db_only=True), then the team/org admin gate

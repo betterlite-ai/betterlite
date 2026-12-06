@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::routing::post;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
@@ -16,6 +17,7 @@ use betterlite_server_management::team_member_resets::request::reset_spend_targe
 use betterlite_server_management::team_member_resets::service::{
     BudgetResetResponse, MemberResets, SpendResetResponse,
 };
+use betterlite_server_management::team_member_resets::value::ResetTarget;
 use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
@@ -96,6 +98,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(reset_state)
 }
 
+// FastAPI validates ResetSpendRequest before the handler, so the body decodes before every check.
 #[cfg_attr(test, mutants::skip)]
 async fn reset_spend(
     State(state): State<Arc<ResetState>>,
@@ -103,37 +106,13 @@ async fn reset_spend(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<SpendResetResponse>, ResetRouteError> {
-    Box::pin(handle_spend(&state, caller, &team_id, &user_id, &body)).await
-}
-
-// FastAPI validates ResetSpendRequest before the handler, so the body decodes before every check.
-#[cfg_attr(test, mutants::skip)]
-async fn handle_spend(
-    state: &ResetState,
-    caller: Option<Extension<AuthContext>>,
-    team_id: &str,
-    user_id: &str,
-    body: &Bytes,
-) -> Result<Json<SpendResetResponse>, ResetRouteError> {
-    let value = serde_json::from_slice::<JsonValue>(body).map_err(|error| {
-        ResetError::RequestValidation {
-            message: error.to_string(),
-        }
-    })?;
-    let target = reset_spend_target(&value)?;
+    let target = spend_target(&body)?;
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth =
         default_management_auth(source_key.as_ref()).map_err(ResetRouteError::DefaultAuth)?;
     let team_caller = TeamCaller::try_from(&auth).map_err(ResetError::from)?;
     let service = state.service();
-    let call = ManagementCall {
-        function_name: "reset_team_member_spend_fn",
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_key.as_ref(),
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let call = management_call("reset_team_member_spend_fn", source_key.as_ref());
     let effects = NoEffects;
     let limits = ApiLimits::default();
     let deps = no_effect_deps(
@@ -142,7 +121,7 @@ async fn handle_spend(
         &effects,
         &auth,
     );
-    let response = management_endpoint_wrapper::<
+    let response = Box::pin(management_endpoint_wrapper::<
         SpendResetResponse,
         ResetError,
         _,
@@ -151,47 +130,30 @@ async fn handle_spend(
         NoEffects,
     >(call, deps, async move {
         service
-            .reset_spend(&team_caller, team_id, user_id, target)
+            .reset_spend(&team_caller, &team_id, &user_id, target)
             .await
             .map_err(|error| ManagementFailure {
                 exception: facts(&error),
                 error,
             })
-    })
+    }))
     .await?;
     Ok(Json(response))
 }
 
+// The budget reset has no body and no self-reset check; every other check matches the spend reset.
 #[cfg_attr(test, mutants::skip)]
 async fn reset_budget(
     State(state): State<Arc<ResetState>>,
     Path((team_id, user_id)): Path<(String, String)>,
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<BudgetResetResponse>, ResetRouteError> {
-    Box::pin(handle_budget(&state, caller, &team_id, &user_id)).await
-}
-
-// The budget reset has no body and no self-reset check; every other check matches the spend reset.
-#[cfg_attr(test, mutants::skip)]
-async fn handle_budget(
-    state: &ResetState,
-    caller: Option<Extension<AuthContext>>,
-    team_id: &str,
-    user_id: &str,
-) -> Result<Json<BudgetResetResponse>, ResetRouteError> {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth =
         default_management_auth(source_key.as_ref()).map_err(ResetRouteError::DefaultAuth)?;
     let team_caller = TeamCaller::try_from(&auth).map_err(ResetError::from)?;
     let service = state.service();
-    let call = ManagementCall {
-        function_name: "reset_team_member_budget_fn",
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_key.as_ref(),
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let call = management_call("reset_team_member_budget_fn", source_key.as_ref());
     let effects = NoEffects;
     let limits = ApiLimits::default();
     let deps = no_effect_deps(
@@ -200,7 +162,7 @@ async fn handle_budget(
         &effects,
         &auth,
     );
-    let response = management_endpoint_wrapper::<
+    let response = Box::pin(management_endpoint_wrapper::<
         BudgetResetResponse,
         ResetError,
         _,
@@ -209,13 +171,37 @@ async fn handle_budget(
         NoEffects,
     >(call, deps, async move {
         service
-            .reset_budget(&team_caller, team_id, user_id)
+            .reset_budget(&team_caller, &team_id, &user_id)
             .await
             .map_err(|error| ManagementFailure {
                 exception: facts(&error),
                 error,
             })
-    })
+    }))
     .await?;
     Ok(Json(response))
+}
+
+fn spend_target(body: &Bytes) -> Result<ResetTarget, ResetError> {
+    let value = serde_json::from_slice::<JsonValue>(body).map_err(|error| {
+        ResetError::RequestValidation {
+            message: error.to_string(),
+        }
+    })?;
+    reset_spend_target(&value)
+}
+
+// The management call both resets hand the wrapper: the function name and the key that called it.
+fn management_call<'call>(
+    function_name: &'call str,
+    source_key: Option<&'call UserAPIKeyAuth>,
+) -> ManagementCall<'call> {
+    ManagementCall {
+        function_name,
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: source_key,
+        parent_otel_span: None,
+        http_request: None,
+    }
 }

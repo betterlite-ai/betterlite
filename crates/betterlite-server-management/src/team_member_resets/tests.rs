@@ -37,7 +37,10 @@ fn harness_with_membership(spend: &str, max_budget: Option<&str>) -> Harness {
         limit.map(|_limit| "member-budget"),
         limit,
     );
-    Harness::new(Some(team_object("t", None)), Some(membership))
+    Harness::new(
+        Some(team_object("t", None).expect("the test team row")),
+        Some(membership),
+    )
 }
 
 #[tokio::test]
@@ -72,7 +75,10 @@ async fn team_scope_denied() {
 
 #[tokio::test]
 async fn member_missing() {
-    let harness = Harness::new(Some(team_object("t", None)), None);
+    let harness = Harness::new(
+        Some(team_object("t", None).expect("the test team row")),
+        None,
+    );
     let error = harness
         .spend(&admin(), "t", "u", ResetTarget::Number(Decimal::ZERO))
         .await
@@ -119,7 +125,7 @@ async fn proxy_self_spend_allowed() {
 #[tokio::test]
 async fn own_budget_allowed() {
     let harness = Harness::new(
-        Some(team_object("t", None)),
+        Some(team_object("t", None).expect("the test team row")),
         Some(membership_object("u", "t", Some(Decimal::ZERO), None, None)),
     );
     let response = harness
@@ -219,7 +225,7 @@ async fn equality_allowed() {
 #[tokio::test]
 async fn null_spend_zero() {
     let harness = Harness::new(
-        Some(team_object("t", None)),
+        Some(team_object("t", None).expect("the test team row")),
         Some(membership_object("u", "t", None, None, None)),
     );
     let response = harness
@@ -377,7 +383,10 @@ async fn reset_member_default() {
             None,
         )))
         .with_budgets(&["default-1"]),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     let response = harness
         .budget(&admin(), "t", "u")
@@ -405,7 +414,10 @@ async fn shared_budget_unmodified() {
             Some(amount("7")),
         )))
         .with_budgets(&["default-1"]),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     harness.budget(&admin(), "t", "u").await.expect("a link");
     assert!(harness.db.spend_writes.lock().unwrap().is_empty());
@@ -424,7 +436,10 @@ async fn budget_reset_keeps_spend() {
             Some("own-2"),
             None,
         ))),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     harness
         .budget(&admin(), "t", "u")
@@ -445,7 +460,10 @@ async fn dangling_default_disconnect() {
             Some("own-2"),
             None,
         ))),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     let response = harness
         .budget(&admin(), "t", "u")
@@ -471,7 +489,10 @@ async fn null_budget_source() {
             Some("own-2"),
             None,
         ))),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     let response = harness
         .budget(&admin(), "t", "u")
@@ -493,7 +514,10 @@ async fn budget_cache_without_new_spend() {
             Some("own-2"),
             None,
         ))),
-        ..Harness::new(Some(team_object("t", None)), None)
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
     };
     harness
         .budget(&admin(), "t", "u")

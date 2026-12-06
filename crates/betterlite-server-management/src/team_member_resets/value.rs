@@ -1,7 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
-use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::Decimal;
 
 use super::error::{NOT_A_FLOAT, NOT_FINITE, ResetError};
@@ -16,11 +15,6 @@ pub enum ResetTarget {
 }
 
 impl ResetTarget {
-    #[must_use]
-    pub const fn from_amount(amount: Amount) -> Self {
-        Self::Number(amount.0)
-    }
-
     // _validate_team_member_reset_spend_value's isinstance check rejects every non-number, bool kept
     pub fn from_json(value: &JsonValue) -> Result<Self, ResetError> {
         let data = serde_json::from_value::<JsonData>(value.clone()).map_err(|_error| {
@@ -65,12 +59,6 @@ pub fn membership_max_budget(membership: &LiteLLMTeamMembership) -> Option<Decim
     }
 }
 
-// membership.spend or 0.0
-#[must_use]
-pub fn membership_spend(membership: &LiteLLMTeamMembership) -> Decimal {
-    membership.spend.0.unwrap_or(Decimal::ZERO)
-}
-
 // _validate_team_member_reset_spend_value, in the order its checks raise
 pub fn validate_reset_spend(
     target: ResetTarget,
@@ -86,7 +74,7 @@ pub fn validate_reset_spend(
             message: NOT_FINITE.to_owned(),
         });
     }
-    let current_spend = membership_spend(membership);
+    let current_spend = membership.spend.0.unwrap_or(Decimal::ZERO);
     if reset_to > current_spend {
         return Err(ResetError::BadRequest {
             message: format!(

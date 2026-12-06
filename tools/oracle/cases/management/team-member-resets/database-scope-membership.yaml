@@ -1,0 +1,22 @@
+kind: helper
+name: team-member-resets-database-scope-membership
+call:
+  b809:
+    endpoint: spend
+    database: false
+    caller: {user_id: admin, user_role: PROXY_ADMIN}
+    team_id: t1
+    user_id: u1
+    team: {}
+    body: {reset_to: 0}
+calls:
+  - b809:
+      endpoint: spend
+      caller: {user_id: admin, user_role: PROXY_ADMIN}
+      team_id: t1
+      user_id: u1
+      team: {}
+      membership: null
+      body: {reset_to: 0}
+env: {}
+compare: {ignore: []}

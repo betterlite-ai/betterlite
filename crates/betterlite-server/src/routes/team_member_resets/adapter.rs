@@ -81,14 +81,14 @@ fn build(config: &Config) -> Option<AuthInvalidation> {
         redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
     };
     let auth: Arc<dyn AuthInvalidationCache> = Arc::new(gateway_cache(
-        Arc::new(memory(Arc::clone(&clock))?),
-        Arc::new(memory(clock)?),
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::clone(&clock)).ok()?),
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock).ok()?),
         None,
         dual,
         settings.management_object_ttl,
     ));
     let spend: Arc<dyn SpendCounterCache> = Arc::new(DualCache::new(
-        Arc::new(memory(Arc::new(wall_clock))?),
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::new(wall_clock)).ok()?),
         None,
         dual,
     ));
@@ -100,11 +100,6 @@ fn build(config: &Config) -> Option<AuthInvalidation> {
         clock: Arc::new(SystemClock),
         access_group_ttl: ACCESS_GROUP_TTL_SECONDS,
     })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn memory(clock: Clock) -> Option<LocalMemoryOps> {
-    LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock).ok()
 }
 
 #[cfg_attr(test, mutants::skip)]
