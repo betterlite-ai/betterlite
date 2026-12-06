@@ -28,7 +28,7 @@ call:
       - function: team_model_add
         has_database: true
         team: {team_id: team-1, models: [b, c]}
-        request: {team_id: team-1, models: [x, y]}
+        request: {team_id: team-1, models: [x, "y"]}
         caller: {user_id: admin-user, user_role: proxy_admin}
 env: {}
 compare: {ignore: []}
