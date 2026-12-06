@@ -532,11 +532,22 @@ async fn a_proxy_without_a_master_key_ignores_the_key() {
 fn query_decoding_keeps_the_last_key() {
     let query = wire::decode(Some("key=sk-first&other=1&key=sk-last"));
     assert_eq!(
-        query.key.as_ref().map(|key| key.expose_secret()),
-        Some("sk-last")
+        query
+            .key
+            .as_ref()
+            .expect("the query keeps the last key")
+            .expose_secret(),
+        "sk-last"
     );
     let empty = wire::decode(Some("key="));
-    assert_eq!(empty.key.as_ref().map(|key| key.expose_secret()), Some(""));
+    assert_eq!(
+        empty
+            .key
+            .as_ref()
+            .expect("the empty value is kept")
+            .expose_secret(),
+        ""
+    );
     let absent = wire::decode(None);
     assert!(absent.key.is_none());
 }
