@@ -195,7 +195,8 @@ fn negative_context_window() {
 
 #[test]
 fn a_negative_post_context_window_is_a_request_error() {
-    assert!(serde_json::from_str::<PreviewRequest>(r#"{"context_window_size": -1}"#).is_err());
+    let _error =
+        serde_json::from_str::<PreviewRequest>(r#"{"context_window_size": -1}"#).unwrap_err();
 }
 
 #[test]
@@ -255,13 +256,13 @@ fn an_empty_tier_definition_list_replaces_the_rubric() {
 #[test]
 fn a_definition_named_like_the_synthetic_companion_still_resolves() {
     let body = r#"{"tier_definitions": [{"name": "preview companion tier", "description": "x"}]}"#;
-    assert!(serde_json::from_str::<PreviewRequest>(body).is_ok());
+    let _request = serde_json::from_str::<PreviewRequest>(body).unwrap();
 }
 
 #[test]
 fn an_arbitrary_definition_name_resolves_beside_the_synthetic_companion() {
     let body = r#"{"tier_definitions": [{"name": "xyzzy", "description": "x"}]}"#;
-    assert!(serde_json::from_str::<PreviewRequest>(body).is_ok());
+    let _request = serde_json::from_str::<PreviewRequest>(body).unwrap();
 }
 
 #[rstest]
@@ -281,43 +282,35 @@ fn invalid_tier_definitions_are_rejected(#[case] invalid: &str) {
 #[test]
 fn tier_definition_name_limits() {
     let longest = "a".repeat(64);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"tier_definitions": [{{"name": "{longest}", "description": "x"}}]}}"#
-        ))
-        .is_ok()
-    );
+    let _longest = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"tier_definitions": [{{"name": "{longest}", "description": "x"}}]}}"#
+    ))
+    .unwrap();
     let overlong = "a".repeat(65);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"tier_definitions": [{{"name": "{overlong}", "description": "x"}}]}}"#
-        ))
-        .is_err()
-    );
+    let _overlong = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"tier_definitions": [{{"name": "{overlong}", "description": "x"}}]}}"#
+    ))
+    .unwrap_err();
 }
 
 #[test]
 fn tier_definition_description_limits() {
     let longest = "d".repeat(500);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"tier_definitions": [{{"name": "custom", "description": "{longest}"}}]}}"#
-        ))
-        .is_ok()
-    );
+    let _longest = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"tier_definitions": [{{"name": "custom", "description": "{longest}"}}]}}"#
+    ))
+    .unwrap();
     let overlong = "d".repeat(501);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"tier_definitions": [{{"name": "custom", "description": "{overlong}"}}]}}"#
-        ))
-        .is_err()
-    );
+    let _overlong = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"tier_definitions": [{{"name": "custom", "description": "{overlong}"}}]}}"#
+    ))
+    .unwrap_err();
 }
 
 #[test]
 fn an_unknown_posted_tier_key_is_a_request_error() {
     let body = r#"{"tier_labels": {"BOGUS": "x"}}"#;
-    assert!(serde_json::from_str::<PreviewRequest>(body).is_err());
+    let _error = serde_json::from_str::<PreviewRequest>(body).unwrap_err();
 }
 
 #[test]
@@ -341,9 +334,8 @@ fn classification_examples() {
     let prompt = preview(&request).unwrap();
     assert!(prompt.contains("Calibration examples:\nCompare with the captain's log."));
     assert!(prompt.ends_with(WITH_CONVERSATION));
-    assert!(
-        serde_json::from_str::<PreviewRequest>(r#"{"classification_examples": "   "}"#).is_err()
-    );
+    let _error = serde_json::from_str::<PreviewRequest>(r#"{"classification_examples": "   "}"#)
+        .unwrap_err();
 }
 
 #[test]
@@ -368,33 +360,25 @@ fn the_legacy_rubric_uses_the_given_examples() {
 #[test]
 fn classification_section_limits() {
     let examples_at_limit = "e".repeat(4000);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"classification_examples": "{examples_at_limit}"}}"#
-        ))
-        .is_ok()
-    );
+    let _at_limit = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"classification_examples": "{examples_at_limit}"}}"#
+    ))
+    .unwrap();
     let examples_over_limit = "e".repeat(4001);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"classification_examples": "{examples_over_limit}"}}"#
-        ))
-        .is_err()
-    );
+    let _over_limit = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"classification_examples": "{examples_over_limit}"}}"#
+    ))
+    .unwrap_err();
     let prompt_at_limit = "p".repeat(2000);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"classification_prompt": "{prompt_at_limit}"}}"#
-        ))
-        .is_ok()
-    );
+    let _prompt_at_limit = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"classification_prompt": "{prompt_at_limit}"}}"#
+    ))
+    .unwrap();
     let prompt_over_limit = "p".repeat(2001);
-    assert!(
-        serde_json::from_str::<PreviewRequest>(&format!(
-            r#"{{"classification_prompt": "{prompt_over_limit}"}}"#
-        ))
-        .is_err()
-    );
+    let _prompt_over_limit = serde_json::from_str::<PreviewRequest>(&format!(
+        r#"{{"classification_prompt": "{prompt_over_limit}"}}"#
+    ))
+    .unwrap_err();
 }
 
 #[test]
@@ -418,7 +402,7 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
     assert_eq!(actual, MAX_JSON_BYTES.checked_add(1).unwrap());
     assert_eq!(limit, MAX_JSON_BYTES);
     let exactly_64 = format!("{}{}", "[".repeat(64), "]".repeat(64));
-    assert!(decode_prompt_preview(exactly_64.as_bytes()).is_ok());
+    let _shallow = decode_prompt_preview(exactly_64.as_bytes()).unwrap();
     let deeper = format!("{}{}", "[".repeat(65), "]".repeat(65));
     let depth_limit = match decode_prompt_preview(deeper.as_bytes()) {
         Err(DecodeError::Bounded(PrivateJsonError::TooDeep(depth_limit))) => depth_limit,
