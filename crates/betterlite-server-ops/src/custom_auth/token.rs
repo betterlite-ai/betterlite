@@ -17,7 +17,12 @@ pub(crate) struct PostToken {
 
 impl PostToken {
     pub(crate) fn new(token: &UserAPIKeyAuth) -> Result<Self, Failure> {
-        let value = serde_json::to_value(token).map_err(|error| encode_failure(&error))?;
+        let mut value = serde_json::to_value(token).map_err(|error| encode_failure(&error))?;
+        let Some(object) = value.as_object_mut() else {
+            return Err(Box::new(not_an_object()));
+        };
+        // the flattened token decodes through serde's buffered Content, where a null reaches a visitor that rejects it, and LiteLLM reads null as the field's default
+        object.retain(|_, field| !field.is_null());
         let view: VerificationTokenView =
             serde_json::from_value(value.clone()).map_err(|error| encode_failure(&error))?;
         let JsonData::Object(fields) =
