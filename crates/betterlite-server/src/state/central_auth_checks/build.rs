@@ -1,7 +1,8 @@
+mod memberships;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -23,8 +24,7 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::end_user_registry::EndUserRegistry;
-use betterlite_auth::membership_load::error::MembershipLoadError;
-use betterlite_auth::membership_load::rows::{DatabaseTeamMembership, TeamMembershipRows as _};
+use betterlite_auth::membership_load::rows::DatabaseTeamMembership;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_cache::backend::memory::MemoryCache;
@@ -34,7 +34,6 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use tokio_util::task::TaskTracker;
 
 use super::alerts::BudgetAlerts;
@@ -151,23 +150,7 @@ fn memberships(
         tracker: Arc::new(tracker()),
         tasks: tasks.clone(),
     };
-    Some(Arc::new(MembershipRows(rows)))
-}
-
-struct MembershipRows(DatabaseTeamMembership);
-
-#[async_trait]
-impl MembershipSource for MembershipRows {
-    async fn team_membership(
-        &self,
-        user_id: &str,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, MembershipLoadError> {
-        self.0
-            .find_membership(user_id, team_id)
-            .await
-            .map_err(MembershipLoadError::from)
-    }
+    Some(Arc::new(memberships::MembershipRows(rows)))
 }
 
 fn team_lookup(

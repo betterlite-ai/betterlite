@@ -38,7 +38,6 @@ use crate::state::central_auth_checks::CentralPorts;
 
 use super::facts::{RequestFacts, ReserveTargets, reserve, skip_checks};
 
-// the checked block the admission's central checks run, over the state's shared ports and this request's stage input
 pub(crate) struct ProductionPolicy {
     pub(crate) state: Arc<ServerState>,
     pub(crate) ports: Arc<CentralPorts>,
@@ -130,7 +129,6 @@ impl CentralPolicyChecks for ProductionPolicy {
 }
 
 impl ProductionPolicy {
-    // the CommonChecksRule common_checks reads, with the member rows the key model check shares
     fn common_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<CommonChecksRule> {
         Arc::new(CommonChecksRule {
             auth: Some(request.token.clone()),

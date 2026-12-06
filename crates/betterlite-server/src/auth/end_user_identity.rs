@@ -131,7 +131,6 @@ fn resolve_call(stage: &EndUserIdentityStageInput) -> ResolveCall<'_> {
     }
 }
 
-// The installed resolver wins; without one the state's production resolver validates, and without a database the id passes.
 pub(crate) async fn resolve_id(
     call: ResolveCall<'_>,
     production_resolver: Option<&EndUserIdResolver>,

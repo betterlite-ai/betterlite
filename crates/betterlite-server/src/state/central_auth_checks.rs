@@ -22,7 +22,7 @@ mod alerts;
 mod build;
 mod default_budget;
 mod end_users;
-mod fetches;
+pub(crate) mod fetches;
 mod tests;
 
 pub struct CentralPorts {

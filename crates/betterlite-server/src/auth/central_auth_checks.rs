@@ -122,7 +122,6 @@ pub(crate) async fn run_checks(
     Ok(())
 }
 
-// the stage's prefetch: the same call the gate and MCP's live gates make
 pub(crate) async fn prefetch(
     stage: &mut CentralAuthChecksStageInput,
 ) -> Result<(), CentralChecksError> {

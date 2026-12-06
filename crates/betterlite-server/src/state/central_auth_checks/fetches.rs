@@ -97,7 +97,7 @@ fn http_exception(message: String, status: u16) -> ProxyException {
     })
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())

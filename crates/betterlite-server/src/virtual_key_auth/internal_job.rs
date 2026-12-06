@@ -170,7 +170,6 @@ impl InternalAdmission for ProductionAdmission {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         else {
-            // no error handler is wired, so the admission stayed inert and the job keeps its token
             return Ok(None);
         };
         if rule.recovered.load(Ordering::Acquire) {
@@ -222,7 +221,6 @@ async fn admit_job(
         .ok_or(StageFailure::Unhandled)
 }
 
-// LiteLLM passes the stored key hash as api_key; the internal token carries it
 fn key_hash(auth: &UserAPIKeyAuth) -> SecretString {
     key_identity(auth).token_hash.map_or_else(
         || SecretString::from(String::new()),

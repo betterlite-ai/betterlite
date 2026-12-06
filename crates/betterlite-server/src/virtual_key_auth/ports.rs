@@ -56,7 +56,6 @@ impl PrincipalProjection for RequestPrincipal {
         })
     }
 }
-// The job's admission mutates the token in place, so LiteLLM's None answer continues with what the checks stamped.
 #[async_trait]
 pub(crate) trait InternalAdmission: Send + Sync {
     async fn admit(

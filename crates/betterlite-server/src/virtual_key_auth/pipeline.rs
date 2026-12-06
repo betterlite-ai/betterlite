@@ -1,5 +1,4 @@
 use super::{Denied, intake::Received, lifecycle};
-use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -18,10 +17,9 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
-use std::mem;
 use std::sync::Arc;
 
-use super::lifecycle::{DispatchedCall, denied_request, dispatched_request};
+use super::lifecycle::{DispatchedCall, dispatched_request};
 
 pub(super) struct Finish {
     pub(super) state: Arc<ServerState>,
@@ -273,7 +271,7 @@ async fn run_stages(
         }
     };
     // the admission rule goes in after prepare so the Markers it reads exist; the stage loop then runs it
-    install_admission(&mut prepared, master, token, bytes, failure_response).await?;
+    lifecycle::install_admission(&mut prepared, master, token, bytes, failure_response).await?;
     match Box::pin(auth_stage_loop::run_stages(
         prepared,
         secret,
@@ -287,35 +285,4 @@ async fn run_stages(
             failure: None,
         }),
     }
-}
-
-async fn install_admission(
-    request: &mut Request<Body>,
-    master: Option<&SecretString>,
-    token: &UserAPIKeyAuth,
-    bytes: &Bytes,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Result<(), Denied> {
-    let Some(context) = request
-        .extensions()
-        .get::<PreAuthenticated>()
-        .map(|authenticated| authenticated.0.clone())
-    else {
-        return Ok(());
-    };
-    let facts = AdmissionFacts {
-        token,
-        context: &context,
-        bytes,
-        master,
-        force_virtual_key_checks: false,
-        stage_loop: true,
-        api_key: lifecycle::raw_authorization(request),
-        cli_model: None,
-    };
-    if let Err(failure) = install_rule(request, facts).await {
-        let owned = mem::replace(request, Request::new(Body::empty()));
-        return Err(denied_request(owned, bytes, failure, failure_response).await);
-    }
-    Ok(())
 }
