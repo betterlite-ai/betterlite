@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_key_lookup::jwt::jwt_key_mapping_cache_key;
-use betterlite_auth::auth_key_lookup::key_identity;
+use betterlite_auth::auth_key_lookup::{KeyIdentity, key_identity};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::user_roles::UserRole;
 use uuid::Uuid;
@@ -71,52 +71,57 @@ async fn evict(
     }
 }
 
-fn create_store_failure(
-    request: &CreateJwtMappingRequest,
-    error: &JwtMappingStoreError,
-) -> JwtMappingFailure {
+fn require_admin(caller: &UserAPIKeyAuth, detail: &'static str) -> Result<(), JwtMappingFailure> {
+    if key_identity(caller).user_role == Some(UserRole::ProxyAdmin) {
+        return Ok(());
+    }
+    Err(failure(StatusCode::FORBIDDEN, detail))
+}
+
+fn prepare<'state>(
+    state: &'state JwtMappingState,
+    caller: &UserAPIKeyAuth,
+    detail: &'static str,
+) -> Result<(&'state Arc<dyn JwtMappingStore>, KeyIdentity), JwtMappingFailure> {
+    require_admin(caller, detail)?;
+    let store = database(state)?;
+    Ok((store, key_identity(caller)))
+}
+
+fn store_failure(error: &JwtMappingStoreError, unique: &str, failed: &str) -> JwtMappingFailure {
     match error {
-        JwtMappingStoreError::Unique(_) => {
+        JwtMappingStoreError::Unique(_) => failure(StatusCode::CONFLICT, unique),
+        JwtMappingStoreError::ForeignKey(_) => failure(StatusCode::BAD_REQUEST, FOREIGN_KEY_DETAIL),
+        JwtMappingStoreError::Database(_) | JwtMappingStoreError::Row(_) => {
+            failure(StatusCode::INTERNAL_SERVER_ERROR, failed)
+        }
+    }
+}
+
+async fn create_row(
+    store: &Arc<dyn JwtMappingStore>,
+    new: CreateJwtMapping,
+    request: &CreateJwtMappingRequest,
+) -> Result<JwtMappingRow, JwtMappingFailure> {
+    match store.create(new).await {
+        Ok(created) => Ok(created),
+        Err(error) => {
             let issuer = request.jwt_issuer.as_deref().unwrap_or("None");
-            let detail = format!(
+            let unique = format!(
                 "A mapping for claim '{}' = '{}' already exists for issuer '{}'.",
                 request.jwt_claim_name, request.jwt_claim_value, issuer
             );
-            failure(StatusCode::CONFLICT, &detail)
-        }
-        JwtMappingStoreError::ForeignKey(_) => failure(StatusCode::BAD_REQUEST, FOREIGN_KEY_DETAIL),
-        JwtMappingStoreError::Database(_) | JwtMappingStoreError::Row(_) => {
-            failure(StatusCode::INTERNAL_SERVER_ERROR, CREATE_FAILED)
+            Err(store_failure(&error, &unique, CREATE_FAILED))
         }
     }
 }
 
-fn update_store_failure(error: &JwtMappingStoreError) -> JwtMappingFailure {
-    match error {
-        JwtMappingStoreError::Unique(_) => failure(StatusCode::CONFLICT, UPDATE_DUPLICATE),
-        JwtMappingStoreError::ForeignKey(_) => failure(StatusCode::BAD_REQUEST, FOREIGN_KEY_DETAIL),
-        JwtMappingStoreError::Database(_) | JwtMappingStoreError::Row(_) => {
-            failure(StatusCode::INTERNAL_SERVER_ERROR, UPDATE_FAILED)
-        }
-    }
-}
-
-fn is_proxy_admin(caller: &UserAPIKeyAuth) -> bool {
-    key_identity(caller).user_role == Some(UserRole::ProxyAdmin)
-}
-
-pub async fn create_mapping(
-    state: &JwtMappingState,
-    caller: &UserAPIKeyAuth,
+fn new_mapping(
     request: &CreateJwtMappingRequest,
-) -> Result<JwtMappingResponse, JwtMappingFailure> {
-    let identity = key_identity(caller);
-    if !is_proxy_admin(caller) {
-        return Err(failure(StatusCode::FORBIDDEN, CREATE_FORBIDDEN));
-    }
-    let store = database(state)?;
-    let token = token_hash_for_create(request.key.as_deref(), request.token.as_deref())?;
-    let new = CreateJwtMapping {
+    token: String,
+    identity: &KeyIdentity,
+) -> CreateJwtMapping {
+    CreateJwtMapping {
         id: Uuid::new_v4().to_string(),
         jwt_issuer: request.jwt_issuer.clone().unwrap_or_default(),
         jwt_claim_name: request.jwt_claim_name.clone(),
@@ -125,18 +130,63 @@ pub async fn create_mapping(
         description: request.description.clone(),
         created_by: identity.user_id.clone(),
         updated_by: identity.user_id.clone(),
-    };
-    let created = match store.create(new).await {
-        Ok(created) => created,
-        Err(error) => return Err(create_store_failure(request, &error)),
-    };
+    }
+}
+
+fn settled(
+    result: Result<Option<JwtMappingRow>, JwtMappingStoreError>,
+) -> Result<JwtMappingRow, JwtMappingFailure> {
+    match result {
+        Ok(Some(row)) => Ok(row),
+        Ok(None) => Err(failure(StatusCode::NOT_FOUND, MAPPING_NOT_FOUND)),
+        Err(error) => Err(store_failure(&error, UPDATE_DUPLICATE, UPDATE_FAILED)),
+    }
+}
+
+fn issuer_change(issuer: &Option<Option<String>>) -> Option<String> {
+    match issuer {
+        None => None,
+        Some(None) => Some(String::new()),
+        Some(Some(value)) => Some(value.clone()),
+    }
+}
+
+async fn finish(
+    state: &JwtMappingState,
+    cache_keys: &[String],
+    row: &JwtMappingRow,
+    detail: &'static str,
+) -> Result<JwtMappingResponse, JwtMappingFailure> {
+    evict(state, cache_keys, detail).await?;
+    Ok(JwtMappingResponse::from(row))
+}
+
+async fn created_response(
+    state: &JwtMappingState,
+    request: &CreateJwtMappingRequest,
+    created: &JwtMappingRow,
+) -> Result<JwtMappingResponse, JwtMappingFailure> {
     let cache_key = jwt_key_mapping_cache_key(
         &request.jwt_claim_name,
         &request.jwt_claim_value,
         request.jwt_issuer.as_deref(),
     );
-    evict(state, &[cache_key], CREATE_FAILED).await?;
-    Ok(JwtMappingResponse::from(&created))
+    finish(state, &[cache_key], created, CREATE_FAILED).await
+}
+
+pub async fn create_mapping(
+    state: &JwtMappingState,
+    caller: &UserAPIKeyAuth,
+    request: &CreateJwtMappingRequest,
+) -> Result<JwtMappingResponse, JwtMappingFailure> {
+    let (store, identity) = prepare(state, caller, CREATE_FORBIDDEN)?;
+    let new = new_mapping(
+        request,
+        token_hash_for_create(request.key.as_deref(), request.token.as_deref())?,
+        &identity,
+    );
+    let created = create_row(store, new, request).await?;
+    created_response(state, request, &created).await
 }
 
 pub async fn update_mapping(
@@ -144,43 +194,22 @@ pub async fn update_mapping(
     caller: &UserAPIKeyAuth,
     request: &UpdateJwtMappingRequest,
 ) -> Result<JwtMappingResponse, JwtMappingFailure> {
-    let identity = key_identity(caller);
-    if !is_proxy_admin(caller) {
-        return Err(failure(StatusCode::FORBIDDEN, UPDATE_FORBIDDEN));
-    }
-    let store = database(state)?;
+    let (store, identity) = prepare(state, caller, UPDATE_FORBIDDEN)?;
     let token = token_hash_for_update(request.key.as_deref(), request.token.as_deref())?;
-    let jwt_issuer = match &request.jwt_issuer {
-        None => None,
-        Some(None) => Some(String::new()),
-        Some(Some(value)) => Some(value.clone()),
-    };
     let change = JwtMappingChange {
-        jwt_issuer,
+        jwt_issuer: issuer_change(&request.jwt_issuer),
         description: request.description.clone(),
         is_active: request.is_active,
         token,
         updated_by: identity.user_id.clone(),
     };
-    let old = match store.find_unique(&request.id).await {
-        Ok(Some(old)) => old,
-        Ok(None) => return Err(failure(StatusCode::NOT_FOUND, MAPPING_NOT_FOUND)),
-        Err(error) => return Err(update_store_failure(&error)),
-    };
-    let updated = match store.update(&request.id, change).await {
-        Ok(Some(updated)) => updated,
-        Ok(None) => return Err(failure(StatusCode::NOT_FOUND, MAPPING_NOT_FOUND)),
-        Err(error) => return Err(update_store_failure(&error)),
-    };
-    evict_updated_mapping(state, &old, &updated).await?;
-    Ok(JwtMappingResponse::from(&updated))
+    let old = settled(store.find_unique(&request.id).await)?;
+    let updated = settled(store.update(&request.id, change).await)?;
+    let keys = updated_cache_keys(&old, &updated);
+    finish(state, &keys, &updated, UPDATE_FAILED).await
 }
 
-async fn evict_updated_mapping(
-    state: &JwtMappingState,
-    old: &JwtMappingRow,
-    updated: &JwtMappingRow,
-) -> Result<(), JwtMappingFailure> {
+fn updated_cache_keys(old: &JwtMappingRow, updated: &JwtMappingRow) -> Vec<String> {
     let old_key = jwt_key_mapping_cache_key(
         &old.jwt_claim_name,
         &old.jwt_claim_value,
@@ -192,9 +221,9 @@ async fn evict_updated_mapping(
         Some(&updated.jwt_issuer),
     );
     if old_key == new_key {
-        return evict(state, &[old_key], UPDATE_FAILED).await;
+        return vec![old_key];
     }
-    evict(state, &[old_key, new_key], UPDATE_FAILED).await
+    vec![old_key, new_key]
 }
 
 pub async fn delete_mapping(
@@ -202,9 +231,7 @@ pub async fn delete_mapping(
     caller: &UserAPIKeyAuth,
     request: &DeleteJwtMappingRequest,
 ) -> Result<JwtMappingDeleteResponse, JwtMappingFailure> {
-    if !is_proxy_admin(caller) {
-        return Err(failure(StatusCode::FORBIDDEN, DELETE_FORBIDDEN));
-    }
+    require_admin(caller, DELETE_FORBIDDEN)?;
     let store = database(state)?;
     let old = match store.find_unique(&request.id).await {
         Ok(Some(old)) => old,

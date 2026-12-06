@@ -11,74 +11,61 @@ pub struct RequestError {
     pub message: String,
 }
 
-fn field_loc(name: &'static str) -> Vec<String> {
-    vec!["body".to_owned(), name.to_owned()]
+fn type_error(name: &'static str, kind: &'static str, message: &'static str) -> RequestError {
+    RequestError {
+        kind,
+        loc: vec!["body".to_owned(), name.to_owned()],
+        message: message.to_owned(),
+    }
 }
 
-fn require_string(
-    fields: &BTreeMap<String, JsonData>,
-    name: &'static str,
-) -> Result<String, RequestError> {
-    match fields.get(name) {
-        None => Err(RequestError {
+fn missing_or_type(value: Option<&JsonData>, name: &'static str) -> RequestError {
+    match value {
+        None => RequestError {
             kind: "missing",
-            loc: field_loc(name),
+            loc: vec!["body".to_owned(), name.to_owned()],
             message: "Field required".to_owned(),
-        }),
+        },
+        Some(_) => type_error(name, "string_type", "Input should be a valid string"),
+    }
+}
+
+fn required_string(value: Option<&JsonData>, name: &'static str) -> Result<String, RequestError> {
+    match value {
         Some(JsonData::String(text)) => Ok(text.clone()),
-        Some(_) => Err(RequestError {
-            kind: "string_type",
-            loc: field_loc(name),
-            message: "Input should be a valid string".to_owned(),
-        }),
+        other => Err(missing_or_type(other, name)),
     }
 }
 
-fn optional_string(
-    fields: &BTreeMap<String, JsonData>,
-    name: &'static str,
-) -> Result<Option<String>, RequestError> {
-    match fields.get(name) {
-        None | Some(JsonData::Null) => Ok(None),
-        Some(JsonData::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(RequestError {
-            kind: "string_type",
-            loc: field_loc(name),
-            message: "Input should be a valid string".to_owned(),
-        }),
-    }
-}
-
-fn optional_nullable_string(
+fn nullable_string(
     fields: &BTreeMap<String, JsonData>,
     name: &'static str,
 ) -> Result<Option<Option<String>>, RequestError> {
     match fields.get(name) {
         None => Ok(None),
         Some(JsonData::Null) => Ok(Some(None)),
-        Some(JsonData::String(text)) => Ok(Some(Some(text.clone()))),
-        Some(_) => Err(RequestError {
-            kind: "string_type",
-            loc: field_loc(name),
-            message: "Input should be a valid string".to_owned(),
-        }),
+        Some(_) => Ok(Some(Some(required_string(fields.get(name), name)?))),
     }
 }
 
-fn optional_nullable_bool(
+fn nullable_bool(
     fields: &BTreeMap<String, JsonData>,
     name: &'static str,
 ) -> Result<Option<Option<bool>>, RequestError> {
-    match fields.get(name) {
-        None => Ok(None),
-        Some(JsonData::Null) => Ok(Some(None)),
-        Some(JsonData::Bool(value)) => Ok(Some(Some(*value))),
-        Some(_) => Err(RequestError {
-            kind: "bool_type",
-            loc: field_loc(name),
-            message: "Input should be a valid boolean".to_owned(),
-        }),
+    let Some(value) = fields.get(name) else {
+        return Ok(None);
+    };
+    if let JsonData::Bool(flag) = value {
+        return Ok(Some(Some(*flag)));
     }
+    if let JsonData::Null = value {
+        return Ok(Some(None));
+    }
+    Err(type_error(
+        name,
+        "bool_type",
+        "Input should be a valid boolean",
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,12 +82,12 @@ pub fn create_request(
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<CreateJwtMappingRequest, RequestError> {
     Ok(CreateJwtMappingRequest {
-        jwt_claim_name: require_string(fields, "jwt_claim_name")?,
-        jwt_claim_value: require_string(fields, "jwt_claim_value")?,
-        key: optional_string(fields, "key")?,
-        token: optional_string(fields, "token")?,
-        jwt_issuer: optional_string(fields, "jwt_issuer")?,
-        description: optional_string(fields, "description")?,
+        jwt_claim_name: required_string(fields.get("jwt_claim_name"), "jwt_claim_name")?,
+        jwt_claim_value: required_string(fields.get("jwt_claim_value"), "jwt_claim_value")?,
+        key: nullable_string(fields, "key")?.flatten(),
+        token: nullable_string(fields, "token")?.flatten(),
+        jwt_issuer: nullable_string(fields, "jwt_issuer")?.flatten(),
+        description: nullable_string(fields, "description")?.flatten(),
     })
 }
 
@@ -117,13 +104,19 @@ pub struct UpdateJwtMappingRequest {
 pub fn update_request(
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<UpdateJwtMappingRequest, RequestError> {
+    let id = required_string(fields.get("id"), "id")?;
+    let key = nullable_string(fields, "key")?.flatten();
+    let token = nullable_string(fields, "token")?.flatten();
+    let jwt_issuer = nullable_string(fields, "jwt_issuer")?;
+    let description = nullable_string(fields, "description")?;
+    let is_active = nullable_bool(fields, "is_active")?;
     Ok(UpdateJwtMappingRequest {
-        id: require_string(fields, "id")?,
-        key: optional_string(fields, "key")?,
-        token: optional_string(fields, "token")?,
-        jwt_issuer: optional_nullable_string(fields, "jwt_issuer")?,
-        description: optional_nullable_string(fields, "description")?,
-        is_active: optional_nullable_bool(fields, "is_active")?,
+        id,
+        key,
+        token,
+        jwt_issuer,
+        description,
+        is_active,
     })
 }
 
@@ -136,7 +129,7 @@ pub fn delete_request(
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<DeleteJwtMappingRequest, RequestError> {
     Ok(DeleteJwtMappingRequest {
-        id: require_string(fields, "id")?,
+        id: required_string(fields.get("id"), "id")?,
     })
 }
 

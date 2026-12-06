@@ -22,6 +22,12 @@ pub enum JwtMappingStoreError {
     Row(#[source] tokio_postgres::Error),
 }
 
+impl From<DbError> for JwtMappingStoreError {
+    fn from(error: DbError) -> Self {
+        Self::Database(Box::new(error))
+    }
+}
+
 #[derive(Debug, Error)]
 #[error("the auth cache refused the JWT key mapping eviction")]
 pub struct JwtMappingCacheError;

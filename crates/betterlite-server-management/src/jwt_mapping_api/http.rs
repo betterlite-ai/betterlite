@@ -11,7 +11,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
 
-use self::handlers::{create, delete, info, list, update};
+use self::handlers::handle;
 use super::decode::{DecodeError, TypedValue, decode_jwt_mapping_request};
 use super::error::JwtMappingFailure;
 use super::service::{JwtMappingState, failure};
@@ -24,6 +24,7 @@ pub const UPDATE_PATH: &str = "/jwt/key/mapping/update";
 pub const DELETE_PATH: &str = "/jwt/key/mapping/delete";
 pub const LIST_PATH: &str = "/jwt/key/mapping/list";
 pub const INFO_PATH: &str = "/jwt/key/mapping/info";
+pub const NOT_FOUND_DETAIL: &str = "Not Found";
 
 #[derive(Serialize)]
 struct DetailBody {
@@ -71,11 +72,11 @@ const SIZE_BOUND: IntBound = IntBound {
 
 pub fn mount(state: JwtMappingState) -> Router {
     Router::new()
-        .route(CREATE_PATH, post(create))
-        .route(UPDATE_PATH, post(update))
-        .route(DELETE_PATH, post(delete))
-        .route(LIST_PATH, get(list))
-        .route(INFO_PATH, get(info))
+        .route(CREATE_PATH, post(handle))
+        .route(UPDATE_PATH, post(handle))
+        .route(DELETE_PATH, post(handle))
+        .route(LIST_PATH, get(handle))
+        .route(INFO_PATH, get(handle))
         .with_state(Arc::new(state))
 }
 
@@ -90,7 +91,9 @@ fn detail(failure: JwtMappingFailure) -> Response {
 
 fn validation(issues: Vec<ValidationIssue>) -> Response {
     let body = ValidationBody { detail: issues };
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    let mut response = Json(body).into_response();
+    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    response
 }
 
 fn field_issue(error: &RequestError) -> ValidationIssue {
@@ -99,10 +102,6 @@ fn field_issue(error: &RequestError) -> ValidationIssue {
         loc: error.loc.clone(),
         message: error.message.clone(),
     }
-}
-
-fn query_loc(name: &'static str) -> Vec<String> {
-    vec!["query".to_owned(), name.to_owned()]
 }
 
 fn decode_body(bytes: &[u8]) -> Result<BTreeMap<String, JsonData>, Vec<ValidationIssue>> {
@@ -168,7 +167,7 @@ fn int_param(
     let Ok(value) = text.parse::<i64>() else {
         issues.push(ValidationIssue {
             kind: "int_parsing",
-            loc: query_loc(bound.name),
+            loc: vec!["query".to_owned(), bound.name.to_owned()],
             message: "Input should be a valid integer, unable to parse string as an integer"
                 .to_owned(),
         });
@@ -177,7 +176,7 @@ fn int_param(
     if value < bound.minimum {
         issues.push(ValidationIssue {
             kind: "greater_than_equal",
-            loc: query_loc(bound.name),
+            loc: vec!["query".to_owned(), bound.name.to_owned()],
             message: format!("Input should be greater than or equal to {}", bound.minimum),
         });
         return None;
@@ -187,7 +186,7 @@ fn int_param(
     {
         issues.push(ValidationIssue {
             kind: "less_than_equal",
-            loc: query_loc(bound.name),
+            loc: vec!["query".to_owned(), bound.name.to_owned()],
             message: format!("Input should be less than or equal to {maximum}"),
         });
         return None;

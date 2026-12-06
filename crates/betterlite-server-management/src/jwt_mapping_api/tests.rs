@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -514,16 +515,22 @@ async fn postgres_pinned_rows() {
         .await
         .expect("the catalog columns");
     assert_eq!(columns.len(), 11);
-    for column in &columns {
-        let name: String = column.try_get(0).expect("the column name");
-        let nullable: String = column.try_get(1).expect("the nullability");
-        if name == "jwt_issuer" || name == "is_active" {
-            assert_eq!(nullable, "NO", "{name} is not nullable");
-        }
-        if name == "description" || name == "created_by" || name == "updated_by" {
-            assert_eq!(nullable, "YES", "{name} is nullable");
-        }
-    }
+    let nullability: BTreeMap<String, String> = columns
+        .iter()
+        .map(|column| {
+            let name: String = column.try_get(0).expect("the column name");
+            let nullable: String = column.try_get(1).expect("the nullability");
+            (name, nullable)
+        })
+        .collect();
+    assert_eq!(
+        nullability["jwt_issuer"], "NO",
+        "jwt_issuer is not nullable"
+    );
+    assert_eq!(nullability["is_active"], "NO", "is_active is not nullable");
+    assert_eq!(nullability["description"], "YES", "description is nullable");
+    assert_eq!(nullability["created_by"], "YES", "created_by is nullable");
+    assert_eq!(nullability["updated_by"], "YES", "updated_by is nullable");
     let unique_indexes = client
         .query(
             r#"SELECT "indexdef" FROM "pg_indexes" WHERE "tablename" = 'LiteLLM_JWTKeyMapping'"#,

@@ -20,6 +20,7 @@ from .fakes import (
     FakeTable,
     Input,
     Route,
+    Snapshot,
     StoreRow,
     snapshot,
 )
@@ -118,9 +119,9 @@ def answer_for(call: Call) -> Answer:
     client = TestClient(App(caller), raise_server_exceptions=False)
     method, path = ROUTES[call["route"]]
     response = client.request(method, url_of(path, call["query"]), json=call["body"])
-    database: JsonValue = None
+    database: list[Snapshot] | None = None
     if table is not None:
-        database = BODY.validate_python([snapshot(row) for row in table.rows])
+        database = [snapshot(row) for row in table.rows]
     calls: list[str] = []
     if table is not None:
         calls = table.events

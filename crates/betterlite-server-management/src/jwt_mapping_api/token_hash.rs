@@ -9,6 +9,13 @@ pub const EXACTLY_ONE_IDENTIFIER: &str =
 pub const AT_MOST_ONE_IDENTIFIER: &str =
     "Provide at most one of `key` (the plaintext virtual key) or `token` (its SHA-256 hash).";
 
+fn refusal(detail: &str) -> JwtMappingFailure {
+    JwtMappingFailure {
+        status: StatusCode::BAD_REQUEST,
+        detail: detail.to_owned(),
+    }
+}
+
 fn is_token_hash(text: &str) -> bool {
     if text.len() != 64 {
         return false;
@@ -24,10 +31,7 @@ fn is_token_hash(text: &str) -> bool {
 
 pub fn validated_token_hash(token: &str) -> Result<String, JwtMappingFailure> {
     if !is_token_hash(token) {
-        return Err(JwtMappingFailure {
-            status: StatusCode::BAD_REQUEST,
-            detail: TOKEN_HASH_DETAIL.to_owned(),
-        });
+        return Err(refusal(TOKEN_HASH_DETAIL));
     }
     Ok(token.to_owned())
 }
@@ -37,16 +41,9 @@ pub fn token_hash_for_create(
     token: Option<&str>,
 ) -> Result<String, JwtMappingFailure> {
     match (key, token) {
-        (Some(_), Some(_)) => Err(JwtMappingFailure {
-            status: StatusCode::BAD_REQUEST,
-            detail: EXACTLY_ONE_IDENTIFIER.to_owned(),
-        }),
-        (None, Some(token)) => validated_token_hash(token),
         (Some(key), None) => Ok(hash_token(key)),
-        (None, None) => Err(JwtMappingFailure {
-            status: StatusCode::BAD_REQUEST,
-            detail: EXACTLY_ONE_IDENTIFIER.to_owned(),
-        }),
+        (None, Some(token)) => validated_token_hash(token),
+        (Some(_), Some(_)) | (None, None) => Err(refusal(EXACTLY_ONE_IDENTIFIER)),
     }
 }
 
@@ -54,13 +51,14 @@ pub fn token_hash_for_update(
     key: Option<&str>,
     token: Option<&str>,
 ) -> Result<Option<String>, JwtMappingFailure> {
-    match (key, token) {
-        (Some(_), Some(_)) => Err(JwtMappingFailure {
-            status: StatusCode::BAD_REQUEST,
-            detail: AT_MOST_ONE_IDENTIFIER.to_owned(),
-        }),
-        (None, Some(token)) => Ok(Some(validated_token_hash(token)?)),
-        (Some(key), None) => Ok(Some(hash_token(key))),
-        (None, None) => Ok(None),
+    if key.is_some() && token.is_some() {
+        return Err(refusal(AT_MOST_ONE_IDENTIFIER));
     }
+    if let Some(token) = token {
+        return Ok(Some(validated_token_hash(token)?));
+    }
+    if let Some(key) = key {
+        return Ok(Some(hash_token(key)));
+    }
+    Ok(None)
 }

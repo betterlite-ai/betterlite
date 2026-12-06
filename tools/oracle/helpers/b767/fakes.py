@@ -1,11 +1,15 @@
-from datetime import datetime, timedelta, timezone
+import copy
+from datetime import UTC, datetime, timedelta
 from typing import Final, Literal, Self, TypedDict
 
+import litellm
 from pydantic import JsonValue, TypeAdapter
+
+litellm.suppress_debug_info = True
 
 Route = Literal["create", "update", "delete", "list", "info"]
 
-BASE: Final = datetime(2026, 1, 1, tzinfo=timezone.utc)
+BASE: Final = datetime(2026, 1, 1, tzinfo=UTC)
 HOUR: Final = timedelta(hours=1)
 TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
 OPTIONAL_TEXT: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
@@ -32,6 +36,17 @@ class Row(TypedDict):
     updated_by: str | None
 
 
+class Snapshot(TypedDict):
+    jwt_issuer: str
+    jwt_claim_name: str
+    jwt_claim_value: str
+    token: str
+    description: str | None
+    is_active: bool
+    created_by: str | None
+    updated_by: str | None
+
+
 class Call(TypedDict):
     route: Route
     body: JsonValue
@@ -50,7 +65,7 @@ class Input(TypedDict):
 class Answer(TypedDict):
     status: int
     body: JsonValue
-    database: JsonValue
+    database: list[Snapshot] | None
     calls: list[str]
     evictions: list[str]
 
@@ -112,7 +127,8 @@ class FakeTable:
             return
         if self.kind == "unique":
             raise StoreFailureError(
-                "Unique constraint failed on the fields: (`jwt_issuer`,`jwt_claim_name`,`jwt_claim_value`)"
+                "Unique constraint failed on the fields: "
+                "(`jwt_issuer`,`jwt_claim_name`,`jwt_claim_value`)"
             )
         if self.kind == "foreign":
             raise StoreFailureError("Foreign key constraint failed on the field: `token`")
@@ -158,20 +174,7 @@ class FakeTable:
         row = self.find(where["id"])
         if row is None:
             return None
-        detached: Row = {
-            "id": row.id,
-            "jwt_issuer": row.jwt_issuer,
-            "jwt_claim_name": row.jwt_claim_name,
-            "jwt_claim_value": row.jwt_claim_value,
-            "token": row.token,
-            "description": row.description,
-            "is_active": row.is_active,
-            "created_at": row.created_at.isoformat(),
-            "updated_at": row.updated_at.isoformat(),
-            "created_by": row.created_by,
-            "updated_by": row.updated_by,
-        }
-        return StoreRow(detached)
+        return copy.deepcopy(row)
 
     async def update(self, *, where: dict[str, str], data: dict[str, JsonValue]) -> StoreRow | None:
         self.events.append("update")
@@ -181,7 +184,8 @@ class FakeTable:
             return None
         if "is_active" in data and data["is_active"] is None:
             raise StoreFailureError(
-                'null value in column "is_active" of relation "LiteLLM_JWTKeyMapping" violates not-null constraint'
+                'null value in column "is_active" of relation '
+                '"LiteLLM_JWTKeyMapping" violates not-null constraint'
             )
         if "jwt_issuer" in data:
             row.jwt_issuer = TEXT.validate_python(data["jwt_issuer"])
@@ -228,7 +232,7 @@ class FakePrisma:
 
 
 class Evictions:
-    def __init__(self, failing: bool) -> None:
+    def __init__(self, *, failing: bool) -> None:
         self.keys: list[str] = []
         self.failing = failing
 
@@ -238,7 +242,7 @@ class Evictions:
             raise CacheUnavailableError("the auth cache is unavailable")
 
 
-def snapshot(row: StoreRow) -> dict[str, JsonValue]:
+def snapshot(row: StoreRow) -> Snapshot:
     return {
         "jwt_issuer": row.jwt_issuer,
         "jwt_claim_name": row.jwt_claim_name,

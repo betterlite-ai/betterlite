@@ -48,7 +48,9 @@ impl Helper for Op {
 }
 
 async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
-    let caller = caller_context(&call.caller.user_id, role(&call.caller.user_role)?);
+    let role =
+        UserRole::from_str(&call.caller.user_role).map_err(|error| failure(error.to_string()))?;
+    let caller = caller_context(&call.caller.user_id, role);
     let store = call.rows.as_ref().map(|rows| {
         Arc::new(ScriptedStore::with_rows(
             rows.iter().map(mapping_row).collect(),
@@ -102,10 +104,6 @@ async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
         "calls": calls,
         "evictions": evictions,
     }))
-}
-
-fn role(text: &str) -> Result<UserRole, Box<HelperError>> {
-    UserRole::from_str(text).map_err(|error| failure(error.to_string()))
 }
 
 fn operation(name: &str) -> Result<Operation, Box<HelperError>> {

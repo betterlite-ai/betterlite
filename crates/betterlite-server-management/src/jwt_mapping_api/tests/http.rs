@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 
 use crate::jwt_mapping_api::fixtures::rows::{caller_context, mapping_row};
 use crate::jwt_mapping_api::fixtures::scripted::ScriptedStore;
@@ -80,21 +81,27 @@ async fn http_routes_return_redacted_json() {
     assert_eq!(text_field(&deleted, "status"), "success");
 }
 
+#[rstest]
+#[case::page_zero("page=0")]
+#[case::size_zero("size=0")]
+#[case::size_over_the_maximum("size=101")]
+#[case::page_not_an_integer("page=abc")]
+#[tokio::test]
+async fn list_rejects_out_of_range_pagination(#[case] query: &str) {
+    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+        "m1", "sub", "u1",
+    )]));
+    let uri = format!("{LIST_PATH}?{query}");
+    let (status, _) = ask(Some(store), &admin_context(), "GET", &uri, "").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+}
+
 #[tokio::test]
 async fn http_validation_and_permission_errors() {
     let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
         "m1", "sub", "u1",
     )]));
     let context = admin_context();
-    for uri in [
-        format!("{LIST_PATH}?page=0"),
-        format!("{LIST_PATH}?size=0"),
-        format!("{LIST_PATH}?size=101"),
-        format!("{LIST_PATH}?page=abc"),
-    ] {
-        let (status, _) = ask(Some(store.clone()), &context, "GET", &uri, "").await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
-    }
     let (status, _) = ask(Some(store.clone()), &context, "GET", INFO_PATH, "").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, body) = ask(

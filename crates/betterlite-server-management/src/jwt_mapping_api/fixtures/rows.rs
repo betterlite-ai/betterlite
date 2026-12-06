@@ -34,20 +34,23 @@ pub fn mapping_row(id: &str, claim_name: &str, claim_value: &str) -> JwtMappingR
 }
 
 pub fn caller(user_id: &str, role: UserRole) -> UserAPIKeyAuth {
-    let role_text = role.to_string();
+    caller_context(user_id, role)
+        .principal
+        .source_key
+        .0
+        .expect("the fixture key")
+}
+
+pub fn caller_context(user_id: &str, role: UserRole) -> AuthContext {
     let fields = BTreeMap::from([
         (
             "api_key".to_owned(),
             JsonData::String("sk-management-caller".to_owned()),
         ),
         ("user_id".to_owned(), JsonData::String(user_id.to_owned())),
-        ("user_role".to_owned(), JsonData::String(role_text)),
+        ("user_role".to_owned(), JsonData::String(role.to_string())),
     ]);
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("a valid caller")
-}
-
-pub fn caller_context(user_id: &str, role: UserRole) -> AuthContext {
-    let auth = caller(user_id, role);
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("a valid caller");
     let projection = Projection {
         auth_method: AuthMethod::ApiKey,
         issuer: None,

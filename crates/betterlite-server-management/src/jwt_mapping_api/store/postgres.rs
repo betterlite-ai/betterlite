@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::NaiveDateTime;
 use tokio_postgres::error::SqlState;
@@ -27,6 +27,15 @@ const COUNT_SQL: &str = r#"SELECT COUNT(*)::bigint FROM "LiteLLM_JWTKeyMapping""
 
 pub struct PostgresJwtMappings {
     pub store: Arc<PostgresStore>,
+}
+
+impl PostgresJwtMappings {
+    async fn client(&self) -> Result<deadpool_postgres::Client, JwtMappingStoreError> {
+        self.store
+            .session()
+            .await
+            .map_err(JwtMappingStoreError::from)
+    }
 }
 
 fn classify(error: tokio_postgres::Error) -> JwtMappingStoreError {
@@ -60,8 +69,13 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<JwtMappingRow, JwtMappingStor
     })
 }
 
-fn session_error(error: DbError) -> JwtMappingStoreError {
-    JwtMappingStoreError::Database(Box::new(error))
+fn optional_row(
+    row: Option<&tokio_postgres::Row>,
+) -> Result<Option<JwtMappingRow>, JwtMappingStoreError> {
+    match row {
+        Some(stored) => Ok(Some(decode_row(stored)?)),
+        None => Ok(None),
+    }
 }
 
 fn bind<'value>(
@@ -75,7 +89,7 @@ fn bind<'value>(
 #[async_trait::async_trait]
 impl JwtMappingStore for PostgresJwtMappings {
     async fn create(&self, new: CreateJwtMapping) -> Result<JwtMappingRow, JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let parameters: [&(dyn ToSql + Sync); 8] = [
             &new.id,
             &new.jwt_issuer,
@@ -94,16 +108,10 @@ impl JwtMappingStore for PostgresJwtMappings {
     }
 
     async fn find_unique(&self, id: &str) -> Result<Option<JwtMappingRow>, JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let parameters: [&(dyn ToSql + Sync); 1] = [&id];
-        let row = client
-            .query_opt(SELECT_ONE_SQL, &parameters)
-            .await
-            .map_err(classify)?;
-        match row.as_ref() {
-            Some(stored) => Ok(Some(decode_row(stored)?)),
-            None => Ok(None),
-        }
+        let row = client.query_opt(SELECT_ONE_SQL, &parameters).await;
+        optional_row(row.map_err(classify)?.as_ref())
     }
 
     async fn update(
@@ -111,7 +119,7 @@ impl JwtMappingStore for PostgresJwtMappings {
         id: &str,
         change: JwtMappingChange,
     ) -> Result<Option<JwtMappingRow>, JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let mut parameters: Vec<&(dyn ToSql + Sync)> = Vec::new();
         parameters.push(&id);
         parameters.push(&change.updated_by);
@@ -139,14 +147,11 @@ impl JwtMappingStore for PostgresJwtMappings {
             .query_opt(&sql, &parameters)
             .await
             .map_err(classify)?;
-        match row.as_ref() {
-            Some(stored) => Ok(Some(decode_row(stored)?)),
-            None => Ok(None),
-        }
+        optional_row(row.as_ref())
     }
 
     async fn delete(&self, id: &str) -> Result<(), JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let parameters: [&(dyn ToSql + Sync); 1] = [&id];
         client
             .execute(DELETE_SQL, &parameters)
@@ -160,7 +165,7 @@ impl JwtMappingStore for PostgresJwtMappings {
         skip: i64,
         take: i64,
     ) -> Result<Vec<JwtMappingRow>, JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let parameters: [&(dyn ToSql + Sync); 2] = [&skip, &take];
         let rows = client
             .query(SELECT_PAGE_SQL, &parameters)
@@ -174,7 +179,7 @@ impl JwtMappingStore for PostgresJwtMappings {
     }
 
     async fn count(&self) -> Result<i64, JwtMappingStoreError> {
-        let client = self.store.session().await.map_err(session_error)?;
+        let client = self.client().await?;
         let row = client.query_one(COUNT_SQL, &[]).await.map_err(classify)?;
         row.try_get(0).map_err(JwtMappingStoreError::Row)
     }
