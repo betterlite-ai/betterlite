@@ -8,7 +8,7 @@ use axum::extract::Request;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::Response;
 use betterlite_server_passthrough::passthrough_openai_routes::socket::{
-    ClientSocket as RouteClient, RouteSocket,
+    ClientFrame as RouteFrame, ClientSocket as RouteClient, RouteSocket,
 };
 use bytes::Bytes;
 use http::header::HeaderMap;
@@ -439,6 +439,35 @@ async fn client_route_socket_accepts_and_writes() {
         .expect("done")
         .expect("sent");
     assert_eq!(header.as_deref(), Some("yes"));
+}
+
+// reads one client frame through B3628's receive, which skips the ping that arrives before it
+#[tokio::test]
+async fn client_route_socket_receives_a_frame_after_skipping_a_ping() {
+    let (done, done_receiver) = oneshot::channel();
+    let server = client_server(move |socket| -> RouteFuture {
+        Box::pin(async move {
+            drop(RouteClient::accept(socket.as_ref()).await);
+            let received = RouteClient::receive(socket.as_ref()).await;
+            let label = match received {
+                Ok(RouteFrame::Text(text)) => text,
+                Ok(RouteFrame::Binary(_)) => "binary".to_owned(),
+                Ok(RouteFrame::Disconnect) => "disconnect".to_owned(),
+                Err(error) => error.message,
+            };
+            finish(done, label)
+        })
+    })
+    .await;
+    let (mut client, answer) = RawClient::upgrade(server.address, "/realtime", &[]).await;
+    assert_eq!(answer.status, 101);
+    client.send_ping(&[7]).await;
+    client.send_text("hello").await;
+    let label = timeout(Duration::from_secs(5), done_receiver)
+        .await
+        .expect("done")
+        .expect("sent");
+    assert_eq!(label, "hello");
 }
 
 #[tokio::test]
