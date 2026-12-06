@@ -15,7 +15,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 
 use crate::ui_sessions::error::UiSessionError;
 use crate::ui_sessions::logout::{Logout, logout};
-use crate::ui_sessions::ports::{SessionArchive as _, UiSessionRows as _, UserPasswords as _};
+use crate::ui_sessions::ports::{UiSessionRows as _, UserPasswords as _};
 use crate::ui_sessions::postgres::PostgresUiSessions;
 use crate::ui_sessions::revoke::{Revocation, revoke_ui_session_keys};
 use fakes::{CALLER_TOKEN, FakeEviction, OTHER_TEAM, UI_TEAM};

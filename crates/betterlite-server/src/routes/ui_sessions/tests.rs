@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
@@ -27,6 +28,8 @@ use betterlite_server_management::ui_sessions::error::{StoreError, UiSessionErro
 use betterlite_server_management::ui_sessions::ports::{
     BreachScreening, PasswordHashing, SessionArchive, UiSessionAudit, UiSessionRows, UserPasswords,
 };
+use chrono::Utc;
+use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
 use serde_json::json;
 use tower::ServiceExt as _;
@@ -154,7 +157,7 @@ fn state() -> UiSessionState {
     }
 }
 
-async fn body_text(response: axum::response::Response) -> String {
+async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
@@ -211,7 +214,7 @@ async fn missing_database_precedes_the_key_record() {
     let change = change_password(
         State(Arc::new(sessions)),
         Extension(context),
-        axum::body::Bytes::from_static(br#"{"current_password": "old", "new_password": "new"}"#),
+        Bytes::from_static(br#"{"current_password": "old", "new_password": "new"}"#),
     )
     .await;
     assert_eq!(change.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -228,7 +231,7 @@ async fn change_without_database_detail() {
     let response = change_password(
         State(Arc::new(state)),
         Extension(context(&caller)),
-        axum::body::Bytes::from_static(br#"{"current_password": "old", "new_password": "new"}"#),
+        Bytes::from_static(br#"{"current_password": "old", "new_password": "new"}"#),
     )
     .await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -334,7 +337,7 @@ async fn lazy_audit_repository_follows_the_writer_store() {
     assert!(!without_db.available());
     let record = AuditLogRecord {
         id: "audit-1".to_owned(),
-        updated_at: chrono::Utc::now().fixed_offset(),
+        updated_at: Utc::now().fixed_offset(),
         changed_by: None,
         changed_by_api_key: None,
         action: AuditAction::Updated,
@@ -350,13 +353,10 @@ async fn lazy_audit_repository_follows_the_writer_store() {
     let config: tokio_postgres::Config = "postgresql://postgres:postgres@127.0.0.1:1/postgres"
         .parse()
         .unwrap();
-    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
-        config,
-        tokio_postgres::NoTls,
-    ))
-    .max_size(1)
-    .build()
-    .unwrap();
+    let pool = Pool::builder(Manager::new(config, tokio_postgres::NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
     let with_db = super::state::LazyAuditRepository {
         store: Some(PostgresStore { pool: Some(pool) }),
     };

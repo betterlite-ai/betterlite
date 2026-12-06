@@ -98,7 +98,7 @@ pub(super) const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_i
 pub(super) const INSERT_SESSION: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "metadata") VALUES ($1, $2, $3, $4::jsonb)"#;
 pub(super) const INSERT_FAILURE: &str =
     r#"INSERT INTO test_failures ("stage", "message", "connection_failure") VALUES ($1, $2, $3)"#;
-pub(super) const CLEAR_FAILURES: &str = r#"DELETE FROM test_failures"#;
+pub(super) const CLEAR_FAILURES: &str = "DELETE FROM test_failures";
 pub(super) const DELETE_SESSION: &str =
     r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 pub(super) const SELECT_PASSWORD: &str = r#"SELECT COALESCE("password", 'null'), "password_reset_required"::text, COALESCE("last_breach_check_at"::text, 'null') FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;

@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Builder;
 
-use super::state::{Failure, SessionSeed, World};
+use super::state::{Failure, Screening, SessionSeed, World};
 
 // Starlette's delete_cookie("token") defaults, as the logout route renders them.
 const CLEAR_SESSION_COOKIE: &str =
@@ -31,23 +31,23 @@ const CLEAR_SESSION_COOKIE: &str =
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Input {
-    pub sessions: Vec<SessionSeed>,
-    pub steps: Vec<Step>,
+pub(crate) struct Input {
+    pub(crate) sessions: Vec<SessionSeed>,
+    pub(crate) steps: Vec<Step>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Caller {
-    pub user_id: Option<String>,
-    pub team_id: Option<String>,
-    pub token: Option<String>,
-    pub metadata: Option<Value>,
+pub(crate) struct Caller {
+    pub(crate) user_id: Option<String>,
+    pub(crate) team_id: Option<String>,
+    pub(crate) token: Option<String>,
+    pub(crate) metadata: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Function {
+pub(crate) enum Function {
     ChangePassword,
     Revoke,
     Logout,
@@ -55,21 +55,21 @@ pub enum Function {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Step {
-    pub function: Function,
-    pub database: bool,
-    pub caller: Caller,
-    pub current_password: String,
-    pub new_password: String,
-    pub stored_password: Option<String>,
-    pub general_settings: Map<String, Value>,
-    pub breached: bool,
-    pub keep_hashed_token: Option<String>,
-    pub changed_by: Option<String>,
-    pub failures: Vec<Failure>,
+pub(crate) struct Step {
+    pub(crate) function: Function,
+    pub(crate) database: bool,
+    pub(crate) caller: Caller,
+    pub(crate) current_password: String,
+    pub(crate) new_password: String,
+    pub(crate) stored_password: Option<String>,
+    pub(crate) general_settings: Map<String, Value>,
+    pub(crate) breached: bool,
+    pub(crate) keep_hashed_token: Option<String>,
+    pub(crate) changed_by: Option<String>,
+    pub(crate) failures: Vec<Failure>,
 }
 
-pub fn execute(input: &Input) -> HelperResult {
+pub(crate) fn execute(input: &Input) -> HelperResult {
     Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -104,8 +104,10 @@ async fn change_step(world: &World, step: &Step) -> HelperResult {
     world.seed_password(step.stored_password.as_deref());
     world.configure(
         &step.failures,
-        step.breached,
-        settings.check_breached_passwords,
+        Screening {
+            breached: step.breached,
+            enabled: settings.check_breached_passwords,
+        },
     );
     let caller = caller_auth(&step.caller)?;
     let request = ChangePasswordRequest {
@@ -128,7 +130,7 @@ async fn change_step(world: &World, step: &Step) -> HelperResult {
     Ok(change_answer(outcome))
 }
 
-fn revocation_for<'a>(world: &'a World, step: &Step) -> Revocation<'a> {
+fn revocation_for<'world>(world: &'world World, step: &Step) -> Revocation<'world> {
     let sessions: Option<&dyn UiSessionRows> = step.database.then_some(world);
     let archive: Option<&dyn SessionArchive> = step.database.then_some(world);
     let eviction: Option<&dyn SessionEviction> = step.database.then_some(world);
@@ -140,7 +142,13 @@ fn revocation_for<'a>(world: &'a World, step: &Step) -> Revocation<'a> {
 }
 
 async fn session_step(world: &World, step: &Step, action: SessionAction) -> HelperResult {
-    world.configure(&step.failures, false, false);
+    world.configure(
+        &step.failures,
+        Screening {
+            breached: false,
+            enabled: false,
+        },
+    );
     let caller = caller_auth(&step.caller)?;
     let revocation = revocation_for(world, step);
     match action {

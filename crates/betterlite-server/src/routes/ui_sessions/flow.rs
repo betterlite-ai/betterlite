@@ -27,7 +27,10 @@ struct SessionLogoutResponse {
 }
 
 // One place turns a management call's result into the route's answer: the value as HTTP, or the typed envelope for the failure.
-fn respond<T: IntoResponse>(outcome: Result<T, UiSessionError>) -> Response {
+fn respond<T>(outcome: Result<T, UiSessionError>) -> Response
+where
+    T: IntoResponse,
+{
     match outcome {
         Ok(value) => value.into_response(),
         Err(failure) => error::response(failure),

@@ -41,7 +41,7 @@ pub struct PostgresUiSessions {
 #[async_trait]
 impl UserPasswords for PostgresUiSessions {
     async fn stored_password(&self, user_id: &str) -> Result<Option<String>, UiSessionError> {
-        let Some(record) = query_optional_row(&self.store, USER_PASSWORD_SQL, &[&user_id]).await
+        let Some(record) = query_optional_row(&self.store, USER_PASSWORD_SQL, &[&user_id]).await?
         else {
             return Ok(None);
         };
@@ -76,7 +76,7 @@ impl UiSessionRows for PostgresUiSessions {
         &self,
         hashed_token: &str,
     ) -> Result<Option<LiteLLMVerificationToken>, UiSessionError> {
-        let Some(record) = query_optional_row(&self.store, SESSION_SQL, &[&hashed_token]).await
+        let Some(record) = query_optional_row(&self.store, SESSION_SQL, &[&hashed_token]).await?
         else {
             return Ok(None);
         };

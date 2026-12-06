@@ -16,13 +16,13 @@ use crate::proxy_request_contracts::user::{ChangePasswordRequest, ChangePassword
 pub const PASSWORD_CHANGED_AUDIT_VALUES: &str = r#"{"fields_changed": ["password"]}"#;
 pub const PASSWORD_CHANGED_MESSAGE: &str = "Password updated successfully.";
 
-pub struct ChangePasswordDeps<'a> {
-    pub passwords: Option<&'a dyn UserPasswords>,
-    pub revocation: Revocation<'a>,
-    pub hasher: &'a dyn PasswordHashing,
-    pub policy: &'a Settings,
-    pub breach: &'a dyn BreachScreening,
-    pub audit: Option<&'a dyn UiSessionAudit>,
+pub struct ChangePasswordDeps<'deps> {
+    pub passwords: Option<&'deps dyn UserPasswords>,
+    pub revocation: Revocation<'deps>,
+    pub hasher: &'deps dyn PasswordHashing,
+    pub policy: &'deps Settings,
+    pub breach: &'deps dyn BreachScreening,
+    pub audit: Option<&'deps dyn UiSessionAudit>,
 }
 
 // POST /user/password/change, in LiteLLM's order: database, session kind, identity, stored row, current password, equality, policy, breach, one write, best-effort revocation, audit.
@@ -47,10 +47,7 @@ pub async fn change_password(
     verify_new_password(deps, request, &stored).await?;
     let hash = deps.hasher.hash(&request.new_password).await?;
     passwords.write_password(&user_id, &hash).await?;
-    let keep_token = fields
-        .token
-        .as_ref()
-        .map(|token| token.expose_secret().as_str());
+    let keep_token = fields.token.as_ref().map(|token| token.expose_secret());
     revoke_ui_session_keys(&deps.revocation, caller, &user_id, keep_token, None).await;
     tracing::info!("Password changed via /user/password/change for user_id={user_id}");
     record_password_change(deps, &fields, &user_id).await;

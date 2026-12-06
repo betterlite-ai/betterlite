@@ -121,10 +121,10 @@ fn change_body_required() {
 
 #[test]
 fn password_body_limits() {
-    let exact = bounded_body(1_048_576);
+    let exact = bounded_body(0x0010_0000);
     let decoded = decode_password_change_request(&exact).expect("the byte bound is inclusive");
     assert_eq!(decoded.current_password.expose_secret().len(), 524_267);
-    let over = bounded_body(1_048_577);
+    let over = bounded_body(0x0010_0001);
     assert!(matches!(
         decode_password_change_request(&over).unwrap_err(),
         UiSessionError::Body(_)
@@ -445,12 +445,7 @@ async fn change_forced_reset_session_unchanged() {
         .rows
         .rows
         .iter()
-        .find(|row| {
-            row.token
-                .as_ref()
-                .map(|token| token.expose_secret().as_str())
-                == Some(CALLER_TOKEN)
-        })
+        .find(|row| row.token.as_ref().map(|token| token.expose_secret()) == Some(CALLER_TOKEN))
         .expect("the calling session stays");
     let retained_metadata = serde_json::to_value(&retained.metadata).unwrap();
     assert_eq!(retained_metadata, metadata);

@@ -7,10 +7,10 @@ use super::ports::{SessionArchive, SessionEviction, UiSessionRows};
 use super::session_kind::CallerFields;
 
 // The three post-commit collaborators revoke_ui_session_keys reaches, each optional so a missing database or an unwired cache is the same silent no-op LiteLLM's globals give it.
-pub struct Revocation<'a> {
-    pub sessions: Option<&'a dyn UiSessionRows>,
-    pub archive: Option<&'a dyn SessionArchive>,
-    pub eviction: Option<&'a dyn SessionEviction>,
+pub struct Revocation<'deps> {
+    pub sessions: Option<&'deps dyn UiSessionRows>,
+    pub archive: Option<&'deps dyn SessionArchive>,
+    pub eviction: Option<&'deps dyn SessionEviction>,
 }
 
 // revoke_ui_session_keys: best effort after the password write, so every failure logs and answers zero.
@@ -45,10 +45,10 @@ pub async fn revoke_ui_session_keys(
     }
 }
 
-struct Attempt<'a> {
-    user_id: &'a str,
-    keep_hashed_token: Option<&'a str>,
-    litellm_changed_by: Option<&'a str>,
+struct Attempt<'call> {
+    user_id: &'call str,
+    keep_hashed_token: Option<&'call str>,
+    litellm_changed_by: Option<&'call str>,
 }
 
 async fn revoke_attempt(
@@ -91,7 +91,7 @@ fn selected_rows(
             let Some(token) = row.token.as_ref() else {
                 return false;
             };
-            Some(token.expose_secret().as_str()) != keep_hashed_token
+            Some(token.expose_secret()) != keep_hashed_token
         })
         .collect()
 }

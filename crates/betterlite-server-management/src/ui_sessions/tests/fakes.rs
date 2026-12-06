@@ -31,12 +31,15 @@ fn password_metadata() -> JsonValue {
 }
 
 // Both fixtures build one row of Litellm fields and deserialize it; only the target type differs.
-fn from_fields<T: DeserializeOwned>(
+fn from_fields<T>(
     token: Option<&str>,
     user_id: Option<&str>,
     team_id: &str,
     metadata: &JsonValue,
-) -> T {
+) -> T
+where
+    T: DeserializeOwned,
+{
     let fields = json!({
         "token": token,
         "user_id": user_id,

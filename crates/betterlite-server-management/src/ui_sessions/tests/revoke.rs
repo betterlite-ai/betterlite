@@ -94,11 +94,7 @@ async fn revoke_selected_count() {
         ["a".to_owned(), "b".to_owned()]
     );
     let kept = rows.rows.iter().find(|entry| {
-        entry
-            .token
-            .as_ref()
-            .map(|token| token.expose_secret().as_str())
-            == Some(CALLER_TOKEN)
+        entry.token.as_ref().map(|token| token.expose_secret()) == Some(CALLER_TOKEN)
     });
     assert!(kept.is_some());
 }

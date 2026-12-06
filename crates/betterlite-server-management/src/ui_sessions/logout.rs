@@ -9,10 +9,10 @@ use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, SessionEviction, UiSessionRows};
 use super::session_kind::CallerFields;
 
-pub struct Logout<'a> {
-    pub sessions: Option<&'a dyn UiSessionRows>,
-    pub archive: Option<&'a dyn SessionArchive>,
-    pub eviction: Option<&'a dyn SessionEviction>,
+pub struct Logout<'deps> {
+    pub sessions: Option<&'deps dyn UiSessionRows>,
+    pub archive: Option<&'deps dyn SessionArchive>,
+    pub eviction: Option<&'deps dyn SessionEviction>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

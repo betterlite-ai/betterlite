@@ -20,7 +20,7 @@ use serde_json::json;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-pub enum Failure {
+pub(crate) enum Failure {
     Read,
     Write,
     Archive,
@@ -29,14 +29,21 @@ pub enum Failure {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SessionSeed {
-    pub token: Option<String>,
-    pub user_id: String,
-    pub team_id: String,
+pub(crate) struct SessionSeed {
+    pub(crate) token: Option<String>,
+    pub(crate) user_id: String,
+    pub(crate) team_id: String,
+}
+
+// The case's breach flags: whether the policy screens and whether the password is breached.
+#[derive(Clone, Copy)]
+pub(crate) struct Screening {
+    pub(crate) breached: bool,
+    pub(crate) enabled: bool,
 }
 
 // The case's database, collaborators and effect log, shared by every step of one helper call.
-pub struct World {
+pub(crate) struct World {
     effects: Mutex<Vec<String>>,
     password: Mutex<Option<String>>,
     rows: Mutex<Vec<LiteLLMVerificationToken>>,
@@ -46,7 +53,7 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(seeds: &[SessionSeed]) -> Result<Self, Box<HelperError>> {
+    pub(crate) fn new(seeds: &[SessionSeed]) -> Result<Self, Box<HelperError>> {
         let mut rows = Vec::with_capacity(seeds.len());
         for seed in seeds {
             rows.push(session_row(seed)?);
@@ -61,20 +68,22 @@ impl World {
         })
     }
 
-    pub fn seed_password(&self, stored: Option<&str>) {
+    pub(crate) fn seed_password(&self, stored: Option<&str>) {
         let mut password = self.password.lock().unwrap_or_else(PoisonError::into_inner);
         *password = stored.map(|value| format!("scrypt:test:{value}"));
     }
 
-    pub fn configure(&self, failures: &[Failure], breached: bool, breach_enabled: bool) {
+    pub(crate) fn configure(&self, failures: &[Failure], screening: Screening) {
         let mut current = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         current.clear();
         current.extend(failures.iter().copied());
-        self.breached.store(breached, Ordering::Relaxed);
-        self.breach_enabled.store(breach_enabled, Ordering::Relaxed);
+        drop(current);
+        self.breached.store(screening.breached, Ordering::Relaxed);
+        self.breach_enabled
+            .store(screening.enabled, Ordering::Relaxed);
     }
 
-    pub fn effects(&self) -> Vec<String> {
+    pub(crate) fn effects(&self) -> Vec<String> {
         self.effects
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
