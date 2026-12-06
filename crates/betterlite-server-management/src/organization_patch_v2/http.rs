@@ -38,10 +38,12 @@ async fn update(
     };
     let request = match decode_request(&body) {
         Ok(request) => request,
-        Err(message) => {
+        Err(error) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail: message }),
+                Json(ValidationBody {
+                    detail: error.to_string(),
+                }),
             )
                 .into_response();
         }

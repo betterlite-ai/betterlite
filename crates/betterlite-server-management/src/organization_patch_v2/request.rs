@@ -5,6 +5,7 @@ use betterlite_server_base::management_guards::duration::validate_budget_duratio
 use rust_decimal::Decimal;
 
 use crate::key_policy_fields::model_budget::validate_model_max_budget;
+use crate::member_request_contracts::MemberContractError;
 use crate::member_request_contracts::PresentFields;
 use crate::member_request_contracts::organization::OrganizationUpdateRequestV2;
 
@@ -12,9 +13,19 @@ use super::error::PatchError;
 use super::projection::{ALIAS_FIELD, MODELS_FIELD, PERMISSION_FIELD, permission_fields};
 use super::state::OrganizationPatchState;
 
-pub fn decode_request(body: &[u8]) -> Result<OrganizationUpdateRequestV2, String> {
-    let value: Json = serde_json::from_slice(body).map_err(|error| error.to_string())?;
-    OrganizationUpdateRequestV2::from_value(&value).map_err(|error| error.to_string())
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Contract(#[from] MemberContractError),
+}
+
+pub fn decode_request(body: &[u8]) -> Result<OrganizationUpdateRequestV2, DecodeError> {
+    match serde_json::from_slice::<Json>(body) {
+        Ok(value) => Ok(OrganizationUpdateRequestV2::from_value(&value)?),
+        Err(error) => Err(DecodeError::Json(error)),
+    }
 }
 
 // LiteLLM's order: budgets, integer limits, duration, model budgets, clear tokens, empty permission
@@ -24,9 +35,21 @@ pub fn validate(
 ) -> Result<(), PatchError> {
     validate_budget("max_budget", request.max_budget)?;
     validate_budget("soft_budget", request.soft_budget)?;
-    validate_limit("tpm_limit", request.tpm_limit)?;
-    validate_limit("rpm_limit", request.rpm_limit)?;
-    validate_limit("max_parallel_requests", request.max_parallel_requests)?;
+    for (field, value) in [
+        ("tpm_limit", request.tpm_limit),
+        ("rpm_limit", request.rpm_limit),
+        ("max_parallel_requests", request.max_parallel_requests),
+    ] {
+        let Some(number) = value else {
+            continue;
+        };
+        if number < 0 {
+            return Err(PatchError::NonNegativeLimit {
+                field,
+                received: number,
+            });
+        }
+    }
     validate_duration(state, request.budget_duration.as_deref())?;
     validate_model_max_budget(request.model_max_budget.as_ref())?;
     validate_clear_tokens(request)
@@ -41,19 +64,6 @@ fn validate_budget(field: &'static str, value: Option<Decimal>) -> Result<(), Pa
         return Err(PatchError::NonFiniteBudget {
             field,
             received: value.to_string(),
-        });
-    }
-    Ok(())
-}
-
-fn validate_limit(field: &'static str, value: Option<i64>) -> Result<(), PatchError> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    if value < 0 {
-        return Err(PatchError::NonNegativeLimit {
-            field,
-            received: value,
         });
     }
     Ok(())

@@ -9,8 +9,7 @@ use super::error::PatchError;
 use super::projection::to_json_data;
 use super::store::RawUpdate;
 
-// The include rows and the org row as the declared response model asks for them: mapping columns
-// written through jsonify_object come back as JSON text, so each one is parsed back into an object.
+// Each stored mapping column is JSON text, so it is parsed back into an object for the response
 pub fn assemble(raw: RawUpdate) -> Result<OrganizationTableWithMembers, PatchError> {
     let mut organization = mapping_fields(raw.organization, &["metadata"])?;
     let budget = match raw.budget {

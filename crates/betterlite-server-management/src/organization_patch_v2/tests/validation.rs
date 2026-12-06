@@ -13,26 +13,22 @@ const INVALID_DURATION: &str =
     "invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'";
 const EMPTY_PERMISSION: &str = "object_permission cannot be an empty object; send null to clear it, or a non-empty object to set grants";
 
+#[rstest]
+#[case::budget_id(r#"{"budget_id":"x"}"#, "Extra inputs are not permitted")]
+#[case::spend(r#"{"spend":1}"#, "Extra inputs are not permitted")]
+#[case::organization_id(r#"{"organization_id":"x"}"#, "Extra inputs are not permitted")]
+#[case::updated_by(r#"{"updated_by":"x"}"#, "Extra inputs are not permitted")]
+#[case::not_an_object(
+    "[1]",
+    "Input should be a valid dictionary or object to extract fields from"
+)]
 #[tokio::test]
-async fn v2_schema_unknown_fields() {
+async fn v2_schema_unknown_fields(#[case] body: &str, #[case] message: &str) {
     let access = Calls::denying("editor");
     let app = TestApp::with_unwired_store(access.clone());
-    for body in [
-        r#"{"budget_id":"x"}"#,
-        r#"{"spend":1}"#,
-        r#"{"organization_id":"x"}"#,
-        r#"{"updated_by":"x"}"#,
-    ] {
-        let reply = app.patch(Some(caller("editor")), "org-1", body).await;
-        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(reply.validation_detail(), "Extra inputs are not permitted");
-    }
-    let reply = app.patch(Some(caller("editor")), "org-1", "[1]").await;
+    let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        reply.validation_detail(),
-        "Input should be a valid dictionary or object to extract fields from"
-    );
+    assert_eq!(reply.validation_detail(), message);
     assert_eq!(access.verified(), Vec::<String>::new());
 }
 
@@ -95,8 +91,7 @@ async fn v2_budget_check_order(#[case] body: &str, #[case] message: &str) {
     assert_refused(&reply, 422, message);
 }
 
-// Python's json.loads accepts these literals and the handler rejects the float as non-finite;
-// serde_json refuses them at parse time, which is the deviation recorded for this task.
+// serde_json refuses NaN/Infinity at parse time, unlike Python; this task records that as a deviation
 #[rstest]
 #[case::nan(r#"{"max_budget":NaN}"#)]
 #[case::infinity(r#"{"max_budget":Infinity}"#)]

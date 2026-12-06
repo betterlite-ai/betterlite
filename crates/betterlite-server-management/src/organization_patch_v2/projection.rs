@@ -154,6 +154,8 @@ pub(crate) fn to_json_data<T>(value: &T) -> Result<JsonData, PatchError>
 where
     T: Serialize + ?Sized,
 {
-    let text = serde_json::to_string(value)?;
-    Ok(serde_json::from_str(&text)?)
+    match serde_json::to_string(value) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(error) => Err(PatchError::Json(error)),
+    }
 }

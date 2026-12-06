@@ -95,7 +95,17 @@ async fn apply_postgres(
         &write.organization_id,
     )
     .await?;
-    let budget = load_optional_row(&transaction, BUDGET_BY_ID_SQL, &write.budget_id).await?;
+    let budget = match transaction
+        .query_opt(BUDGET_BY_ID_SQL, &[&write.budget_id])
+        .await
+        .map_err(backend)?
+    {
+        Some(row) => {
+            let text: String = row.try_get(0).map_err(backend)?;
+            Some(serde_json::from_str(&text)?)
+        }
+        None => None,
+    };
     transaction.commit().await.map_err(backend)?;
     Ok(RawUpdate {
         organization,
@@ -109,7 +119,23 @@ async fn upsert_permission(
     transaction: &DbSession<'_>,
     record: &BTreeMap<String, JsonData>,
 ) -> Result<(), PatchError> {
-    let sql = upsert_sql(PERMISSION_TABLE, "\"object_permission_id\"", record);
+    let columns: Vec<String> = record
+        .keys()
+        .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
+        .collect();
+    let values: Vec<String> = columns.iter().map(|column| format!("r.{column}")).collect();
+    let conflict: Vec<String> = columns
+        .iter()
+        .map(|column| format!("{column} = EXCLUDED.{column}"))
+        .collect();
+    let sql = format!(
+        "INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) AS r ON CONFLICT ({key}) DO UPDATE SET {} RETURNING row_to_json(t)::text",
+        columns.join(", "),
+        values.join(", "),
+        conflict.join(", "),
+        table = PERMISSION_TABLE,
+        key = "\"object_permission_id\"",
+    );
     let payload = serde_json::to_string(&JsonData::Object(record.clone()))?;
     transaction
         .execute(&sql, &[&payload])
@@ -173,38 +199,11 @@ async fn load_rows(
     Ok(values)
 }
 
-async fn load_optional_row(
-    transaction: &DbSession<'_>,
-    sql: &str,
-    id: &str,
-) -> Result<Option<JsonData>, PatchError> {
-    let Some(row) = transaction.query_opt(sql, &[&id]).await.map_err(backend)? else {
-        return Ok(None);
-    };
-    let text: String = row.try_get(0).map_err(backend)?;
-    Ok(Some(serde_json::from_str(&text)?))
-}
-
-fn upsert_sql(table: &str, key: &str, document: &BTreeMap<String, JsonData>) -> String {
-    let columns: Vec<String> = document.keys().map(|name| quoted(name)).collect();
-    let values: Vec<String> = columns.iter().map(|column| format!("r.{column}")).collect();
-    let conflict: Vec<String> = columns
-        .iter()
-        .map(|column| format!("{column} = EXCLUDED.{column}"))
-        .collect();
-    format!(
-        "INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) AS r ON CONFLICT ({key}) DO UPDATE SET {} RETURNING row_to_json(t)::text",
-        columns.join(", "),
-        values.join(", "),
-        conflict.join(", "),
-    )
-}
-
 fn update_sql(table: &str, key: &str, document: &BTreeMap<String, JsonData>) -> String {
     let mut assignments: Vec<String> = document
         .keys()
         .map(|name| {
-            let column = quoted(name);
+            let column = format!("\"{}\"", name.replace('"', "\"\""));
             format!("{column} = r.{column}")
         })
         .collect();
@@ -215,8 +214,4 @@ fn update_sql(table: &str, key: &str, document: &BTreeMap<String, JsonData>) -> 
         "UPDATE \"{table}\" AS t SET {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) AS r WHERE t.{key} = $2 RETURNING row_to_json(t)::text",
         assignments.join(", "),
     )
-}
-
-fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }

@@ -24,6 +24,7 @@ use jiff::tz::TimeZoneDatabase;
 use crate::member_request_contracts::organization::{
     OrganizationTableWithMembers, OrganizationUpdateRequestV2,
 };
+// ast-grep-ignore: no-long-names
 use crate::object_permissions::prepare::prepare_object_permission_upsert;
 
 use self::error::PatchError;
@@ -62,6 +63,7 @@ pub async fn update_organization_v2(
     };
     let prepared = match &projection.permission {
         PermissionChange::Upsert(fields) => Some(
+            // ast-grep-ignore: no-long-names
             prepare_object_permission_upsert(
                 fields,
                 existing.object_permission_id.as_deref(),
