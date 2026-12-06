@@ -1,0 +1,67 @@
+name: team-info-default-budget-found-missing-error
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: u_alice, user_email: alice@example.com}
+      - {user_id: u_carol, user_email: carol@example.com}
+    keys:
+      - {token: sk-carol, user_id: u_carol}
+    teams:
+      - {team_id: t4, team_alias: Team Four}
+      - {team_id: t5, team_alias: Team Five}
+    memberships:
+      - {user_id: u_carol, team_id: t4}
+    budgets:
+      - {budget_id: b1, user_id: u_alice}
+    scim:
+      users:
+        - {user_id: u_carol, user_alias: Carol C}
+      teams:
+        - team_id: t4
+          members_with_roles: []
+          metadata: {team_member_budget_id: b1}
+        - team_id: t5
+          members_with_roles: []
+          metadata: {team_member_budget_id: b-missing}
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: /team/info?team_id=t4
+          headers:
+            Authorization: Bearer oracle-master
+          body: null
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /team_info/created_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /team_info/updated_at
+              why: each peer stamps the seeded team row with its own clock
+            - {pointer: /team_info/team_member_budget_table/created_at, why: "each peer stamps the seeded budget row with its own clock"}
+    - http:
+        request:
+          method: GET
+          path: /team/info?team_id=t5
+          headers:
+            Authorization: Bearer oracle-master
+          body: null
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /team_info/created_at
+              why: each peer stamps the seeded team row with its own clock
+            - pointer: /team_info/updated_at
+              why: each peer stamps the seeded team row with its own clock
+            - {pointer: /team_info/team_member_budget_table/created_at, why: "each peer stamps the seeded budget row with its own clock"}
