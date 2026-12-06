@@ -98,6 +98,7 @@ pub(crate) fn create_error(state: &CustomerRouteState, error: &CustomerCreateErr
         CustomerCreateError::BudgetCreate(store) => {
             proxy_http(state, UNPROCESSABLE, &store.to_string())
         }
+        CustomerCreateError::ModelMaxBudget => proxy_http(state, UNPROCESSABLE, &error.to_string()),
         CustomerCreateError::Permission(permission) => match permission.status_code() {
             Some(StatusCode::BAD_REQUEST) => {
                 proxy_http(state, BAD_REQUEST_STATUS, &error.to_string())

@@ -489,6 +489,28 @@ async fn create_budget_failure_is_422() {
 }
 
 #[tokio::test]
+async fn create_with_model_max_budget_is_422() {
+    let store: Arc<dyn CustomerStore> = Arc::new(StoredCustomer {
+        response: customer("case-user"),
+    });
+    let application = app(Some(store), &[]);
+    let (status, body) = post(
+        application,
+        "/customer/new",
+        r#"{"user_id": "case-user", "model_max_budget": {}}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["code"], "422");
+    assert_eq!(
+        body["error"]["message"],
+        "model_max_budget cannot be set on a customer budget"
+    );
+}
+
+#[tokio::test]
 async fn create_store_failure_is_500() {
     let store: Arc<dyn CustomerStore> = Arc::new(FailingResult {
         fails: FailingStep::Customer,
@@ -560,6 +582,12 @@ async fn create_error_maps_request_failures() {
         CustomerCreateError::BudgetCreate(StoreError::Unavailable {
             message: "no budget".to_owned(),
         }),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "422",
+    )
+    .await;
+    assert_failure_mapping(
+        CustomerCreateError::ModelMaxBudget,
         StatusCode::UNPROCESSABLE_ENTITY,
         "422",
     )

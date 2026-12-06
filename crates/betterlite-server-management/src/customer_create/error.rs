@@ -70,6 +70,8 @@ pub enum CustomerCreateError {
     Permission(#[from] ObjectPermissionError),
     #[error("the customer budget could not be created: {0}")]
     BudgetCreate(#[source] StoreError),
+    #[error("model_max_budget cannot be set on a customer budget")]
+    ModelMaxBudget,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

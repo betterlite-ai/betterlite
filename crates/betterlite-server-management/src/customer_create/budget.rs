@@ -45,6 +45,10 @@ pub fn new_budget_request(
         },
         context.timezone,
     )?;
+    // the pinned Prisma client cannot bind model_max_budget to its Json column, so the insert answers 422
+    if budget.model_max_budget.is_some() {
+        return Err(CustomerCreateError::ModelMaxBudget);
+    }
     if budget.budget_reset_at.is_none()
         && let Some(offset) = duration
     {

@@ -167,7 +167,7 @@ async fn insert_generated_budget(
     let generated = create(
         &request(
             r#"{"user_id": "cust-generated", "max_budget": 12.5, "tpm_limit": 0,
-                "model_max_budget": {}, "budget_duration": "1h"}"#,
+                "budget_duration": "1h"}"#,
         ),
         store,
         cache,
@@ -560,6 +560,40 @@ fn a_null_budget_amount_decodes_as_unset() {
 }
 
 #[test]
+fn budget_include_timestamps_use_pydantic_json_form() {
+    let row = json(
+        r#"{"user_id": "u", "blocked": false, "spend": 0,
+            "litellm_budget_table": {"budget_id": "b", "max_budget": 5,
+                "budget_reset_at": "2030-01-01T00:00:00",
+                "temp_budget_expiry": "2030-02-03T04:05:06.123456",
+                "created_at": "2026-01-01T00:00:00+02:00"}}"#,
+    );
+    let response: CustomerResponse = serde_json::from_value(row).expect("the include row decodes");
+    let encoded = serde_json::to_value(&response).expect("the response encodes");
+    let table = &encoded["litellm_budget_table"];
+    assert_eq!(table["budget_reset_at"], "2030-01-01T00:00:00Z");
+    assert_eq!(table["temp_budget_expiry"], "2030-02-03T04:05:06.123456Z");
+    assert_eq!(table["created_at"], "2026-01-01T00:00:00+02:00");
+
+    let null_reset = json(
+        r#"{"user_id": "u", "blocked": false, "spend": 0,
+            "litellm_budget_table": {"budget_id": "b", "budget_reset_at": null,
+                "created_at": "2026-01-01T00:00:00"}}"#,
+    );
+    let response: CustomerResponse =
+        serde_json::from_value(null_reset).expect("the null reset decodes");
+    let encoded = serde_json::to_value(&response).expect("the response encodes");
+    assert_eq!(
+        encoded["litellm_budget_table"]["budget_reset_at"],
+        JsonValue::Null
+    );
+    assert_eq!(
+        encoded["litellm_budget_table"]["temp_budget_expiry"],
+        JsonValue::Null
+    );
+}
+
+#[test]
 fn empty_budget_fields_yield_no_budget_request() {
     let fixture = ContextFixture::new();
     assert!(
@@ -586,21 +620,60 @@ fn empty_budget_fields_yield_no_budget_request() {
 }
 
 #[test]
-fn zero_and_empty_budget_fields_count_as_supplied() {
+fn zero_budget_fields_count_as_supplied() {
     let fixture = ContextFixture::new();
     let plan = new_budget_request(
-        &budget_request(r#"{"max_budget": 0, "tpm_limit": 0, "model_max_budget": {}}"#),
+        &budget_request(r#"{"max_budget": 0, "tpm_limit": 0}"#),
         &fixture.budget(),
     )
     .unwrap()
-    .expect("zero and empty values still create a budget");
+    .expect("zero values still create a budget");
     assert!(matches!(
         plan.data.get("max_budget"),
         Some(JsonData::Number(_))
     ));
     assert_eq!(plan.data.get("tpm_limit"), Some(&json_data("0")));
-    assert_eq!(plan.data.get("model_max_budget"), Some(&json_data("{}")));
     assert!(!plan.data.contains_key("budget_id"));
+    assert!(!plan.data.contains_key("model_max_budget"));
+}
+
+#[test]
+fn a_supplied_model_max_budget_is_rejected() {
+    let fixture = ContextFixture::new();
+    for body in [
+        r#"{"model_max_budget": {}}"#,
+        r#"{"model_max_budget": {"gpt-4": {"max_budget": 1.5}}}"#,
+        r#"{"model_max_budget": {}, "max_budget": 4}"#,
+    ] {
+        let error = new_budget_request(&budget_request(body), &fixture.budget()).unwrap_err();
+        assert!(
+            matches!(error, CustomerCreateError::ModelMaxBudget),
+            "{body}: {error:?}"
+        );
+    }
+    assert!(
+        new_budget_request(
+            &budget_request(r#"{"model_max_budget": null}"#),
+            &fixture.budget()
+        )
+        .unwrap()
+        .is_none(),
+        "an explicit null is not a supplied model budget"
+    );
+}
+
+#[test]
+fn an_invalid_duration_wins_over_a_model_max_budget() {
+    let fixture = ContextFixture::new();
+    let error = new_budget_request(
+        &budget_request(r#"{"budget_duration": "soon", "model_max_budget": {}}"#),
+        &fixture.budget(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { .. })
+    ));
 }
 
 #[test]
