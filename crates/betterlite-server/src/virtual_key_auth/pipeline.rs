@@ -279,7 +279,7 @@ async fn run_stages(
         if let Err(failure) =
             crate::auth::auth_admission::install::install_rule(&mut prepared, facts).await
         {
-            return Err(denied_request(&prepared, bytes, failure, failure_response).await);
+            return Err(denied_request(prepared, bytes, failure, failure_response).await);
         }
     }
     match Box::pin(auth_stage_loop::run_stages(
