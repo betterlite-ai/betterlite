@@ -2,16 +2,21 @@ use axum::Json;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
+use betterlite_auth::auth_key_validation::ValidationFailure;
 use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
+use std::fmt::{self, Debug, Formatter};
+use std::mem::discriminant;
 
 use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response};
 use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 
 pub(crate) enum StageFailure {
+    ResolvedKey(Box<ValidationFailure>),
     JwtKeys(Box<ProxyException>),
     JwtVerification(Box<ProxyException>),
     JwtTeamSelection(Box<ProxyException>),
@@ -52,6 +57,14 @@ pub(crate) enum StageFailure {
     Unhandled,
 }
 
+impl Debug for StageFailure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StageFailure")
+            .field("kind", &discriminant(self))
+            .finish()
+    }
+}
+
 impl From<AuthenticationFailure> for StageFailure {
     fn from(failure: AuthenticationFailure) -> Self {
         Self::Authentication(Box::new(failure))
@@ -68,44 +81,29 @@ impl From<ModelAccessRejection> for StageFailure {
 const UNHANDLED_ERROR: (StatusCode, &str) =
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
 
+#[rustfmt::skip]
 pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
     match failure {
+        StageFailure::ResolvedKey(failed) => denial_response(as_proxy_exception(&failed.source).exception()),
         StageFailure::Authentication(authentication) => authentication_error(authentication),
         StageFailure::ModelAccess(rejection) => rejection_response(rejection),
-        StageFailure::KeyLookup(exception)
-        | StageFailure::AuthModelGrants(exception)
-        | StageFailure::JwtKeys(exception)
-        | StageFailure::JwtVerification(exception)
-        | StageFailure::JwtTeamSelection(exception)
-        | StageFailure::JwtDbTeams(exception)
-        | StageFailure::EntityModelAccess(exception)
-        | StageFailure::AuthRequestPolicy(exception)
-        | StageFailure::TrustedNetwork(exception)
-        | StageFailure::AuthHeaders(exception)
-        | StageFailure::ResourceGrants(exception)
-        | StageFailure::Pricing(exception)
-        | StageFailure::TagBudgets(exception)
-        | StageFailure::RequestBodySafety(exception)
-        | StageFailure::JwtPermissions(exception)
-        | StageFailure::VirtualKeyRoutes(exception)
-        | StageFailure::KeyBudgets(exception)
-        | StageFailure::ModelBudgets(exception)
-        | StageFailure::TeamBudgets(exception)
-        | StageFailure::TenantBudgets(exception)
-        | StageFailure::OrganizationRoutePolicy(exception)
-        | StageFailure::AuthRoutePolicy(exception)
-        | StageFailure::OrgLookup(exception)
-        | StageFailure::EndUsers(exception)
-        | StageFailure::AuthPolicySupport(exception)
-        | StageFailure::ModelGrants(exception)
-        | StageFailure::OauthTokens(exception)
-        | StageFailure::AuthContextSources(exception)
-        | StageFailure::EndUserIdentity(exception)
-        | StageFailure::AuthCommonChecks(exception)
-        | StageFailure::AuthAdmission(exception)
-        | StageFailure::CentralAuthChecks(exception)
-        | StageFailure::KeyContext(exception)
-        | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
+        StageFailure::KeyLookup(exception) | StageFailure::AuthModelGrants(exception)
+        | StageFailure::JwtKeys(exception) | StageFailure::JwtVerification(exception)
+        | StageFailure::JwtTeamSelection(exception) | StageFailure::JwtDbTeams(exception)
+        | StageFailure::EntityModelAccess(exception) | StageFailure::AuthRequestPolicy(exception)
+        | StageFailure::TrustedNetwork(exception) | StageFailure::AuthHeaders(exception)
+        | StageFailure::ResourceGrants(exception) | StageFailure::Pricing(exception)
+        | StageFailure::TagBudgets(exception) | StageFailure::RequestBodySafety(exception)
+        | StageFailure::JwtPermissions(exception) | StageFailure::VirtualKeyRoutes(exception)
+        | StageFailure::KeyBudgets(exception) | StageFailure::ModelBudgets(exception)
+        | StageFailure::TeamBudgets(exception) | StageFailure::TenantBudgets(exception)
+        | StageFailure::OrganizationRoutePolicy(exception) | StageFailure::AuthRoutePolicy(exception)
+        | StageFailure::OrgLookup(exception) | StageFailure::EndUserIdentity(exception)
+        | StageFailure::EndUsers(exception) | StageFailure::AuthPolicySupport(exception)
+        | StageFailure::ModelGrants(exception) | StageFailure::AuthContextSources(exception)
+        | StageFailure::OauthTokens(exception) | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::AuthAdmission(exception) | StageFailure::CentralAuthChecks(exception)
+        | StageFailure::KeyContext(exception) | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
         StageFailure::Unhandled => UNHANDLED_ERROR.into_response(),
     }
 }

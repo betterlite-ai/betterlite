@@ -28,7 +28,7 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::rule::AuthAdmissionRule;
+use super::rule::{AuthAdmissionRule, AuthAdmissionStageInput};
 use super::stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
@@ -258,6 +258,7 @@ fn build_rule(
         end_users,
         state,
         applied: Mutex::new(None),
+        recovered: AtomicBool::new(false),
     })
 }
 
@@ -485,6 +486,41 @@ fn forwarded_for_reaches_the_provenance() {
         panic!("the B732 constructor builds the admission stage input");
     };
     assert_eq!(stage.forwarded_for.as_deref(), Some("203.0.113.9"));
+}
+
+// Either the stage or the admitted rule forces the virtual-key checks into the order.
+#[test]
+fn forced_checks_follow_the_stage_or_the_rule() {
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let state = state_for(&config());
+    let gate = Arc::new(Gate::passing());
+    let mut rule = build_rule(
+        Arc::clone(&state),
+        gate,
+        Arc::new(Names),
+        Arc::new(EndUsers),
+    );
+    Arc::get_mut(&mut rule)
+        .expect("the rule is unshared")
+        .force_virtual_key_checks = true;
+    let mut admission = AuthAdmissionStageInput {
+        context,
+        rule: None,
+        route: CHAT_ROUTE.to_owned(),
+        method: None,
+        body: JsonObject::new(),
+        headers: HeaderMap::new(),
+        query: JsonObject::new(),
+        forwarded_for: None,
+        force_virtual_key_checks: false,
+    };
+    let mut token = key();
+    let input = super::authorize_input(&rule, &mut admission, &mut token);
+    assert!(
+        input.force_virtual_key_checks,
+        "the rule's forced checks reach the admission order"
+    );
 }
 
 #[test]

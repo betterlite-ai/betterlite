@@ -148,7 +148,7 @@ async fn allowed_route_reaches_downstream() {
         .uri(MODEL_ROUTE)
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from("x"))
+        .body(Body::from(r#"{"model":"gpt-4o"}"#))
         .expect("the request builds");
     let response = application(&config_with("  allowed_routes: [/v1/files]\n"), &reached)
         .oneshot(allowed)
@@ -156,6 +156,25 @@ async fn allowed_route_reaches_downstream() {
         .expect("the request reaches the router");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(reached.load(Ordering::Acquire));
+}
+
+// the body is read before the pre-DB checks, so a malformed body answers even when the route is allowed
+#[tokio::test]
+async fn malformed_body_answers_before_the_allowed_route_bypass() {
+    let reached = Arc::new(AtomicBool::new(false));
+    let malformed = Request::builder()
+        .method("POST")
+        .uri(MODEL_ROUTE)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("x"))
+        .expect("the request builds");
+    let response = application(&config_with("  allowed_routes: [/v1/files]\n"), &reached)
+        .oneshot(malformed)
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(!reached.load(Ordering::Acquire));
 }
 
 #[test]

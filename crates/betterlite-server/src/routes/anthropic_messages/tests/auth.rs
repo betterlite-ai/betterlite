@@ -21,28 +21,28 @@ use crate::routes::tests::state_for;
     None,
     StatusCode::UNAUTHORIZED,
     "auth_error",
-    Some("None")
+    (Some("None"), "Authentication Error, No api key passed in.")
 )]
 #[case::gateway_missing(
     GATEWAY_PATH,
     None,
     StatusCode::UNAUTHORIZED,
     "auth_error",
-    Some("None")
+    (Some("None"), "Authentication Error, No api key passed in.")
 )]
 #[case::ordinary_invalid(
     MESSAGES_PATH,
     Some("sk-wrong"),
     StatusCode::BAD_REQUEST,
     "no_db_connection",
-    None
+    (None, "No connected db.")
 )]
 #[case::gateway_invalid(
     GATEWAY_PATH,
     Some("sk-wrong"),
     StatusCode::BAD_REQUEST,
     "no_db_connection",
-    None
+    (None, "No connected db.")
 )]
 #[tokio::test]
 async fn server_router_rejects_missing_and_invalid_keys(
@@ -50,8 +50,9 @@ async fn server_router_rejects_missing_and_invalid_keys(
     #[case] key: Option<&str>,
     #[case] status: StatusCode,
     #[case] error_type: &str,
-    #[case] param: Option<&str>,
+    #[case] expected: (Option<&str>, &str),
 ) {
+    let (param, message) = expected;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -80,7 +81,7 @@ async fn server_router_rejects_missing_and_invalid_keys(
     assert_eq!(body["error"]["type"], error_type);
     assert_eq!(body["error"]["code"], status.as_u16().to_string());
     assert_eq!(body["error"]["param"], JsonValue::from(param));
-    assert_eq!(body["error"]["message"], "the API key is not valid");
+    assert_eq!(body["error"]["message"], message);
 }
 
 // LiteLLM runs the alias's enable guard before its auth dependency, so a disabled gateway answers its 404 without a key
@@ -95,7 +96,7 @@ async fn server_router_rejects_missing_and_invalid_keys(
     MESSAGES_PATH,
     StatusCode::UNAUTHORIZED,
     "/error/message",
-    "the API key is not valid"
+    "Authentication Error, No api key passed in."
 )]
 #[tokio::test]
 async fn a_disabled_gateway_answers_before_authentication(
