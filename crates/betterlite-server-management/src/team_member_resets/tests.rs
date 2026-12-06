@@ -155,7 +155,7 @@ async fn self_reset_denied() {
     let harness = harness_with_membership("5", None);
     let error = harness
         .spend(
-            &caller("u", UserRole::TeamAdmin),
+            &caller("u", UserRole::InternalUser),
             "t",
             "u",
             ResetTarget::Number(Decimal::ZERO),
@@ -191,7 +191,7 @@ async fn own_budget_allowed() {
         Some(membership_object("u", "t", Some(Decimal::ZERO), None, None)),
     );
     let response = harness
-        .budget(&caller("u", UserRole::TeamAdmin), "t", "u")
+        .budget(&caller("u", UserRole::InternalUser), "t", "u")
         .await
         .expect("the budget reset has no self check");
     assert_eq!(response.budget_id, None);
@@ -428,7 +428,7 @@ async fn spend_cache_failure_committed() {
         .await
         .expect_err("the counter stays stale");
     assert_eq!(error.status(), Some(503));
-    assert!(matches!(error, ResetError::SpendResetUnavailable));
+    assert!(matches!(error, ResetError::SpendResetUnavailable(_)));
     assert_eq!(harness.db.spend(), Some(amount("2")));
     assert_eq!(
         *harness.invalidation.counter.lock().unwrap(),
@@ -454,7 +454,7 @@ async fn write_failure_surfaces() {
         .await
         .expect_err("the injected write failure");
     assert_eq!(error.status(), None);
-    assert!(matches!(error, ResetError::Database { .. }));
+    assert!(matches!(error, ResetError::Database(_)));
     assert!(harness.invalidation.calls.lock().unwrap().is_empty());
 }
 

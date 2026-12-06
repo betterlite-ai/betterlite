@@ -116,9 +116,9 @@ impl FakeDb {
 
     fn written(&self) -> Result<(), ResetDatabaseError> {
         if self.fail_writes {
-            return Err(ResetDatabaseError {
-                message: "injected membership write failure".to_owned(),
-            });
+            return Err(ResetDatabaseError::Decode(serde_json::Error::io(
+                std::io::Error::other("injected membership write failure"),
+            )));
         }
         Ok(())
     }
@@ -258,9 +258,9 @@ impl ResetInvalidation for FakeInvalidation {
 }
 
 // The membership write both trait methods share; the gate runs once, then the row and the log change.
-enum MemberWrite<'a> {
+enum MemberWrite<'link> {
     Spend(Decimal),
-    Budget(Option<&'a str>),
+    Budget(Option<&'link str>),
 }
 
 impl FakeDb {

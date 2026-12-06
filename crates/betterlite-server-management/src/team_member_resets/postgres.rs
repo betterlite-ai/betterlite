@@ -23,14 +23,13 @@ use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive as _;
 use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 
 use super::error::ResetDatabaseError;
 use super::ports::{ResetMembershipDb, ResetTeams};
 
-const SPEND_SQL: &str = "UPDATE \"LiteLLM_TeamMembership\" SET \"spend\" = $3::float8 WHERE \"user_id\" = $1 AND \"team_id\" = $2";
+const SPEND_SQL: &str = "UPDATE \"LiteLLM_TeamMembership\" SET \"spend\" = $3::numeric::double precision WHERE \"user_id\" = $1 AND \"team_id\" = $2";
 const BUDGET_SQL: &str = "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = $3 WHERE \"user_id\" = $1 AND \"team_id\" = $2";
 const BUDGET_EXISTS_SQL: &str =
     "SELECT EXISTS (SELECT 1 FROM \"LiteLLM_BudgetTable\" WHERE \"budget_id\" = $1)";
@@ -106,37 +105,20 @@ impl PostgresMemberResets {
             team_id: team_id.to_owned(),
         };
         let query = listed(Some(&filter), &NO_LIMIT, with_budget);
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        let row = client
-            .query_opt(query.sql, &query.parameters)
-            .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
+        let client = self.store.session().await?;
+        let row = client.query_opt(query.sql, &query.parameters).await?;
         let Some(found) = row else {
             return Ok(None);
         };
-        let text: String = found
-            .try_get(0)
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        serde_json::from_str::<LiteLLMTeamMembership>(&text)
-            .map(Some)
-            .map_err(|error| ResetDatabaseError::new(&error))
+        let text: String = found.try_get(0)?;
+        let membership = serde_json::from_str::<LiteLLMTeamMembership>(&text)?;
+        Ok(Some(membership))
     }
 
     async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> WriteResult {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        client
-            .execute(sql, params)
-            .await
-            .map(drop)
-            .map_err(|error| ResetDatabaseError::new(&error))
+        let client = self.store.session().await?;
+        client.execute(sql, params).await.map(drop)?;
+        Ok(())
     }
 }
 
@@ -162,11 +144,7 @@ impl ResetMembershipDb for PostgresMemberResets {
     }
 
     async fn set_spend(&self, user_id: &str, team_id: &str, spend: Decimal) -> WriteResult {
-        let amount = spend.to_f64().ok_or_else(|| ResetDatabaseError {
-            message: format!("the reset spend {spend} has no float form"),
-        })?;
-        self.execute(SPEND_SQL, &[&user_id, &team_id, &amount])
-            .await
+        self.execute(SPEND_SQL, &[&user_id, &team_id, &spend]).await
     }
 
     async fn set_budget_id(&self, user_id: &str, team_id: &str, link: Option<&str>) -> WriteResult {
@@ -174,16 +152,9 @@ impl ResetMembershipDb for PostgresMemberResets {
     }
 
     async fn budget_exists(&self, budget_id: &str) -> Result<bool, ResetDatabaseError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        client
-            .query_one(BUDGET_EXISTS_SQL, &[&budget_id])
-            .await
-            .map(|row| row.get(0))
-            .map_err(|error| ResetDatabaseError::new(&error))
+        let client = self.store.session().await?;
+        let row = client.query_one(BUDGET_EXISTS_SQL, &[&budget_id]).await?;
+        Ok(row.get(0))
     }
 }
 

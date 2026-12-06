@@ -6,7 +6,7 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use super::error::{ResetDatabaseError, ResetError};
+use super::error::ResetError;
 use super::ports::{
     ResetAccess, ResetInvalidation, ResetMembershipDb, ResetTeamDefaults, ResetTeams,
 };
@@ -64,10 +64,7 @@ impl MemberResets<'_> {
         let membership = membership(database, user_id, team_id, true).await?;
         let reset_to = validate_reset_spend(target, &membership)?;
         let previous_spend = membership.spend.0.unwrap_or(Decimal::ZERO);
-        database
-            .set_spend(user_id, team_id, reset_to)
-            .await
-            .map_err(database_error)?;
+        database.set_spend(user_id, team_id, reset_to).await?;
         self.invalidation
             .member_spend(user_id, team_id, Some(reset_to))
             .await
@@ -94,8 +91,7 @@ impl MemberResets<'_> {
         let budget_id = existing_default_budget_id(self.defaults, database, &team).await?;
         database
             .set_budget_id(user_id, team_id, budget_id.as_deref())
-            .await
-            .map_err(database_error)?;
+            .await?;
         self.invalidation
             .member_spend(user_id, team_id, None)
             .await
@@ -135,10 +131,7 @@ async fn existing_default_budget_id(
     let Some(budget_id) = defaults.default_budget_id(team) else {
         return Ok(None);
     };
-    let exists = database
-        .budget_exists(&budget_id)
-        .await
-        .map_err(database_error)?;
+    let exists = database.budget_exists(&budget_id).await?;
     Ok(exists.then_some(budget_id))
 }
 
@@ -150,26 +143,17 @@ async fn membership(
 ) -> Result<LiteLLMTeamMembership, ResetError> {
     database
         .membership(user_id, team_id, with_budget)
-        .await
-        .map_err(database_error)?
+        .await?
         .ok_or_else(|| ResetError::NotAMember {
             user_id: user_id.to_owned(),
             team_id: team_id.to_owned(),
         })
 }
 
-fn database_error(error: ResetDatabaseError) -> ResetError {
-    ResetError::Database {
-        message: error.to_string(),
-    }
-}
-
 // Only the failed Redis counter write is LiteLLM's 503; every other cache fault is an uncaught 500.
 fn invalidation_error(error: InvalidationError) -> ResetError {
-    match error {
-        InvalidationError::SpendResetUnavailable(_source) => ResetError::SpendResetUnavailable,
-        other => ResetError::Database {
-            message: other.to_string(),
-        },
+    if matches!(&error, InvalidationError::SpendResetUnavailable(_)) {
+        return ResetError::SpendResetUnavailable(error);
     }
+    ResetError::Invalidation(error)
 }
