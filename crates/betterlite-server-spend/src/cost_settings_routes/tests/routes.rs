@@ -109,8 +109,8 @@ async fn discount_patch_replaces_the_whole_map_and_publishes_after_saving() {
         assert_eq!(
             saved[0].values["litellm_settings"],
             json!({"num_retries": 2, "cost_discount_config": {"openai": 0.5}})
-        );
-    }
+        )
+    };
     {
         let published = port.published.lock().unwrap();
         assert_eq!(published.len(), 1);
@@ -138,16 +138,16 @@ async fn patch_creates_litellm_settings_only_when_absent() {
         assert_eq!(
             saved[0].values["litellm_settings"],
             json!({"block_requests_for_models_without_pricing": true})
-        );
-    }
+        )
+    };
     {
         let published = port.published.lock().unwrap();
         assert_eq!(published.len(), 1);
         assert_eq!(
             published[0].key,
             "block_requests_for_models_without_pricing"
-        );
-    }
+        )
+    };
     let (runtime, switch_body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
     assert_eq!(runtime, StatusCode::OK);
     assert_eq!(switch_body, json!({"enabled": true}));
