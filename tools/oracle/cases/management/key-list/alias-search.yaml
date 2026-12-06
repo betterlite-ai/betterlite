@@ -1,0 +1,58 @@
+# The search value is wrapped in %...% and its SQL wildcards are not escaped, so 50%_off
+# selects both 50%_off and 5000off. The match is case-insensitive, and an empty team_id is
+# falsey and adds no predicate.
+name: key-list-alias-search
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-alias-search
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}]
+    teams: [{team_id: team-a}]
+    keys:
+      - {token: sk-pct, user_id: alice}
+      - {token: sk-5000, user_id: bob, team_id: team-a}
+      - {token: sk-other, user_id: alice}
+    finops:
+      key_metadata:
+        - {token: sk-pct, key_alias: "50%_off"}
+        - {token: sk-5000, key_alias: 5000off}
+        - {token: sk-other, key_alias: other}
+steps:
+  - request:
+      method: GET
+      path: /key/aliases?search=50%25_off
+      headers:
+        authorization: Bearer oracle-master-key-list-alias-search
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?search=nothing
+      headers:
+        authorization: Bearer oracle-master-key-list-alias-search
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?search=OFF
+      headers:
+        authorization: Bearer oracle-master-key-list-alias-search
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?team_id=team-a
+      headers:
+        authorization: Bearer oracle-master-key-list-alias-search
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?team_id=
+      headers:
+        authorization: Bearer oracle-master-key-list-alias-search
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

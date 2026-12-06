@@ -1,0 +1,31 @@
+# total_pages is ceil(total_count/size) and the last page carries the remainder.
+name: key-list-page-count
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-page-count
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys:
+      - {token: sk-one, user_id: alice}
+      - {token: sk-two, user_id: alice}
+      - {token: sk-three, user_id: alice}
+      - {token: sk-four, user_id: alice}
+      - {token: sk-five, user_id: alice}
+steps:
+  - request:
+      method: GET
+      path: /key/list?page=3&size=2&sort_by=token&sort_order=asc
+      headers:
+        authorization: Bearer oracle-master-key-list-page-count
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?page=2&size=4&sort_by=token&sort_order=asc
+      headers:
+        authorization: Bearer oracle-master-key-list-page-count
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

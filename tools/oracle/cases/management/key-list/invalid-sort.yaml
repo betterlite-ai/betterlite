@@ -1,0 +1,53 @@
+# B897's sort allowlist and order validation, surfaced through list_keys' local except block
+# as a 400 internal_server_error with param "None".
+name: key-list-invalid-sort
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-invalid-sort
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys:
+      - {token: sk-alice-token, user_id: alice}
+steps:
+  - request:
+      method: GET
+      path: /key/list?sort_by=bogus
+      headers:
+        authorization: Bearer oracle-master-key-list-invalid-sort
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM turns the HTTPException detail dict into a Python repr string through str(), and docs/compatibility.md leaves repr text out of parity.
+  - request:
+      method: GET
+      path: /key/list?sort_by=user_id
+      headers:
+        authorization: Bearer oracle-master-key-list-invalid-sort
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM turns the HTTPException detail dict into a Python repr string through str(), and docs/compatibility.md leaves repr text out of parity.
+  - request:
+      method: GET
+      path: /key/list?sort_by=created_at&sort_order=sideways
+      headers:
+        authorization: Bearer oracle-master-key-list-invalid-sort
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM turns the HTTPException detail dict into a Python repr string through str(), and docs/compatibility.md leaves repr text out of parity.

@@ -1,0 +1,51 @@
+# The booted proxy installs no KeyAuthenticator yet (crates/betterlite-server/src/state/auth_key_lookup.rs
+# leaves the slot None, B10165), so an HTTP request cannot carry a non-admin virtual key. This case calls
+# LiteLLM's real key_aliases and betterlite's run_aliases with the same non-admin caller instead, and
+# compares the SQL each one builds and the page each one returns.
+kind: helper
+name: key-list-non-admin-alias-scope
+call:
+  b782:
+    calls:
+      - caller: {user_id: u1, user_role: internal_user}
+        user_row: {user_id: u1, teams: [team-a, team-b]}
+        page: 2
+        size: 3
+        search: alp
+        team_id: team-b
+        total_count: 7
+        alias_rows: [alpha, alpha, "", beta]
+      - caller: {user_id: "", user_role: internal_user}
+        user_row: null
+        page: 1
+        size: 50
+        search: null
+        team_id: null
+        total_count: 0
+        alias_rows: []
+      - caller: {user_id: u2, user_role: internal_user}
+        user_row: null
+        page: 1
+        size: 50
+        search: null
+        team_id: null
+        total_count: 5
+        alias_rows: [beta]
+      - caller: {user_id: admin, user_role: proxy_admin}
+        user_row: null
+        page: 1
+        size: 2
+        search: a
+        team_id: null
+        total_count: 4
+        alias_rows: [alpha, a2, a3]
+      - caller: {user_id: u1, user_role: internal_user}
+        user_row: {user_id: u1, teams: []}
+        page: 1
+        size: 10
+        search: null
+        team_id: null
+        total_count: 2
+        alias_rows: [x, y]
+env: {}
+compare: {ignore: []}
