@@ -58,8 +58,7 @@ where
         .map_err(D::Error::custom)
 }
 
-// LiteLLM's response model writes the Prisma row's UTC datetimes in pydantic's JSON form, with a trailing Z.
-// pub because serde hands the field as &Option, and a pub fn keeps clippy's ref_option quiet
+// pydantic writes the Prisma row's UTC datetimes with a trailing Z; pub keeps clippy's ref_option off the &Option field.
 pub fn serialize_budget_table<S>(
     table: &Option<LiteLLMBudgetTableFull>,
     serializer: S,

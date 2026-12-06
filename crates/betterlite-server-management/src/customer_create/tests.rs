@@ -15,6 +15,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::Region;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use self::fixtures::database::TestDatabase;
@@ -637,20 +638,23 @@ fn zero_budget_fields_count_as_supplied() {
     assert!(!plan.data.contains_key("model_max_budget"));
 }
 
+#[rstest]
+#[case::empty_map(r#"{"model_max_budget": {}}"#)]
+#[case::populated_map(r#"{"model_max_budget": {"gpt-4": {"max_budget": 1.5}}}"#)]
+#[case::with_max_budget(r#"{"model_max_budget": {}, "max_budget": 4}"#)]
 #[test]
-fn a_supplied_model_max_budget_is_rejected() {
+fn a_supplied_model_max_budget_is_rejected(#[case] body: &str) {
     let fixture = ContextFixture::new();
-    for body in [
-        r#"{"model_max_budget": {}}"#,
-        r#"{"model_max_budget": {"gpt-4": {"max_budget": 1.5}}}"#,
-        r#"{"model_max_budget": {}, "max_budget": 4}"#,
-    ] {
-        let error = new_budget_request(&budget_request(body), &fixture.budget()).unwrap_err();
-        assert!(
-            matches!(error, CustomerCreateError::ModelMaxBudget),
-            "{body}: {error:?}"
-        );
-    }
+    let error = new_budget_request(&budget_request(body), &fixture.budget()).unwrap_err();
+    assert!(
+        matches!(error, CustomerCreateError::ModelMaxBudget),
+        "{body}: {error:?}"
+    );
+}
+
+#[test]
+fn an_explicit_null_model_max_budget_is_not_supplied() {
+    let fixture = ContextFixture::new();
     assert!(
         new_budget_request(
             &budget_request(r#"{"model_max_budget": null}"#),
