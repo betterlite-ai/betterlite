@@ -6,7 +6,7 @@ use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
-use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
+use betterlite_auth::auth_user_lookup::store::{DatabaseUserStore, UserStore};
 use betterlite_auth::end_user_identity::existence::EndUserObjectExistence;
 use betterlite_auth::end_user_identity::resolve::{DatabaseLookups, EndUserIdResolver};
 use betterlite_auth::end_user_registry::EndUserRegistry;
@@ -44,11 +44,11 @@ type ProductionExistence = EndUserObjectExistence<
 >;
 
 // what the production resolver needs from config beyond the two registry flags the slot exposes
-struct ResolverSettings {
-    registry: RegistrySettings,
-    cache: CacheSettings,
-    deadline_seconds: f64,
-    defaults: Option<DefaultUserParams>,
+pub(crate) struct ResolverSettings {
+    pub(crate) registry: RegistrySettings,
+    pub(crate) cache: CacheSettings,
+    pub(crate) deadline_seconds: f64,
+    pub(crate) defaults: Option<DefaultUserParams>,
 }
 
 enum Installed {
@@ -97,6 +97,12 @@ impl Slot {
         }
     }
 
+    // the settings the central slots reuse, without exposing the installed resolver
+    #[must_use]
+    pub(crate) fn resolver_settings(&self) -> &ResolverSettings {
+        &self.validation.settings
+    }
+
     // the first request that needs validation builds the resolver once, and every later request shares it
     #[must_use]
     pub fn resolver(
@@ -131,17 +137,7 @@ fn build_resolver(
 ) -> Option<Arc<EndUserIdResolver>> {
     let store = cli_writer_store(state)?;
     let cache = production_cache(&slot.validation.settings.cache)?;
-    let end_users = Arc::new(DatabaseEndUsers {
-        writer: Arc::clone(&store),
-        reader: Arc::clone(&store),
-        availability: Arc::new(Availability::default()),
-        default_deadline_seconds: slot.validation.settings.deadline_seconds,
-        tracker: Arc::new(DbLookupStallTracker {
-            clock: SystemClock,
-            last_hit: Mutex::new(None),
-        }),
-        tasks: tasks.clone(),
-    });
+    let end_users = production_end_users(&store, slot.validation.settings.deadline_seconds, tasks);
     let existence = ProductionExistence {
         rows: Some(Arc::<DatabaseEndUsers>::clone(&end_users)),
         budgets: Some(end_users),
@@ -152,7 +148,7 @@ fn build_resolver(
         store: store.as_ref().clone(),
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
     };
-    let users = user_lookup(&store, &cache, &slot.validation.settings, tasks)?;
+    let users = user_lookup(Some(&store), &cache, &slot.validation.settings, tasks)?;
     Some(Arc::new(EndUserIdResolver {
         validate_end_user_id_in_db: slot.validate_end_user_id_in_db,
         max_end_user_budget_id: slot.max_end_user_budget_id.clone(),
@@ -165,7 +161,28 @@ fn build_resolver(
     }))
 }
 
-fn production_cache(settings: &CacheSettings) -> Option<Arc<AuthCache<DualCache<LocalMemoryOps>>>> {
+// The end-user row lookups the central checks read, over the same store and stall tracker the resolver uses.
+pub(crate) fn production_end_users(
+    store: &Arc<PostgresStore>,
+    deadline_seconds: f64,
+    tasks: &TaskTracker,
+) -> Arc<DatabaseEndUsers> {
+    Arc::new(DatabaseEndUsers {
+        writer: Arc::clone(store),
+        reader: Arc::clone(store),
+        availability: Arc::new(Availability::default()),
+        default_deadline_seconds: deadline_seconds,
+        tracker: Arc::new(DbLookupStallTracker {
+            clock: SystemClock,
+            last_hit: Mutex::new(None),
+        }),
+        tasks: tasks.clone(),
+    })
+}
+
+pub(crate) fn production_cache(
+    settings: &CacheSettings,
+) -> Option<Arc<AuthCache<DualCache<LocalMemoryOps>>>> {
     let clock = wall_clock();
     let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::clone(&clock)).ok()?;
     let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock).ok()?;
@@ -184,8 +201,8 @@ fn production_cache(settings: &CacheSettings) -> Option<Arc<AuthCache<DualCache<
     )))
 }
 
-fn user_lookup(
-    store: &Arc<PostgresStore>,
+pub(crate) fn user_lookup(
+    store: Option<&Arc<PostgresStore>>,
     cache: &Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     settings: &ResolverSettings,
     tasks: &TaskTracker,
@@ -194,17 +211,19 @@ fn user_lookup(
     let lookup_cache = Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(cache);
     Some(Arc::new(UserLookup {
         cache: lookup_cache,
-        store: Some(Arc::new(DatabaseUserStore {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(DbLookupStallTracker {
-                clock: SystemClock,
-                last_hit: Mutex::new(None),
-            }),
-            tasks: tasks.clone(),
-        })),
+        store: store.map(|writer| {
+            Arc::new(DatabaseUserStore {
+                reader: writer.as_ref().clone(),
+                writer: writer.as_ref().clone(),
+                availability: Arc::new(Availability::default()),
+                default_deadline_seconds: settings.deadline_seconds,
+                tracker: Arc::new(DbLookupStallTracker {
+                    clock: SystemClock,
+                    last_hit: Mutex::new(None),
+                }),
+                tasks: tasks.clone(),
+            }) as Arc<dyn UserStore>
+        }),
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         db_cache_expiry: DB_CACHE_EXPIRY,
         budget_reset: Arc::new(UnwiredBudgetReset),
@@ -216,7 +235,7 @@ fn user_lookup(
 }
 
 // the memory tiers expire by wall time, and every verdict write carries its own 300- or 60-second ttl
-fn wall_clock() -> Clock {
+pub(crate) fn wall_clock() -> Clock {
     Arc::new(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
