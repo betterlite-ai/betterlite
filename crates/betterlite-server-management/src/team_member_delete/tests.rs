@@ -7,8 +7,11 @@ mod support;
 use std::sync::atomic::Ordering::Relaxed;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 
 use super::error::{FailureStatus, MemberDeleteError, MemberDeleteRejection};
+use super::postgres::{decode_token_row, fill_prisma_team_lists};
 use super::projection::cleanup_members_with_roles;
 use super::request::MemberDeleteInput;
 use super::service::TeamMemberDeleteResult;
@@ -591,4 +594,25 @@ async fn postgres_pinned_rows() {
 #[tokio::test]
 async fn postgres_failure_effects() {
     Box::pin(postgres::failure_effects()).await;
+}
+
+#[test]
+fn prisma_null_team_lists_decode_as_empty() {
+    let mut record: TeamRecord = serde_json::from_str(
+        r#"{"team_id":"team-1","members_with_roles":[],"admins":["a1"],"members":null,"models":null}"#,
+    )
+    .unwrap();
+    fill_prisma_team_lists(&mut record);
+    let team = decode_team_record(Some(&record)).unwrap().unwrap();
+    assert_eq!(team.fields.base.admins, vec![String::from("a1")]);
+    assert!(team.fields.base.members.is_empty());
+    assert!(team.fields.base.models.is_empty());
+}
+
+#[test]
+fn prisma_null_token_models_decode_as_empty() {
+    let token = decode_token_row(r#"{"token":"hashed","team_id":"team-1","models":null}"#).unwrap();
+    assert!(token.models.is_empty());
+    let kept = decode_token_row(r#"{"token":"hashed","models":["gpt-4"]}"#).unwrap();
+    assert_eq!(kept.models, vec![JsonData::String(String::from("gpt-4"))]);
 }

@@ -2,12 +2,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::key_repository::decode::decode_token_record;
+use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
-use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
+use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
+use betterlite_db::team_repository::repository::{TeamQueryError, TeamRepository, TeamTable};
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_db::user_repository::projection::decode_user_record;
@@ -37,6 +39,31 @@ const WRITE_TEAMS_SQL: &str = r#"UPDATE "LiteLLM_UserTable" SET "teams" = $2::TE
 const DELETE_MEMBERSHIP_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1 AND "user_id" = $2"#;
 const DELETE_KEYS_SQL: &str = r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "team_id" = $1 AND "user_id" = ANY($2::TEXT[])"#;
+
+// the team lists the pinned schema declares nullable without a default; the generated Prisma client
+// hands LiteLLM an empty list for a NULL, so the decoder must see one too
+const PRISMA_TEAM_LISTS: [&str; 3] = ["admins", "members", "models"];
+
+pub(super) fn fill_prisma_team_lists(record: &mut TeamRecord) {
+    for column in PRISMA_TEAM_LISTS {
+        if matches!(record.fields.get(column), Some(JsonData::Null)) {
+            record
+                .fields
+                .insert(String::from(column), JsonData::Array(Vec::new()));
+        }
+    }
+}
+
+// LiteLLM's key row reads the NULL models column as an empty list, the same way its team rows do
+pub(super) fn decode_token_row(text: &str) -> Result<LiteLLMVerificationToken, MemberDeleteError> {
+    let JsonData::Object(mut fields) = serde_json::from_str::<JsonData>(text)? else {
+        return Err(MemberDeleteError::KeyRecord(TokenDecodeError::NotAnObject));
+    };
+    if matches!(fields.get("models"), Some(JsonData::Null)) {
+        fields.insert(String::from("models"), JsonData::Array(Vec::new()));
+    }
+    decode_mapping(fields).map_err(MemberDeleteError::from)
+}
 
 pub struct PostgresMemberDelete<'deps> {
     pub store: &'deps PostgresStore,
@@ -84,17 +111,13 @@ impl MemberDeleteSession for PostgresMemberDelete<'_> {
         &self,
         team_id: &str,
     ) -> Result<Option<LiteLLMTeamTable>, MemberDeleteError> {
-        let repository = TeamRepository {
-            database: TeamDatabase {
-                db: self.store,
-                writer_db: self.store,
-            },
-            use_writer: false,
+        let table = TeamTable { store: self.store };
+        let Some(mut record) = table.find_unique(team_id).await? else {
+            return Ok(None);
         };
-        repository
-            .find_by_id(team_id)
-            .await
-            .map_err(MemberDeleteError::from)
+        fill_prisma_team_lists(&mut record);
+        let team = decode_team_record(Some(&record)).map_err(TeamQueryError::from)?;
+        Ok(team)
     }
 
     async fn delete_member(
@@ -170,7 +193,7 @@ impl MemberDeleteTables for PostgresMemberDeleteTables<'_, '_> {
             .iter()
             .map(|row| {
                 let text: String = row.try_get(0).map_err(backend)?;
-                decode_token_record(text.as_bytes()).map_err(MemberDeleteError::from)
+                decode_token_row(&text)
             })
             .collect()
     }
