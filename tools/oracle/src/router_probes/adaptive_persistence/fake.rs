@@ -122,6 +122,7 @@ impl FakeStore {
             });
         }
         let sessions = db.sessions.values().cloned().collect();
+        drop(db);
         (states, sessions)
     }
 }
@@ -179,6 +180,7 @@ impl AdaptiveStore for FakeStore {
                 beta: state.beta,
             })
             .collect();
+        drop(db);
         Ok(rows)
     }
 
@@ -200,6 +202,7 @@ impl AdaptiveStore for FakeStore {
         entry.alpha = entry.alpha.mul_add(1.0_f64, delta.cell.alpha);
         entry.beta = entry.beta.mul_add(1.0_f64, delta.cell.beta);
         entry.total_samples = entry.total_samples.saturating_add(i64::from(delta.samples));
+        drop(db);
         Ok(())
     }
 
@@ -222,6 +225,7 @@ impl AdaptiveStore for FakeStore {
             snapshot(key, values),
         );
         db.fields = Some((create_fields(), update_fields()));
+        drop(db);
         Ok(())
     }
 }

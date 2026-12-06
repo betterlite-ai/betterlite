@@ -8,7 +8,7 @@ use betterlite_router::adaptive_classification::config::{
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_persistence::FLUSH_INTERVAL;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
-use betterlite_router::adaptive_persistence::flush::{flush_sessions, flush_state};
+use betterlite_router::adaptive_persistence::flush::{FlushKind, flush};
 use betterlite_router::adaptive_persistence::lifecycle::start;
 use betterlite_router::adaptive_persistence::load::{
     cells_snapshot, load_state_from_db, pick_model,
@@ -239,12 +239,12 @@ async fn add_session(service: &AdaptivePersistence<FakeStore>, snapshot: &Snapsh
 }
 
 async fn flush_state_step(service: &AdaptivePersistence<FakeStore>) -> String {
-    let _flushed = flush_state(service).await;
+    let _flushed = flush(service, FlushKind::State).await;
     String::new()
 }
 
 async fn flush_sessions_step(service: &AdaptivePersistence<FakeStore>) -> String {
-    let _flushed = flush_sessions(service).await;
+    let _flushed = flush(service, FlushKind::Sessions).await;
     String::new()
 }
 
@@ -274,7 +274,7 @@ async fn start_step(service: &Arc<AdaptivePersistence<FakeStore>>) -> String {
 
 async fn advance_clock(millis: u64) -> String {
     advance(Duration::from_millis(millis)).await;
-    for _round in 0..4_i32 {
+    for _round in 0_i32..4_i32 {
         yield_now().await;
     }
     String::new()

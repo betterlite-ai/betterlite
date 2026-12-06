@@ -7,7 +7,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_persistence::key::{SessionKey, StateKey};
-use betterlite_router::adaptive_persistence::store::{AdaptiveStore, StateDelta};
+use betterlite_router::adaptive_persistence::store::{AdaptiveStore, SessionValues, StateDelta};
 use betterlite_router::bandit_math::BanditCell;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -325,11 +325,11 @@ async fn session_upserts_leave_the_transcript_alone() {
     assert_eq!(row.session_id, "s1");
     assert_eq!(row.router_name, "probe");
     assert_eq!(row.model_name, "fast");
-    assert_eq!(row.misalignment_count, 3);
-    assert_eq!(row.turn_count, 2);
-    assert_eq!(row.last_processed_turn, 1);
+    assert_eq!(row.misalignment_count, 3_i32);
+    assert_eq!(row.turn_count, 2_i32);
+    assert_eq!(row.last_processed_turn, 1_i32);
     assert!(row.clean_credit_awarded);
-    assert_eq!(row.terminal_status, Some(429));
+    assert_eq!(row.terminal_status, Some(429_i32));
     assert_eq!(row.last_user_content, None);
     assert_eq!(row.last_assistant_content, None);
     assert_eq!(row.tool_call_history, "[]");
@@ -353,7 +353,7 @@ async fn a_session_upsert_keeps_the_compound_id() {
     assert_eq!(row.session_id, "s1");
     assert_eq!(row.router_name, "probe");
     assert_eq!(row.model_name, "fast");
-    assert_eq!(row.turn_count, 4);
+    assert_eq!(row.turn_count, 4_i32);
     assert_eq!(row.last_user_content, Some("private text".to_owned()));
     assert_eq!(database.count("LiteLLM_AdaptiveRouterSession").await, 1);
     database.close().await;
@@ -403,8 +403,8 @@ async fn negative_and_optional_columns_round_trip() {
         .await
         .expect("the upsert");
     let row = database.session_row(&key).await;
-    assert_eq!(row.misalignment_count, -2);
-    assert_eq!(row.last_processed_turn, -1);
-    assert_eq!(row.terminal_status, Some(-1));
+    assert_eq!(row.misalignment_count, -2_i32);
+    assert_eq!(row.last_processed_turn, -1_i32);
+    assert_eq!(row.terminal_status, Some(-1_i32));
     database.close().await;
 }

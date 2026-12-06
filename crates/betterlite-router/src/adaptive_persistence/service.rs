@@ -17,7 +17,7 @@ use crate::learning_math::accumulate;
 
 use super::MAX_AGGREGATED_KEYS;
 use super::error::AdaptivePersistenceError;
-use super::flush::{flush_sessions, flush_state};
+use super::flush::{FlushKind, flush};
 use super::key::{SessionKey, StateKey};
 use super::load::cold_cells;
 use super::store::{AdaptiveStore, StateDelta};
@@ -101,7 +101,7 @@ where
         let mut aggregator = self.state.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush_state(self))
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush(self, FlushKind::State))
                 .await
                 .is_ok();
             tracing::warn!(
@@ -137,7 +137,7 @@ where
         let mut aggregator = self.sessions.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush_sessions(self))
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush(self, FlushKind::Sessions))
                 .await
                 .is_ok();
             tracing::warn!(

@@ -7,7 +7,7 @@ use tokio::runtime::Handle;
 use tokio::time::{sleep, timeout};
 
 use super::FLUSH_INTERVAL;
-use super::flush::{flush_sessions, flush_state};
+use super::flush::{FlushKind, flush};
 use super::load::load_state_from_db;
 use super::service::AdaptivePersistence;
 use super::store::AdaptiveStore;
@@ -48,8 +48,8 @@ where
     let mut sync = mem::take(&mut *service.sync.lock().unwrap_or_else(PoisonError::into_inner));
     while sync.join_next().await.is_some() {}
     let drain = async {
-        flush_state(service).await;
-        flush_sessions(service).await;
+        flush(service, FlushKind::State).await;
+        flush(service, FlushKind::Sessions).await;
     };
     if timeout(CACHE_WRITE_FLUSH_TIMEOUT, drain).await.is_err() {
         tracing::warn!(
@@ -76,8 +76,8 @@ where
     S: AdaptiveStore,
 {
     ensure_state_loaded(service).await;
-    flush_state(service).await;
-    flush_sessions(service).await;
+    flush(service, FlushKind::State).await;
+    flush(service, FlushKind::Sessions).await;
 }
 
 // _adaptive_router_flusher_loop: the fixed wait comes first, so the proxy serves before the first write
