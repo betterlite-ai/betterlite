@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
+use std::str;
+
+use tokio::fs;
 
 use super::error::ThemeError;
 
 pub const MAX_LOGO_BYTES: usize = 5_242_880;
 const MAX_LOGO_READ: usize = 5_242_881;
 pub const MAX_REQUEST_BYTES: usize = 6_291_456;
-const MAX_HEADER_BYTES: usize = 65_536;
+const MAX_HEADER_BYTES: usize = 0x0001_0000;
 const MAX_PARTS: usize = 32;
 const MAX_BOUNDARY_LEN: usize = 70;
 
@@ -13,6 +16,7 @@ pub const ALLOWED_EXTENSIONS: [&str; 4] = [".png", ".jpg", ".jpeg", ".svg"];
 pub const UPLOAD_MESSAGE: &str = "Logo uploaded successfully";
 pub const UPLOAD_STATUS: &str = "success";
 
+#[derive(Debug)]
 pub struct LogoUpload<'body> {
     pub filename: Option<&'body str>,
     pub content: &'body [u8],
@@ -119,6 +123,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 }
 
 // a boundary only counts at a line start and when a CRLF or the final "--" follows it
+#[derive(Clone, Copy)]
 enum BoundaryKind {
     Part,
     Closing,
@@ -187,7 +192,7 @@ struct FilePart<'headers> {
 
 // the part when it is named file, with the filename absent allowed
 fn file_part(headers: &[u8]) -> Option<FilePart<'_>> {
-    let text = std::str::from_utf8(headers).ok()?;
+    let text = str::from_utf8(headers).ok()?;
     let mut found_disposition = None;
     for line in text.split("\r\n") {
         let Some((name, value)) = line.split_once(':') else {
@@ -242,13 +247,13 @@ pub async fn store_logo(
     extension: &str,
     content: &[u8],
 ) -> Result<StoredLogo, ThemeError> {
-    tokio::fs::create_dir_all(directory)
+    fs::create_dir_all(directory)
         .await
         .map_err(|error| ThemeError::Internal(format!("the uploads directory failed: {error}")))?;
     let identifier = uuid::Uuid::new_v4().simple().to_string();
     let filename = format!("logo_{identifier}{extension}");
     let path = directory.join(&filename);
-    tokio::fs::write(&path, content)
+    fs::write(&path, content)
         .await
         .map_err(|error| ThemeError::Internal(format!("the logo write failed: {error}")))?;
     Ok(StoredLogo { filename, path })

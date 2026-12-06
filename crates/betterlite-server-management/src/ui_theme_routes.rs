@@ -6,7 +6,9 @@ pub mod ports;
 mod tests;
 pub mod url;
 
+use std::env;
 use std::path::PathBuf;
+use std::str;
 use std::sync::Arc;
 
 use axum::Router;
@@ -72,7 +74,7 @@ pub fn routes(theme: UiThemeState, overlay: Arc<dyn ConfigOverlayPort>) -> UiThe
 // os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uploads"), beside this binary
 #[must_use]
 pub fn uploads_directory() -> PathBuf {
-    std::env::current_exe()
+    env::current_exe()
         .ok()
         .and_then(|executable| {
             executable
@@ -101,10 +103,10 @@ pub fn fuzz_ui_theme_input(input: &[u8]) {
             };
             let (content_type, remainder) = rest.split_at(position);
             let body = remainder.get(1..).unwrap_or_default();
-            let Ok(content_type) = std::str::from_utf8(content_type) else {
+            let Ok(content_type_text) = str::from_utf8(content_type) else {
                 return;
             };
-            let _decoded = logo::decode_logo_upload(Some(content_type), body);
+            let _decoded = logo::decode_logo_upload(Some(content_type_text), body);
         }
     }
 }

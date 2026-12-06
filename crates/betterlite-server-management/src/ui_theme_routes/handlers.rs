@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::Extension;
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
@@ -59,10 +59,10 @@ pub(crate) async fn get_ui_theme_settings(
 // The admin update: validation, the storage guard, one reload before any write, then config, environment and audit
 pub(crate) async fn update_ui_theme_settings(
     State(state): State<HttpState>,
-    caller: Option<Extension<AuthContext>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<ThemeUpdateResponse>, ThemeError> {
-    let caller = ThemeCaller::require(caller)?;
+    let caller = ThemeCaller::require(auth)?;
     let theme = model::decode_ui_theme_request(&body)?;
     model::validate_ui_theme_urls(&theme)?;
     if !state.theme.storage.store_model_in_db() {
@@ -139,15 +139,15 @@ async fn apply_theme_update(
 // The admin logo upload: the exact proxy_admin role, the suffix allowlist, the bounded read, then a generated name
 pub(crate) async fn upload_logo(
     State(state): State<HttpState>,
-    caller: Option<Extension<AuthContext>>,
+    auth: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<LogoUploadResponse>, ThemeError> {
-    let caller = ThemeCaller::require(caller)?;
+    let caller = ThemeCaller::require(auth)?;
     if caller.user_role.as_deref() != Some(PROXY_ADMIN_ROLE) {
         return Err(ThemeError::UploadForbidden);
     }
-    let body = axum::body::to_bytes(request.into_body(), MAX_REQUEST_BYTES)
+    let body = to_bytes(request.into_body(), MAX_REQUEST_BYTES)
         .await
         .map_err(|_error| ThemeError::FileTooLarge)?;
     let content_type = headers

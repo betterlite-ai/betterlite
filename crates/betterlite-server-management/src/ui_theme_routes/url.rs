@@ -16,9 +16,7 @@ struct ReferenceUrl<'value> {
 fn parse_reference_url(value: &str) -> Result<ReferenceUrl<'_>, UrlSyntaxError> {
     let (scheme, rest) = split_scheme(value);
     let netloc = rest.strip_prefix("//").map_or("", |authority| {
-        let end = authority
-            .find(|character| matches!(character, '/' | '?' | '#'))
-            .unwrap_or(authority.len());
+        let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
         authority.get(..end).unwrap_or_default()
     });
     if netloc.contains('[') != netloc.contains(']') {

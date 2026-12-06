@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
@@ -183,7 +183,7 @@ fn fake_overlay(
     baseline: Option<BTreeMap<String, JsonValue>>,
 ) -> Arc<FakeOverlay> {
     let result = match error {
-        Some(error) => Err(error),
+        Some(overlay_error) => Err(overlay_error),
         None => Ok(ReloadedConfig { values, baseline }),
     };
     Arc::new(FakeOverlay {
@@ -198,9 +198,9 @@ pub(super) fn harness(case: Setup) -> Harness {
     let uploads = case.uploads.unwrap_or_else(|| temp.path().join("uploads"));
     let overlay = fake_overlay(case.overlay_error, case.config, case.baseline);
     let audit = Arc::new(FakeAudit::default());
-    let storage_port: Arc<dyn ThemeStorage> = Arc::clone(&storage);
-    let audit_port: Arc<dyn ThemeAudit> = Arc::clone(&audit);
-    let overlay_port: Arc<dyn ConfigOverlayPort> = Arc::clone(&overlay);
+    let storage_port = Arc::clone(&storage);
+    let audit_port = Arc::clone(&audit);
+    let overlay_port = Arc::clone(&overlay);
     let state = UiThemeState {
         environment: Arc::new(AsyncMutex::new(RuntimeEnvironment {
             boot: case.boot,
@@ -242,9 +242,9 @@ pub(super) fn get_theme() -> Request<Body> {
 }
 
 fn with_role(mut request: Request<Body>, role: Option<&str>) -> Request<Body> {
-    if let Some(role) = role {
+    if let Some(role_name) = role {
         request.extensions_mut().insert(AuthContext {
-            principal: principal(role),
+            principal: principal(role_name),
         });
     }
     request
@@ -262,9 +262,9 @@ pub(super) fn multipart(filename: Option<&str>, content: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(b"--testboundary\r\n");
     match filename {
-        Some(filename) => {
+        Some(name) => {
             body.extend_from_slice(b"Content-Disposition: form-data; name=\"file\"; filename=\"");
-            body.extend_from_slice(filename.as_bytes());
+            body.extend_from_slice(name.as_bytes());
             body.extend_from_slice(b"\"\r\n\r\n");
         }
         None => body.extend_from_slice(b"Content-Disposition: form-data; name=\"file\"\r\n\r\n"),
@@ -295,7 +295,7 @@ pub(super) fn upload_with_type(
 pub(super) async fn send(app: Router, request: Request<Body>) -> (StatusCode, JsonValue) {
     let response = app.oneshot(request).await.expect("the router answers");
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body");
     let body = serde_json::from_slice(&bytes).expect("a JSON body");

@@ -38,30 +38,6 @@ fn loads_ui_theme_settings() {
         Some("/srv/theme/dark.png")
     );
     assert_eq!(settings.stored.favicon_url, None);
-    assert_eq!(
-        settings.environment.logo_url.as_deref(),
-        Some("https://env.example.com/logo.png")
-    );
-    assert_eq!(
-        settings.environment.logo_url_dark.as_deref(),
-        Some("https://env.example.com/dark.png")
-    );
-    assert_eq!(
-        settings.environment.favicon_url.as_deref(),
-        Some("https://env.example.com/favicon.ico")
-    );
-    assert_eq!(
-        settings.environment.logo_url.as_deref(),
-        Some("https://env.example.com/logo.png")
-    );
-    assert_eq!(
-        settings.environment.logo_url_dark.as_deref(),
-        Some("https://env.example.com/dark.png")
-    );
-    assert_eq!(
-        settings.environment.favicon_url.as_deref(),
-        Some("https://env.example.com/favicon.ico")
-    );
     let dumped = settings.stored.values();
     assert_eq!(
         dumped.get(LOGO_URL),
@@ -79,6 +55,29 @@ fn loads_ui_theme_settings() {
         Some(&JsonValue::String("/srv/theme/dark.png".to_owned()))
     );
     assert_eq!(settings.stored.set_values().get(FAVICON_URL), None);
+}
+
+#[test]
+fn loads_ui_theme_settings_environment_values() {
+    let source = "litellm_settings:\n  ui_theme_config:\n    logo_url: https://cdn.example.com/logo.png\n    logo_url_dark: /srv/theme/dark.png\n    favicon_url: null\n";
+    let env = environment(&[
+        (UI_LOGO_PATH, "https://env.example.com/logo.png"),
+        (UI_LOGO_PATH_DARK, "https://env.example.com/dark.png"),
+        (LITELLM_FAVICON_URL, "https://env.example.com/favicon.ico"),
+    ]);
+    let settings = load_ui_theme_settings(source, &env).expect("the config loads");
+    assert_eq!(
+        settings.environment.logo_url.as_deref(),
+        Some("https://env.example.com/logo.png")
+    );
+    assert_eq!(
+        settings.environment.logo_url_dark.as_deref(),
+        Some("https://env.example.com/dark.png")
+    );
+    assert_eq!(
+        settings.environment.favicon_url.as_deref(),
+        Some("https://env.example.com/favicon.ico")
+    );
 }
 
 #[test]

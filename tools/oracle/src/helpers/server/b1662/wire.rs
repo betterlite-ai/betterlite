@@ -30,8 +30,8 @@ pub(crate) fn json_request(
         .method(method)
         .uri(uri)
         .header(CONTENT_TYPE, "application/json");
-    if let Some(role) = role {
-        builder = builder.extension(fakes::auth_context(role)?);
+    if let Some(role_name) = role {
+        builder = builder.extension(fakes::auth_context(role_name)?);
     }
     builder
         .body(Body::from(payload.to_vec()))
@@ -60,8 +60,8 @@ pub(crate) fn multipart_request(
         .method("POST")
         .uri("/upload/logo")
         .header(CONTENT_TYPE, "multipart/form-data; boundary=b");
-    if let Some(role) = role {
-        builder = builder.extension(fakes::auth_context(role)?);
+    if let Some(role_name) = role {
+        builder = builder.extension(fakes::auth_context(role_name)?);
     }
     builder
         .body(Body::from(body))

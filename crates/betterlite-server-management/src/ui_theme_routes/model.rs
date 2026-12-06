@@ -250,11 +250,11 @@ pub fn replace_theme_block(
 
 // save_config diffs the baseline, which must hold objects, so a null litellm_settings section is the empty one
 pub fn normalize_baseline(baseline: &mut Option<BTreeMap<String, JsonValue>>) {
-    let Some(baseline) = baseline else {
+    let Some(entries) = baseline else {
         return;
     };
-    if baseline.get(LITELLM_SETTINGS) == Some(&JsonValue::Null) {
-        baseline.insert(
+    if entries.get(LITELLM_SETTINGS) == Some(&JsonValue::Null) {
+        entries.insert(
             LITELLM_SETTINGS.to_owned(),
             JsonValue::Object(BTreeMap::new().into_iter().collect()),
         );

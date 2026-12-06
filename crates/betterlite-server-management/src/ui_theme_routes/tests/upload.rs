@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 
 use axum::http::StatusCode;
@@ -73,7 +74,7 @@ async fn stores_the_new_name_and_bytes_for_an_uppercase_suffix() {
     assert!(is_generated_name(filename), "{filename}");
     let path = Path::new(stored_path(&body));
     assert!(path.starts_with(&harness.state.uploads));
-    assert_eq!(&std::fs::read(path).unwrap(), content);
+    assert_eq!(&fs::read(path).unwrap(), content);
 }
 
 #[tokio::test]
@@ -83,7 +84,7 @@ async fn accepts_an_empty_image() {
     let (status, body) = send(harness.keyed.clone(), request).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["file_size"], json!(0));
-    assert!(std::fs::read(stored_path(&body)).unwrap().is_empty());
+    assert!(fs::read(stored_path(&body)).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -94,7 +95,7 @@ async fn accepts_exactly_five_mib() {
     let (status, body) = send(harness.keyed.clone(), request).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["file_size"], json!(FIVE_MIB));
-    assert_eq!(std::fs::read(stored_path(&body)).unwrap().len(), FIVE_MIB);
+    assert_eq!(fs::read(stored_path(&body)).unwrap().len(), FIVE_MIB);
 }
 
 #[tokio::test]
@@ -150,7 +151,7 @@ async fn does_not_inspect_the_image_bytes() {
     let request = upload(multipart(Some("logo.jpeg"), content), Some("proxy_admin"));
     let (status, body) = send(harness.keyed.clone(), request).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(&std::fs::read(stored_path(&body)).unwrap(), content);
+    assert_eq!(&fs::read(stored_path(&body)).unwrap(), content);
 }
 
 #[tokio::test]
@@ -191,7 +192,7 @@ async fn leaves_the_theme_unchanged() {
 async fn reports_a_disk_failure() {
     let blocker = tempfile::tempdir().expect("a blocker directory");
     let blocker_file = blocker.path().join("blocker");
-    std::fs::write(&blocker_file, b"x").expect("the blocker file");
+    fs::write(&blocker_file, b"x").expect("the blocker file");
     let mut case = setup(json!({}));
     case.uploads = Some(blocker_file.join(UPLOADS_DIRECTORY));
     let harness = harness(case);

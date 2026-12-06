@@ -272,7 +272,7 @@ fn header_body(header_bytes: usize) -> Vec<u8> {
 
 #[test]
 fn accepts_a_header_block_at_the_limit() {
-    let body = header_body(65_536);
+    let body = header_body(0x0001_0000);
     let upload =
         decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), &body).unwrap();
     assert_eq!(upload.content, b"bytes");
@@ -280,7 +280,7 @@ fn accepts_a_header_block_at_the_limit() {
 
 #[test]
 fn rejects_a_header_block_over_the_limit() {
-    let body = header_body(65_537);
+    let body = header_body(0x0001_0001);
     let error =
         decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), &body).unwrap_err();
     assert!(matches!(error, ThemeError::Multipart));

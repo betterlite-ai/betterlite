@@ -102,17 +102,17 @@ async fn returns_nulls_and_the_pinned_schema_for_an_absent_block() {
 
 #[tokio::test]
 async fn treats_a_null_litellm_settings_and_block_as_empty() {
-    let harness = harness(setup(json!({"litellm_settings": null})));
-    let (status, body) = send(harness.public, get_theme()).await;
+    let null_section = harness(setup(json!({"litellm_settings": null})));
+    let (status, body) = send(null_section.public, get_theme()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["values"]["logo_url"], json!(null));
 
-    let harness = harness(setup(
+    let null_block = harness(setup(
         json!({"litellm_settings": {"ui_theme_config": null}}),
     ));
-    let (status, body) = send(harness.public, get_theme()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["values"]["favicon_url"], json!(null));
+    let (block_status, block_body) = send(null_block.public, get_theme()).await;
+    assert_eq!(block_status, StatusCode::OK);
+    assert_eq!(block_body["values"]["favicon_url"], json!(null));
 }
 
 #[tokio::test]

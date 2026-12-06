@@ -159,9 +159,9 @@ async fn saves_only_the_owned_environment_names() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let saves = environment_saves(&harness.storage);
+    let published = environment_saves(&harness.storage);
     assert_eq!(
-        saves[0].keys().map(String::as_str).collect::<Vec<_>>(),
+        published[0].keys().map(String::as_str).collect::<Vec<_>>(),
         ["LITELLM_FAVICON_URL", "UI_LOGO_PATH", "UI_LOGO_PATH_DARK"]
     );
     let saved = saved_configs(&harness.storage);
@@ -431,20 +431,20 @@ async fn without_a_caller_is_unauthorized() {
 
 #[tokio::test]
 async fn accepts_a_non_admin_caller() {
-    let harness = harness(setup(json!({})));
-    let (status, _body) = send(
-        harness.keyed.clone(),
-        patch_theme(r#""#, Some("internal_user")),
+    let malformed = harness(setup(json!({})));
+    let (malformed_status, _malformed_body) = send(
+        malformed.keyed.clone(),
+        patch_theme("", Some("internal_user")),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let harness_again = harness(setup(json!({})));
-    let (status, _body) = send(
-        harness_again.keyed.clone(),
+    assert_eq!(malformed_status, StatusCode::UNPROCESSABLE_ENTITY);
+    let valid = harness(setup(json!({})));
+    let (valid_status, _valid_body) = send(
+        valid.keyed.clone(),
         patch_theme("{}", Some("internal_user")),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(valid_status, StatusCode::OK);
 }
 
 #[tokio::test]

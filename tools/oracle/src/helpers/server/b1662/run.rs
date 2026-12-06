@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -7,9 +8,7 @@ use axum::http::Request;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
-use betterlite_server_management::ui_theme_routes::ports::{
-    ConfigOverlayPort, ThemeAudit, ThemeStorage,
-};
+use betterlite_server_management::ui_theme_routes::ports::ConfigOverlayPort;
 use betterlite_server_management::ui_theme_routes::{UiThemeState, routes};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -54,9 +53,9 @@ async fn call(input: &Input) -> HelperResult {
         boot: input.environment.clone(),
         overlay: BTreeMap::new(),
     }));
-    let storage_port: Arc<dyn ThemeStorage> = Arc::clone(&storage);
-    let audit_port: Arc<dyn ThemeAudit> = Arc::clone(&audit);
-    let overlay_port: Arc<dyn ConfigOverlayPort> = Arc::clone(&overlay);
+    let storage_port = Arc::clone(&storage);
+    let audit_port = Arc::clone(&audit);
+    let overlay_port = Arc::clone(&overlay);
     let state = UiThemeState {
         environment: Arc::clone(&environment),
         storage: storage_port,
@@ -131,12 +130,12 @@ fn upload_output(
 }
 
 fn written_size(root: &Path) -> Result<usize, Box<HelperError>> {
-    let Ok(listing) = std::fs::read_dir(root.join("uploads")) else {
+    let Ok(listing) = fs::read_dir(root.join("uploads")) else {
         return Ok(0);
     };
     let mut total = 0_usize;
-    for entry in listing {
-        let entry = entry?;
+    for child in listing {
+        let entry = child?;
         let metadata = entry.metadata()?;
         let length = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
         total = total.saturating_add(length);
