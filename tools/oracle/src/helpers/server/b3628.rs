@@ -59,14 +59,21 @@ impl Helper for Op {
                 base,
                 path,
                 provider,
-            } => join_url_result(base, path, provider)?,
+            } => json!(
+                join_url_paths(base, path, ProviderId::from_str(provider).or_value_error()?)
+                    .or_value_error()?
+            ),
             Input::AssembleHeaders {
                 api_key,
                 path,
                 extra_headers,
             } => headers_result(api_key.as_deref(), path, extra_headers.as_ref())?,
             Input::WsRefusal { value, allowlists } => refusal_result(value.as_ref(), allowlists)?,
-            Input::Subprotocol { header } => subprotocol_result(header.as_deref()),
+            Input::Subprotocol { header } => json!(negotiated_subprotocol(&ScriptedSocket::new(
+                "/",
+                "",
+                header.as_deref()
+            ))),
             Input::WsTarget {
                 base,
                 endpoint,
@@ -75,11 +82,6 @@ impl Helper for Op {
         };
         Ok(json!({ "result": result }))
     }
-}
-
-fn join_url_result(base: &str, path: &str, provider: &str) -> Result<Value, Box<HelperError>> {
-    let parsed = ProviderId::from_str(provider).or_value_error()?;
-    Ok(json!(join_url_paths(base, path, parsed).or_value_error()?))
 }
 
 fn headers_result(
@@ -120,11 +122,6 @@ fn refusal_result(
             None => Value::Null,
         },
     )
-}
-
-fn subprotocol_result(header: Option<&str>) -> Value {
-    let socket = ScriptedSocket::new("/", "", header);
-    json!(negotiated_subprotocol(&socket))
 }
 
 fn ws_target_result(base: &str, endpoint: &str, query: &str) -> Result<Value, Box<HelperError>> {

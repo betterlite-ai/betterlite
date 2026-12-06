@@ -79,8 +79,7 @@ def assemble_headers(
     )
     typed: dict[str, str] = HEADERS.validate_python(headers)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3298-L3310
     decoded: dict[str, JsonValue] = {}
-    for name, value in typed.items():
-        decoded[name] = value
+    decoded.update(typed)
     return decoded
 
 
