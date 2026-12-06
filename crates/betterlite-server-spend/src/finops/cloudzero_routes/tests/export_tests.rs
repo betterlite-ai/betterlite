@@ -29,9 +29,9 @@ async fn export_uses_the_stored_settings() {
     let calls = fake.export_calls();
     assert_eq!(calls.len(), 1);
     let (settings, request) = &calls[0];
-    let settings = settings.as_ref().expect("the stored settings");
+    let stored = settings.as_ref().expect("the stored settings");
     assert_eq!(
-        settings.api_key.as_ref().expect("a key").expose_secret(),
+        stored.api_key.as_ref().expect("a key").expose_secret(),
         "sk-1234567890abcd"
     );
     assert_eq!(request.limit, Some(5));

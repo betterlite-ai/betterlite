@@ -55,17 +55,17 @@ impl FakeCloudZero {
         fake
     }
 
-    pub(crate) fn with_dry_run(mut self, result: DryRunExport) -> Self {
+    pub(crate) fn with_dry_run(self, result: DryRunExport) -> Self {
         self.lock().dry_run_result = Some(result);
         self
     }
 
-    pub(crate) fn with_dry_run_error(mut self, error: CloudZeroRunError) -> Self {
+    pub(crate) fn with_dry_run_error(self, error: CloudZeroRunError) -> Self {
         self.lock().dry_run_error = Some(error);
         self
     }
 
-    pub(crate) fn with_export_error(mut self, error: CloudZeroRunError) -> Self {
+    pub(crate) fn with_export_error(self, error: CloudZeroRunError) -> Self {
         self.lock().export_error = Some(error);
         self
     }
@@ -120,6 +120,7 @@ impl CloudZeroBackend for FakeCloudZero {
         let found = state.settings.is_some();
         state.deleted = found;
         state.settings = None;
+        drop(state);
         Ok(found)
     }
 
@@ -142,6 +143,7 @@ impl CloudZeroBackend for FakeCloudZero {
         if let Some(error) = state.export_error.clone() {
             return Err(error);
         }
+        drop(state);
         Ok(())
     }
 }
@@ -221,7 +223,10 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    pub(crate) fn json<T: DeserializeOwned>(&self) -> T {
+    pub(crate) fn json<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
         serde_json::from_slice(&self.body).expect("a JSON body")
     }
 
