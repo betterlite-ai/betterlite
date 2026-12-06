@@ -1,0 +1,111 @@
+id: B10257
+title: Emulated file search on the gateway's Responses routes, over B1064's vector store search
+description: >-
+  After B140 the Responses route builds B10256's DispatchInterception with no file-search pair (typed NoFileSearch), so a request that takes emulated file search still answers 500 naming responses_emulated_file_search. LiteLLM takes that path when a file_search tool meets `use_chat_completions_api` true or a provider without native file search (responses/main.py L1075-L1079), and runs aresponses_with_emulated_file_search (responses/file_search/emulated_handler.py L515-L629): a first model call with the file_search tool swapped for a function tool named litellm_file_search, one `asearch(vector_store_id=..., query=...)` per query and store (_run_vector_searches, L140-L178), and a follow-up model call through `_call_aresponses` (L392-L395). B947 built that loop over two ports, ResponsesFollowUp and VectorStoreSearches (crates/betterlite-core/src/api/responses_file_search_loop/ports.rs). This task gives the gateway both and passes them in crates/betterlite-server/src/api/responses_routes/provider.rs.
+
+
+  The follow-up port is B10256's GatewayFollowUp over the GatewayCreate that B140 writes over the route's Provider in responses_routes/mcp_calls.rs. `_call_aresponses` is a plain aresponses on the same model, and that GatewayCreate already runs one, so nothing new is written for it.
+
+
+  The search port runs B1064's `search` (crates/betterlite-core/src/api/vector_store_search/service/search_call.rs), LiteLLM's asearch and search (vector_stores/main.py L285-L492), over an SdkDeps. Only the wheel builds one today, in crates/betterlite-python/src/vector_search/session.rs, from four seams in vector_search/seams.rs: Filters, Configs with its served and globals helpers, Executors with UnavailableExecutor, and Inline. The gateway needs the same four, so move them with their tests (seams/tests.rs) into crates/betterlite-core/src/api/vector_store_search/defaults.rs (declared with `pub mod defaults;` in vector_store_search.rs) and defaults/tests.rs as public types, point session.rs at them, and delete seams.rs, seams/ and the `mod seams;` line in crates/betterlite-python/src/vector_search.rs. Give them names that read well outside the wheel if the old ones are too short; their behavior stays. Executors keeps the unavailable executor, since Configs serves only OpenAI, OpenAI embeds the query on its side, and no production QueryEmbeddingExecutor exists yet.
+
+
+  ServerVectorSearch in crates/betterlite-server/src/shared_ports/vector_search.rs (declared with `pub mod vector_search;` in shared_ports.rs) builds those deps from ServerState. It sits in shared_ports because the vector store routes (B1067) and the RAG query (B097) need the same assembly. `ServerVectorSearch::from_state(&ServerState)` does no I/O and keeps Configs over config.sections.openai_credentials, LiteLlmGlobals from config.sections.resource_sdk_settings (api_base, api_key, openai_key, organization) and its openai_api_key (OPENAI_API_KEY) as the environment key, the way session.rs fills them from the Python globals; shared.client as the vector_store_http_write ClientSource (ProxiedClient already implements WriteTransport in vector_store_http_write/service/proxied.rs); an Arc of B9998's shared.vector_stores; and shared.environment for betterlite_config::api::vector_store_search::Settings::load. Its `search(&self, call: &SearchCall<'_>, log: &mut LogContext<'_, '_>)` runs B1064's search with `registry: Some` when the store registry exists and None when it doesn't, LiteLLM's `litellm.vector_store_registry is not None` check (main.py L399-L404). The registry sits behind a std RwLock whose guard is not Send, so copy the records with the searched id, the clock and the credentials Arc into a VectorStoreRegistry the call owns before the await.
+
+
+  RouteSearches in crates/betterlite-server/src/api/responses_routes/file_search.rs (declared in responses_routes.rs) implements VectorStoreSearches over ServerVectorSearch. One asearch is LiteLLM's two-argument call: a SearchCall with the store id, the query as text, empty optional and kwargs, no extra headers, extra body, timeout, provider or executor, and Entry::Async. It runs under a fresh logging state with call type asearch (the name LiteLLM's @client wrapper logs it under) and the PrePostEnv the route's Pipeline uses, and decodes the JSON answer into VectorStoreSearchResponse. Continuation::logging in continuation.rs and Pipeline::create in dispatch.rs build that state and that env today; turn each into one pub(super) function that both callers use instead of writing a copy. Return every failure as the adapter's own error: B947's loop already logs LiteLLM's warning "file_search emulated: search failed for query='...', vector_store_id='...': ..." and skips that store, as L167-L176 do.
+
+
+  In Provider::create_deps pass `Some((GatewayFollowUp over the route's GatewayCreate, RouteSearches))` where B140 passes None. The route can no longer meet the file-search refusal, so delete refusal_entry and its test from crates/betterlite-core/src/api/responses_routes/interception.rs and responses_routes/tests/interception.rs, the refusal mapping in dispatch.rs L95-L99 (that literal then sets not_built to None), and the emulated case of interceptions_refuse_before_http in crates/betterlite-server/src/api/responses_routes/tests/create_route_aliases.rs, with the test itself once it has no case left. FILE_SEARCH_ENTRY stays for B10256's absent-pair arm, and ResponsesFailure.not_built and DispatchError::NotBuilt stay because the Anthropic messages gateway port sets them too.
+
+
+  This adds no access check. The pre-call step already asserts access to every file_search store id in the request before the call (crates/betterlite-server/src/pre_call_step/request_setup.rs, LiteLLM's _authorize_response_file_search_vector_stores at common_request_processing.py L643-L660, called at L2044-L2048), and the loop only searches the request's own ids: a store id the model picks outside them is replaced by the request's list (emulated_handler.py L461-L468).
+
+
+  Tests. api::responses_routes::tests::emulated_file_search, a new file under responses_routes/tests/ declared in responses_routes/tests.rs, boots the route against a local upstream that answers in arrival order. emulated_search_reaches_store sends a file_search tool for vs_a with use_chat_completions_api true and expects a chat call carrying the litellm_file_search function, POST /v1/vector_stores/vs_a/search with the model's query, a follow-up chat call carrying the search result as the tool output, and an answer with the file_search_call item and the final message. emulated_search_failure_is_skipped answers the search with 500 and still expects the follow-up and a 200 answer. registered_store_credentials_reach_search puts vs_a with a litellm_credential_name into shared.vector_stores and expects that credential's bearer on the search request. shared_ports::vector_search::tests (names start with `vector_search_`) cover the key and base from_state picks and the registry copy.
+
+
+  HTTP oracle cases in tools/oracle/cases/responses-file-search/ boot both proxies with gpt-4o on "{{upstream}}/v1" (key sk-provider) and environment_variables OPENAI_API_BASE "{{upstream}}/v1" and OPENAI_API_KEY sk-store, so the search reaches the mock, and script the upstream replies in arrival order: the first chat reply with a litellm_file_search tool call, the search page, the follow-up chat reply. emulated-search.yaml posts to /v1/responses and compares the body and the upstream authorization headers; emulated-search-failure.yaml posts to /responses and answers the search with 500; emulated-search-registry.yaml posts to /openai/v1/responses with a vector_store_registry entry for vs_a (custom_llm_provider openai), whose search still carries sk-store.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/vector_store_search.rs
+    - crates/betterlite-core/src/api/vector_store_search/defaults.rs
+    - crates/betterlite-core/src/api/vector_store_search/defaults/**
+    - crates/betterlite-core/src/api/responses_routes/interception.rs
+    - crates/betterlite-core/src/api/responses_routes/tests/**
+    - crates/betterlite-python/src/vector_search.rs
+    - crates/betterlite-python/src/vector_search/seams.rs
+    - crates/betterlite-python/src/vector_search/seams/**
+    - crates/betterlite-python/src/vector_search/session.rs
+    - crates/betterlite-server/src/shared_ports.rs
+    - crates/betterlite-server/src/shared_ports/vector_search.rs
+    - crates/betterlite-server/src/shared_ports/vector_search/**
+    - crates/betterlite-server/src/api/responses_routes.rs
+    - crates/betterlite-server/src/api/responses_routes/file_search.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/continuation.rs
+    - crates/betterlite-server/src/api/responses_routes/dispatch.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/**
+    - tools/oracle/cases/responses-file-search/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/file_search/emulated_handler.py#L515-L629
+    why: aresponses_with_emulated_file_search, the order of the two model calls and the searches between them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/file_search/emulated_handler.py#L140-L178
+    why: _run_vector_searches, the two-argument asearch per query and store and the warning that skips a failed store.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/file_search/emulated_handler.py#L392-L395
+    why: _call_aresponses, the plain aresponses the follow-up port stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/file_search/emulated_handler.py#L440-L486
+    why: The model can only narrow a search to one of the request's own store ids.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_stores/main.py#L285-L492
+    why: asearch and search; L399-L404 merge the registry's credentials for the store id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_stores/vector_store_registry.py#L513-L526
+    why: get_credentials_for_vector_store reads only a top-level litellm_credential_name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L643-L660
+    why: The proxy asserts access to each file_search store before the call, so the emulated search needs no check of its own.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1075-L1079
+    why: When a request takes the emulated path.
+dod:
+  - text: An emulated file search on /v1/responses, /responses and /openai/v1/responses makes the first model call, the vector store search and the follow-up in LiteLLM's order and answers what LiteLLM answers, and a failed search is skipped.
+    proof: [file-search-tests, case-files, oracle]
+  - text: The search runs B1064's vector store search with the gateway's OpenAI settings, its HTTP client and B9998's store registry, so a registered store's credential reaches the provider.
+    proof: [file-search-tests]
+  - text: The wheel and the gateway build their vector store search deps from one set of seams in core, and the wheel's vector search tests still pass.
+    proof: [defaults-tests]
+  - text: Provider::create_deps passes the production file-search pair, and the route's refusal mapping for that arm is gone.
+    proof: [route-tests, file-search-tests]
+checks:
+  optional: []
+  commands:
+    - id: file-search-tests
+      why: The route still refuses an emulated file search, never reaches the store, or drops the registry's credential.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::emulated_file_search::/) | test(/^shared_ports::vector_search::/)'
+    - id: defaults-tests
+      why: The seams were copied instead of moved, or the move broke the wheel's vector search.
+      run: test ! -e crates/betterlite-python/src/vector_search/seams.rs && cargo nextest run --locked -p betterlite-core -p betterlite-python --no-tests=fail -E 'test(/^api::vector_store_search::defaults::/) | test(/^vector_search::/)'
+    - id: route-tests
+      why: The refusal mapping is still there, or removing it broke the route and dispatch tests.
+      run: test -z "$(grep -rl refusal_entry crates/betterlite-core/src crates/betterlite-server/src)" && cargo nextest run --locked -p betterlite-server -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^dispatch::responses::/)'
+    - id: case-files
+      why: No emulated file-search case exists on this branch.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/responses-file-search)"
+oracle_cases:
+  - tools/oracle/cases/responses-file-search/emulated-search.yaml
+  - tools/oracle/cases/responses-file-search/emulated-search-failure.yaml
+  - tools/oracle/cases/responses-file-search/emulated-search-registry.yaml
+deviations: []
+out_of_scope:
+  - "aresponses_with_emulated_file_search, _run_vector_searches and the rest of litellm/responses/file_search/emulated_handler.py: B947. The interception, GatewayFollowUp and the absent-pair refusal: B10256. GatewayCreate over the route's Provider and the MCP ports: B140."
+  - "litellm.vector_stores.main asearch and search: B1064. The store registry and its config and database loading: B9998."
+  - "_authorize_response_file_search_vector_stores: the pre-call step on main (B8800) already runs it."
+  - "The wheel's file-search pair: B7841."
+pitfalls:
+  - "A store loaded from config has no top-level litellm_credential_name, so get_credentials_for_vector_store answers {} for it and its search keeps the global OPENAI_API_KEY; only a database store with a credential name changes the key."
+  - "Both model calls carry `use_chat_completions_api` true and the litellm_file_search function tool in place of the file_search tool, so the nested create never re-enters the file-search arm; keep that kwarg in what GatewayFollowUp forwards."
+  - "Holding B9998's std RwLock guard across the search's await makes the future not Send, and the route needs a Send future."
+  - "The gate counts a moved file twice (git diff --numstat --no-renames), so the seams move costs about twice its lines."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
