@@ -50,10 +50,9 @@ fn create_request(
 fn database_is_built_from_the_writer_store() {
     let state = write_state(Some(PostgresStore { pool: None }));
     let database = state.database().expect("the writer store's database");
-    assert!(
-        database.client.is_some(),
-        "the writer store becomes both the reader and the writer client"
-    );
+    database
+        .client
+        .expect("the writer store becomes both the reader and the writer client");
 }
 
 #[tokio::test]
@@ -101,11 +100,9 @@ async fn missing_store_answers_database_not_connected() {
     );
 }
 
-#[tokio::test]
-async fn validation_answers_before_the_store_is_read() {
-    let state = write_state(None);
+async fn blank_name_before_store(state: &Arc<GroupWriteState>) {
     let blank = create_route(
-        State(Arc::clone(&state)),
+        State(Arc::clone(state)),
         Json(create_request("   ", None, Some(vec!["d1"]))),
     )
     .await;
@@ -114,8 +111,11 @@ async fn validation_answers_before_the_store_is_read() {
         text_of(blank).await,
         r#"{"detail":{"error":"access_group is required and cannot be empty"}}"#
     );
+}
+
+async fn empty_selection_before_store(state: &Arc<GroupWriteState>) {
     let empty = create_route(
-        State(Arc::clone(&state)),
+        State(Arc::clone(state)),
         Json(create_request("g", Some(Vec::new()), Some(Vec::new()))),
     )
     .await;
@@ -124,8 +124,11 @@ async fn validation_answers_before_the_store_is_read() {
         text_of(empty).await,
         r#"{"detail":{"error":"Either model_names or model_ids must be provided and non-empty"}}"#
     );
+}
+
+async fn missing_names_before_store(state: &Arc<GroupWriteState>) {
     let missing = create_route(
-        State(Arc::clone(&state)),
+        State(Arc::clone(state)),
         Json(create_request("g", Some(vec!["alpha"]), None)),
     )
     .await;
@@ -134,8 +137,11 @@ async fn validation_answers_before_the_store_is_read() {
         text_of(missing).await,
         r#"{"detail":{"error":"Model(s) not found: alpha"}}"#
     );
+}
+
+async fn update_without_lists_before_store(state: &Arc<GroupWriteState>) {
     let update = update_route(
-        State(state),
+        State(Arc::clone(state)),
         Path("alpha".to_owned()),
         Json(UpdateModelGroupRequest {
             model_names: None,
@@ -148,4 +154,13 @@ async fn validation_answers_before_the_store_is_read() {
         text_of(update).await,
         r#"{"detail":{"error":"Database not connected."}}"#
     );
+}
+
+#[tokio::test]
+async fn validation_answers_before_the_store_is_read() {
+    let state = write_state(None);
+    blank_name_before_store(&state).await;
+    empty_selection_before_store(&state).await;
+    missing_names_before_store(&state).await;
+    update_without_lists_before_store(&state).await;
 }

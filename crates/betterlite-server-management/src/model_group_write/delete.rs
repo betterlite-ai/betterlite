@@ -1,10 +1,10 @@
+use super::deployment_writes::strip_group;
 use super::existence::require_existing;
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::GroupReload;
 use super::types::DeleteModelGroupResponse;
 use super::verify::reload_and_verify;
 use crate::model_group_data::budgets::delete_group_budget_row;
-use crate::model_group_data::deployments::{GroupChange, update_deployment_group};
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
 use crate::model_group_data::ports::{GroupDatabase, ModelAccessGroupCache};
 use axum::http::StatusCode;
@@ -19,15 +19,15 @@ where
     Cache: ModelAccessGroupCache + ?Sized,
     Reload: GroupReload + ?Sized,
 {
-    let Some(database) = database else {
+    let Some(connected) = database else {
         return Err(WriteFailure::Answer(HttpFailure {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "Database not connected.".to_owned(),
         }));
     };
     tracing::debug!("Deleting access group: {}", access_group);
-    require_existing(access_group, database).await?;
-    delete_inner(access_group, database, cache, reload)
+    require_existing(access_group, connected).await?;
+    delete_inner(access_group, connected, cache, reload)
         .await
         .map_err(|error| operation_error(Operation::Delete, access_group, error))
 }
@@ -43,18 +43,7 @@ where
     Reload: GroupReload + ?Sized,
 {
     let deployments = database.deployment_find_many(None).await?;
-    let mut removed = Vec::new();
-    for deployment in &deployments {
-        let pair = update_deployment_group(
-            &deployment.model_id,
-            deployment.model_info.as_ref(),
-            access_group,
-            GroupChange::Remove,
-            database,
-        )
-        .await?;
-        removed.extend(pair);
-    }
+    let removed = strip_group(&deployments, access_group, database).await?;
     let models_updated = removed.len();
     delete_group_budget_row(access_group, database, cache).await?;
     reload_and_verify(reload, access_group, &removed).await?;

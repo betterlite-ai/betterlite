@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, VecDeque};
+use std::future::{Future, ready};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -46,10 +47,11 @@ impl RecordingCache {
 }
 
 impl ModelAccessGroupCache for RecordingCache {
-    async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
+    fn evict_group_cache_keys(&self, cache_keys: &[String]) -> impl Future<Output = ()> + Send {
         for key in cache_keys {
             self.operations.record(format!("evict:{key}"));
         }
+        ready(())
     }
 }
 
@@ -84,9 +86,9 @@ impl GroupReload for ScriptedReload {
         self.live_before.clone()
     }
 
-    async fn clear_cache(&self) -> ReconcileOutcome {
+    fn clear_cache(&self) -> impl Future<Output = ReconcileOutcome> + Send {
         self.operations.record("clear_cache".to_owned());
-        self.outcome.clone()
+        ready(self.outcome.clone())
     }
 }
 
@@ -114,12 +116,14 @@ impl NamesSource {
 
 impl ModelNameSource for NamesSource {
     fn model_names(&self) -> Result<Option<Vec<String>>, GroupDataError> {
-        match &self.failure {
-            Some(message) => Err(GroupDataError::Runtime {
-                message: message.clone(),
-            }),
-            None => Ok(self.names.clone()),
-        }
+        self.failure.as_ref().map_or_else(
+            || Ok(self.names.clone()),
+            |message| {
+                Err(GroupDataError::Runtime {
+                    message: message.clone(),
+                })
+            },
+        )
     }
 }
 
@@ -212,12 +216,12 @@ impl LogBuffer {
 }
 
 impl io::Write for LogBuffer {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

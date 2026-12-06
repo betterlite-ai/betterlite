@@ -27,7 +27,7 @@ impl Operation {
         }
     }
 }
-fn internal_failure(message: String) -> WriteFailure {
+const fn internal_failure(message: String) -> WriteFailure {
     WriteFailure::Answer(HttpFailure {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message,
@@ -41,7 +41,11 @@ pub(crate) fn operation_error(
 ) -> WriteFailure {
     match error {
         GroupDataError::Http(failure) => WriteFailure::Answer(failure),
-        other => {
+        other @ GroupDataError::ValueError { .. }
+        | other @ GroupDataError::Runtime { .. }
+        | other @ GroupDataError::Database(_)
+        | other @ GroupDataError::Catalog(_)
+        | other @ GroupDataError::Row(_) => {
             tracing::error!(
                 "Error {} access group '{}': {}",
                 operation.gerund(),
@@ -57,6 +61,12 @@ pub(crate) fn operation_error(
 pub(crate) fn existence_error(error: GroupDataError) -> WriteFailure {
     match error {
         GroupDataError::Http(failure) => WriteFailure::Answer(failure),
-        other => internal_failure(format!("Failed to check access group existence: {other}")),
+        other @ GroupDataError::ValueError { .. }
+        | other @ GroupDataError::Runtime { .. }
+        | other @ GroupDataError::Database(_)
+        | other @ GroupDataError::Catalog(_)
+        | other @ GroupDataError::Row(_) => {
+            internal_failure(format!("Failed to check access group existence: {other}"))
+        }
     }
 }

@@ -6,6 +6,7 @@ use super::support::{
     NamesSource, ScriptedReload, access_groups, answer, capture_logs, name_check, names,
     tagged_info, update_request,
 };
+use crate::model_group_write::types::NewModelGroupResponse;
 use crate::model_group_write::update::{merge_pairs, update_access_group};
 
 const SEED: &str = r#"
@@ -31,6 +32,41 @@ INSERT INTO "LiteLLM_ProxyModelTable"
            ('d2', 'beta', '{}', '["not-a-mapping"]', 'seed', 'seed'),
            ('d3', 'gamma', '{}', NULL, 'seed', 'seed');
 "#;
+
+async fn assert_updated_group(fixture: &Fixture, response: &NewModelGroupResponse) {
+    assert_eq!(response.access_group, "alpha");
+    assert_eq!(response.model_names, Some(names(&["beta"])));
+    assert_eq!(response.models_updated, 1);
+    let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), Vec::<String>::new());
+    assert_eq!(access_groups(&rows[1]), names(&["alpha"]));
+    assert_eq!(access_groups(&rows[2]), Vec::<String>::new());
+}
+
+fn merged_pairs_replace_in_place() {
+    let first = tagged_info("first");
+    let second = tagged_info("second");
+    let old = tagged_info("old");
+    let merged = merge_pairs(
+        &[
+            ("d1".to_owned(), first.clone()),
+            ("d3".to_owned(), old.clone()),
+        ],
+        &[
+            ("d1".to_owned(), second.clone()),
+            ("d2".to_owned(), first.clone()),
+        ],
+    );
+    assert_eq!(
+        merged,
+        vec![
+            ("d1".to_owned(), second),
+            ("d3".to_owned(), old),
+            ("d2".to_owned(), first),
+        ],
+        "an updated pair replaces its stripped pair in place and a new one appends"
+    );
+}
 
 #[tokio::test]
 async fn update_missing_before_model_validation() {
@@ -80,9 +116,6 @@ async fn update_strip_then_tag() {
             .contains("Updating access group: alpha with models:"),
         "the handler logs the group name and the requested models"
     );
-    assert_eq!(response.access_group, "alpha");
-    assert_eq!(response.model_names, Some(names(&["beta"])));
-    assert_eq!(response.models_updated, 1);
     assert_eq!(
         fixture.operations().list(),
         names(&[
@@ -95,10 +128,7 @@ async fn update_strip_then_tag() {
             "clear_cache",
         ])
     );
-    let rows = fixture.rows().await;
-    assert_eq!(access_groups(&rows[0]), Vec::<String>::new());
-    assert_eq!(access_groups(&rows[1]), names(&["alpha"]));
-    assert_eq!(access_groups(&rows[2]), Vec::<String>::new());
+    assert_updated_group(&fixture, &response).await;
     drop(database);
     fixture.teardown().await;
 }
@@ -178,28 +208,7 @@ async fn unreadable_unrelated_row() {
 
 #[tokio::test]
 async fn update_verdict_pair_merge() {
-    let first = tagged_info("first");
-    let second = tagged_info("second");
-    let old = tagged_info("old");
-    let merged = merge_pairs(
-        &[
-            ("d1".to_owned(), first.clone()),
-            ("d3".to_owned(), old.clone()),
-        ],
-        &[
-            ("d1".to_owned(), second.clone()),
-            ("d2".to_owned(), first.clone()),
-        ],
-    );
-    assert_eq!(
-        merged,
-        vec![
-            ("d1".to_owned(), second),
-            ("d3".to_owned(), old),
-            ("d2".to_owned(), first),
-        ],
-        "an updated pair replaces its stripped pair in place and a new one appends"
-    );
+    merged_pairs_replace_in_place();
     let fixture = Fixture::seeded(TWO_TAGGED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &["d1", "d2", "d3"], None, Some(&[]));

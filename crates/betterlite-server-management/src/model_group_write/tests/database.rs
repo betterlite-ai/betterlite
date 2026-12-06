@@ -1,6 +1,7 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use crate::model_group_data::errors::GroupDataError;
 use crate::model_group_data::ports::{
@@ -23,7 +24,7 @@ pub(crate) struct RecordingDatabase<'db> {
     pub(crate) budget_delete_failures: &'db Failures,
 }
 
-fn by_model_id(left: &DeploymentRow, right: &DeploymentRow) -> std::cmp::Ordering {
+fn by_model_id(left: &DeploymentRow, right: &DeploymentRow) -> Ordering {
     left.model_id.cmp(&right.model_id)
 }
 
@@ -33,7 +34,7 @@ impl RecordingDatabase<'_> {
         if let Some(message) = self.all_read_failures.pop() {
             return Err(runtime(message));
         }
-        let first = self.reads.fetch_add(1, Ordering::SeqCst) == 0;
+        let first = self.reads.fetch_add(1, AtomicOrdering::SeqCst) == 0;
         let mut rows = GroupDatabase::deployment_find_many(&self.inner, None).await?;
         if first {
             rows.retain(|row| !self.hidden.contains(&row.model_id));
@@ -48,10 +49,10 @@ impl GroupDatabase for RecordingDatabase<'_> {
         &self,
         model_names: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<DeploymentRow>, GroupDataError>> + Send {
-        let recorded = match model_names {
-            None => "deployments_read".to_owned(),
-            Some(names) => format!("deployments_read_names:{}", names.join(",")),
-        };
+        let recorded = model_names.map_or_else(
+            || "deployments_read".to_owned(),
+            |names| format!("deployments_read_names:{}", names.join(",")),
+        );
         self.operations.record(recorded);
         async move {
             match model_names {

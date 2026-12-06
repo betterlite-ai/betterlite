@@ -24,6 +24,38 @@ INSERT INTO "LiteLLM_ProxyModelTable"
            ('d2', 'beta', '{}', '["not-a-mapping"]', 'seed', 'seed');
 "#;
 
+async fn update_existence_refusal(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
+    let update = update_access_group(
+        "alpha",
+        &update_request(None, Some(&["d1"])),
+        Some(database),
+        name_check(None),
+        reload,
+    )
+    .await
+    .expect_err("the failing existence read");
+    let refusal = answer(update);
+    assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        refusal.message,
+        "Failed to check access group existence: existence read failed"
+    );
+}
+
+async fn delete_existence_refusal(
+    database: &RecordingDatabase<'_>,
+    cache: &RecordingCache,
+    reload: &ScriptedReload,
+) {
+    let delete = delete_access_group("alpha", Some(database), cache, reload)
+        .await
+        .expect_err("the failing existence read");
+    assert_eq!(
+        answer(delete).message,
+        "Failed to check access group existence: existence read failed"
+    );
+}
+
 #[tokio::test]
 async fn existence_exception_mapping() {
     let fixture = Fixture::seeded(TAGGED).await;
@@ -32,30 +64,9 @@ async fn existence_exception_mapping() {
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let (logs, guard) = capture_logs(Level::ERROR);
     fixture.fail_next_all_read("existence read failed");
-    let update = update_access_group(
-        "alpha",
-        &update_request(None, Some(&["d1"])),
-        Some(&database),
-        name_check(None),
-        &reload,
-    )
-    .await
-    .expect_err("the failing existence read");
-    let update_refusal = answer(update);
-    assert_eq!(update_refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        update_refusal.message,
-        "Failed to check access group existence: existence read failed"
-    );
+    update_existence_refusal(&database, &reload).await;
     fixture.fail_next_all_read("existence read failed");
-    let delete = delete_access_group("alpha", Some(&database), &cache, &reload)
-        .await
-        .expect_err("the failing existence read");
-    let delete_refusal = answer(delete);
-    assert_eq!(
-        delete_refusal.message,
-        "Failed to check access group existence: existence read failed"
-    );
+    delete_existence_refusal(&database, &cache, &reload).await;
     assert_eq!(
         fixture.operations().list(),
         names(&["deployments_read", "deployments_read"]),
@@ -71,90 +82,148 @@ async fn existence_exception_mapping() {
     fixture.teardown().await;
 }
 
-#[tokio::test]
-async fn operation_exception_mapping() {
-    let create_fixture = Fixture::seeded(UNREADABLE).await;
-    let create_database = create_fixture.database();
-    let create_reload = ScriptedReload::new(create_fixture.operations(), &[], None, None);
-    let (create_logs, create_guard) = capture_logs(Level::ERROR);
+async fn create_unreadable_row_refusal() {
+    let fixture = Fixture::seeded(UNREADABLE).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let (logs, guard) = capture_logs(Level::ERROR);
     let create = create_model_group(
         &new_request("new-group", None, Some(&["d1"])),
-        Some(&create_database),
+        Some(&database),
         name_check(None),
-        &create_reload,
+        &reload,
     )
     .await
     .expect_err("the unreadable discovery row");
-    drop(create_guard);
-    let create_refusal = answer(create);
-    assert_eq!(create_refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+    drop(guard);
+    let refusal = answer(create);
+    assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        create_refusal.message,
+        refusal.message,
         "Failed to create access group: model_info for deployment d2 is not a JSON object"
     );
-    assert!(create_logs.contents().contains(
+    assert!(logs.contents().contains(
         "Error creating access group 'new-group': model_info for deployment d2 is not a JSON object"
     ));
+    drop(database);
+    fixture.teardown().await;
+}
 
-    let update_fixture = Fixture::seeded(TAGGED).await;
-    let update_database = update_fixture.database();
-    let update_reload = ScriptedReload::new(update_fixture.operations(), &[], None, None);
-    update_fixture.fail_next_write("write failed");
-    let (update_logs, update_guard) = capture_logs(Level::ERROR);
+async fn update_write_failure_refusal() {
+    let fixture = Fixture::seeded(TAGGED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    fixture.fail_next_write("write failed");
+    let (logs, guard) = capture_logs(Level::ERROR);
     let update = update_access_group(
         "alpha",
         &update_request(None, Some(&["d1"])),
-        Some(&update_database),
+        Some(&database),
         name_check(None),
-        &update_reload,
+        &reload,
     )
     .await
     .expect_err("the failing strip write");
-    drop(update_guard);
-    let update_refusal = answer(update);
-    assert_eq!(update_refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+    drop(guard);
+    let refusal = answer(update);
+    assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        update_refusal.message,
+        refusal.message,
         "Failed to update access group: write failed"
     );
     assert!(
-        update_logs
-            .contents()
+        logs.contents()
             .contains("Error updating access group 'alpha': write failed")
     );
+    drop(database);
+    fixture.teardown().await;
+}
 
-    let mut delete_fixture = Fixture::seeded(UNREADABLE).await;
-    delete_fixture.hide("d2");
-    let delete_database = delete_fixture.database();
-    let delete_cache = RecordingCache::new(delete_fixture.operations());
-    let delete_reload = ScriptedReload::new(delete_fixture.operations(), &[], None, None);
-    let (delete_logs, delete_guard) = capture_logs(Level::ERROR);
-    let delete = delete_access_group(
-        "alpha",
-        Some(&delete_database),
-        &delete_cache,
-        &delete_reload,
-    )
-    .await
-    .expect_err("the unreadable strip row");
-    drop(delete_guard);
-    let delete_refusal = answer(delete);
-    assert_eq!(delete_refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+async fn delete_unreadable_row_refusal() {
+    let mut fixture = Fixture::seeded(UNREADABLE).await;
+    fixture.hide("d2");
+    let database = fixture.database();
+    let cache = RecordingCache::new(fixture.operations());
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let (logs, guard) = capture_logs(Level::ERROR);
+    let delete = delete_access_group("alpha", Some(&database), &cache, &reload)
+        .await
+        .expect_err("the unreadable strip row");
+    drop(guard);
+    let refusal = answer(delete);
+    assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        delete_refusal.message,
+        refusal.message,
         "Failed to delete access group: model_info for deployment d2 is not a readable JSON object; refusing to rewrite it"
     );
     assert!(
-        delete_logs
-            .contents()
+        logs.contents()
             .contains("Error deleting access group 'alpha': model_info for deployment d2 is not a readable JSON object; refusing to rewrite it")
     );
-    drop(create_database);
-    drop(update_database);
-    drop(delete_database);
-    create_fixture.teardown().await;
-    update_fixture.teardown().await;
-    delete_fixture.teardown().await;
+    drop(database);
+    fixture.teardown().await;
+}
+
+#[tokio::test]
+async fn operation_exception_mapping() {
+    create_unreadable_row_refusal().await;
+    update_write_failure_refusal().await;
+    delete_unreadable_row_refusal().await;
+}
+
+async fn router_failures_escape_before_try(
+    database: &RecordingDatabase<'_>,
+    source: &NamesSource,
+    reload: &ScriptedReload,
+) {
+    let create = create_model_group(
+        &new_request("g", Some(&["alpha"]), None),
+        Some(database),
+        name_check(Some(source)),
+        reload,
+    )
+    .await
+    .expect_err("the failing router read");
+    assert_eq!(escaped(create), "router read failed");
+    let no_database_target: Option<&RecordingDatabase<'_>> = None;
+    let no_database = create_model_group(
+        &new_request("g", Some(&["alpha"]), None),
+        no_database_target,
+        name_check(Some(source)),
+        reload,
+    )
+    .await
+    .expect_err("the names check precedes the database check");
+    assert_eq!(escaped(no_database), "router read failed");
+    let blank = create_model_group(
+        &new_request("", Some(&["alpha"]), None),
+        Some(database),
+        name_check(Some(source)),
+        reload,
+    )
+    .await
+    .expect_err("the blank name precedes the names check");
+    assert_eq!(
+        answer(blank).message,
+        "access_group is required and cannot be empty"
+    );
+}
+
+async fn update_failure_escapes_after_existence(
+    database: &RecordingDatabase<'_>,
+    source: &NamesSource,
+    reload: &ScriptedReload,
+) {
+    let update = update_access_group(
+        "alpha",
+        &update_request(Some(&["beta"]), None),
+        Some(database),
+        name_check(Some(source)),
+        reload,
+    )
+    .await
+    .expect_err("the failing router read");
+    assert_eq!(escaped(update), "router read failed");
 }
 
 #[tokio::test]
@@ -164,47 +233,8 @@ async fn pre_try_failures_escape() {
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let source = NamesSource::failing("router read failed");
     let (logs, guard) = capture_logs(Level::ERROR);
-    let create = create_model_group(
-        &new_request("g", Some(&["alpha"]), None),
-        Some(&database),
-        name_check(Some(&source)),
-        &reload,
-    )
-    .await
-    .expect_err("the failing router read");
-    assert_eq!(escaped(create), "router read failed");
-    let no_database_target: Option<&RecordingDatabase<'_>> = None;
-    let no_database = create_model_group(
-        &new_request("g", Some(&["alpha"]), None),
-        no_database_target,
-        name_check(Some(&source)),
-        &reload,
-    )
-    .await
-    .expect_err("the names check precedes the database check");
-    assert_eq!(escaped(no_database), "router read failed");
-    let blank = create_model_group(
-        &new_request("", Some(&["alpha"]), None),
-        Some(&database),
-        name_check(Some(&source)),
-        &reload,
-    )
-    .await
-    .expect_err("the blank name precedes the names check");
-    assert_eq!(
-        answer(blank).message,
-        "access_group is required and cannot be empty"
-    );
-    let update = update_access_group(
-        "alpha",
-        &update_request(Some(&["beta"]), None),
-        Some(&database),
-        name_check(Some(&source)),
-        &reload,
-    )
-    .await
-    .expect_err("the failing router read");
-    assert_eq!(escaped(update), "router read failed");
+    router_failures_escape_before_try(&database, &source, &reload).await;
+    update_failure_escapes_after_existence(&database, &source, &reload).await;
     assert_eq!(
         fixture.operations().list(),
         names(&["deployments_read"]),

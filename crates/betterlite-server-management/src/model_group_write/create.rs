@@ -1,9 +1,9 @@
+use super::deployment_writes::tag_selection;
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupRequest, NewModelGroupResponse};
 use super::verify::reload_and_verify;
-use crate::model_group_data::deployments::{DeploymentSelection, tag_deployments};
 use crate::model_group_data::discovery::get_all_access_groups_from_db;
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
 use crate::model_group_data::ports::GroupDatabase;
@@ -24,13 +24,13 @@ where
         request.model_names
     );
     let selection = validate_request(request, names).await?;
-    let Some(database) = database else {
+    let Some(connected) = database else {
         return Err(WriteFailure::Answer(HttpFailure {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "Database not connected. Cannot create access group.".to_owned(),
         }));
     };
-    create_inner(request, selection, database, reload)
+    create_inner(request, selection, connected, reload)
         .await
         .map_err(|error| operation_error(Operation::Create, &request.access_group, error))
 }
@@ -61,15 +61,12 @@ async fn validate_request(
         message: format!("Model(s) not found: {}", missing.join(", ")),
     }))
 }
-async fn create_inner<Database, Reload>(
+async fn ensure_new_group<Database>(
     request: &NewModelGroupRequest,
-    selection: Selection,
     database: &Database,
-    reload: &Reload,
-) -> Result<NewModelGroupResponse, GroupDataError>
+) -> Result<(), GroupDataError>
 where
     Database: GroupDatabase + ?Sized,
-    Reload: GroupReload + ?Sized,
 {
     let existing = get_all_access_groups_from_db(database).await?;
     if existing.contains_key(&request.access_group) {
@@ -81,26 +78,27 @@ where
             ),
         }));
     }
-    let tagged = match selection {
-        Selection::Ids => {
-            let ids = request.model_ids.as_deref().unwrap_or_default();
-            tag_deployments(
-                DeploymentSelection::ByIds(ids),
-                &request.access_group,
-                database,
-            )
-            .await?
-        }
-        Selection::Names => {
-            let model_names = request.model_names.as_deref().unwrap_or_default();
-            tag_deployments(
-                DeploymentSelection::ByNames(model_names),
-                &request.access_group,
-                database,
-            )
-            .await?
-        }
-    };
+    Ok(())
+}
+async fn create_inner<Database, Reload>(
+    request: &NewModelGroupRequest,
+    selection: Selection,
+    database: &Database,
+    reload: &Reload,
+) -> Result<NewModelGroupResponse, GroupDataError>
+where
+    Database: GroupDatabase + ?Sized,
+    Reload: GroupReload + ?Sized,
+{
+    ensure_new_group(request, database).await?;
+    let tagged = tag_selection(
+        selection,
+        request.model_names.as_deref(),
+        request.model_ids.as_deref(),
+        &request.access_group,
+        database,
+    )
+    .await?;
     let models_updated = tagged.len();
     reload_and_verify(reload, &request.access_group, &tagged).await?;
     tracing::info!(

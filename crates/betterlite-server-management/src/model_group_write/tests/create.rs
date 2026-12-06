@@ -25,16 +25,16 @@ INSERT INTO "LiteLLM_ProxyModelTable"
            ('d2', 'beta', '{}', NULL, 'seed', 'seed');
 "#;
 
-#[tokio::test]
-async fn create_name_whitespace() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+async fn blank_name_refusal(
+    fixture: &Fixture,
+    database: &RecordingDatabase<'_>,
+    reload: &ScriptedReload,
+) {
     let blank = create_model_group(
         &new_request("   ", None, Some(&["d2"])),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the blank name");
@@ -45,6 +45,14 @@ async fn create_name_whitespace() {
         "access_group is required and cannot be empty"
     );
     assert!(fixture.operations().list().is_empty());
+}
+
+#[tokio::test]
+async fn create_name_whitespace() {
+    let fixture = Fixture::seeded(SEED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    blank_name_refusal(&fixture, &database, &reload).await;
     let (logs, guard) = capture_logs(Level::DEBUG);
     let kept = create_model_group(
         &new_request(" kept ", None, Some(&["d2"])),
@@ -79,43 +87,40 @@ async fn create_name_whitespace() {
     fixture.teardown().await;
 }
 
-#[tokio::test]
-async fn selection_defaults_and_id_precedence() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
-    // ids win over names, so no router name check runs even though "alpha" would also be valid
+async fn both_selection(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
     let both = create_model_group(
         &new_request("both", Some(&["alpha"]), Some(&["d2"])),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect("the id-selected group");
     assert_eq!(both.model_names, Some(names(&["alpha"])));
     assert_eq!(both.model_ids, Some(names(&["d2"])));
     assert_eq!(both.models_updated, 1);
+}
+
+async fn by_name_selection(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
     let source = NamesSource::with_names(&["alpha", "gamma"]);
     let by_name = create_model_group(
         &new_request("names-only", Some(&["gamma"]), None),
-        Some(&database),
+        Some(database),
         name_check(Some(&source)),
-        &reload,
+        reload,
     )
     .await
     .expect("the name-selected group");
     assert_eq!(by_name.model_ids, None);
     assert_eq!(by_name.models_updated, 1);
-    let rows = fixture.rows().await;
-    assert_eq!(access_groups(&rows[0]), names(&["alpha"]));
-    assert_eq!(access_groups(&rows[1]), names(&["both"]));
-    assert_eq!(access_groups(&rows[2]), names(&["names-only"]));
+}
+
+async fn empty_selection_refusals(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
     let empty = create_model_group(
         &new_request("empty", Some(&[]), Some(&[])),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the empty selection");
@@ -126,37 +131,52 @@ async fn selection_defaults_and_id_precedence() {
     let update = update_access_group(
         "alpha",
         &update_request(Some(&[]), Some(&[])),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the empty update selection");
     assert_eq!(answer(update).status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn selection_defaults_and_id_precedence() {
+    let fixture = Fixture::seeded(SEED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    // ids win over names, so no router name check runs even though "alpha" would also be valid
+    both_selection(&database, &reload).await;
+    by_name_selection(&database, &reload).await;
+    let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), names(&["alpha"]));
+    assert_eq!(access_groups(&rows[1]), names(&["both"]));
+    assert_eq!(access_groups(&rows[2]), names(&["names-only"]));
+    empty_selection_refusals(&database, &reload).await;
     drop(database);
     fixture.teardown().await;
 }
 
-#[tokio::test]
-async fn missing_names_in_order() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
-    let partial = NamesSource::with_names(&["alpha"]);
+async fn missing_name_refusals(
+    fixture: &Fixture,
+    database: &RecordingDatabase<'_>,
+    source: &NamesSource,
+    reload: &ScriptedReload,
+) {
     let create = create_model_group(
         &new_request("g", Some(&["zeta", "alpha", "zeta"]), None),
-        Some(&database),
-        name_check(Some(&partial)),
-        &reload,
+        Some(database),
+        name_check(Some(source)),
+        reload,
     )
     .await
     .expect_err("the missing names");
     assert_eq!(answer(create).message, "Model(s) not found: zeta, zeta");
     let absent = create_model_group(
         &new_request("g", Some(&["zeta", "alpha", "zeta"]), None),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("no router reports every name missing");
@@ -165,6 +185,15 @@ async fn missing_names_in_order() {
         "Model(s) not found: zeta, alpha, zeta"
     );
     assert!(fixture.operations().list().is_empty());
+}
+
+#[tokio::test]
+async fn missing_names_in_order() {
+    let fixture = Fixture::seeded(SEED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    let partial = NamesSource::with_names(&["alpha"]);
+    missing_name_refusals(&fixture, &database, &partial, &reload).await;
     let update = update_access_group(
         "alpha",
         &update_request(Some(&["zeta", "alpha", "zeta"]), None),
@@ -184,17 +213,12 @@ async fn missing_names_in_order() {
     fixture.teardown().await;
 }
 
-#[tokio::test]
-async fn create_update_validation_precedence() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
-    let missing_database: Option<&RecordingDatabase<'_>> = None;
+async fn blank_name_with_database(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
     let blank_id = create_model_group(
         &new_request("", None, Some(&["d2"])),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the blank name");
@@ -202,11 +226,15 @@ async fn create_update_validation_precedence() {
         answer(blank_id).message,
         "access_group is required and cannot be empty"
     );
+}
+
+async fn empty_selection_before_database(reload: &ScriptedReload) {
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let empty_selection = create_model_group(
         &new_request("g", Some(&[]), Some(&[])),
         missing_database,
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the selection before the database");
@@ -214,11 +242,15 @@ async fn create_update_validation_precedence() {
         answer(empty_selection).message,
         "Either model_names or model_ids must be provided and non-empty"
     );
+}
+
+async fn blank_name_before_database(reload: &ScriptedReload) {
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let blank_name = create_model_group(
         &new_request(" ", Some(&["alpha"]), None),
         missing_database,
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the name before the database");
@@ -226,21 +258,29 @@ async fn create_update_validation_precedence() {
         answer(blank_name).message,
         "access_group is required and cannot be empty"
     );
+}
+
+async fn missing_names_before_database(reload: &ScriptedReload) {
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let no_names = NamesSource::with_names(&[]);
     let missing = create_model_group(
         &new_request("g", Some(&["alpha"]), None),
         missing_database,
         name_check(Some(&no_names)),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the names check before the database");
     assert_eq!(answer(missing).message, "Model(s) not found: alpha");
+}
+
+async fn missing_database_answer(reload: &ScriptedReload) {
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let no_database = create_model_group(
         &new_request("g", None, Some(&["d2"])),
         missing_database,
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the missing database");
@@ -248,22 +288,29 @@ async fn create_update_validation_precedence() {
         answer(no_database).message,
         "Database not connected. Cannot create access group."
     );
+}
+
+async fn update_database_check_first(reload: &ScriptedReload) {
+    let missing_database: Option<&RecordingDatabase<'_>> = None;
     let update = update_access_group(
         "g",
         &update_request(None, None),
         missing_database,
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the update database check comes first");
     assert_eq!(answer(update).message, "Database not connected.");
+}
+
+async fn update_selection_check(database: &RecordingDatabase<'_>, reload: &ScriptedReload) {
     let update_selection = update_access_group(
         "alpha",
         &update_request(None, None),
-        Some(&database),
+        Some(database),
         name_check(None),
-        &reload,
+        reload,
     )
     .await
     .expect_err("the update selection");
@@ -271,6 +318,20 @@ async fn create_update_validation_precedence() {
         answer(update_selection).message,
         "Either model_names or model_ids must be provided and non-empty"
     );
+}
+
+#[tokio::test]
+async fn create_update_validation_precedence() {
+    let fixture = Fixture::seeded(SEED).await;
+    let database = fixture.database();
+    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
+    blank_name_with_database(&database, &reload).await;
+    empty_selection_before_database(&reload).await;
+    blank_name_before_database(&reload).await;
+    missing_names_before_database(&reload).await;
+    missing_database_answer(&reload).await;
+    update_database_check_first(&reload).await;
+    update_selection_check(&database, &reload).await;
     drop(database);
     fixture.teardown().await;
 }

@@ -14,7 +14,6 @@ use betterlite_server_management::model_group_write::types::{
     NewModelGroupRequest, UpdateModelGroupRequest,
 };
 use betterlite_server_management::model_group_write::update::update_access_group;
-use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -104,62 +103,60 @@ async fn answer(call: &Call) -> HelperResult {
             .map(|source: &RouterNames| -> &dyn ModelNameSource { source }),
         read_through: None,
     };
-    let reload = FakeReload {
-        journal,
-        router_present: call.router_model_names.is_some(),
-        database_present: call.database,
-        before: call.live_before.iter().cloned().collect(),
-        outcome: ReconcileOutcome {
-            still_desired: call
-                .reload_still_desired
-                .as_ref()
-                .map(|ids| ids.iter().cloned().collect()),
-            live_after: call
-                .reload_live_after
-                .as_ref()
-                .map(|ids| ids.iter().cloned().collect()),
-        },
-    };
+    let reload = FakeReload::from_call(call, journal);
     let database_handle = call.database.then_some(&database);
     let (status, body) = match call.function {
-        Function::Create => {
-            let request = NewModelGroupRequest {
-                access_group: call.access_group.clone(),
-                model_names: call.model_names.clone(),
-                model_ids: call.model_ids.clone(),
-            };
-            match create_model_group(&request, database_handle, names, &reload).await {
-                Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
-                Err(failure) => failure_answer(failure),
-            }
-        }
-        Function::Update => {
-            let request = UpdateModelGroupRequest {
-                model_names: call.model_names.clone(),
-                model_ids: call.model_ids.clone(),
-            };
-            match update_access_group(
-                &call.access_group,
-                &request,
-                database_handle,
-                names,
-                &reload,
-            )
-            .await
-            {
-                Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
-                Err(failure) => failure_answer(failure),
-            }
-        }
-        Function::Delete => {
-            match delete_access_group(&call.access_group, database_handle, &cache, &reload).await {
-                Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
-                Err(failure) => failure_answer(failure),
-            }
-        }
+        Function::Create => create_answer(call, database_handle, names, &reload).await,
+        Function::Update => update_answer(call, database_handle, names, &reload).await,
+        Function::Delete => delete_answer(call, database_handle, &cache, &reload).await,
     }?;
     let effects = database.effects();
     Ok(json!({"status": status, "body": body, "effects": effects}))
+}
+
+async fn create_answer(
+    call: &Call,
+    database: Option<&FakeDatabase>,
+    names: NameCheck<'_>,
+    reload: &FakeReload,
+) -> Result<(u16, Value), Box<HelperError>> {
+    let request = NewModelGroupRequest {
+        access_group: call.access_group.clone(),
+        model_names: call.model_names.clone(),
+        model_ids: call.model_ids.clone(),
+    };
+    match create_model_group(&request, database, names, reload).await {
+        Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
+        Err(failure) => failure_answer(failure),
+    }
+}
+
+async fn update_answer(
+    call: &Call,
+    database: Option<&FakeDatabase>,
+    names: NameCheck<'_>,
+    reload: &FakeReload,
+) -> Result<(u16, Value), Box<HelperError>> {
+    let request = UpdateModelGroupRequest {
+        model_names: call.model_names.clone(),
+        model_ids: call.model_ids.clone(),
+    };
+    match update_access_group(&call.access_group, &request, database, names, reload).await {
+        Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
+        Err(failure) => failure_answer(failure),
+    }
+}
+
+async fn delete_answer(
+    call: &Call,
+    database: Option<&FakeDatabase>,
+    cache: &FakeCache,
+    reload: &FakeReload,
+) -> Result<(u16, Value), Box<HelperError>> {
+    match delete_access_group(&call.access_group, database, cache, reload).await {
+        Ok(response) => Ok((200_u16, serde_json::to_value(response)?)),
+        Err(failure) => failure_answer(failure),
+    }
 }
 fn failure_answer(failure: WriteFailure) -> Result<(u16, Value), Box<HelperError>> {
     match failure {

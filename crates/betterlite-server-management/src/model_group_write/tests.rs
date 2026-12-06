@@ -21,7 +21,7 @@ use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use crate::model_group_data::ports::{BudgetInclude, GroupDatabase};
+use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
 use crate::model_group_data::store::PostgresGroupData;
 use crate::model_group_data::types::DeploymentRow;
 
@@ -60,7 +60,7 @@ async fn postgres_pool() -> (PostgresFixture, Pool) {
 
 // One provisioned Postgres database, the operation log every handler step writes to, and the failure queues the exception cases inject.
 pub(crate) struct Fixture {
-    fixture: PostgresFixture,
+    postgres: PostgresFixture,
     pool: Pool,
     store: PostgresStore,
     availability: Availability,
@@ -79,7 +79,7 @@ impl Fixture {
             pool: Some(pool.clone()),
         };
         Self {
-            fixture,
+            postgres: fixture,
             pool,
             store,
             availability: Availability::default(),
@@ -173,7 +173,7 @@ impl Fixture {
 
     pub(crate) async fn teardown(self) {
         self.pool.close();
-        self.fixture
+        self.postgres
             .close_async()
             .await
             .expect("the fixture teardown");

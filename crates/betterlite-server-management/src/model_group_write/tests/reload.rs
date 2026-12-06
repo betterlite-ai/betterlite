@@ -86,6 +86,15 @@ async fn reload_zero_changes() {
     fixture.teardown().await;
 }
 
+async fn created_row_survives(fixture: &Fixture) {
+    let rows = fixture.rows().await;
+    assert_eq!(
+        access_groups(&rows[0]),
+        names(&["alpha"]),
+        "the database write survives the verdict"
+    );
+}
+
 #[tokio::test]
 async fn degraded_reload_preserves_writes() {
     let fixture = Fixture::seeded(UNTAGGED).await;
@@ -117,12 +126,7 @@ async fn degraded_reload_preserves_writes() {
             "clear_cache",
         ])
     );
-    let rows = fixture.rows().await;
-    assert_eq!(
-        access_groups(&rows[0]),
-        names(&["alpha"]),
-        "the database write survives the verdict"
-    );
+    created_row_survives(&fixture).await;
     assert!(
         !logs.contents().contains("Successfully created"),
         "the success log waits for the verdict"

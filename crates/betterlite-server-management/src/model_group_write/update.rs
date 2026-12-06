@@ -1,12 +1,10 @@
+use super::deployment_writes::{strip_group, tag_selection};
 use super::existence::require_existing;
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupResponse, UpdateModelGroupRequest};
 use super::verify::reload_and_verify;
-use crate::model_group_data::deployments::{
-    DeploymentSelection, GroupChange, tag_deployments, update_deployment_group,
-};
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
 use crate::model_group_data::ports::GroupDatabase;
 use axum::http::StatusCode;
@@ -23,7 +21,7 @@ where
     Database: GroupDatabase + ?Sized,
     Reload: GroupReload + ?Sized,
 {
-    let Some(database) = database else {
+    let Some(connected) = database else {
         return Err(WriteFailure::Answer(HttpFailure {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "Database not connected.".to_owned(),
@@ -35,7 +33,7 @@ where
         request.model_names
     );
     let selection = selection_of(request.model_names.as_deref(), request.model_ids.as_deref())?;
-    require_existing(access_group, database).await?;
+    require_existing(access_group, connected).await?;
     if matches!(selection, Selection::Names) {
         let model_names = request.model_names.as_deref().unwrap_or_default();
         let missing = names
@@ -49,7 +47,7 @@ where
             }));
         }
     }
-    update_inner(access_group, request, selection, database, reload)
+    update_inner(access_group, request, selection, connected, reload)
         .await
         .map_err(|error| operation_error(Operation::Update, access_group, error))
 }
@@ -65,33 +63,15 @@ where
     Reload: GroupReload + ?Sized,
 {
     let deployments = database.deployment_find_many(None).await?;
-    let mut stripped = Vec::new();
-    for deployment in &deployments {
-        let pair = update_deployment_group(
-            &deployment.model_id,
-            deployment.model_info.as_ref(),
-            access_group,
-            GroupChange::Remove,
-            database,
-        )
-        .await?;
-        stripped.extend(pair);
-    }
-    let updated = match selection {
-        Selection::Ids => {
-            let ids = request.model_ids.as_deref().unwrap_or_default();
-            tag_deployments(DeploymentSelection::ByIds(ids), access_group, database).await?
-        }
-        Selection::Names => {
-            let model_names = request.model_names.as_deref().unwrap_or_default();
-            tag_deployments(
-                DeploymentSelection::ByNames(model_names),
-                access_group,
-                database,
-            )
-            .await?
-        }
-    };
+    let stripped = strip_group(&deployments, access_group, database).await?;
+    let updated = tag_selection(
+        selection,
+        request.model_names.as_deref(),
+        request.model_ids.as_deref(),
+        access_group,
+        database,
+    )
+    .await?;
     let models_updated = updated.len();
     let merged = merge_pairs(&stripped, &updated);
     reload_and_verify(reload, access_group, &merged).await?;

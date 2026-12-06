@@ -28,6 +28,7 @@ use betterlite_server_management::model_reload::cache::{
 use betterlite_server_management::model_reload::live_ids::live_model_ids_snapshot;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 const CREATE_PATH: &str = "/access_group/new";
@@ -80,11 +81,12 @@ struct AbsentAuthCache;
 impl ModelAccessGroupCache for AbsentAuthCache {
     // the debug line is the whole body until the auth cache is wired, and no test sets a subscriber on this crate
     #[cfg_attr(test, mutants::skip)]
-    async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
+    fn evict_group_cache_keys(&self, cache_keys: &[String]) -> impl Future<Output = ()> + Send {
         tracing::debug!(
             keys = ?cache_keys,
             "Access group cache keys evicted without a local auth cache"
         );
+        ready(())
     }
 }
 #[cfg_attr(test, mutants::skip)]

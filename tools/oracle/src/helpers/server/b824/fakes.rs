@@ -101,10 +101,10 @@ impl GroupDatabase for FakeDatabase {
         &self,
         model_names: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<DeploymentRow>, GroupDataError>> + Send {
-        let recorded = match model_names {
-            None => "deployments_read".to_owned(),
-            Some(names) => format!("deployments_read_names:{}", names.join(",")),
-        };
+        let recorded = model_names.map_or_else(
+            || "deployments_read".to_owned(),
+            |names| format!("deployments_read_names:{}", names.join(",")),
+        );
         record(&self.journal, recorded);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let rows = match model_names {
@@ -197,10 +197,11 @@ pub(super) struct FakeCache {
     pub(super) journal: Journal,
 }
 impl ModelAccessGroupCache for FakeCache {
-    async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
+    fn evict_group_cache_keys(&self, cache_keys: &[String]) -> impl Future<Output = ()> + Send {
         for key in cache_keys {
             record(&self.journal, format!("evict:{key}"));
         }
+        ready(())
     }
 }
 pub(super) struct RouterNames(pub(super) Vec<String>);
@@ -216,6 +217,27 @@ pub(super) struct FakeReload {
     pub(super) before: BTreeSet<String>,
     pub(super) outcome: ReconcileOutcome,
 }
+impl FakeReload {
+    pub(super) fn from_call(call: &Call, journal: Journal) -> Self {
+        Self {
+            journal,
+            router_present: call.router_model_names.is_some(),
+            database_present: call.database,
+            before: call.live_before.iter().cloned().collect(),
+            outcome: ReconcileOutcome {
+                still_desired: call
+                    .reload_still_desired
+                    .as_ref()
+                    .map(|ids| ids.iter().cloned().collect()),
+                live_after: call
+                    .reload_live_after
+                    .as_ref()
+                    .map(|ids| ids.iter().cloned().collect()),
+            },
+        }
+    }
+}
+
 impl GroupReload for FakeReload {
     fn live_model_ids(&self) -> BTreeSet<String> {
         if self.router_present {
@@ -223,11 +245,11 @@ impl GroupReload for FakeReload {
         }
         self.before.clone()
     }
-    async fn clear_cache(&self) -> ReconcileOutcome {
+    fn clear_cache(&self) -> impl Future<Output = ReconcileOutcome> + Send {
         if self.router_present && self.database_present {
             record(&self.journal, "clear_cache".to_owned());
-            return self.outcome.clone();
+            return ready(self.outcome.clone());
         }
-        ReconcileOutcome::default()
+        ready(ReconcileOutcome::default())
     }
 }

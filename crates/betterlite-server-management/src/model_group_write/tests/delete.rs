@@ -2,7 +2,9 @@ use axum::http::StatusCode;
 use tracing::Level;
 
 use super::Fixture;
-use super::support::{RecordingCache, ScriptedReload, access_groups, answer, capture_logs, names};
+use super::support::{
+    LogBuffer, RecordingCache, ScriptedReload, access_groups, answer, capture_logs, names,
+};
 use crate::model_group_write::delete::delete_access_group;
 
 const SHARED_BUDGET: &str = r#"
@@ -122,8 +124,7 @@ async fn degraded_delete_preserves_strips() {
     fixture.teardown().await;
 }
 
-#[tokio::test]
-async fn delete_shared_budget_survives() {
+async fn shared_budget_survives_link_delete() {
     let fixture = Fixture::seeded(SHARED_BUDGET).await;
     let database = fixture.database();
     let cache = RecordingCache::new(fixture.operations());
@@ -143,6 +144,11 @@ async fn delete_shared_budget_survives() {
         names(&["budget-1"]),
         "the shared budget row stays"
     );
+    drop(database);
+    fixture.teardown().await;
+}
+
+async fn budget_delete_without_link_row() {
     let other = Fixture::seeded(BETA_ONLY).await;
     let other_database = other.database();
     let other_cache = RecordingCache::new(other.operations());
@@ -169,10 +175,29 @@ async fn delete_shared_budget_survives() {
             .await,
         names(&["budget-2"])
     );
-    drop(database);
     drop(other_database);
-    fixture.teardown().await;
     other.teardown().await;
+}
+
+#[tokio::test]
+async fn delete_shared_budget_survives() {
+    shared_budget_survives_link_delete().await;
+    budget_delete_without_link_row().await;
+}
+
+async fn assert_budget_failure_state(fixture: &Fixture, logs: &LogBuffer) {
+    let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), Vec::<String>::new());
+    assert_eq!(access_groups(&rows[1]), Vec::<String>::new());
+    assert_eq!(
+        fixture.budget_groups().await,
+        names(&["alpha"]),
+        "the link row survives because the injected delete failed"
+    );
+    assert!(
+        logs.contents()
+            .contains("Error deleting access group 'alpha': budget delete failed")
+    );
 }
 
 #[tokio::test]
@@ -204,18 +229,7 @@ async fn delete_budget_failure_keeps_strips() {
         ]),
         "no eviction, snapshot or reload runs after the budget failure"
     );
-    let rows = fixture.rows().await;
-    assert_eq!(access_groups(&rows[0]), Vec::<String>::new());
-    assert_eq!(access_groups(&rows[1]), Vec::<String>::new());
-    assert_eq!(
-        fixture.budget_groups().await,
-        names(&["alpha"]),
-        "the link row survives because the injected delete failed"
-    );
-    assert!(
-        logs.contents()
-            .contains("Error deleting access group 'alpha': budget delete failed")
-    );
+    assert_budget_failure_state(&fixture, &logs).await;
     drop(database);
     fixture.teardown().await;
 }
@@ -235,14 +249,10 @@ async fn delete_response() {
         response.message,
         "Access group 'alpha' deleted successfully"
     );
-    let serialized = serde_json::to_value(&response).expect("the response serializes");
+    let text = serde_json::to_string(&response).expect("the response serializes");
     assert_eq!(
-        serialized,
-        serde_json::json!({
-            "access_group": "alpha",
-            "models_updated": 2_u64,
-            "message": "Access group 'alpha' deleted successfully",
-        })
+        text,
+        r#"{"access_group":"alpha","models_updated":2,"message":"Access group 'alpha' deleted successfully"}"#
     );
     drop(database);
     fixture.teardown().await;
