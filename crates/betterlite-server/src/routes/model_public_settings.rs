@@ -9,7 +9,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_management::model_public_settings::error::UpdateError;
 use betterlite_server_management::model_public_settings::request::{
@@ -26,6 +25,7 @@ use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_resource_grants::denial_response;
 use crate::plugin_routes::routes::caller_identity;
 use crate::search_tool_routes::body::decode_body;
 use crate::state::ServerState;
@@ -160,20 +160,7 @@ fn proxy_exception(message: &str) -> Response {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     });
-    // LiteLLM's exception handler renders int(e.code) as the status
-    let status = exception
-        .code
-        .parse::<u16>()
-        .ok()
-        .and_then(|code| StatusCode::from_u16(code).ok())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (
-        status,
-        Json(ProxyErrorEnvelope {
-            error: exception.to_body(),
-        }),
-    )
-        .into_response()
+    denial_response(&exception)
 }
 
 #[derive(Serialize)]
@@ -184,9 +171,4 @@ struct ErrorObject {
 #[derive(Serialize)]
 struct ObjectDetail {
     detail: ErrorObject,
-}
-
-#[derive(Serialize)]
-struct ProxyErrorEnvelope {
-    error: ProxyErrorBody,
 }
