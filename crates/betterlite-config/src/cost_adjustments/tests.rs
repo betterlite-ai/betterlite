@@ -263,6 +263,14 @@ fn loads_cost_management_switches() {
         .unwrap();
     assert!(referenced.sections.cost_adjustments.store_model_in_db);
 
+    let disabled_reference = BTreeMap::from([(STORE_MODEL_IN_DB.to_owned(), "False".to_owned())]);
+    let disabled = ConfigLoader {
+        lookup: disabled_reference,
+    }
+    .load("general_settings:\n  store_model_in_db: os.environ/STORE_MODEL_IN_DB\n")
+    .unwrap();
+    assert!(!disabled.sections.cost_adjustments.store_model_in_db);
+
     let nulled = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }

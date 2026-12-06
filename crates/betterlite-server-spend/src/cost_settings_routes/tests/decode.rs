@@ -142,6 +142,26 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
             msg: "JSON decode error",
         }]))
     );
+    let shifted = decode_cost_management_body(b" {bad", Discount);
+    assert_eq!(
+        shifted,
+        Err(DecodeError::Validation(vec![ValidationIssue {
+            kind: "json_invalid",
+            loc: vec![LocPart::Field("body".to_owned()), LocPart::Index(2)],
+            msg: "JSON decode error",
+        }])),
+        "the position counts the bytes before the offending token"
+    );
+    let multiline = decode_cost_management_body(b"{\n bad", Discount);
+    assert_eq!(
+        multiline,
+        Err(DecodeError::Validation(vec![ValidationIssue {
+            kind: "json_invalid",
+            loc: vec![LocPart::Field("body".to_owned()), LocPart::Index(3)],
+            msg: "JSON decode error",
+        }])),
+        "a later line adds the bytes of every line before it"
+    );
     let missing = decode_cost_management_body(b"", Discount);
     assert_eq!(
         missing,
@@ -301,10 +321,39 @@ fn switch_parses_pydantic_boolean_forms() {
     assert_switch(&serde_json::json!({"enabled": "t"}), true);
     assert_switch(&serde_json::json!({"enabled": "on"}), true);
     assert_switch(&serde_json::json!({"enabled": 1}), true);
+    assert_switch(&serde_json::json!({"enabled": "true"}), true);
+    assert_switch(&serde_json::json!({"enabled": "yes"}), true);
+    assert_switch(&serde_json::json!({"enabled": "y"}), true);
+    assert_switch(&serde_json::json!({"enabled": "1"}), true);
     assert_switch(&serde_json::json!({"enabled": false}), false);
     assert_switch(&serde_json::json!({"enabled": "F"}), false);
     assert_switch(&serde_json::json!({"enabled": "off"}), false);
     assert_switch(&serde_json::json!({"enabled": 0}), false);
+    assert_switch(&serde_json::json!({"enabled": "false"}), false);
+    assert_switch(&serde_json::json!({"enabled": "no"}), false);
+    assert_switch(&serde_json::json!({"enabled": "n"}), false);
+    assert_switch(&serde_json::json!({"enabled": "0"}), false);
+}
+
+#[test]
+fn numeric_text_shape_rules_match_python_float() {
+    for text in ["1e", "1eabc", "1.2.3", "_1", "1_"] {
+        let broken = decode(&serde_json::json!({"openai": text}), Discount);
+        assert_eq!(
+            broken,
+            Err(DecodeError::Validation(vec![issue(
+                "float_parsing",
+                &["body", "openai"],
+                "Input should be a valid number, unable to parse string as a number"
+            )])),
+            "{text}"
+        );
+    }
+    let overflow = decode(&serde_json::json!({"openai": "1.0e400"}), Discount);
+    assert!(
+        matches!(overflow, Err(DecodeError::Unrepresentable { .. })),
+        "a dotted overflow stays shaped and finite-money rejected: {overflow:?}"
+    );
 }
 
 #[test]

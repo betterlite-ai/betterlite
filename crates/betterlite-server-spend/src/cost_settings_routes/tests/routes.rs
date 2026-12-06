@@ -70,6 +70,10 @@ async fn switch_get_reads_runtime_without_a_database() {
     let (status, body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({"enabled": true}));
+    let disabled = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_database());
+    let (status, body) = send(&disabled, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({"enabled": false}));
 }
 
 #[tokio::test]

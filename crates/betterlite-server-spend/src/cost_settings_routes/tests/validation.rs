@@ -121,6 +121,15 @@ fn margin_checks_object_fields_and_their_priority() {
             provider: "openai".to_owned(),
         })
     );
+    let zero = BTreeMap::from([(
+        "openai".to_owned(),
+        MarginAmount::Fields(BTreeMap::from([("fixed_amount".to_owned(), Decimal::ZERO)])),
+    )]);
+    assert_eq!(
+        validate_margin(&zero),
+        Ok(()),
+        "LiteLLM rejects only a negative fixed amount"
+    );
     let percentage_first = BTreeMap::from([(
         "openai".to_owned(),
         MarginAmount::Fields(BTreeMap::from([
