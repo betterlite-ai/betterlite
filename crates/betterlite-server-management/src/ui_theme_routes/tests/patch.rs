@@ -465,17 +465,41 @@ async fn rejects_a_non_string_field() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "string_type");
+    assert_eq!(body["detail"][0]["msg"], "Input should be a valid string");
     assert_eq!(body["detail"][0]["loc"], json(r#"["body", "logo_url"]"#));
     assert_eq!(harness.overlay.reloads.load(Ordering::Relaxed), 0);
     assert!(saved_configs(&harness.storage).is_empty());
 }
 
 #[rstest]
-#[case::truncated("{")]
-#[case::array("[1]")]
-#[case::number("5")]
+#[case::missing("", "missing", "Field required")]
+#[case::truncated("{", "json_invalid", "JSON decode error")]
+#[case::null(
+    "null",
+    "model_attributes_type",
+    "Input should be a valid dictionary or object to extract fields from"
+)]
+#[case::array(
+    "[1]",
+    "model_attributes_type",
+    "Input should be a valid dictionary or object to extract fields from"
+)]
+#[case::number(
+    "5",
+    "model_attributes_type",
+    "Input should be a valid dictionary or object to extract fields from"
+)]
+#[case::string(
+    "\"x\"",
+    "model_attributes_type",
+    "Input should be a valid dictionary or object to extract fields from"
+)]
 #[tokio::test]
-async fn rejects_malformed_json_and_non_objects(#[case] input: &str) {
+async fn rejects_malformed_json_and_non_objects(
+    #[case] input: &str,
+    #[case] kind: &str,
+    #[case] message: &str,
+) {
     let harness = harness(setup(json("{}")));
     let (status, body) = send(
         harness.keyed.clone(),
@@ -483,7 +507,9 @@ async fn rejects_malformed_json_and_non_objects(#[case] input: &str) {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{input}");
-    assert_eq!(body["detail"][0]["type"], "json_invalid", "{input}");
+    assert_eq!(body["detail"][0]["type"], kind, "{input}");
+    assert_eq!(body["detail"][0]["msg"], message, "{input}");
+    assert_eq!(body["detail"][0]["loc"], json(r#"["body"]"#), "{input}");
     assert_eq!(
         harness.overlay.reloads.load(Ordering::Relaxed),
         0,

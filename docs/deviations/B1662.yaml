@@ -47,11 +47,12 @@ deviations:
       its multipart framing; the caller-visible rule (a file over 5 MiB is a 400) is unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1996-L2001
   - what: >-
-      A PATCH body that is not JSON, is not an object, or carries a theme field that is not a
-      string or null answers 422 with betterlite's projection of FastAPI's validation body: the
-      type is json_invalid or string_type, the location names the body and the field, and the
-      message is the same, while FastAPI also echoes the refused input value and, for a JSON
-      syntax error, the byte position in loc.
+      A PATCH body that is empty, is not JSON, is not an object, or carries a theme field that is
+      not a string or null answers 422 with betterlite's projection of FastAPI's validation body:
+      the pydantic type (missing, json_invalid, model_attributes_type or string_type) and the
+      message match, and the location names the body and, when a field was refused, its name,
+      while FastAPI also echoes the refused input value and, for a JSON syntax error, appends the
+      byte position to the location.
     why: >-
       betterlite's compatibility rules answer a wrong-typed or malformed value with a typed error
       that names the field rather than echoing the caller's value back.

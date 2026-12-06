@@ -30,22 +30,6 @@ pub struct UiThemeState {
     pub uploads: PathBuf,
 }
 
-impl UiThemeState {
-    #[must_use]
-    pub fn new(
-        environment: Arc<Mutex<RuntimeEnvironment>>,
-        storage: Arc<dyn ThemeStorage>,
-        audit: Arc<dyn ThemeAudit>,
-    ) -> Self {
-        Self {
-            environment,
-            storage,
-            audit,
-            uploads: uploads_directory(),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct HttpState {
     pub(crate) theme: UiThemeState,

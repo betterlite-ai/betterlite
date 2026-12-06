@@ -1,3 +1,6 @@
+use std::fmt::Display;
+use std::io;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -9,6 +12,7 @@ use thiserror::Error;
 
 use super::model::ThemeDecodeError;
 use super::ports::{ConfigOverlayPortError, ThemeStorageError};
+use super::url::UrlSyntaxError;
 
 const INTERNAL_MESSAGE: &str = "Internal server error";
 const INTERNAL_TYPE: &str = "internal_server_error";
@@ -22,7 +26,8 @@ const FILE_TOO_LARGE: &str = "File size too large. Maximum size is 5MB.";
 const INVALID_MULTIPART: &str = "Invalid multipart form data.";
 const INVALID_STRING: &str = "Input should be a valid string";
 const JSON_DECODE_ERROR: &str = "JSON decode error";
-const NOT_AN_OBJECT: &str = "Input should be a valid object";
+const MISSING_FIELD: &str = "Field required";
+const NOT_A_DICT: &str = "Input should be a valid dictionary or object to extract fields from";
 
 #[derive(Debug, Error)]
 pub enum ThemeError {
@@ -41,7 +46,8 @@ pub enum ThemeError {
     #[error("{message}")]
     Unprocessable {
         field: Option<String>,
-        message: String,
+        kind: &'static str,
+        message: &'static str,
     },
     #[error("Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.")]
     StorageDisabled,
@@ -49,6 +55,31 @@ pub enum ThemeError {
     DatabaseUnavailable,
     #[error("{0}")]
     Internal(String),
+    #[error("the uploads directory could not be created")]
+    UploadsDirectory {
+        #[source]
+        source: io::Error,
+    },
+    #[error("the logo file could not be written")]
+    LogoWrite {
+        #[source]
+        source: io::Error,
+    },
+    #[error("the caller principal could not be decoded")]
+    Principal {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the environment value is not a valid URL")]
+    UrlSyntax {
+        #[source]
+        source: UrlSyntaxError,
+    },
+    #[error("the stored UI theme config is not valid")]
+    StoredTheme {
+        #[source]
+        source: serde_path_to_error::Error<serde_json::Error>,
+    },
 }
 
 impl From<ConfigOverlayPortError> for ThemeError {
@@ -73,14 +104,16 @@ impl From<ThemeStorageError> for ThemeError {
 
 impl From<ThemeDecodeError> for ThemeError {
     fn from(error: ThemeDecodeError) -> Self {
-        let (field, message) = match error {
-            ThemeDecodeError::Json(_) => (None, JSON_DECODE_ERROR),
-            ThemeDecodeError::NotAnObject => (None, NOT_AN_OBJECT),
-            ThemeDecodeError::Field { field, .. } => (Some(field), INVALID_STRING),
+        let (field, kind, message) = match error {
+            ThemeDecodeError::Missing => (None, "missing", MISSING_FIELD),
+            ThemeDecodeError::Json(_) => (None, "json_invalid", JSON_DECODE_ERROR),
+            ThemeDecodeError::NotAnObject => (None, "model_attributes_type", NOT_A_DICT),
+            ThemeDecodeError::Field { field, .. } => (Some(field), "string_type", INVALID_STRING),
         };
         Self::Unprocessable {
             field,
-            message: message.to_owned(),
+            kind,
+            message,
         }
     }
 }
@@ -155,13 +188,22 @@ impl IntoResponse for ThemeError {
                 TextResponse(StatusCode::BAD_REQUEST, INVALID_MULTIPART).into_response()
             }
             Self::InvalidUrl(error) => error_detail(StatusCode::BAD_REQUEST, error),
-            Self::Unprocessable { field, message } => validation_detail(field.as_deref(), &message),
+            Self::Unprocessable {
+                field,
+                kind,
+                message,
+            } => validation_detail(field.as_deref(), kind, message),
             Self::StorageDisabled => error_detail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 STORAGE_DISABLED.to_owned(),
             ),
             Self::DatabaseUnavailable => database_unavailable(),
             Self::Internal(message) => unhandled_error(&message),
+            Self::UploadsDirectory { source } => unhandled_error(&source),
+            Self::LogoWrite { source } => unhandled_error(&source),
+            Self::Principal { source } => unhandled_error(&source),
+            Self::UrlSyntax { source } => unhandled_error(&source),
+            Self::StoredTheme { source } => unhandled_error(&source),
         }
     }
 }
@@ -173,15 +215,10 @@ fn error_detail(status: StatusCode, error: String) -> Response {
     (status, Json(body)).into_response()
 }
 
-// FastAPI's RequestValidationError body, naming the request field pydantic refused
-fn validation_detail(field: Option<&str>, message: &str) -> Response {
+// FastAPI's RequestValidationError body, with the pydantic type of the failure that occurred
+fn validation_detail(field: Option<&str>, kind: &'static str, message: &'static str) -> Response {
     let mut loc = vec!["body".to_owned()];
     loc.extend(field.map(str::to_owned));
-    let kind = if field.is_some() {
-        "string_type"
-    } else {
-        "json_invalid"
-    };
     let body = ValidationBody {
         detail: vec![ValidationItem {
             kind,
@@ -206,8 +243,8 @@ fn database_unavailable() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
-fn unhandled_error(message: &str) -> Response {
-    tracing::error!(error = %message, "the UI theme request failed");
+fn unhandled_error(error: &dyn Display) -> Response {
+    tracing::error!(error = %error, "the UI theme request failed");
     let body = InternalBody {
         error: InternalMessage {
             message: INTERNAL_MESSAGE,

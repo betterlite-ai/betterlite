@@ -28,6 +28,8 @@ const THEME_FIELDS: [(&str, &str); 3] = [
 
 #[derive(Debug, Error)]
 pub enum ThemeDecodeError {
+    #[error("the request body is required")]
+    Missing,
     #[error("the request body is not valid JSON")]
     Json(#[source] serde_json::Error),
     #[error("the request body must be a JSON object")]
@@ -42,6 +44,9 @@ pub enum ThemeDecodeError {
 
 // Pydantic ignores a request field the model does not declare and rejects a value that is not a string or null.
 pub fn decode_ui_theme_request(bytes: &[u8]) -> Result<UIThemeConfig, ThemeDecodeError> {
+    if bytes.is_empty() {
+        return Err(ThemeDecodeError::Missing);
+    }
     let parsed: JsonValue = serde_json::from_slice(bytes).map_err(ThemeDecodeError::Json)?;
     let JsonValue::Object(_) = parsed else {
         return Err(ThemeDecodeError::NotAnObject);
@@ -127,12 +132,7 @@ fn stored_config(value: &JsonValue) -> Result<UIThemeConfig, ThemeError> {
     match value {
         JsonValue::Null => Ok(UIThemeConfig::default()),
         JsonValue::Object(_) => serde_path_to_error::deserialize::<_, UIThemeConfig>(value.clone())
-            .map_err(|error| {
-                ThemeError::Internal(format!(
-                    "the stored UI theme config is invalid at {}",
-                    error.path()
-                ))
-            }),
+            .map_err(ThemeError::StoredTheme),
         JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_) => {
             Err(ThemeError::Internal(
                 "the stored UI theme config is not an object".to_owned(),
@@ -177,8 +177,7 @@ where
     let Some(value) = environment.lookup(environment_name) else {
         return Ok(None);
     };
-    let public =
-        is_public_http_url(&value).map_err(|error| ThemeError::Internal(error.to_string()))?;
+    let public = is_public_http_url(&value).map_err(ThemeError::UrlSyntax)?;
     Ok(public.then_some(value))
 }
 

@@ -58,11 +58,16 @@ fn rejects_a_field_that_is_not_a_string(#[case] body: &str, #[case] field_name: 
 
 #[rstest]
 #[case::open_brace(b"{")]
-#[case::empty(b"")]
 #[case::missing_value(b"{\"logo_url\":}")]
 fn rejects_malformed_json(#[case] body: &[u8]) {
     let error = decode_ui_theme_request(body).unwrap_err();
     assert!(matches!(error, ThemeDecodeError::Json(_)), "{body:?}");
+}
+
+#[test]
+fn reports_an_empty_body_as_missing() {
+    let error = decode_ui_theme_request(b"").unwrap_err();
+    assert!(matches!(error, ThemeDecodeError::Missing));
 }
 
 #[rstest]
@@ -129,10 +134,10 @@ fn rejects_local_and_non_http_theme_values(#[case] value: &str) {
 #[test]
 fn malformed_url_syntax_in_a_theme_field_is_internal() {
     let error = validate_public_image_url("logo_url", Some("http://[broken")).unwrap_err();
-    let ThemeError::Internal(message) = error else {
-        panic!("the malformed URL is not an internal error");
+    let ThemeError::UrlSyntax { source } = error else {
+        panic!("the malformed URL is not a URL syntax error");
     };
-    assert_eq!(message, "Invalid IPv6 URL");
+    assert_eq!(source, UrlSyntaxError);
 }
 
 #[rstest]
@@ -190,7 +195,10 @@ fn stored_theme_reads_absent_null_and_stored_blocks() {
 #[case::field_is_a_number(json(r#"{"litellm_settings": {"ui_theme_config": {"logo_url": 5}}}"#))]
 fn stored_theme_reports_unreadable_blocks(#[case] values: JsonValue) {
     let error = stored_theme(&object(values)).unwrap_err();
-    assert!(matches!(error, ThemeError::Internal(_)));
+    assert!(matches!(
+        error,
+        ThemeError::Internal(_) | ThemeError::StoredTheme { .. }
+    ));
 }
 
 #[test]
