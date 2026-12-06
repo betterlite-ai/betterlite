@@ -78,7 +78,14 @@ fn render(error: ResetError) -> Response {
         ResetError::TeamLookup(lookup) => render_lookup(&lookup),
         ResetError::Access(access) => detail(access.status(), true, access.to_string()),
         ResetError::RequestValidation { message } => validation(&message),
-        other => detail(
+        other @ ResetError::NoDatabase
+        | other @ ResetError::AccessDenied
+        | other @ ResetError::SelfReset
+        | other @ ResetError::NotAMember { .. }
+        | other @ ResetError::BadRequest { .. }
+        | other @ ResetError::SpendResetUnavailable(_)
+        | other @ ResetError::Database(_)
+        | other @ ResetError::Invalidation(_) => detail(
             other.status(),
             !matches!(other, ResetError::AccessDenied),
             other.to_string(),
@@ -98,11 +105,11 @@ fn render_lookup(error: &TeamLookupError) -> Response {
 
 // FastAPI's handlers render HTTPException(detail=...) as {"detail": <detail unchanged>}; a dependency failure with no HTTP status keeps the gateway's plain 500.
 #[cfg_attr(test, mutants::skip)]
-fn detail(status: Option<u16>, object: bool, message: String) -> Response {
-    let Some(status) = status else {
+fn detail(status_code: Option<u16>, object: bool, message: String) -> Response {
+    let Some(carried) = status_code else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(carried).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if object {
         return (
             status,

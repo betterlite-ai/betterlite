@@ -52,22 +52,22 @@ impl ResetState {
     // Without a database the team read never runs: B003 raises LiteLLM's own "DB not connected" first.
     #[cfg_attr(test, mutants::skip)]
     fn service(&self) -> MemberResets<'_> {
-        match self.database.as_deref() {
-            Some(resets) => MemberResets {
-                database: Some(resets),
-                teams: resets,
-                access: &self.access,
-                defaults: &self.defaults,
-                invalidation: self.invalidation.as_ref(),
-            },
-            None => MemberResets {
+        self.database.as_deref().map_or_else(
+            || MemberResets {
                 database: None,
                 teams: &MISSING_TEAMS,
                 access: &self.access,
                 defaults: &self.defaults,
                 invalidation: self.invalidation.as_ref(),
             },
-        }
+            |resets| MemberResets {
+                database: Some(resets),
+                teams: resets,
+                access: &self.access,
+                defaults: &self.defaults,
+                invalidation: self.invalidation.as_ref(),
+            },
+        )
     }
 }
 

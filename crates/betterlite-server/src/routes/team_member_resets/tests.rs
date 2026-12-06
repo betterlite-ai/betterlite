@@ -2,7 +2,7 @@
 
 use axum::body::{Bytes, to_bytes};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::IntoResponse as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::team_member_resets::error::{
     ACCESS_DENIED, NO_DATABASE, ResetError, SELF_RESET,
@@ -76,7 +76,7 @@ async fn reset_errors_render_fastapis_envelopes(
 }
 
 #[rstest]
-#[case::missing(Bytes::from_static(br#"{}"#), "missing")]
+#[case::missing(Bytes::from_static(b"{}"), "missing")]
 #[case::boolean(Bytes::from_static(br#"{"reset_to": true}"#), "value_error")]
 #[case::object(Bytes::from_static(br#"{"reset_to": {}}"#), "float_parsing")]
 #[tokio::test]

@@ -77,13 +77,16 @@ fn team_caller(input: &Input) -> TeamCaller {
 }
 
 fn build_harness(input: &Input) -> Result<Harness, Box<HelperError>> {
-    let metadata = match input.team.member_budget_id.as_ref() {
-        Some(budget_id) => BTreeMap::from([(
-            "team_member_budget_id".to_owned(),
-            JsonData::String(budget_id.clone()),
-        )]),
-        None => BTreeMap::new(),
-    };
+    let metadata = input
+        .team
+        .member_budget_id
+        .as_ref()
+        .map_or_else(BTreeMap::new, |budget_id| {
+            BTreeMap::from([(
+                "team_member_budget_id".to_owned(),
+                JsonData::String(budget_id.clone()),
+            )])
+        });
     let membership = input.membership.as_ref().map(|seed| {
         membership_object(
             &input.user_id,
