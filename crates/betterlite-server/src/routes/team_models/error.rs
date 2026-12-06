@@ -2,7 +2,6 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use betterlite_server_management::team_models::error::TeamModelsError;
@@ -107,16 +106,26 @@ impl IntoResponse for RouteError {
     }
 }
 
-// LiteLLM's generic handler answers an unexpected failure with the ProxyException 500 envelope
+// LiteLLM's otel_unhandled_exception_handler answers an unexpected failure with message and type only
 fn internal(error: &RouteError) -> Response {
     tracing::error!(error = %error, "the team model write failed");
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: "Internal server error".to_owned(),
-            error_type: WireField::Text("internal_server_error".to_owned()),
-            param: WireField::Text("None".to_owned()),
-            code: WireField::Text("500".to_owned()),
+    let body = InternalBody {
+        error: InternalMessage {
+            message: "Internal server error",
+            error_type: "internal_server_error",
         },
     };
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
+
+#[derive(Serialize)]
+struct InternalBody {
+    error: InternalMessage,
+}
+
+#[derive(Serialize)]
+struct InternalMessage {
+    message: &'static str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
 }

@@ -168,6 +168,6 @@ async fn internal_errors_answer_the_proxy_exception_envelope() {
         .expect("the body");
     assert_eq!(
         body.as_ref(),
-        br#"{"error":{"message":"Internal server error","type":"internal_server_error","param":"None","code":"500"}}"#
+        br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
     );
 }
