@@ -120,9 +120,12 @@ struct RawParams {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawRouterConfig {
-    classifier_type: Option<String>,
-    classifier_llm_config: Option<RawLlmConfig>,
-    classifier_fallback: Option<String>,
+    #[serde(rename = "classifier_type")]
+    kind: Option<String>,
+    #[serde(rename = "classifier_llm_config")]
+    llm_config: Option<RawLlmConfig>,
+    #[serde(rename = "classifier_fallback")]
+    fallback: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

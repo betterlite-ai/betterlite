@@ -54,7 +54,7 @@ fn the_defaults_are_the_pinned_litellm_values() {
     assert_eq!(DEFAULT_CLASSIFIER_FALLBACK, ClassifierFallback::Heuristic);
     assert_eq!(DEFAULT_TIMEOUT_MS, 3000);
     const { assert!(DEFAULT_BREAKER_ENABLED) };
-    assert_eq!(DEFAULT_COOLDOWN_SECONDS, 30.0);
+    assert!((DEFAULT_COOLDOWN_SECONDS - 30.0_f64).abs() < f64::EPSILON);
     const { assert!(!DEFAULT_VISION_ENABLED) };
     assert_eq!(DEFAULT_VISION_MAX_IMAGES, 1);
     assert_eq!(
@@ -132,7 +132,7 @@ fn declared_llm_values_replace_the_defaults() {
     assert_eq!(llm.reasoning_effort, Some(ReasoningEffort::High));
     assert_eq!(llm.timeout_ms, 850);
     assert!(!llm.circuit_breaker_enabled);
-    assert_eq!(llm.cooldown_seconds, 12.5);
+    assert!((llm.cooldown_seconds - 12.5_f64).abs() < f64::EPSILON);
     assert_eq!(llm.classification_rubric, Some(Rubric::Agentic));
 }
 
@@ -172,7 +172,7 @@ fn environment_values_resolve_once_in_the_config() {
     assert!(llm.vision.enabled);
     assert_eq!(llm.vision.max_images, 3);
     assert!(!llm.circuit_breaker_enabled);
-    assert_eq!(llm.cooldown_seconds, 8.5);
+    assert!((llm.cooldown_seconds - 8.5_f64).abs() < f64::EPSILON);
     assert_eq!(llm.reasoning_effort, Some(ReasoningEffort::Medium));
     assert_eq!(llm.classification_rubric, Some(Rubric::Business));
 }
