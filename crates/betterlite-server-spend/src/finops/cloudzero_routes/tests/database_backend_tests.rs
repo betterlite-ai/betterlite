@@ -19,9 +19,10 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret, SecretString};
+use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 
-use super::backend::{CloudZeroBackend, CloudZeroRunError, ExportRequest};
+use super::backend::{CloudZeroBackend as _, CloudZeroRunError, ExportRequest};
 use super::database::DatabaseCloudZeroBackend;
 use super::transport::BillingPostError;
 use crate::finops::cloudzero::schedule::ExportOperation;
@@ -41,6 +42,10 @@ struct NoBilling;
 impl BillingTransport for NoBilling {
     type Error = BillingPostError;
 
+    #[expect(
+        clippy::unused_async,
+        reason = "the BillingTransport trait declares post async; this fake sends nothing"
+    )]
     async fn post<'request>(
         &'request self,
         _request: &'request BillingDropRequest<'request>,
@@ -114,7 +119,7 @@ impl Fixture {
     async fn close(self) {
         self.store.pool.expect("a pool").close();
         // the closed pool's drivers need a turn to close their sockets before DROP DATABASE
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.fixture
             .close_async()
             .await

@@ -21,6 +21,7 @@ use betterlite_server_spend::finops::cloudzero_routes::state::CloudZeroRoutesSta
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 use tower::ServiceExt as _;
 
 pub(crate) struct Op;
@@ -95,12 +96,10 @@ impl CloudZeroBackend for FakeCloudZero {
         settings: Option<CloudZeroSettings>,
         _request: ExportRequest,
     ) -> Result<(), CloudZeroRunError> {
-        let key = settings
-            .as_ref()
-            .and_then(|settings| settings.api_key.as_ref());
+        let key = settings.as_ref().and_then(|stored| stored.api_key.as_ref());
         let connection = settings
             .as_ref()
-            .and_then(|settings| settings.connection_id.as_ref());
+            .and_then(|stored| stored.connection_id.as_ref());
         if key.is_some() && connection.is_some() {
             return Ok(());
         }
@@ -182,11 +181,9 @@ async fn answer_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>>
             connection_id: settings.connection_id.clone(),
             timezone: settings.timezone.clone(),
         });
-    let backend: Option<Arc<dyn CloudZeroBackend>> = if scenario.connected {
-        Some(Arc::new(FakeCloudZero { settings }))
-    } else {
-        None
-    };
+    let backend: Option<Arc<dyn CloudZeroBackend>> = scenario
+        .connected
+        .then(|| Arc::new(FakeCloudZero { settings }));
     let state = CloudZeroRoutesState { backend };
     let request = request_of(scenario)?;
     let response = routes(state).oneshot(request).await.or_value_error()?;
@@ -210,7 +207,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .or_value_error()?;
