@@ -463,6 +463,33 @@ fn repeated_parameters_keep_the_last_value() {
     assert_eq!(last_size[0].kind, "less_than_equal");
 }
 
+#[rstest]
+#[case::zero("0", false)]
+#[case::off("off", false)]
+#[case::f("f", false)]
+#[case::n("n", false)]
+#[case::no("no", false)]
+#[case::upper_no("NO", false)]
+#[case::one("1", true)]
+#[case::on("on", true)]
+#[case::t("t", true)]
+#[case::y("y", true)]
+#[case::upper_y("Y", true)]
+#[case::yes("yes", true)]
+fn boolean_text_spellings(#[case] spelling: &str, #[case] expected: bool) {
+    let raw = format!("include_current_utc_day={spelling}");
+    let decoded = query::decode(Some(&raw)).unwrap();
+    assert_eq!(decoded.include_current_utc_day, expected);
+}
+
+#[test]
+fn boolean_text_is_not_trimmed() {
+    let issues = query::decode(Some("include_current_utc_day=%20true%20"))
+        .unwrap_err()
+        .0;
+    assert_eq!(issues[0].kind, "bool_parsing");
+}
+
 #[test]
 fn issue_order_follows_the_declared_fields() {
     let issues = query::decode(Some(
