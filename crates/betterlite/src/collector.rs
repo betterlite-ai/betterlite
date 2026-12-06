@@ -262,6 +262,7 @@ pub async fn stop_signal() -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[cfg_attr(test, mutants::skip)]
 pub async fn stop_signal() -> io::Result<()> {
     tokio::signal::ctrl_c().await
 }
