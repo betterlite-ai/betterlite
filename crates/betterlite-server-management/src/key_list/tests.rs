@@ -112,6 +112,9 @@ fn list_query_parsing_forms() {
         KeyFlag(false)
     );
     assert_eq!(parse_key_list_query("size=100").unwrap().size, 100);
+    // the minimum itself is valid, so page=1 and size=1 parse without an issue
+    let minimum = parse_key_list_query("page=1&size=1").unwrap();
+    assert_eq!((minimum.page, minimum.size), (1, 1));
     // the declared int type holds only integer text, not pydantic's Python-side coercions
     let decimal = parse_key_list_query("page=1.0").unwrap_err();
     assert_eq!(decimal[0].kind, "int_parsing");
