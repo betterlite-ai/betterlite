@@ -51,12 +51,11 @@ fn chunks(
         if failed {
             return None;
         }
-        if let Some(chunk) = StreamExt::next(&mut tool_calls).await {
-            Some((shape(&chunk), (tool_calls, false)))
-        } else {
+        let Some(chunk) = StreamExt::next(&mut tool_calls).await else {
             let failure = tool_calls.source.failure.take();
-            failure.map(|error| (Err(error), (tool_calls, true)))
-        }
+            return failure.map(|error| (Err(error), (tool_calls, true)));
+        };
+        Some((shape(&chunk), (tool_calls, false)))
     })
     .boxed()
 }
