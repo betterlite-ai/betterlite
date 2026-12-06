@@ -224,7 +224,13 @@ async fn post_info_v2(
             return validation_error("the request body is not a JSON object");
         }
     }
-    let request = match KeyRequest::from_value(&value) {
+    let plain = match serde_json::to_value(&value) {
+        Ok(plain) => plain,
+        Err(error) => {
+            return validation_error(&format!("the request body cannot be read: {error}"));
+        }
+    };
+    let request = match KeyRequest::from_value(&plain) {
         Ok(request) => request,
         Err(error) => return validation_error(&error.to_string()),
     };

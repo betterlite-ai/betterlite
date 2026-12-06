@@ -4,11 +4,11 @@ use betterlite_auth::user_roles::UserRole;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::super::info::{info, info_fields};
+use super::super::info::info;
 use super::super::usage::{budget_window_usage, build_budget_limits_usage, window_max_budget};
 use super::support::{
-    FakeSpend, Hours, RecordedWindow, caller, fake_source, fake_spend, json, no_teams, now, row,
-    window,
+    FakeSpend, Hours, RecordedWindow, caller, fake_source, fake_spend, info_fields, json, no_teams,
+    now, row, window,
 };
 
 #[rstest]

@@ -11,6 +11,7 @@ use betterlite_server_management::proxy_request_contracts::key::KeyRequest;
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::runtime::Builder;
 
 mod project;
@@ -64,7 +65,7 @@ impl Helper for Op {
     }
 }
 
-async fn scenario(input: &Input) -> Result<JsonData, Box<HelperError>> {
+async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     let caller = caller(input)?;
     let source = support::ScriptedSource::new(input);
     let spend = support::ScriptedSpend::new(input);

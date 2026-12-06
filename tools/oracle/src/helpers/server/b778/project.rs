@@ -1,26 +1,23 @@
-use std::collections::BTreeMap;
-
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_server_management::key_info::info::{
     KeyInfoError, KeyInfoResponse, not_found_exception,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-pub(super) fn success(response: &KeyInfoResponse) -> Result<JsonData, Box<HelperError>> {
+pub(super) fn success(response: &KeyInfoResponse) -> Result<Value, Box<HelperError>> {
     let payload = serde_json::to_value(response).or_value_error()?;
-    let key = payload.get("key").cloned().unwrap_or(JsonData::Null);
+    let key = payload.get("key").cloned().unwrap_or(Value::Null);
     let entries = match payload.get("info") {
-        Some(JsonData::Array(items)) => items.iter().map(entry_view).collect(),
+        Some(Value::Array(items)) => items.iter().map(entry_view).collect(),
         Some(other) => vec![entry_view(other)],
         None => Vec::new(),
     };
     Ok(json!({"key": key, "entries": entries}))
 }
 
-fn entry_view(entry: &JsonData) -> JsonData {
+fn entry_view(entry: &Value) -> Value {
     match entry {
-        JsonData::Object(fields) => json!({
+        Value::Object(fields) => json!({
             "has_token": fields.contains_key("token"),
             "status": field(fields, "status"),
             "user_id": field(fields, "user_id"),
@@ -29,19 +26,17 @@ fn entry_view(entry: &JsonData) -> JsonData {
             "model_max_budget_usage": field(fields, "model_max_budget_usage"),
             "budget_limits_usage": field(fields, "budget_limits_usage"),
         }),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Array(_) => JsonData::Null,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Value::Null
+        }
     }
 }
 
-fn field(fields: &BTreeMap<String, JsonData>, name: &str) -> JsonData {
-    fields.get(name).cloned().unwrap_or(JsonData::Null)
+fn field(fields: &serde_json::Map<String, Value>, name: &str) -> Value {
+    fields.get(name).cloned().unwrap_or(Value::Null)
 }
 
-pub(super) fn failure(error: &KeyInfoError) -> JsonData {
+pub(super) fn failure(error: &KeyInfoError) -> Value {
     if matches!(error, KeyInfoError::NotFound) {
         let exception = not_found_exception();
         return json!({
@@ -55,14 +50,14 @@ pub(super) fn failure(error: &KeyInfoError) -> JsonData {
         return json!({
             "message": error.to_string(),
             "type": "internal_server_error",
-            "param": JsonData::Null,
+            "param": Value::Null,
             "code": "403",
         });
     }
     json!({
         "message": error.to_string(),
         "type": "internal_server_error",
-        "param": JsonData::Null,
+        "param": Value::Null,
         "code": "500",
     })
 }
