@@ -1,19 +1,25 @@
 import sys
+from collections.abc import Awaitable, Callable
 from types import ModuleType
-from typing import Final, TypedDict
+from typing import Final, TypeAlias, TypedDict, TypeVar, overload
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from litellm.caching.dual_cache import DualCache
 from litellm.models.team import LiteLLM_TeamTable
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
-from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.management_endpoints.team_endpoints import router
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 INFO_PATH: Final = "/team/info"
+TEAM: Final[TypeAdapter[LiteLLM_TeamTable]] = TypeAdapter(LiteLLM_TeamTable)
+
+AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
+AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
+_Default = TypeVar("_Default")
 
 
 class GroupFields(TypedDict):
@@ -120,11 +126,37 @@ class ProxyServer(ModuleType):
     user_api_key_cache: UserApiKeyCache | None = None
 
 
+# the lookup FastAPI makes for the key check, answered for every callback the route declares
+class Overrides(dict[AuthCheck, AuthAnswer]):
+    def __init__(self, answer: AuthAnswer) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def __bool__(self) -> bool:
+        return True
+
+    @overload
+    def get(self, key: AuthCheck, default: None = None, /) -> AuthAnswer | None: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: AuthAnswer, /) -> AuthAnswer: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: _Default, /) -> AuthAnswer | _Default: ...
+
+    @override
+    def get(self, key: AuthCheck, default: _Default | None = None, /) -> AuthAnswer | _Default:
+        del key, default
+        return self.answer
+
+
 # the team info route with an admin in place of the key check
 class App(FastAPI):
+    dependency_overrides: dict[AuthCheck, AuthAnswer]
+
     def __init__(self) -> None:
         super().__init__()
-        self.dependency_overrides[user_api_key_auth] = self.auth
+        self.dependency_overrides = Overrides(self.auth)
         self.include_router(router)
 
     def auth(self) -> UserAPIKeyAuth:
@@ -153,12 +185,12 @@ APP: Final = App()
 
 
 def run(input_value: Input) -> Output:
-    team = LiteLLM_TeamTable.model_validate(input_value["team"])
+    team = TEAM.validate_python(input_value["team"])
     groups = [Group(fields) for fields in input_value["groups"]]
     saved = install_proxy(team, groups)
     try:
         client = TestClient(APP, raise_server_exceptions=False)
-        response = client.get(INFO_PATH, params={"team_id": team.team_id})
+        response = client.request("GET", INFO_PATH, params={"team_id": team.team_id})
     finally:
         restore_proxy(saved)
     info = ANSWER.validate_json(response.content)["team_info"]
