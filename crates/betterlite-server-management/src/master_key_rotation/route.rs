@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_db::encryption_scan::report::{MigrationReport, MigrationReportProjection};
@@ -42,8 +42,8 @@ where
     S: MigrationService + Send + Sync + 'static,
 {
     Router::new()
-        .route(MIGRATE_PATH, post(migrate_encryption::<S>))
-        .route(CHECK_PATH, get(check_encryption::<S>))
+        .route(MIGRATE_PATH, post(rotation_route::<S>))
+        .route(CHECK_PATH, get(rotation_route::<S>))
         .with_state(RotationState { service })
 }
 
@@ -97,8 +97,14 @@ struct CheckBody<'report> {
     report: &'report MigrationReportProjection,
 }
 
+enum Rotation {
+    Migrate { dry_run: bool },
+    Check,
+}
+
 // FastAPI authenticates, then validates the query, and only then runs the handler's admin check.
-async fn migrate_encryption<S>(
+async fn rotation_route<S>(
+    method: Method,
     State(state): State<RotationState<S>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
@@ -109,8 +115,13 @@ where
     let Some(context) = caller else {
         return unauthenticated();
     };
-    let Some(dry_run) = decode_dry_run(raw_query.as_deref()) else {
-        return invalid_dry_run();
+    let rotation = if method == Method::POST {
+        match decode_dry_run(raw_query.as_deref()) {
+            Some(dry_run) => Rotation::Migrate { dry_run },
+            None => return invalid_dry_run(),
+        }
+    } else {
+        Rotation::Check
     };
     let admin = AdminCaller::from_principal(&context.0.principal);
     if !admin.proxy_admin {
@@ -119,32 +130,15 @@ where
     let Some(service) = state.service.as_deref() else {
         return database_not_connected();
     };
-    match service.migrate(dry_run, admin.user_id).await {
-        Ok(report) => respond_with_report(&report, Some(dry_run)),
-        Err(_) => internal_error(),
-    }
-}
-
-async fn check_encryption<S>(
-    State(state): State<RotationState<S>>,
-    caller: Option<Extension<AuthContext>>,
-) -> Response
-where
-    S: MigrationService + Send + Sync,
-{
-    let Some(context) = caller else {
-        return unauthenticated();
-    };
-    let admin = AdminCaller::from_principal(&context.0.principal);
-    if !admin.proxy_admin {
-        return forbidden();
-    }
-    let Some(service) = state.service.as_deref() else {
-        return database_not_connected();
-    };
-    match service.check().await {
-        Ok(report) => respond_with_report(&report, None),
-        Err(_) => internal_error(),
+    match rotation {
+        Rotation::Migrate { dry_run } => match service.migrate(dry_run, admin.user_id).await {
+            Ok(report) => respond_with_report(&report, Some(dry_run)),
+            Err(_) => internal_error(),
+        },
+        Rotation::Check => match service.check().await {
+            Ok(report) => respond_with_report(&report, None),
+            Err(_) => internal_error(),
+        },
     }
 }
 

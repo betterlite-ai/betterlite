@@ -1,2 +1,9 @@
-// The two covered tables B061's scanner reads, initialized independently of LiteLLM's own migrations.
-pub const PINNED_TABLES_SQL: &str = include_str!("fixtures/pinned_tables.sql");
+pub const PINNED_TABLES_SQL: &str = r#"CREATE TABLE "LiteLLM_ProxyModelTable" (
+    model_id TEXT PRIMARY KEY,
+    litellm_params JSONB NOT NULL
+);
+CREATE TABLE "LiteLLM_CredentialsTable" (
+    credential_name TEXT PRIMARY KEY,
+    credential_values JSONB
+);
+"#;

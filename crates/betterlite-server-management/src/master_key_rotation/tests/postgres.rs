@@ -98,14 +98,32 @@ enum ScanServiceError {
     Scan(#[from] ScanError),
 }
 
+#[derive(Clone, Copy)]
+enum ScanMode {
+    DryRun,
+    Partial,
+}
+
 struct ScanService {
     store: PostgresStore,
     cipher: Arc<DbCipher>,
+    mode: ScanMode,
 }
 
 impl ScanService {
     async fn scan(&self) -> Result<MigrationReport, ScanServiceError> {
         let client = self.store.session().await?;
+        scan_tables(&**client, &self.cipher)
+            .await
+            .map_err(ScanServiceError::Scan)
+    }
+
+    async fn migrate_one(&self) -> Result<MigrationReport, ScanServiceError> {
+        let client = self.store.session().await?;
+        client
+            .execute(UPDATE_ONE_SQL, &[&MIGRATED_ONE])
+            .await
+            .map_err(|source| ScanServiceError::Database(backend(source)))?;
         scan_tables(&**client, &self.cipher)
             .await
             .map_err(ScanServiceError::Scan)
@@ -120,47 +138,22 @@ impl MigrationService for ScanService {
         dry_run: bool,
         _actor: Option<&str>,
     ) -> impl Future<Output = Result<MigrationReport, ScanServiceError>> + Send {
-        assert!(dry_run, "the scan service only serves a dry-run migration");
-        self.scan()
+        async move {
+            match self.mode {
+                ScanMode::DryRun => {
+                    assert!(dry_run, "the dry-run scan service only serves a dry run");
+                    self.scan().await
+                }
+                ScanMode::Partial => {
+                    assert!(!dry_run, "the partial service performs the migration");
+                    self.migrate_one().await
+                }
+            }
+        }
     }
 
     fn check(&self) -> impl Future<Output = Result<MigrationReport, ScanServiceError>> + Send {
         self.scan()
-    }
-}
-
-struct PartialService {
-    store: PostgresStore,
-    cipher: Arc<DbCipher>,
-}
-
-impl PartialService {
-    async fn migrate_one(&self) -> Result<MigrationReport, ScanServiceError> {
-        let client = self.store.session().await?;
-        client
-            .execute(UPDATE_ONE_SQL, &[&MIGRATED_ONE])
-            .await
-            .map_err(|source| ScanServiceError::Database(backend(source)))?;
-        scan_tables(&**client, &self.cipher)
-            .await
-            .map_err(ScanServiceError::Scan)
-    }
-}
-
-impl MigrationService for PartialService {
-    type Error = ScanServiceError;
-
-    fn migrate(
-        &self,
-        dry_run: bool,
-        _actor: Option<&str>,
-    ) -> impl Future<Output = Result<MigrationReport, ScanServiceError>> + Send {
-        assert!(!dry_run, "the partial service performs the migration");
-        self.migrate_one()
-    }
-
-    fn check(&self) -> impl Future<Output = Result<MigrationReport, ScanServiceError>> + Send {
-        self.migrate_one()
     }
 }
 
@@ -238,6 +231,7 @@ pub(super) async fn pinned_rows() {
     let service = Arc::new(ScanService {
         store: store.clone(),
         cipher: Arc::new(test_cipher()),
+        mode: ScanMode::DryRun,
     });
     let (status, text) = support::call(
         route::routes(Some(service)),
@@ -306,6 +300,7 @@ pub(super) async fn pinned_rows() {
     let service = Arc::new(ScanService {
         store,
         cipher: Arc::new(test_cipher()),
+        mode: ScanMode::DryRun,
     });
     let (status, text) = support::call(
         route::routes(Some(service)),
@@ -402,6 +397,7 @@ async fn dry_run_rows_unchanged() {
             pool: Some(pool.clone()),
         },
         cipher: Arc::new(test_cipher()),
+        mode: ScanMode::DryRun,
     });
     let (status, text) = support::call(
         route::routes(Some(service)),
@@ -440,6 +436,7 @@ async fn check_rows_unchanged() {
             pool: Some(pool.clone()),
         },
         cipher: Arc::new(test_cipher()),
+        mode: ScanMode::DryRun,
     });
     let (status, text) = support::call(
         route::routes(Some(service)),
@@ -476,11 +473,12 @@ async fn migration_partial_effects() {
         .unwrap();
     drop(setup);
 
-    let service = Arc::new(PartialService {
+    let service = Arc::new(ScanService {
         store: PostgresStore {
             pool: Some(pool.clone()),
         },
         cipher: Arc::new(test_cipher()),
+        mode: ScanMode::Partial,
     });
     let (status, text) = support::call(
         route::routes(Some(service)),
