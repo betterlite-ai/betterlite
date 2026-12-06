@@ -1,0 +1,29 @@
+kind: helper
+name: access-group-read-key-hash-and-alias-projection
+call:
+  b821:
+    calls:
+      - route: get
+        access_group_id: g1
+        caller: {user_id: admin, user_role: proxy_admin}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: group-one
+              access_model_names: []
+              access_mcp_server_ids: []
+              access_agent_ids: []
+              assigned_team_ids: []
+              assigned_key_ids: [sk-hash-1, sk-hash-2, sk-hash-3]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          keys:
+            - token: sk-hash-1
+              key_alias: Alias One
+            - token: sk-hash-2
+              key_alias: ""
+            - token: sk-hash-3
+              key_alias: null
+env: {}
+compare:
+  ignore: []

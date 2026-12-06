@@ -31,6 +31,17 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// B1642's discovery routes answer before the SCIM resource routers carry a route of their own
+const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
+    "/scim/v2",
+    "/scim/v2/",
+    "/scim/v2/ResourceTypes",
+    "/scim/v2/ResourceTypes/{resource_type_id}",
+    "/scim/v2/Schemas",
+    "/scim/v2/Schemas/{schema_id:path}",
+    "/scim/v2/ServiceProviderConfig",
+];
+
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/liveliness",
@@ -74,6 +85,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
