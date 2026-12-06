@@ -59,6 +59,19 @@ async fn get_settings_treats_all_null_settings_as_unconfigured() {
 }
 
 #[tokio::test]
+async fn get_settings_reports_a_base_url_only_row_as_configured() {
+    let store = FakeStore::with_settings(settings(None, None, Some("https://api.vantage.sh")));
+    let app = app(Some(store), loggers_with(VantageCallbackList::Success));
+    let reply = call(app, with_caller(get_request(), Some(&admin()))).await;
+    assert_eq!(reply.status, axum::http::StatusCode::OK);
+    let view: VantageSettingsView = reply.json();
+    assert!(view.api_key_masked.is_none());
+    assert!(view.integration_token_masked.is_none());
+    assert_eq!(view.base_url.as_deref(), Some("https://api.vantage.sh"));
+    assert_eq!(view.status.as_deref(), Some("configured"));
+}
+
+#[tokio::test]
 async fn get_settings_rejects_plain_user() {
     let app = app(
         Some(FakeStore::empty()),

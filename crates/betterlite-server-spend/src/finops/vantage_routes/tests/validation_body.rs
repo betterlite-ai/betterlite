@@ -48,6 +48,27 @@ async fn validation_update_rejects_a_blank_credential() {
 }
 
 #[tokio::test]
+async fn validation_update_rejects_a_blank_integration_token() {
+    let app = app(
+        Some(configured_store()),
+        loggers_with(VantageCallbackList::Success),
+    );
+    let reply = call(
+        app,
+        with_caller(
+            update_request(r#"{"integration_token":"   "}"#),
+            Some(&admin()),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issue = single_issue(&reply);
+    assert_eq!(issue.kind, "value_error");
+    assert_eq!(loc_names(&issue), vec!["body", "integration_token"]);
+    assert_eq!(issue.msg, "Value error, must be a non-empty string");
+}
+
+#[tokio::test]
 async fn validation_update_rejects_a_non_string_field() {
     let app = app(
         Some(configured_store()),
