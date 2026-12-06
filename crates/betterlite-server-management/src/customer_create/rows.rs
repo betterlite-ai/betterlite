@@ -75,16 +75,25 @@ where
     else {
         return Err(S::Error::custom("the budget include is not a JSON object"));
     };
-    for name in ["budget_reset_at", "created_at", "temp_budget_expiry"] {
-        let Some(JsonData::String(text)) = fields.get_mut(name) else {
-            continue;
-        };
-        let Ok(timestamp) = serde_json::from_str::<Timestamp>(text) else {
-            continue;
-        };
-        *text = pydantic_timestamp(timestamp);
-    }
+    fields.insert(
+        "budget_reset_at".to_owned(),
+        optional_timestamp(present.budget_reset_at),
+    );
+    fields.insert(
+        "temp_budget_expiry".to_owned(),
+        optional_timestamp(present.budget.temp_budget_expiry),
+    );
+    fields.insert(
+        "created_at".to_owned(),
+        JsonData::String(pydantic_timestamp(present.created_at)),
+    );
     JsonData::Object(fields).serialize(serializer)
+}
+
+fn optional_timestamp(timestamp: Option<Timestamp>) -> JsonData {
+    timestamp.map_or(JsonData::Null, |value| {
+        JsonData::String(pydantic_timestamp(value))
+    })
 }
 
 fn pydantic_timestamp(timestamp: Timestamp) -> String {
