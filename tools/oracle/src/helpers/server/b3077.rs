@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -105,7 +105,7 @@ impl MemoryStore {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<VantageSettings>> {
+    fn lock(&self) -> MutexGuard<'_, Option<VantageSettings>> {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -154,7 +154,7 @@ impl VantageExportLogger for ProbeLogger {
     }
 
     fn initialize_focus_export_job(&self) -> BoxFuture<'_, Result<(), VantageExportError>> {
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(async { Ok(()) })
     }
 
     fn export_usage_data(
@@ -163,7 +163,7 @@ impl VantageExportLogger for ProbeLogger {
         _start_time_utc: Option<DateTime<Utc>>,
         _end_time_utc: Option<DateTime<Utc>>,
     ) -> BoxFuture<'_, Result<(), VantageExportError>> {
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -188,12 +188,12 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
     if call.registered {
         loggers.register(Arc::new(ProbeLogger), VantageCallbackList::Callbacks);
     }
-    let memory = call
-        .database
-        .then(|| Arc::new(MemoryStore::new(call.settings.as_ref())));
-    let store = memory
-        .as_ref()
-        .map(|memory| Arc::clone(memory) as Arc<dyn VantageSettingsStore>);
+    let memory: Option<Arc<dyn VantageSettingsStore>> = if call.database {
+        Some(Arc::new(MemoryStore::new(call.settings.as_ref())))
+    } else {
+        None
+    };
+    let store = memory.as_ref().map(Arc::clone);
     let app = router(VantageRoutesState {
         store,
         loggers: Arc::clone(&loggers),
@@ -213,8 +213,8 @@ async fn answer(call: &Call) -> Result<Value, Failure> {
 }
 
 // The state the case left behind, read through the GET route a dashboard would call.
-async fn after_view(memory: &Arc<MemoryStore>) -> Result<Value, Failure> {
-    let store = Some(Arc::clone(memory) as Arc<dyn VantageSettingsStore>);
+async fn after_view(memory: &Arc<dyn VantageSettingsStore>) -> Result<Value, Failure> {
+    let store = Some(Arc::clone(memory));
     let app = router(VantageRoutesState {
         store,
         loggers: Arc::new(VantageLoggers::new()),

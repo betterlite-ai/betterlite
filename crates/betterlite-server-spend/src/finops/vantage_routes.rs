@@ -59,9 +59,8 @@ impl VantageRoutesState {
         cipher: CipherSettings,
         loggers: Arc<VantageLoggers>,
     ) -> Self {
-        let store = store.map(|store| {
+        let store = store.map(|store| -> Arc<dyn VantageSettingsStore> {
             Arc::new(DatabaseVantageSettings::new(store, availability, cipher))
-                as Arc<dyn VantageSettingsStore>
         });
         Self { store, loggers }
     }
