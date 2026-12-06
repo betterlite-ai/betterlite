@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-resources-single",
+  "call": {
+    "b8197": {
+      "kind": "resources",
+      "servers": [
+        {
+          "server": {
+            "server_id": "one",
+            "name": "private",
+            "transport": "http",
+            "alias": "first"
+          },
+          "names": [
+            "read",
+            "write"
+          ],
+          "fail": false
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
