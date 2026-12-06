@@ -43,7 +43,7 @@ struct BudgetServerFields {
 }
 
 // serde flatten buffers a null as a unit, which rust_decimal's optional visitor rejects, so the include row decodes outside the flattened wrapper.
-fn deserialize_budget_table<'de, D>(
+pub(crate) fn deserialize_budget_table<'de, D>(
     deserializer: D,
 ) -> Result<Option<LiteLLMBudgetTableFull>, D::Error>
 where
