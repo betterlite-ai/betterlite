@@ -1,0 +1,37 @@
+name: scim-discovery-single-schema-and-greedy-unknown-uri
+native_feature_eligibility: true
+config: |
+  general_settings: {}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/Schemas/nope
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/Schemas/a/b/c
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

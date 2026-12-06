@@ -1,0 +1,27 @@
+name: scim-discovery-base-with-and-without-slash
+native_feature_eligibility: true
+config: |
+  general_settings: {}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /scim/v2
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
