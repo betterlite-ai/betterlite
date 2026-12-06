@@ -58,9 +58,13 @@ impl VantageRoutesError {
             VantageStoreError::Settings(SettingsRowError::Decrypt { field }) => {
                 Self::Decrypt { field }
             }
-            other => Self::Store {
+            VantageStoreError::Settings(error) => Self::Store {
                 message,
-                source: Box::new(other),
+                source: Box::new(VantageStoreError::Settings(error)),
+            },
+            VantageStoreError::Delete(error) => Self::Store {
+                message,
+                source: Box::new(VantageStoreError::Delete(error)),
             },
         }
     }
