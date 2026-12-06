@@ -36,8 +36,7 @@ pub type ChatGptLoginParts =
 pub type CopilotAuthenticatorParts =
     Authenticator<CopilotFiles, TokioSleeper, HttpTransport, StdoutOutput>;
 
-// One server's subscription settings and client, shared by every chatgpt and github_copilot deployment.
-// Neither constructor below runs here, so a token directory that cannot be created fails the request, not startup.
+// Shared settings and client; a bad token directory fails the request, not startup.
 pub struct SubscriptionRuntime {
     pub chatgpt_token_store: ChatGptTokenSettings,
     pub chatgpt_headers: ChatGptHeaderSettings,
@@ -105,8 +104,7 @@ impl SubscriptionRuntime {
     }
 }
 
-// The token store compares expiry with Decimal epoch seconds; the async login wait uses Pause, so only
-// wait_for_access_token's synchronous poll pause parks a thread.
+// Clock::sleep is reached only by the synchronous poll pause, which parks the calling thread.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 

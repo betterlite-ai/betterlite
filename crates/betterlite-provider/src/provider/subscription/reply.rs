@@ -38,13 +38,10 @@ pub(super) fn decode(
             }
         }
         (SubscriptionOperation::Chat(_), Upstream::Buffered(response)) if !prepared.stream => {
-            match prepared.member {
-                Subscription::Chatgpt => chatgpt_reply(prepared, response),
-                Subscription::GithubCopilot => copilot_reply(prepared, response),
-            }
+            buffered_reply(prepared, response)
         }
         (SubscriptionOperation::Embedding(_), Upstream::Buffered(response)) => {
-            embedding_reply(response)
+            buffered_reply(prepared, response)
         }
         // a refused stream arrives as a finished body, which the caller renders as the provider's own error
         (
@@ -61,34 +58,45 @@ pub(super) fn decode(
     }
 }
 
-fn chatgpt_reply(
+// CopilotChatConfig.transform_response repairs a native Claude reply before the common decoder reads it
+fn buffered_reply(
     prepared: &SubscriptionPrepared,
     response: UpstreamResponse,
 ) -> Result<OperationResult, OperationError> {
     let checked = success(response)?;
-    let reply = compatible(&checked.body)?;
-    finish(prepared, reply)
-}
-
-// CopilotChatConfig.transform_response repairs a native Claude reply before the common decoder reads it.
-fn copilot_reply(
-    prepared: &SubscriptionPrepared,
-    response: UpstreamResponse,
-) -> Result<OperationResult, OperationError> {
-    let checked = success(response)?;
-    let decoded = transform_response(checked, None, false, NEW_ID).map_err(copilot_failure)?;
-    let reply = compatible(&decoded.response.body)?;
-    finish(prepared, reply)
-}
-
-fn finish(
-    prepared: &SubscriptionPrepared,
-    reply: ChatResponse,
-) -> Result<OperationResult, OperationError> {
-    let completion = reply.for_client(prepared.client_model.as_deref());
-    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        completion,
-    ))))
+    match &prepared.operation {
+        SubscriptionOperation::Chat(_) => {
+            let body = match prepared.member {
+                Subscription::Chatgpt => checked.body,
+                Subscription::GithubCopilot => {
+                    transform_response(checked, None, false, NEW_ID)
+                        .map_err(copilot_failure)?
+                        .response
+                        .body
+                }
+            };
+            let reply = compatible(&body)?;
+            let completion = reply.for_client(prepared.client_model.as_deref());
+            Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
+                completion,
+            ))))
+        }
+        // the B249 post-call sink is injected by the caller that logs; this adapter reads the reply only
+        SubscriptionOperation::Embedding(_) => {
+            let reply: EmbeddingResponse =
+                match transform_embedding_response(&checked.body, &mut |_text| {}) {
+                    Ok(reply) => reply,
+                    Err(CopilotEmbeddingError::Decode { source }) => {
+                        return Err(OperationError::Decode {
+                            operation: "embedding",
+                            source,
+                        });
+                    }
+                    Err(other) => return Err(copilot_embedding_failure(other)),
+                };
+            Ok(OperationResult::Embedding(Box::new(reply)))
+        }
+    }
 }
 
 fn compatible(body: &[u8]) -> Result<ChatResponse, OperationError> {
@@ -102,21 +110,4 @@ fn compatible(body: &[u8]) -> Result<ChatResponse, OperationError> {
                 }
             }
         })
-}
-
-fn embedding_reply(response: UpstreamResponse) -> Result<OperationResult, OperationError> {
-    let checked = success(response)?;
-    // the B249 post-call sink is injected by the caller that logs; this adapter reads the reply only
-    let reply: EmbeddingResponse =
-        match transform_embedding_response(&checked.body, &mut |_text| {}) {
-            Ok(reply) => reply,
-            Err(CopilotEmbeddingError::Decode { source }) => {
-                return Err(OperationError::Decode {
-                    operation: "embedding",
-                    source,
-                });
-            }
-            Err(other) => return Err(copilot_embedding_failure(other)),
-        };
-    Ok(OperationResult::Embedding(Box::new(reply)))
 }

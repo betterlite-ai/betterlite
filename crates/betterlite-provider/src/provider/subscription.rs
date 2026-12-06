@@ -45,8 +45,7 @@ pub enum SubscriptionOperation {
     Embedding(Box<EmbeddingOperation>),
 }
 
-// What prepare keeps for the async half: which subscription member answers, the operation it answers,
-// the stream flag, the body as sent, and the caller headers the body carried as extra_headers.
+// What prepare keeps for the async half: the member, operation, stream flag, body and caller extra_headers.
 #[derive(Debug, Clone)]
 pub struct SubscriptionPrepared {
     pub member: Subscription,

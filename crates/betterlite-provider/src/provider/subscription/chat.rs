@@ -15,7 +15,6 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
-use super::headers::Authenticated;
 use super::{
     Subscription, SubscriptionOperation, SubscriptionPrepared, failure, headers,
     take_extra_headers, unavailable,
@@ -75,39 +74,14 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
-    let authenticated = match prepared.member {
-        Subscription::Chatgpt => {
-            headers::chatgpt(
-                runtime,
-                deployment,
-                &operation.model,
-                prepared.extra_headers.as_ref(),
-            )
-            .await?
-        }
-        Subscription::GithubCopilot => {
-            // validate_environment reads the roles as the request sent them, before the system to assistant body transform
-            let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
-            headers::copilot_chat(
-                runtime,
-                deployment,
-                &operation.model,
-                &messages,
-                prepared.extra_headers.as_ref(),
-            )
-            .await?
-        }
-    };
-    send(prepared, authenticated, stream, client, deployment).await
-}
-
-async fn send(
-    prepared: &SubscriptionPrepared,
-    authenticated: Authenticated,
-    stream: bool,
-    client: &ProxiedClient,
-    deployment: &Deployment,
-) -> Result<Upstream, OperationError> {
+    let authenticated = headers::chat(
+        prepared.member,
+        runtime,
+        deployment,
+        operation,
+        prepared.extra_headers.as_ref(),
+    )
+    .await?;
     let url = Url::parse(&authenticated.url).map_err(|source| {
         failure(format!(
             "the subscription URL {} cannot be read: {source}",

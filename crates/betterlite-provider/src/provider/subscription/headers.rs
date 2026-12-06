@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt;
 
 use betterlite_core::api::copilot_chat::error::CopilotChatError;
 use betterlite_core::api::copilot_chat::messages::CopilotMessage;
@@ -22,10 +23,12 @@ use uuid::Uuid;
 
 use crate::openai_dispatch::error::OpenAiProviderError;
 use crate::openai_dispatch::headers::{chat_headers, present_text};
+use crate::operation::ChatOperation;
+use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
-use super::{failure, provider_error};
+use super::{Subscription, failure, provider_error};
 
 // The URL and headers the async half resolved for the prepared call.
 pub(super) struct Authenticated {
@@ -33,47 +36,78 @@ pub(super) struct Authenticated {
     pub(super) headers: HeaderMap,
 }
 
-// ChatGPTConfig.provider_info: the access token and the login's base, never the deployment's.
-pub(super) async fn chatgpt(
+// ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
+pub(super) async fn chat(
+    member: Subscription,
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
-    model: &str,
+    operation: &ChatOperation,
     extra: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
-    let login = runtime.chatgpt_login().map_err(|source| {
-        failure(format!(
-            "the ChatGPT token directory cannot be opened: {source}"
-        ))
-    })?;
-    let mut config = ChatGptConfig {
-        base: OpenAiConfig {
-            family: ConfigFamily::Other,
-            api_key: None,
-            headers: Headers::new(),
-            settings: OpenAiSettings::default(),
-        },
-        authenticator: login,
-        header_settings: runtime.chatgpt_headers.clone(),
-    };
-    let provider = config
-        .provider_info(model, None, None, "chatgpt")
-        .await
-        .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-    // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
-    let supplied = if runtime.experimental_handler {
-        chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
-    } else {
-        extra.cloned().unwrap_or_default()
-    };
-    let mut resolved = deployment.clone();
-    resolved.api_key = Some(provider.api_key);
-    resolved.authorization = None;
-    authenticated(
-        &resolved,
-        &supplied,
-        runtime.experimental_handler,
-        gpt_complete_url(Some(&provider.api_base)),
-    )
+    match member {
+        Subscription::Chatgpt => {
+            let login = runtime
+                .chatgpt_login()
+                .map_err(|source| token_directory("ChatGPT", source))?;
+            let mut config = ChatGptConfig {
+                base: OpenAiConfig {
+                    family: ConfigFamily::Other,
+                    api_key: None,
+                    headers: Headers::new(),
+                    settings: OpenAiSettings::default(),
+                },
+                authenticator: login,
+                header_settings: runtime.chatgpt_headers.clone(),
+            };
+            let provider = config
+                .provider_info(&operation.model, None, None, "chatgpt")
+                .await
+                .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
+            // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
+            let supplied = if runtime.experimental_handler {
+                chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
+            } else {
+                extra.cloned().unwrap_or_default()
+            };
+            authenticated(
+                deployment,
+                provider.api_key,
+                &supplied,
+                runtime.experimental_handler,
+                gpt_complete_url(Some(&provider.api_base)),
+            )
+        }
+        Subscription::GithubCopilot => {
+            let authenticator = runtime
+                .copilot_authenticator()
+                .map_err(|source| token_directory("GitHub Copilot", source))?;
+            let mut config = copilot_config(runtime, authenticator);
+            let supplied_base = present_text(Some(deployment.api_base.as_str()));
+            let provider = config
+                .provider_info(&operation.model, supplied_base, None, "github_copilot")
+                .await
+                .map_err(copilot_failure)?;
+            let token = provider
+                .api_key
+                .clone()
+                .unwrap_or_else(|| SecretString::from(String::from("None")));
+            let supplied = if runtime.experimental_handler {
+                // validate_environment reads the roles as the request sent them, before the body transform
+                let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
+                copilot_validated(&mut config, &messages, extra).await?
+            } else {
+                overlaid(copilot_default_headers(&token, None), extra)
+            };
+            // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
+            authenticated(
+                deployment,
+                token,
+                &supplied,
+                runtime.experimental_handler,
+                gpt_complete_url(Some(&provider.api_base)),
+            )
+        }
+    }
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
@@ -89,46 +123,6 @@ fn chatgpt_defaults<A: Authenticator>(
         &UuidSessionIdentity,
     );
     overlaid(defaults, extra)
-}
-
-// main.py's Copilot stanza: the authenticator's key and base, and its default headers under the caller's.
-pub(super) async fn copilot_chat(
-    runtime: &SubscriptionRuntime,
-    deployment: &Deployment,
-    model: &str,
-    messages: &[CopilotMessage],
-    extra: Option<&Headers>,
-) -> Result<Authenticated, OperationError> {
-    let authenticator = runtime.copilot_authenticator().map_err(|source| {
-        failure(format!(
-            "the GitHub Copilot token directory cannot be opened: {source}"
-        ))
-    })?;
-    let mut config = copilot_config(runtime, authenticator);
-    let supplied_base = present_text(Some(deployment.api_base.as_str()));
-    let provider = config
-        .provider_info(model, supplied_base, None, "github_copilot")
-        .await
-        .map_err(copilot_failure)?;
-    let token = provider
-        .api_key
-        .clone()
-        .unwrap_or_else(|| SecretString::from(String::from("None")));
-    let supplied = if runtime.experimental_handler {
-        copilot_validated(&mut config, messages, extra).await?
-    } else {
-        overlaid(copilot_default_headers(&token, None), extra)
-    };
-    let mut resolved = deployment.clone();
-    // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
-    resolved.api_key = Some(token);
-    resolved.authorization = None;
-    authenticated(
-        &resolved,
-        &supplied,
-        runtime.experimental_handler,
-        gpt_complete_url(Some(&provider.api_base)),
-    )
 }
 
 // provider_info reads neither the catalog nor the predicates; prepare mapped the body with the request's catalog.
@@ -170,11 +164,9 @@ pub(super) async fn copilot_embedding(
     deployment: &Deployment,
     model: &str,
 ) -> Result<Authenticated, OperationError> {
-    let authenticator = runtime.copilot_authenticator().map_err(|source| {
-        failure(format!(
-            "the GitHub Copilot token directory cannot be opened: {source}"
-        ))
-    })?;
+    let authenticator = runtime
+        .copilot_authenticator()
+        .map_err(|source| token_directory("GitHub Copilot", source))?;
     let mut config = EmbeddingConfig {
         credentials: authenticator,
         settings: runtime.copilot_chat.clone(),
@@ -194,13 +186,24 @@ pub(super) async fn copilot_embedding(
     Ok(Authenticated { url, headers })
 }
 
+// Both token stores create their directory when opened, so the message names the store that failed
+fn token_directory<D: fmt::Display>(member: &str, source: D) -> OperationError {
+    failure(format!(
+        "the {member} token directory cannot be opened: {source}"
+    ))
+}
+
 fn authenticated(
     deployment: &Deployment,
+    token: SecretString,
     supplied: &Headers,
     experimental: bool,
     url: String,
 ) -> Result<Authenticated, OperationError> {
-    let headers = chat_headers(deployment, Some(supplied), experimental).map_err(openai_failure)?;
+    let mut resolved = deployment.clone();
+    resolved.api_key = Some(token);
+    resolved.authorization = None;
+    let headers = chat_headers(&resolved, Some(supplied), experimental).map_err(openai_failure)?;
     Ok(Authenticated { url, headers })
 }
 

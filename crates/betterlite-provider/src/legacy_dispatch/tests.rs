@@ -61,7 +61,6 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         model_id: None,
     }
 }
-
 fn chat_operation(body: &[u8], streamed: bool) -> OperationRequest {
     let chat = ChatOperation {
         model: String::from("client-alias"),
