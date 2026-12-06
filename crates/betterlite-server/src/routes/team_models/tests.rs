@@ -160,7 +160,7 @@ async fn declared_failures_keep_the_detail_body() {
 }
 
 #[tokio::test]
-async fn internal_errors_answer_the_proxy_exception_envelope() {
+async fn internal_errors_answer_the_unhandled_handler_body() {
     let response = RouteError::Models(TeamModelsError::AccessLookup).into_response();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = to_bytes(response.into_body(), usize::MAX)
