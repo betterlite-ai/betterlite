@@ -1,0 +1,23 @@
+task: B991
+deviations:
+  - what: >-
+      GET /claude-code/marketplace.json answers 401 for a request with no credentials unless general_settings.public_routes lists the route. LiteLLM's marketplace route carries no auth dependency, so it serves the enabled catalog to anyone and reads ?key= only when the caller supplies one.
+    why: >-
+      betterlite's shared auth stage (B052) wraps every merged route, and only general_settings.public_routes bypasses it; that list belongs to B052, so this slice cannot make the route unauthenticated by default. The marketplace-enabled-plugins and auth-missing cases configure the route in public_routes, which is LiteLLM's own setting, so both peers answer the same 200; auth_missing::default_private pins the betterlite-only 401 for an unconfigured proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L87-L91
+  - what: >-
+      A stored manifest_json that parses as JSON but is not an object (an array, string, number, boolean or null) is skipped with the "no source field" diagnostic. LiteLLM's `"source" not in manifest` check skips arrays and strings without that substring but raises on null, numbers and booleans, which its catch-all turns into a 500 for the whole marketplace.
+    why: >-
+      Stored manifests are written by the register and update endpoints, which always store an object, so a non-object row is corrupt data; skipping it keeps the catalog and the warning matches the branch LiteLLM takes for the most likely corrupt value (an empty list). decoder_rejects_a_non_object_manifest proves the decoder error and marketplace_enabled_plugins::public_catalog proves the row is skipped while the rest of the catalog is served.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L135-L137
+  - what: >-
+      A stored manifest over ApiLimits.max_json_bytes (16 MiB by default) is skipped with a size-limit warning, where LiteLLM parses whatever size the row holds.
+    why: >-
+      The decoder is also the fuzz boundary, so every input it reads is bounded; nothing the write endpoint accepts can exceed 16 MiB because its body has the same limit, so only a corrupt row is skipped. The status stays 200. decoder_rejects_bytes_over_the_limit and manifest_over_the_limit_is_skipped prove both halves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L129
+kept_bugs:
+  - what: >-
+      An absent database answers 500 rather than 503 and names DATABASE_URL in the detail; betterlite keeps the status and the detail text for the marketplace.
+    why: >-
+      get_marketplace calls _get_prisma_client before it authenticates ?key=, so a setup without a database sees this 500 for every marketplace request, including one carrying an invalid key. The claude-plugin-access-route-aliases and claude-plugin-access-auth-invalid cases compare the exact body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L75-L84
