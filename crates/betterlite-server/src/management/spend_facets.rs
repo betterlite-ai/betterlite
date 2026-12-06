@@ -10,7 +10,10 @@ use betterlite_server_management::list_api::links::build_page_links;
 use betterlite_server_management::list_api::problem::problem_response;
 use betterlite_server_management::management_envelopes::{FacetListResponse, PageMeta};
 
+use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::spend::visibility::postgres::PostgresVisibility;
+use crate::spend::visibility::service::SpendLogVisibility;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
@@ -40,24 +43,23 @@ pub fn router(state: SpendFacetState) -> Router {
 
 // the composed management router mounts this once; both paths already carry the management prefix
 pub fn routes(state: &Arc<ServerState>) -> Router {
-    let Some(store) = crate::app::spend::cli_writer_store(state) else {
+    let Some(store) = cli_writer_store(state) else {
         return router(SpendFacetState {
             store: None,
             scope: None,
         });
     };
-    let scope = state
-        .auth_key_validation
-        .user_lookup(state, None)
-        .map(|users| {
-            let visibility = crate::spend::visibility::service::SpendLogVisibility {
-                store: Arc::new(crate::spend::visibility::postgres::PostgresVisibility {
+    let scope = state.auth_key_validation.user_lookup(state, None).map(
+        |users| -> Arc<dyn scope::TeamScope> {
+            let visibility = SpendLogVisibility {
+                store: Arc::new(PostgresVisibility {
                     store: PostgresStore::clone(store.as_ref()),
                 }),
                 users,
             };
-            Arc::new(visibility) as Arc<dyn scope::TeamScope>
-        });
+            Arc::new(visibility)
+        },
+    );
     router(SpendFacetState {
         store: Some(Arc::new(store::PostgresFacetStore { store })),
         scope,
@@ -123,15 +125,7 @@ async fn execute(request: FacetRequest<'_>) -> Response {
         page: facet.page,
         page_size: facet.page_size,
     };
-    if i64::try_from(
-        facet_query
-            .page
-            .saturating_sub(1)
-            .saturating_mul(facet_query.page_size),
-    )
-    .is_err()
-    {
-        // LiteLLM's driver cannot bind this bigint offset; the 10000-row scan makes the page empty
+    if !native_offset_fits(&facet_query) {
         return page_response(&facet_query, &decoded.pairs, request.path, Vec::new());
     }
     match store.facet_values(&facet_query).await {
@@ -141,6 +135,12 @@ async fn execute(request: FacetRequest<'_>) -> Response {
             problem_response(&problem::internal(request.column))
         }
     }
+}
+
+// LiteLLM's driver cannot bind an offset past a bigint; the 10000-row scan makes such a page empty
+fn native_offset_fits(query: &store::FacetQuery) -> bool {
+    let offset = query.page.saturating_sub(1).saturating_mul(query.page_size);
+    i64::try_from(offset).is_ok()
 }
 
 fn page_response(

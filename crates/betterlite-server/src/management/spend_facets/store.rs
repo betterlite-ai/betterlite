@@ -134,9 +134,9 @@ fn scope_clause(visibility: &Visibility, next_index: usize) -> (Option<String>, 
     let mut parts = Vec::new();
     let mut params = Vec::new();
     let mut index = next_index;
-    if let Some(user_id) = user_id {
+    if let Some(owner) = user_id {
         parts.push(format!("\"user\" = ${index}"));
-        params.push(FacetParam::Text(user_id.clone()));
+        params.push(FacetParam::Text(owner.clone()));
         index = index.saturating_add(1);
     }
     if !team_ids.is_empty() {

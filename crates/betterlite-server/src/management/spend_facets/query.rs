@@ -88,8 +88,11 @@ pub fn decode_spend_facet_query(
     let page = page_value(decoded, &mut errors);
     let page_size = page_size_value(decoded, &mut errors);
     match (start, end) {
-        (Some(start), Some(end)) if errors.is_empty() => Ok(SpendFacetQuery {
-            window: Window { start, end },
+        (Some(window_start), Some(window_end)) if errors.is_empty() => Ok(SpendFacetQuery {
+            window: Window {
+                start: window_start,
+                end: window_end,
+            },
             pattern: decoded
                 .last_value
                 .get(Q_PARAM)
@@ -123,17 +126,17 @@ fn datetime_value(
         errors.push(validation_error(name, "missing", "Field required"));
         return None;
     };
-    match pydantic_datetime(raw) {
-        Some(value) => Some(value),
-        None => {
+    pydantic_datetime(raw).map_or_else(
+        || {
             errors.push(validation_error(
                 name,
                 "datetime_parsing",
                 "Input should be a valid datetime",
             ));
             None
-        }
-    }
+        },
+        Some,
+    )
 }
 
 // pydantic parses datetimes with speedate; reuse it so accepted forms and truncation match
@@ -147,9 +150,9 @@ fn pydantic_datetime(text: &str) -> Option<DateTime<Utc>> {
         Err(_error) => SpeedateDate::parse_str(text)
             .and_then(|date| SpeedateDateTime::from_timestamp(date.timestamp(), 0)),
     };
-    let parsed = parsed.ok()?;
-    let nanoseconds = parsed.time.microsecond.checked_mul(1_000)?;
-    Utc.timestamp_opt(parsed.timestamp_tz(), nanoseconds)
+    let value = parsed.ok()?;
+    let nanoseconds = value.time.microsecond.checked_mul(1_000)?;
+    Utc.timestamp_opt(value.timestamp_tz(), nanoseconds)
         .single()
 }
 

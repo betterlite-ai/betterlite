@@ -10,14 +10,14 @@ use crate::team_access::caller::TeamCaller;
 // B1704's lookup, behind a seam so the route tests never need a user row or a team row
 #[async_trait]
 pub trait TeamScope: Send + Sync {
-    async fn permitted_team_ids(&self, caller: &TeamCaller) -> Vec<String>;
+    async fn visible_team_ids(&self, caller: &TeamCaller) -> Vec<String>;
 }
 
 #[async_trait]
 impl TeamScope for SpendLogVisibility {
     // no test builds B1704's service, whose user lookup needs a database and SSO; a mutant of this delegation never runs
     #[cfg_attr(test, mutants::skip)]
-    async fn permitted_team_ids(&self, caller: &TeamCaller) -> Vec<String> {
+    async fn visible_team_ids(&self, caller: &TeamCaller) -> Vec<String> {
         self.permitted_teams_or_empty(caller).await
     }
 }
@@ -48,7 +48,7 @@ pub(super) async fn visibility(scope: Option<&dyn TeamScope>, caller: &TeamCalle
         return Visibility::Unrestricted;
     }
     let team_ids = match scope {
-        Some(scope) => scope.permitted_team_ids(caller).await,
+        Some(team_scope) => team_scope.visible_team_ids(caller).await,
         None => Vec::new(),
     };
     Visibility::Restricted {
