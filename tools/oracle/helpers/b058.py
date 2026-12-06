@@ -148,10 +148,10 @@ async def resolved_step(
     organization_ids: list[JsonValue] | None = None
     if scope.organization_ids is not None:
         organization_ids = list[JsonValue](scope.organization_ids)
-    metadata_rows: dict[str, dict[str, object]] = dict(scope.organization_metadata)
+    metadata: JsonValue = JSON.validate_python(dict(scope.organization_metadata))
     payload: dict[str, JsonValue] = {
         "organization_ids": organization_ids,
-        "metadata": JSON.validate_python(metadata_rows),
+        "metadata": metadata,
         "error": None,
         "events": events,
     }

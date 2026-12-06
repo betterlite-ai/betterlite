@@ -54,7 +54,6 @@ use crate::tracing_routes::router::unauthenticated;
 const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
 
-#[cfg(test)]
 mod tests;
 
 type SpendRepository<'db> = DailyActivityRepository<
