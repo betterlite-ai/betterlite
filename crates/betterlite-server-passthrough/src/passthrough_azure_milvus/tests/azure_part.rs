@@ -4,8 +4,8 @@ use axum::http::StatusCode;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 
 use super::support::{
-    FakeBody, FakeRegistry, FakeRouter, Fakes, authenticated, azure_store, error_message, json,
-    send,
+    FakeBody, FakeRegistry, FakeRouter, Fakes, MALFORMED_BODY_MESSAGE, assert_request_body_failure,
+    authenticated, azure_store, error_message, internal_body_error, json, malformed_body, send,
 };
 
 fn routed(models: &[&str]) -> (Fakes, Arc<FakeRouter>) {
@@ -97,7 +97,9 @@ async fn an_index_name_outside_the_indexes_segment_is_not_an_index() {
 #[tokio::test]
 async fn a_router_part_body_read_failure_is_internal() {
     let (mut fakes, _router) = routed(&["gpt-group"]);
-    fakes.body = Arc::new(FakeBody::failing("the body could not be read"));
+    fakes.body = Arc::new(FakeBody::error(internal_body_error(
+        "the body could not be read",
+    )));
     let response = send(&fakes, authenticated("POST", "/azure/gpt-group/chat")).await;
     assert_eq!(
         error_message(response).await,
@@ -106,4 +108,12 @@ async fn a_router_part_body_read_failure_is_internal() {
             "the body could not be read".to_owned()
         )
     );
+}
+
+#[tokio::test]
+async fn a_router_part_malformed_body_is_a_request_body_error() {
+    let (mut fakes, _router) = routed(&["gpt-group"]);
+    fakes.body = Arc::new(FakeBody::error(malformed_body(MALFORMED_BODY_MESSAGE)));
+    let response = send(&fakes, authenticated("POST", "/azure/gpt-group/chat")).await;
+    assert_request_body_failure(response, MALFORMED_BODY_MESSAGE).await;
 }

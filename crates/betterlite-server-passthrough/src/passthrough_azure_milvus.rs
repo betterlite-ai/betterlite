@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
-use betterlite_core::api::request_body::JsonObject;
+use betterlite_core::api::request_body::{ErrorFacts, JsonObject};
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -99,11 +101,12 @@ pub trait VectorProviderPort: Send + Sync {
     fn target_url(&self, base: &str, endpoint: &str) -> Result<String, ProviderError>;
 }
 
-// a get_request_body failure: LiteLLM lets its ValueError or ProxyException reach the error path
+// a get_request_body failure: B1101's request-body facts answer their status, anything else reaches the internal path
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct BodyError {
     pub message: String,
+    pub facts: Option<ErrorFacts>,
 }
 
 #[async_trait]
@@ -179,6 +182,37 @@ async fn proxy(
 #[derive(Serialize)]
 struct DetailBody<'body> {
     detail: &'body str,
+}
+
+#[derive(Serialize)]
+struct BodyFailure<'body> {
+    error: BodyFailureDetail<'body>,
+}
+
+#[derive(Serialize)]
+struct BodyFailureDetail<'body> {
+    message: &'body str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
+    param: &'static str,
+    code: &'static str,
+}
+
+// B1101's request-body facts answer with their status and wire type, anything else stays a 500
+fn body_error_response(error: &BodyError) -> Response {
+    let Some(facts) = error.facts else {
+        return internal_error(&error.message);
+    };
+    let body = BodyFailure {
+        error: BodyFailureDetail {
+            message: &error.message,
+            error_type: facts.error_type,
+            param: facts.param,
+            code: facts.code,
+        },
+    };
+    let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(body)).into_response()
 }
 
 // json.loads of the stored litellm_params: its fields, or none when the column holds no object

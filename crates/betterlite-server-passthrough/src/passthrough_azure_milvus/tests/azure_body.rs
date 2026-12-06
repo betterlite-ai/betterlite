@@ -5,7 +5,10 @@ use axum::http::StatusCode;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use rstest::rstest;
 
-use super::support::{FakeBody, FakeRouter, Fakes, body_request, error_message, json, send};
+use super::support::{
+    FakeBody, FakeRouter, Fakes, MALFORMED_BODY_MESSAGE, assert_request_body_failure, body_request,
+    error_message, internal_body_error, json, malformed_body, send,
+};
 
 fn routed() -> (Fakes, Arc<FakeRouter>) {
     let router = Arc::new(FakeRouter::new(&["gpt-group"]));
@@ -135,7 +138,9 @@ async fn a_streaming_body_model_relay_carries_the_keepalive_interval() {
 #[tokio::test]
 async fn a_body_model_read_failure_is_internal() {
     let (mut fakes, _router) = routed();
-    fakes.body = Arc::new(FakeBody::failing("the body could not be read"));
+    fakes.body = Arc::new(FakeBody::error(internal_body_error(
+        "the body could not be read",
+    )));
     let response = send(&fakes, json_body(r#"{"model":"gpt-group"}"#)).await;
     assert_eq!(
         error_message(response).await,
@@ -144,4 +149,12 @@ async fn a_body_model_read_failure_is_internal() {
             "the body could not be read".to_owned()
         )
     );
+}
+
+#[tokio::test]
+async fn a_malformed_body_model_is_a_request_body_error() {
+    let (mut fakes, _router) = routed();
+    fakes.body = Arc::new(FakeBody::error(malformed_body(MALFORMED_BODY_MESSAGE)));
+    let response = send(&fakes, json_body(r#"{"model":"gpt-group"}"#)).await;
+    assert_request_body_failure(response, MALFORMED_BODY_MESSAGE).await;
 }

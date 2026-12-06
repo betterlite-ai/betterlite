@@ -9,7 +9,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
-use betterlite_core::api::request_body::JsonObject;
+use betterlite_core::api::request_body::{ErrorFacts, JsonObject};
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use indexmap::IndexMap;
@@ -28,6 +28,7 @@ use crate::passthrough_openai_routes::tests::testing::{credentials, user_key};
 pub(crate) const AZURE_BASE: &str = "https://azure.test";
 pub(crate) const AZURE_KEY: &str = "sk-azure-key";
 pub(crate) const MILVUS_BASE: &str = "https://milvus.test";
+pub(crate) const MALFORMED_BODY_MESSAGE: &str = "the request body is not valid JSON";
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -74,6 +75,25 @@ pub(crate) fn body_request(
 
 pub(crate) fn json(text: &str) -> JsonObject {
     serde_json::from_str(text).expect("the test body parses")
+}
+
+pub(crate) fn internal_body_error(message: &str) -> BodyError {
+    BodyError {
+        message: message.to_owned(),
+        facts: None,
+    }
+}
+
+pub(crate) fn malformed_body(message: &str) -> BodyError {
+    BodyError {
+        message: message.to_owned(),
+        facts: Some(ErrorFacts {
+            status: 400,
+            error_type: "invalid_request_error",
+            param: "request_body",
+            code: "400",
+        }),
+    }
 }
 
 pub(crate) fn store(name: &str, params: &str) -> ManagedVectorStore {
@@ -154,6 +174,31 @@ pub(crate) async fn detail_error(response: Response) -> (StatusCode, String) {
     let envelope: NestedDetailEnvelope =
         serde_json::from_str(&text).expect("the nested detail body parses");
     (status, envelope.detail.error)
+}
+
+#[derive(Deserialize)]
+struct RequestBodyFailureEnvelope {
+    error: RequestBodyFailure,
+}
+
+#[derive(Deserialize)]
+struct RequestBodyFailure {
+    message: String,
+    #[serde(rename = "type")]
+    error_type: String,
+    param: String,
+    code: String,
+}
+
+pub(crate) async fn assert_request_body_failure(response: Response, message: &str) {
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = body_text(response).await;
+    let envelope: RequestBodyFailureEnvelope =
+        serde_json::from_str(&text).expect("the request body failure parses");
+    assert_eq!(envelope.error.message, message);
+    assert_eq!(envelope.error.error_type, "invalid_request_error");
+    assert_eq!(envelope.error.param, "request_body");
+    assert_eq!(envelope.error.code, "400");
 }
 
 #[derive(Default)]
@@ -401,11 +446,9 @@ impl FakeBody {
         }
     }
 
-    pub(crate) fn failing(message: &str) -> Self {
+    pub(crate) fn error(failure: BodyError) -> Self {
         Self {
-            body: Err(BodyError {
-                message: message.to_owned(),
-            }),
+            body: Err(failure),
             reads: Mutex::new(0),
             stored: Mutex::new(Vec::new()),
         }

@@ -5,8 +5,9 @@ use axum::http::StatusCode;
 use rstest::rstest;
 
 use super::support::{
-    FakeAccess, FakeBody, FakeProvider, FakeRegistry, Fakes, authenticated, detail_message,
-    error_message, json, milvus_store, send,
+    FakeAccess, FakeBody, FakeProvider, FakeRegistry, Fakes, MALFORMED_BODY_MESSAGE,
+    assert_request_body_failure, authenticated, detail_message, error_message, internal_body_error,
+    json, malformed_body, milvus_store, send,
 };
 use crate::passthrough_azure_milvus::{AccessError, VectorProvider};
 
@@ -213,7 +214,9 @@ async fn a_store_access_refusal_is_forwarded_after_the_rewrite() {
 #[tokio::test]
 async fn a_body_read_failure_is_internal() {
     let mut fakes = ready();
-    fakes.body = Arc::new(FakeBody::failing("the milvus body could not be read"));
+    fakes.body = Arc::new(FakeBody::error(internal_body_error(
+        "the milvus body could not be read",
+    )));
     let response = send(&fakes, milvus_post()).await;
     assert_eq!(
         error_message(response).await,
@@ -222,4 +225,12 @@ async fn a_body_read_failure_is_internal() {
             "the milvus body could not be read".to_owned()
         )
     );
+}
+
+#[tokio::test]
+async fn a_malformed_json_body_is_a_request_body_error() {
+    let mut fakes = ready();
+    fakes.body = Arc::new(FakeBody::error(malformed_body(MALFORMED_BODY_MESSAGE)));
+    let response = send(&fakes, milvus_post()).await;
+    assert_request_body_failure(response, MALFORMED_BODY_MESSAGE).await;
 }

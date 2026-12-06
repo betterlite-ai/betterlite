@@ -9,8 +9,10 @@ use betterlite_azure::passthrough::endpoint::{
 use betterlite_core::api::request_body::{JsonObject, MediaTypeKind, classify_media_type};
 use serde::Serialize;
 
-use super::{AzureMilvusDeps, AzureRelayCall, AzureRouterPort, DetailBody, VectorRegistryPort};
-use crate::passthrough_openai_routes::helpers::internal_error;
+use super::{
+    AzureMilvusDeps, AzureRelayCall, AzureRouterPort, DetailBody, VectorRegistryPort,
+    body_error_response,
+};
 
 mod fallthrough;
 mod managed;
@@ -180,7 +182,7 @@ async fn azure_router_part(call: AzureRouterPart<'_>) -> Response {
     let mut request = call.request;
     let body = match call.deps.body.request_body(&mut request).await {
         Ok(body) => body,
-        Err(error) => return internal_error(&error.to_string()),
+        Err(error) => return body_error_response(&error),
     };
     let streaming = call.router.is_streaming(&body);
     relay_azure_router_model(AzureRelay {
@@ -258,7 +260,7 @@ async fn relay_azure_body_group(
     }
     let body = match deps.body.request_body(&mut request).await {
         Ok(body) => body,
-        Err(error) => return Ok(internal_error(&error.to_string())),
+        Err(error) => return Ok(body_error_response(&error)),
     };
     let Some(model) = body.get("model").and_then(|value| value.as_str()) else {
         return Err(Box::new(request));

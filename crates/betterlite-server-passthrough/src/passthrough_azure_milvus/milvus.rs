@@ -7,7 +7,7 @@ use betterlite_core::api::request_body::JsonObject;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_models::decisions::Json;
 
-use super::{AzureMilvusDeps, DetailBody, VectorProvider, store_params};
+use super::{AzureMilvusDeps, DetailBody, VectorProvider, body_error_response, store_params};
 use crate::passthrough_openai_routes::helpers::{header_map, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
 
@@ -36,7 +36,7 @@ pub async fn milvus_proxy_route(
     }
     let mut body = match deps.body.request_body(&mut request).await {
         Ok(body) => body,
-        Err(error) => return internal_error(&error.to_string()),
+        Err(error) => return body_error_response(&error),
     };
     let collection = match milvus_collection(&body) {
         Ok(name) => name.to_owned(),
