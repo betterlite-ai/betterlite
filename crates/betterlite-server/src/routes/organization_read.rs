@@ -37,9 +37,9 @@ struct ReadState {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let database = cli_writer_store(state);
-    let store: Option<Arc<dyn OrganizationReadStore>> = database.as_ref().map(|database| {
+    let store: Option<Arc<dyn OrganizationReadStore>> = database.as_ref().map(|connected| {
         let read: Arc<dyn OrganizationReadStore> = Arc::new(PostgresOrganizationStore {
-            store: Arc::clone(database),
+            store: Arc::clone(connected),
         });
         read
     });
@@ -76,16 +76,18 @@ impl OrgAccessCheck for CallerAccess<'_> {
     }
 }
 
-// the caller's ids the read handlers use, and the org caller B826's access check reads
+// the caller's ids the read handlers use, and the org caller B826's access check reads; the failure is boxed for result_large_err
 #[cfg_attr(test, mutants::skip)]
 fn caller_context(
     caller: Option<Extension<AuthContext>>,
-) -> Result<(OrganizationCaller, OrgCaller), Response> {
+) -> Result<(OrganizationCaller, OrgCaller), Box<Response>> {
     let Some(Extension(context)) = caller else {
-        return Err(authentication_error(&AuthenticationFailure::Missing));
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Missing,
+        )));
     };
     let server_caller = OrgCaller::from_principal(&context.principal)
-        .map_err(|error| OrganizationReadError::Caller(error).into_response())?;
+        .map_err(|error| Box::new(OrganizationReadError::Caller(error).into_response()))?;
     let organization_caller = OrganizationCaller {
         user_id: server_caller.user_id.clone(),
         admin_view: server_caller.admin_view,
@@ -101,7 +103,7 @@ async fn list(
 ) -> Response {
     let (organization_caller, _) = match caller_context(caller) {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     list_response(
         state.store.as_deref(),
@@ -119,7 +121,7 @@ async fn info(
 ) -> Response {
     let (organization_caller, server_caller) = match caller_context(caller) {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let access = CallerAccess {
         caller: server_caller,
@@ -142,7 +144,7 @@ async fn deprecated_info(
 ) -> Response {
     let (organization_caller, server_caller) = match caller_context(caller) {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let access = CallerAccess {
         caller: server_caller,

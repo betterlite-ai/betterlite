@@ -669,17 +669,10 @@ async fn get_relations() {
     let user = field(&members[0], "user");
     assert_eq!(text(field(user, "user_id")), "u1");
     assert_eq!(field(user, "password"), &Json::Null);
-    assert_eq!(
-        text(field(&list(field(&body, "teams"))[0], "team_id")),
-        "t1"
-    );
-    assert_eq!(
-        text(field(
-            field(&body, "object_permission"),
-            "object_permission_id"
-        )),
-        "op1"
-    );
+    let teams = list(field(&body, "teams"));
+    assert_eq!(text(field(&teams[0], "team_id")), "t1");
+    let permission = field(&body, "object_permission");
+    assert_eq!(text(field(permission, "object_permission_id")), "op1");
     assert_eq!(field(&body, "users"), &Json::Null);
 }
 
