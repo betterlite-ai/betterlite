@@ -167,7 +167,7 @@ impl Answer {
             | ResetError::SelfReset
             | ResetError::NotAMember { .. }
             | ResetError::BadRequest { .. }
-            | ResetError::SpendResetUnavailable
+            | ResetError::SpendResetUnavailable(_)
             | ResetError::TeamLookup(_)
             | ResetError::Access(_)
             | ResetError::Database { .. } => json!({ "error": error.to_string() }),
