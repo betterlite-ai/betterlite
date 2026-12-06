@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,10 +52,10 @@ pub(super) struct EndUserRows {
 // _safe_fetch's answer: a raised exception first, then the HTTPException, then the swallowed lookup text
 pub(crate) fn failure(
     message: String,
-    exception: Option<ProxyException>,
+    raised: Option<ProxyException>,
     http_status: Option<u16>,
 ) -> SlotFailure {
-    if let Some(exception) = exception {
+    if let Some(exception) = raised {
         return SlotFailure::Raised(Box::new(exception));
     }
     match http_status {
@@ -64,7 +65,7 @@ pub(crate) fn failure(
 }
 
 // get_user_object(user_id_upsert=False): the lookup is by id alone, and the request's upsert switch rides along
-fn user_lookup(request: UserFetch<'_>) -> UserLookupRequest<'_> {
+const fn user_lookup(request: UserFetch<'_>) -> UserLookupRequest<'_> {
     UserLookupRequest {
         user_id: Some(request.user_id),
         sso_user_id: None,
@@ -75,9 +76,10 @@ fn user_lookup(request: UserFetch<'_>) -> UserLookupRequest<'_> {
 }
 
 // _safe_fetch's swallowed lookup: an error without an HTTP status keeps its text and nothing else
-fn swallowed<Answer, Failure: std::fmt::Display>(
-    answer: Result<Answer, Failure>,
-) -> Result<Answer, SlotFailure> {
+fn swallowed<Answer, Failure>(answer: Result<Answer, Failure>) -> Result<Answer, SlotFailure>
+where
+    Failure: Display,
+{
     match answer {
         Ok(value) => Ok(value),
         Err(error) => Err(failure(error.to_string(), None, None)),

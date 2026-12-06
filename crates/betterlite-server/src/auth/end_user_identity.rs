@@ -164,10 +164,10 @@ pub(crate) async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserI
     if let (None, true, Some(state), Some(tasks)) =
         (call.installed, call.database, call.state, call.tasks)
     {
-        let state = Arc::clone(state);
+        let server = Arc::clone(state);
         let background = tasks.clone();
         tasks
-            .spawn_blocking(move || state.end_user_identity.resolver(&state, &background))
+            .spawn_blocking(move || server.end_user_identity.resolver(&server, &background))
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(%error, "the end-user identity resolver initialization failed");

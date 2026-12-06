@@ -19,13 +19,12 @@ impl ProxyBudgetAlertSink for BudgetAlerts {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(alerts) = alerts else {
+        let Some(sink) = alerts else {
             return;
         };
         let info = call_info(&alert);
         self.tasks.spawn(async move {
-            alerts
-                .budget_alerts(BudgetAlertKind::ProxyBudget, &info)
+            sink.budget_alerts(BudgetAlertKind::ProxyBudget, &info)
                 .await;
         });
     }

@@ -1,5 +1,6 @@
 use crate::state::central_auth_checks::PortsInstall;
 use crate::state::shared::Shared;
+use crate::virtual_key_auth::internal_job::ProductionAdmission;
 use crate::virtual_key_auth::ports::{
     AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
     PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
@@ -45,9 +46,7 @@ impl Slot {
             scopes: Arc::new(SpendScopes {
                 scope: Arc::clone(&counters),
             }),
-            internal_admission: Some(Arc::new(
-                crate::virtual_key_auth::internal_job::ProductionAdmission,
-            )),
+            internal_admission: Some(Arc::new(ProductionAdmission)),
             counters,
             central_ports: PortsInstall::default(),
         }
