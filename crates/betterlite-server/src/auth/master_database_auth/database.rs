@@ -18,7 +18,6 @@ use chrono::Utc;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
-#[cfg(test)]
 mod tests;
 
 // Virtual keys read straight from the configured database until B870's identity store is installed.
