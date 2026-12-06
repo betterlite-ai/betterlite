@@ -364,6 +364,41 @@ async fn db_success_reload_fails() {
 }
 
 #[tokio::test]
+async fn db_success_reload_fails_unblocked() {
+    let store = FakeStore::with_row("m1", true);
+    let mut reload = FakeReload::degraded();
+    let config_models: Vec<String> = Vec::new();
+    let dependencies = Dependencies {
+        store: &store,
+        store_model_in_db: true,
+        config_model_ids: &config_models,
+        catalog: None,
+        environment: None,
+    };
+
+    let failure = set_model_blocked_status(
+        &request("m1"),
+        &admin(),
+        BlockedState::Unblocked,
+        &dependencies,
+        &mut reload,
+    )
+    .await
+    .unwrap_err();
+    let exception = proxy_failure(failure);
+
+    assert_eq!(exception.error_type, "internal_server_error");
+    assert!(
+        exception
+            .message
+            .starts_with("Model unblocked was saved to the database, but ")
+    );
+    // the unblocked write survives the degraded reload too
+    assert_eq!(store.blocked("m1"), Some(false));
+    assert_eq!(store.write_count(), 1);
+}
+
+#[tokio::test]
 async fn database_not_connected() {
     let store = FakeStore::disconnected();
     let mut reload = FakeReload::healthy("m1");
