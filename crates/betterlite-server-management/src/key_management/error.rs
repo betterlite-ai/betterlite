@@ -55,8 +55,8 @@ fn key_response_failure(
     response: (Option<u16>, Option<DetailShape>),
     message: String,
 ) -> CaughtFailure {
-    if let Some(proxy) = proxy {
-        return CaughtFailure::Proxy(Box::new(proxy));
+    if let Some(exception) = proxy {
+        return CaughtFailure::Proxy(Box::new(exception));
     }
     match response {
         (Some(status), Some(DetailShape::Error)) => CaughtFailure::Http {
@@ -76,7 +76,7 @@ fn key_response_failure(
 
 impl From<OrgAdminKeysError> for CaughtFailure {
     fn from(error: OrgAdminKeysError) -> Self {
-        CaughtFailure::Http {
+        Self::Http {
             status: error.status_code().as_u16(),
             detail: DetailValue::Error(error.detail().error.to_owned()),
         }
@@ -94,11 +94,11 @@ impl From<KeyPatchError> for CaughtFailure {
 impl From<HookPolicyError> for CaughtFailure {
     fn from(error: HookPolicyError) -> Self {
         match error {
-            HookPolicyError::Denied { message } => CaughtFailure::Http {
+            HookPolicyError::Denied { message } => Self::Http {
                 status: 403,
                 detail: DetailValue::Text(message),
             },
-            HookPolicyError::NotCoroutine { message } => CaughtFailure::Failure {
+            HookPolicyError::NotCoroutine { message } => Self::Failure {
                 class: "ValueError",
                 message: message.to_owned(),
             },
@@ -106,7 +106,7 @@ impl From<HookPolicyError> for CaughtFailure {
             | HookPolicyError::Decode(_)
             | HookPolicyError::ResultNotAnObject
             | HookPolicyError::DecisionNotBool { .. }
-            | HookPolicyError::MessageNotString { .. }) => CaughtFailure::Failure {
+            | HookPolicyError::MessageNotString { .. }) => Self::Failure {
                 class: "Exception",
                 message: other.to_string(),
             },
@@ -121,7 +121,7 @@ impl From<DelegationError> for CaughtFailure {
             DelegationDetail::Message(message) => DetailValue::Text(message),
             DelegationDetail::Error(message) => DetailValue::Error(message),
         };
-        CaughtFailure::Http { status, detail }
+        Self::Http { status, detail }
     }
 }
 
@@ -129,12 +129,12 @@ impl From<ManagementGuardError> for CaughtFailure {
     fn from(error: ManagementGuardError) -> Self {
         let message = error.to_string();
         if let Some(status) = error.status_code() {
-            return CaughtFailure::Http {
+            return Self::Http {
                 status: status.as_u16(),
                 detail: DetailValue::Error(message),
             };
         }
-        CaughtFailure::Failure {
+        Self::Failure {
             class: "Exception",
             message,
         }

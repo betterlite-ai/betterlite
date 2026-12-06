@@ -51,7 +51,7 @@ pub async fn generate_key<E>(
     effects: &E,
     data: &mut GenerateKeyRequest,
     call: &RouteCall<'_, '_>,
-) -> Result<GenerateKeyResponse, ProxyException>
+) -> Result<GenerateKeyResponse, Box<ProxyException>>
 where
     E: KeyManagementEffects + ?Sized,
 {
@@ -62,7 +62,7 @@ where
                 "litellm.proxy.proxy_server.generate_key_fn(): Exception occurred - {}",
                 failure.message()
             );
-            Err(effects.handle_exception(failure))
+            Err(Box::new(effects.handle_exception(failure)))
         }
     }
 }
@@ -139,12 +139,9 @@ fn check_org_admin(
     caller: &KeyCaller,
     settings: &KeyManagementSettings<'_>,
 ) -> Result<(), CaughtFailure> {
-    match caller.user_role {
-        Some(role) => {
-            check_org_admin_key_generation(role, &settings.org_admin).map_err(CaughtFailure::from)
-        }
-        None => Ok(()),
-    }
+    caller.user_role.map_or(Ok(()), |role| {
+        check_org_admin_key_generation(role, &settings.org_admin).map_err(CaughtFailure::from)
+    })
 }
 
 fn require_database<E>(effects: &E) -> Result<(), CaughtFailure>
@@ -186,7 +183,7 @@ fn policy_check(
 ) -> Result<(), CaughtFailure> {
     key_generation_check(
         &caller.team_caller(),
-        team.map(|team| &team.team.fields.base),
+        team.map(|row| &row.team.fields.base),
         data,
         route,
         &settings.key_generation,

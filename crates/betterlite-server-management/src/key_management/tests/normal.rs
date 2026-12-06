@@ -66,7 +66,8 @@ async fn org_scope_before_hook() {
     .err()
     .unwrap();
     assert_eq!(error.message, KEY_GENERATION_DISABLED);
-    let (status, detail) = http(&fake.mapped()[0]);
+    let mapped = fake.mapped();
+    let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 403);
     assert_eq!(
         detail,
@@ -128,7 +129,8 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
         error.message,
         "max_budget must be a non-negative finite number. Received: -1"
     );
-    let (status, detail) = http(&fake.mapped()[0]);
+    let mapped = fake.mapped();
+    let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 400);
     assert_eq!(
         detail,
@@ -176,7 +178,8 @@ async fn soft_budget_before_custom_hook() {
         error.message,
         "soft_budget must be a non-negative finite number. Received: -5"
     );
-    let (status, detail) = http(&fake.mapped()[0]);
+    let mapped = fake.mapped();
+    let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 400);
     assert_eq!(
         detail,
@@ -296,7 +299,8 @@ async fn hook_decision_falsey_and_default_message() {
         .err()
         .unwrap();
     assert_eq!(error.message, DEFAULT_DENIAL);
-    let (status, detail) = http(&fake.mapped()[0]);
+    let mapped = fake.mapped();
+    let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text(DEFAULT_DENIAL.to_owned()));
 
@@ -351,7 +355,8 @@ async fn allowed_routes_presence_before_passthrough() {
     .err()
     .unwrap();
     assert_eq!(error.message, ALLOWED_ROUTES);
-    let (status, detail) = http(&fake.mapped()[0]);
+    let mapped = fake.mapped();
+    let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Error(ALLOWED_ROUTES.to_owned()));
 
@@ -391,7 +396,8 @@ async fn allowed_routes_presence_before_passthrough() {
         error.message,
         "Only proxy admins can set `metadata.allowed_passthrough_routes` on a key."
     );
-    let (status, detail) = http(&fake.mapped()[0]);
+    let passthrough = fake.mapped();
+    let (status, detail) = http(&passthrough[0]);
     assert_eq!(status, 403);
     assert_eq!(
         detail,

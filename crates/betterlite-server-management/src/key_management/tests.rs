@@ -37,7 +37,7 @@ use crate::org_admin_keys::KEY_GENERATION_DISABLED;
 use crate::python_hooks::PythonHooks;
 use crate::python_hooks::slots::{HookSlot, LoadedHook};
 
-use super::caller::KeyCaller;
+use super::caller::{CallerFlag, KeyCaller};
 use super::effects::KeyManagementEffects;
 use super::error::{CaughtFailure, DetailValue};
 use super::flow::{
@@ -378,9 +378,9 @@ fn caller(role: Option<UserRole>, user_id: Option<&str>) -> KeyCaller {
         user_id: user_id.map(str::to_owned),
         user_role: role,
         team_id: None,
-        team_service_account: false,
-        is_session_token: false,
-        is_ui_session_team_key: false,
+        team_service_account: CallerFlag(false),
+        is_session_token: CallerFlag(false),
+        is_ui_session_team_key: CallerFlag(false),
         parent_otel_span: None,
     }
 }
@@ -391,7 +391,7 @@ async fn normal(
     caller: &KeyCaller,
     principal: &Principal,
     hook: Option<&LoadedHook>,
-) -> Result<GenerateKeyResponse, ProxyException> {
+) -> Result<GenerateKeyResponse, Box<ProxyException>> {
     generate_key(fake, data, &route(caller, principal, hook)).await
 }
 

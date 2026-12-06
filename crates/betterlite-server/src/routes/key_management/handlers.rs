@@ -15,7 +15,7 @@ use betterlite_db::team_repository::repository::{
     TeamDatabase as RepositoryTeamDatabase, TeamRepository,
 };
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::key_management::caller::KeyCaller;
+use betterlite_server_management::key_management::caller::{CallerFlag, KeyCaller};
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
@@ -153,7 +153,7 @@ async fn run_flow(
     } else {
         generate_key(&effects, &mut data, &route)
             .await
-            .map_err(|proxy| management_failure(RouteError::Normal(proxy)))?
+            .map_err(|proxy| management_failure(RouteError::Normal(*proxy)))?
     };
     response
         .project()
@@ -214,9 +214,9 @@ fn key_caller(auth: &UserAPIKeyAuth) -> Result<KeyCaller, serde_json::Error> {
         user_id: created.user_id,
         user_role: created.user_role,
         team_id: created.team_id,
-        team_service_account: created.team_service_account,
-        is_session_token: created.is_session_token,
-        is_ui_session_team_key,
+        team_service_account: CallerFlag(created.team_service_account),
+        is_session_token: CallerFlag(created.is_session_token),
+        is_ui_session_team_key: CallerFlag(is_ui_session_team_key),
         parent_otel_span: span.parent_otel_span,
     })
 }
