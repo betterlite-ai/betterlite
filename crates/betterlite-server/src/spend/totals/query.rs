@@ -50,7 +50,7 @@ pub fn decode_spend_totals_query(raw: &[u8]) -> SpendTotalsQuery {
 }
 
 // 2^63: one past i64::MAX, and the magnitude of i64::MIN
-const I64_MIN_MAGNITUDE: u128 = 9_223_372_036_854_775_808;
+const I64_MIN_MAGNITUDE: u128 = 0x8000_0000_0000_0000;
 
 // pydantic reads a JSON int from text: space, a sign, digit groups joined by single underscores and a zeros-only fraction; a magnitude past i64 keeps the sign it was written with
 pub(crate) fn parse_pydantic_integer(text: &str) -> ParsedInteger {

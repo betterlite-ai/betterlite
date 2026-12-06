@@ -289,11 +289,7 @@ async fn query_defaults_and_passthrough() {
 
     let store = FakeStore::new().with_rows(&[], &[("org-a", Some("Alpha"))]);
     let activity = FakeActivity::new(ActivityOutcome::Page);
-    let admin = OrganizationActivityCaller {
-        user_id: None,
-        admin_view: true,
-    };
-    organization_daily_activity(Some(&store), admin, query, &activity)
+    organization_daily_activity(Some(&store), admin_caller(), query, &activity)
         .await
         .unwrap();
     let request = activity.request();
