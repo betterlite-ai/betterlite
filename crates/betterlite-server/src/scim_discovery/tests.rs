@@ -57,17 +57,8 @@ fn content_type(headers: &HeaderMap) -> &str {
     headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap()
 }
 
-fn sub_attribute_names(attribute: &Value) -> Vec<&str> {
-    attribute["subAttributes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["name"].as_str().unwrap())
-        .collect()
-}
-
-fn attribute_names(schema: &Value) -> Vec<&str> {
-    schema["attributes"]
+fn names(entries: &Value) -> Vec<&str> {
+    entries
         .as_array()
         .unwrap()
         .iter()
@@ -212,7 +203,7 @@ async fn user_schema_keeps_its_pinned_attributes() {
     assert_eq!(schema["meta"]["location"], USER_LOCATION);
     assert_eq!(schema["meta"]["resourceType"], "Schema");
     assert_eq!(
-        attribute_names(&schema),
+        names(&schema["attributes"]),
         [
             "userName",
             "name",
@@ -229,26 +220,26 @@ async fn user_schema_keeps_its_pinned_attributes() {
     assert_eq!(attributes[0]["uniqueness"], "server");
     assert!(attributes[0]["subAttributes"].is_null());
     assert_eq!(
-        sub_attribute_names(&attributes[1]),
+        names(&attributes[1]["subAttributes"]),
         vec!["givenName", "familyName", "formatted"]
     );
     assert_eq!(
-        sub_attribute_names(&attributes[3]),
+        names(&attributes[3]["subAttributes"]),
         vec!["value", "type", "primary"]
     );
     assert_eq!(attributes[4]["type"], "boolean");
     assert_eq!(attributes[5]["mutability"], "readOnly");
     assert!(attributes[5]["multiValued"].as_bool().unwrap());
     assert_eq!(
-        sub_attribute_names(&attributes[5]),
+        names(&attributes[5]["subAttributes"]),
         vec!["value", "display"]
     );
     assert_eq!(
-        sub_attribute_names(&attributes[6]),
+        names(&attributes[6]["subAttributes"]),
         vec!["value", "display", "type", "primary"]
     );
     assert_eq!(
-        sub_attribute_names(&attributes[7]),
+        names(&attributes[7]["subAttributes"]),
         vec!["value", "display", "type", "primary"]
     );
 }
@@ -258,15 +249,16 @@ async fn nested_schema_attributes_keep_the_null_sub_attributes_dump() {
     let (_, _, body) = send(&format!("/scim/v2/Schemas/{USER_SCHEMA}")).await;
     let schema = document(&body);
     let attributes = schema["attributes"].as_array().unwrap();
-    for attribute in attributes {
-        if let Some(sub_attributes) = attribute["subAttributes"].as_array() {
-            for sub_attribute in sub_attributes {
-                assert!(sub_attribute["subAttributes"].is_null());
-            }
-        } else {
-            assert!(attribute["subAttributes"].is_null());
-        }
-    }
+    let leaves: Vec<&Value> = attributes
+        .iter()
+        .flat_map(|attribute| {
+            attribute["subAttributes"].as_array().map_or_else(
+                || vec![attribute],
+                |sub_attributes| sub_attributes.iter().collect(),
+            )
+        })
+        .collect();
+    assert!(leaves.iter().all(|leaf| leaf["subAttributes"].is_null()));
 }
 
 #[tokio::test]
@@ -279,13 +271,13 @@ async fn group_schema_keeps_its_pinned_attributes() {
         schema["meta"]["location"],
         "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:Group"
     );
-    assert_eq!(attribute_names(&schema), ["displayName", "members"]);
+    assert_eq!(names(&schema["attributes"]), ["displayName", "members"]);
     let attributes = schema["attributes"].as_array().unwrap();
     assert!(attributes[0]["required"].as_bool().unwrap());
     assert_eq!(attributes[0]["uniqueness"], "none");
     assert!(attributes[1]["multiValued"].as_bool().unwrap());
     assert_eq!(
-        sub_attribute_names(&attributes[1]),
+        names(&attributes[1]["subAttributes"]),
         vec!["value", "display", "type"]
     );
     let member_type = attributes[1]["subAttributes"][2]["description"]

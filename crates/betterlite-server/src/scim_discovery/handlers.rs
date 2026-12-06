@@ -20,7 +20,7 @@ const SCIM_BASE_PATH: &str = "/scim/v2";
 const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 
 #[derive(Serialize)]
-struct ListBody<'body, T> {
+pub(super) struct ListBody<'body, T> {
     schemas: [&'static str; 1],
     #[serde(rename = "totalResults")]
     total_results: usize,
@@ -49,11 +49,6 @@ pub(super) async fn resource_type(
         return Err(DiscoveryError::ResourceTypeNotFound(resource_type_id));
     };
     Ok(scim_json(found))
-}
-
-pub(super) async fn schemas() -> Result<Response, DiscoveryError> {
-    let data = catalog::load()?;
-    Ok(scim_json(list_body(&data.schemas)))
 }
 
 pub(super) async fn schema(Path(schema_id): Path<String>) -> Result<Response, DiscoveryError> {
@@ -136,7 +131,7 @@ fn meta_object(location: &str, resource_type: &str) -> Result<RawObject, serde_j
     Ok(RawObject(fields))
 }
 
-const fn list_body<T>(resources: &[T]) -> ListBody<'_, T> {
+pub(super) const fn list_body<T>(resources: &[T]) -> ListBody<'_, T> {
     ListBody {
         schemas: [LIST_RESPONSE_SCHEMA],
         total_results: resources.len(),
@@ -144,7 +139,7 @@ const fn list_body<T>(resources: &[T]) -> ListBody<'_, T> {
     }
 }
 
-fn scim_json<T>(body: T) -> Response
+pub(super) fn scim_json<T>(body: T) -> Response
 where
     T: Serialize,
 {
