@@ -1,0 +1,207 @@
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use betterlite_db::database_availability::chain::Chain;
+use betterlite_db::database_availability::projection::service_unavailable_error;
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use serde::Serialize;
+use thiserror::Error;
+
+use super::model::ThemeDecodeError;
+use super::ports::{ConfigOverlayPortError, ThemeStorageError};
+
+const INTERNAL_MESSAGE: &str = "Internal server error";
+const INTERNAL_TYPE: &str = "internal_server_error";
+
+pub const STORAGE_DISABLED: &str =
+    "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
+const AUTHENTICATION_REQUIRED: &str = "Authentication required";
+const UPLOAD_FORBIDDEN: &str = "Only proxy admins can upload a UI logo.";
+pub const INVALID_FILE_TYPE: &str = "Invalid file type. Allowed types: .png, .jpg, .jpeg, .svg";
+const FILE_TOO_LARGE: &str = "File size too large. Maximum size is 5MB.";
+const INVALID_MULTIPART: &str = "Invalid multipart form data.";
+const INVALID_STRING: &str = "Input should be a valid string";
+const JSON_DECODE_ERROR: &str = "JSON decode error";
+const NOT_AN_OBJECT: &str = "Input should be a valid object";
+
+#[derive(Debug, Error)]
+pub enum ThemeError {
+    #[error("Authentication required")]
+    Unauthorized,
+    #[error("Only proxy admins can upload a UI logo.")]
+    UploadForbidden,
+    #[error("Invalid file type. Allowed types: .png, .jpg, .jpeg, .svg")]
+    InvalidFileType,
+    #[error("File size too large. Maximum size is 5MB.")]
+    FileTooLarge,
+    #[error("Invalid multipart form data.")]
+    Multipart,
+    #[error("{0}")]
+    InvalidUrl(String),
+    #[error("{message}")]
+    Unprocessable {
+        field: Option<String>,
+        message: String,
+    },
+    #[error("Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.")]
+    StorageDisabled,
+    #[error("the config database is not reachable")]
+    DatabaseUnavailable,
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl From<ConfigOverlayPortError> for ThemeError {
+    fn from(error: ConfigOverlayPortError) -> Self {
+        match error {
+            ConfigOverlayPortError::DatabaseUnavailable => Self::DatabaseUnavailable,
+            ConfigOverlayPortError::Reload | ConfigOverlayPortError::PassThrough => {
+                Self::Internal("the config could not be reloaded".to_owned())
+            }
+        }
+    }
+}
+
+impl From<ThemeStorageError> for ThemeError {
+    fn from(error: ThemeStorageError) -> Self {
+        match error {
+            ThemeStorageError::DatabaseUnavailable => Self::DatabaseUnavailable,
+            ThemeStorageError::Save => Self::Internal("the config could not be saved".to_owned()),
+        }
+    }
+}
+
+impl From<ThemeDecodeError> for ThemeError {
+    fn from(error: ThemeDecodeError) -> Self {
+        match error {
+            ThemeDecodeError::Json(_) => Self::Unprocessable {
+                field: None,
+                message: JSON_DECODE_ERROR.to_owned(),
+            },
+            ThemeDecodeError::NotAnObject => Self::Unprocessable {
+                field: None,
+                message: NOT_AN_OBJECT.to_owned(),
+            },
+            ThemeDecodeError::Field { field, .. } => Self::Unprocessable {
+                field: Some(field),
+                message: INVALID_STRING.to_owned(),
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TextDetail<'detail> {
+    detail: &'detail str,
+}
+
+#[derive(Serialize)]
+struct ObjectDetail {
+    detail: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    error: String,
+}
+
+#[derive(Serialize)]
+struct ValidationBody {
+    detail: Vec<ValidationItem>,
+}
+
+#[derive(Serialize)]
+struct ValidationItem {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    loc: Vec<String>,
+    msg: String,
+}
+
+// otel_unhandled_exception_handler's body: no param or code fields
+#[derive(Serialize)]
+struct InternalBody {
+    error: InternalMessage,
+}
+
+#[derive(Serialize)]
+struct InternalMessage {
+    message: &'static str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
+}
+
+impl IntoResponse for ThemeError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Unauthorized => text_detail(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED),
+            Self::UploadForbidden => text_detail(StatusCode::FORBIDDEN, UPLOAD_FORBIDDEN),
+            Self::InvalidFileType => text_detail(StatusCode::BAD_REQUEST, INVALID_FILE_TYPE),
+            Self::FileTooLarge => text_detail(StatusCode::BAD_REQUEST, FILE_TOO_LARGE),
+            Self::Multipart => text_detail(StatusCode::BAD_REQUEST, INVALID_MULTIPART),
+            Self::InvalidUrl(error) => error_detail(StatusCode::BAD_REQUEST, error),
+            Self::Unprocessable { field, message } => validation_detail(field.as_deref(), &message),
+            Self::StorageDisabled => error_detail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                STORAGE_DISABLED.to_owned(),
+            ),
+            Self::DatabaseUnavailable => database_unavailable(),
+            Self::Internal(message) => unhandled_error(&message),
+        }
+    }
+}
+
+fn text_detail(status: StatusCode, detail: &str) -> Response {
+    (status, Json(TextDetail { detail })).into_response()
+}
+
+fn error_detail(status: StatusCode, error: String) -> Response {
+    let body = ObjectDetail {
+        detail: ErrorDetail { error },
+    };
+    (status, Json(body)).into_response()
+}
+
+// FastAPI's RequestValidationError body, naming the request field pydantic refused
+fn validation_detail(field: Option<&str>, message: &str) -> Response {
+    let mut loc = vec!["body".to_owned()];
+    loc.extend(field.map(str::to_owned));
+    let kind = if field.is_some() {
+        "string_type"
+    } else {
+        "json_invalid"
+    };
+    let body = ValidationBody {
+        detail: vec![ValidationItem {
+            kind,
+            loc,
+            msg: message.to_owned(),
+        }],
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+}
+
+// B1217's projection, whose status is the 503 constant
+fn database_unavailable() -> Response {
+    let unavailable = service_unavailable_error(&Chain::default());
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: unavailable.message,
+            error_type: WireField::Text(unavailable.error_type.to_owned()),
+            param: WireField::Text(unavailable.param.to_owned()),
+            code: WireField::Text(unavailable.code.to_owned()),
+        },
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+}
+
+fn unhandled_error(message: &str) -> Response {
+    tracing::error!(error = %message, "the UI theme request failed");
+    let body = InternalBody {
+        error: InternalMessage {
+            message: INTERNAL_MESSAGE,
+            error_type: INTERNAL_TYPE,
+        },
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}

@@ -1,0 +1,233 @@
+use std::path::{Path, PathBuf};
+
+use super::error::ThemeError;
+
+pub const MAX_LOGO_BYTES: usize = 5_242_880;
+const MAX_LOGO_READ: usize = 5_242_881;
+pub const MAX_REQUEST_BYTES: usize = 6_291_456;
+const MAX_HEADER_BYTES: usize = 65_536;
+const MAX_PARTS: usize = 32;
+const MAX_BOUNDARY_LEN: usize = 70;
+
+pub const ALLOWED_EXTENSIONS: [&str; 4] = [".png", ".jpg", ".jpeg", ".svg"];
+pub const UPLOAD_MESSAGE: &str = "Logo uploaded successfully";
+pub const UPLOAD_STATUS: &str = "success";
+
+pub struct LogoUpload<'body> {
+    pub filename: Option<&'body str>,
+    pub content: &'body [u8],
+}
+
+pub struct StoredLogo {
+    pub filename: String,
+    pub path: PathBuf,
+}
+
+impl StoredLogo {
+    pub fn path_text(&self) -> Result<String, ThemeError> {
+        self.path.to_str().map(str::to_owned).ok_or_else(|| {
+            ThemeError::Internal("the uploads directory is not valid UTF-8".to_owned())
+        })
+    }
+}
+
+// where one part's headers and content sit, and where the next delimiter search starts
+struct PartSpan {
+    headers_start: usize,
+    headers_end: usize,
+    content_start: usize,
+    content_end: usize,
+    next_cursor: usize,
+}
+
+impl PartSpan {
+    fn at(body: &[u8], delimiter: &str, closing: &str, cursor: usize) -> Result<Self, ThemeError> {
+        let headers_start = part_headers_start(body, delimiter.as_bytes(), cursor)?;
+        let empty_headers = body
+            .get(headers_start..)
+            .is_some_and(|rest| rest.starts_with(b"\r\n"));
+        let (headers_end, content_start) = if empty_headers {
+            (headers_start, headers_start.saturating_add(2))
+        } else {
+            let end = find(body, b"\r\n\r\n", headers_start).ok_or(ThemeError::Multipart)?;
+            (end, end.saturating_add(4))
+        };
+        if headers_end.saturating_sub(headers_start) > MAX_HEADER_BYTES {
+            return Err(ThemeError::Multipart);
+        }
+        let content_end = part_content_end(body, closing.as_bytes(), content_start)?;
+        let next_cursor = content_end
+            .saturating_add(2)
+            .saturating_add(delimiter.len())
+            .saturating_add(2);
+        Ok(Self {
+            headers_start,
+            headers_end,
+            content_start,
+            content_end,
+            next_cursor,
+        })
+    }
+}
+
+// Starlette reads the first form part named file and caps what the route then reads at 5 MiB plus one byte.
+pub fn decode_logo_upload<'body>(
+    content_type: Option<&str>,
+    body: &'body [u8],
+) -> Result<LogoUpload<'body>, ThemeError> {
+    let boundary = content_type
+        .and_then(boundary_parameter)
+        .ok_or(ThemeError::Multipart)?;
+    let delimiter = format!("--{boundary}");
+    let closing = format!("\r\n{delimiter}");
+    let mut cursor = 0_usize;
+    for _ in 0..MAX_PARTS {
+        let part = PartSpan::at(body, &delimiter, &closing, cursor)?;
+        let headers = body
+            .get(part.headers_start..part.headers_end)
+            .ok_or(ThemeError::Multipart)?;
+        if let Some(filename) = file_part_filename(headers) {
+            let content = body
+                .get(part.content_start..part.content_end)
+                .ok_or(ThemeError::Multipart)?;
+            let capped = content.get(..MAX_LOGO_READ).unwrap_or(content);
+            return Ok(LogoUpload {
+                filename,
+                content: capped,
+            });
+        }
+        cursor = part.next_cursor;
+    }
+    Err(ThemeError::Multipart)
+}
+
+fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|position| position.saturating_add(from))
+}
+
+// a boundary only counts at a line start and when a CRLF or the final "--" follows it
+fn part_headers_start(body: &[u8], delimiter: &[u8], from: usize) -> Result<usize, ThemeError> {
+    let mut search = from;
+    loop {
+        let position = find(body, delimiter, search).ok_or(ThemeError::Multipart)?;
+        let after = position.saturating_add(delimiter.len());
+        let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
+        if rest.starts_with(b"--") {
+            return Err(ThemeError::Multipart);
+        }
+        if rest.starts_with(b"\r\n") {
+            return Ok(after.saturating_add(2));
+        }
+        search = after;
+    }
+}
+
+fn part_content_end(body: &[u8], closing: &[u8], from: usize) -> Result<usize, ThemeError> {
+    let mut search = from;
+    loop {
+        let position = find(body, closing, search).ok_or(ThemeError::Multipart)?;
+        let after = position.saturating_add(closing.len());
+        let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
+        if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
+            return Ok(position);
+        }
+        search = position.saturating_add(1);
+    }
+}
+
+fn boundary_parameter(content_type: &str) -> Option<&str> {
+    let mut segments = content_type.split(';');
+    if !segments
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
+        return None;
+    }
+    segments.find_map(|segment| {
+        let (key, value) = segment.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("boundary") {
+            return None;
+        }
+        let value = value.trim();
+        let boundary = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(value);
+        let valid = !boundary.is_empty()
+            && boundary.len() <= MAX_BOUNDARY_LEN
+            && !boundary.chars().any(char::is_control);
+        valid.then_some(boundary)
+    })
+}
+
+// the part's filename when the part is named file, "" when the filename is absent, None for any other part
+fn file_part_filename(headers: &[u8]) -> Option<Option<&str>> {
+    let text = std::str::from_utf8(headers).ok()?;
+    let disposition = header_value(text, "content-disposition")?;
+    if parameter(disposition, "name")? != "file" {
+        return None;
+    }
+    Some(parameter(disposition, "filename"))
+}
+
+fn header_value<'headers>(headers: &'headers str, name: &str) -> Option<&'headers str> {
+    headers.split("\r\n").find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then_some(value.trim())
+    })
+}
+
+fn parameter<'value>(disposition: &'value str, name: &str) -> Option<&'value str> {
+    disposition.split(';').skip(1).find_map(|segment| {
+        let (key, value) = segment.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let value = value.trim();
+        Some(
+            value
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(value),
+        )
+    })
+}
+
+// Path(filename).suffix.lower(): the final component's extension including its dot
+#[must_use]
+pub fn lowercase_extension(filename: &str) -> String {
+    Path::new(filename)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map_or_else(String::new, |extension| {
+            format!(".{}", extension.to_ascii_lowercase())
+        })
+}
+
+// os.makedirs(upload_dir, exist_ok=True), logo_<uuid4().hex><extension>, then the bounded bytes
+pub async fn store_logo(
+    directory: &Path,
+    extension: &str,
+    content: &[u8],
+) -> Result<StoredLogo, ThemeError> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|error| ThemeError::Internal(format!("the uploads directory failed: {error}")))?;
+    let identifier = uuid::Uuid::new_v4().simple().to_string();
+    let filename = format!("logo_{identifier}{extension}");
+    let path = directory.join(&filename);
+    tokio::fs::write(&path, content)
+        .await
+        .map_err(|error| ThemeError::Internal(format!("the logo write failed: {error}")))?;
+    Ok(StoredLogo { filename, path })
+}
