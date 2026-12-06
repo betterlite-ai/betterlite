@@ -103,7 +103,7 @@ impl KeyDeleteService<'_> {
             };
             let admin = AdminCaller {
                 user_id: caller.user_id.as_deref(),
-                proxy_admin: caller.user_role == Some(UserRole::ProxyAdmin),
+                proxy_admin: false,
             };
             if is_team_admin(&admin, &team) {
                 return Ok(true);
