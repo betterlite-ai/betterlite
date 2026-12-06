@@ -6,6 +6,8 @@
     )
 )]
 
+use betterlite_db::identity_rows::Payload;
+
 use super::*;
 
 #[tokio::test]
@@ -19,7 +21,8 @@ async fn service_team_validation_before_stamp() {
             &route(&admin(), &principal(true), None),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 400);
     assert_eq!(
@@ -34,14 +37,15 @@ async fn service_team_validation_before_stamp() {
     let failure = fake
         .service(None, &mut data, &route(&admin(), &principal(true), None))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, _detail) = http(&failure);
     assert_eq!(status, 400);
     assert!(data.base.base.metadata.is_none());
     assert!(fake.steps().is_empty());
 }
 
-async fn service_metadata(text: &str) -> JsonData {
+async fn service_metadata(text: &str) -> Payload {
     let fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service"));
@@ -137,7 +141,8 @@ async fn service_hook_sees_stamp_and_original_owner() {
             &route(&admin(), &principal(true), Some(&hook)),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text("svc|owner".to_owned()));
@@ -180,7 +185,8 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
             &route(&member("member-1"), &principal(false), None),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 429);
     assert_eq!(detail, &DetailValue::Text("team limit".to_owned()));
@@ -200,7 +206,8 @@ async fn service_owner_cleared_only_after_policy() {
             &route(&member("svc-user"), &principal(false), None),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 400);
     assert_eq!(
@@ -255,7 +262,8 @@ async fn service_no_added_project_or_budget_route_check() {
     let mut data = request(r#"{"project_id":"proj-1","max_budget":-5}"#);
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert!(
         error
             .message

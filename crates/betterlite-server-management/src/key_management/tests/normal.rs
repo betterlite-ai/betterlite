@@ -17,7 +17,8 @@ async fn no_database500_both_routes() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, DATABASE_MESSAGE);
     let mapped = fake.mapped();
     assert_eq!(mapped.len(), 1);
@@ -35,7 +36,8 @@ async fn no_database500_both_routes() {
             &route(&admin(), &principal(true), None),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 500);
     assert_eq!(detail, &DetailValue::Error(DATABASE_MESSAGE.to_owned()));
@@ -61,7 +63,8 @@ async fn org_scope_before_hook() {
         &route_with(&admin(), &principal(true), settings.clone(), None),
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(error.message, KEY_GENERATION_DISABLED);
     let (status, detail) = http(&fake.mapped()[0]);
     assert_eq!(status, 403);
@@ -79,7 +82,8 @@ async fn org_scope_before_hook() {
         &route_with(&admin(), &principal(true), settings, None),
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 403);
     assert_eq!(
@@ -118,7 +122,8 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
     let mut data = request(r#"{"max_budget": -1}"#);
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         error.message,
         "max_budget must be a non-negative finite number. Received: -1"
@@ -165,7 +170,8 @@ async fn soft_budget_before_custom_hook() {
     let mut data = request(r#"{"soft_budget": -5}"#);
     let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&hook))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         error.message,
         "soft_budget must be a non-negative finite number. Received: -5"
@@ -189,7 +195,8 @@ async fn soft_budget_before_custom_hook() {
             &route(&admin(), &principal(true), Some(&hook)),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         failure,
         CaughtFailure::Failure {
@@ -216,7 +223,8 @@ async fn hook_absent_async_sync_and_malformed_result() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&sync))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, GENERATE_NOT_COROUTINE);
     assert_eq!(
         fake.mapped()[0],
@@ -245,7 +253,8 @@ async fn hook_absent_async_sync_and_malformed_result() {
         Some(&malformed),
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "the custom key hook returned a value that is not a mapping"
@@ -269,7 +278,8 @@ async fn hook_absent_async_sync_and_malformed_result() {
         Some(&bad_message),
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(error.message, "message must be a string");
     workspace.service.shutdown().await;
 }
@@ -283,7 +293,8 @@ async fn hook_decision_falsey_and_default_message() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&deny))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, DEFAULT_DENIAL);
     let (status, detail) = http(&fake.mapped()[0]);
     assert_eq!(status, 403);
@@ -296,12 +307,11 @@ async fn hook_decision_falsey_and_default_message() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            Some(&deny_custom),
+            &route(&admin(), &principal(true), Some(&deny_custom)),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let (status, detail) = http(&failure);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text("no keys".to_owned()));
@@ -311,7 +321,8 @@ async fn hook_decision_falsey_and_default_message() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&bad))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, "decision must be a boolean");
     assert_eq!(
         fake.mapped()[0],
@@ -337,7 +348,8 @@ async fn allowed_routes_presence_before_passthrough() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(error.message, ALLOWED_ROUTES);
     let (status, detail) = http(&fake.mapped()[0]);
     assert_eq!(status, 403);
@@ -353,7 +365,8 @@ async fn allowed_routes_presence_before_passthrough() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(error.message, ALLOWED_ROUTES);
 
     let fake = Fake::default().with_generation(generated("sk-admin"));
@@ -372,7 +385,8 @@ async fn allowed_routes_presence_before_passthrough() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "Only proxy admins can set `metadata.allowed_passthrough_routes` on a key."
@@ -396,7 +410,8 @@ async fn allowed_routes_presence_before_passthrough() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "Only proxy admins can set `allowed_passthrough_routes` on a key."
@@ -454,7 +469,8 @@ async fn writer_team_lookup_parent_span_and_debug_failure() {
     let mut data = request(r#"{"team_id":"team-1"}"#);
     let error = normal(&fake, &mut data, &lookup_caller, &principal(false), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         error.message,
         "Team not found for team_id=team-1. Non-admin users cannot create keys for non-existent teams."
@@ -520,7 +536,8 @@ async fn admin_missing_team_continues_nonadmin400() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "Team not found for team_id=team-1. Non-admin users cannot create keys for non-existent teams."
@@ -557,7 +574,8 @@ async fn normal_policy_then_team_then_project_limits() {
         None,
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "user member-1 is not a member of team team-1"
@@ -612,7 +630,8 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, "boom");
     assert_eq!(error.error_type, "internal_server_error");
     assert_eq!(fake.mapped(), vec![failure.clone()]);
@@ -628,7 +647,8 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
             &route(&admin(), &principal(true), None),
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(caught, failure);
     assert!(fake.mapped().is_empty());
 
@@ -640,7 +660,8 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(error.message, "stored row conflict");
     assert_eq!(fake.mapped(), vec![http_failure]);
 }
@@ -656,7 +677,8 @@ async fn generation_order_partial_writes() {
     let mut data = request(r#"{"team_id":"team-1","project_id":"proj-1"}"#);
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         error.message,
         "the key row was written, then the budget failed"
@@ -735,7 +757,8 @@ async fn source_management_effects_once() {
     let mut data = request("{}");
     normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(fake.calls().len(), 1);
     assert_eq!(fake.mapped().len(), 1);
 }

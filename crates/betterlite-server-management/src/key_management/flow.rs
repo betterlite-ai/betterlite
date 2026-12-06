@@ -90,12 +90,7 @@ where
         KeyManagementRoute::KeyGenerate,
         &call.settings,
     )?;
-    let project_id = data
-        .base
-        .base
-        .project_id
-        .as_ref()
-        .and_then(Option::as_deref);
+    let project_id = data.generate.project_id.as_ref().and_then(Option::as_deref);
     effects
         .key_limits(team.as_ref(), project_id, &*data)
         .await?;
