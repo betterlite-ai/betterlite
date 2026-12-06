@@ -43,7 +43,7 @@ impl BillingTransport for NoBilling {
     type Error = BillingPostError;
 
     #[expect(
-        clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "the BillingTransport trait declares post async; this fake sends nothing"
     )]
     async fn post<'request>(
