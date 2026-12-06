@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 
-use crate::loader::{ConfigError, ConfigLoader};
+use crate::loader::ConfigLoader;
 use crate::types::Config;
 
 fn load(source: &str) -> Config {
@@ -62,21 +62,6 @@ fn header_name_default_none() {
 #[case::on("litellm_settings:\n  enable_post_custom_auth_checks: true", true)]
 fn post_checks_default_false(#[case] source: &str, #[case] expected: bool) {
     assert_eq!(load(source).sections.virtual_key_auth.post_checks, expected);
-}
-
-#[rstest]
-#[case::named("general_settings:\n  custom_auth: example.auth")]
-#[case::before_environment(include_str!("../../../tests/fixtures/litellm/pass_through_config.yaml"))]
-fn uninstalled_backend_rejected(#[case] source: &str) {
-    let error = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .unwrap_err();
-    let ConfigError::Unsupported { paths } = error else {
-        panic!("uninstalled hooks must fail before resolving unrelated environment settings");
-    };
-    assert_eq!(paths, vec!["general_settings.custom_auth".to_owned()]);
 }
 
 #[rstest]

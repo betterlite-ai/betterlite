@@ -1,0 +1,24 @@
+kind: helper
+name: custom-auth-post-seed
+call:
+  custom_auth:
+    function: post_checks
+    post:
+      post_enabled: true
+      run_common_checks: true
+      end_user_id: true
+      end_user_row: true
+      end_user_budget_exceeded: false
+      access_denied: false
+      expiry: null
+      models: [gpt-4]
+      token: null
+      user_id: null
+      user_budget: {gpt-4: 3.0}
+      key_model_max_budget: true
+      end_user_model_max_budget: true
+      project_id: p1
+      project_row: true
+      start_metadata: true
+env: {}
+compare: {ignore: []}
