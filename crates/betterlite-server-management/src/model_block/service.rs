@@ -52,25 +52,27 @@ pub async fn set_model_blocked_status(
     dependencies: &Dependencies<'_>,
     reload: &mut dyn WriteReload,
 ) -> Result<JsonObject, BlockFailure> {
-    let result = set_blocked(request, caller, state, dependencies, reload).await;
-    if let Err(failure) = &result {
-        tracing::error!("Error in model {}: {failure:?}", state.action());
-    }
-    result
+    check_gates(caller, dependencies).map_err(|failure| logged(state, failure))?;
+    locate_model(request, dependencies)
+        .await
+        .map_err(|failure| logged(state, failure))?;
+    let row = write_blocked(request, caller, state, dependencies)
+        .await
+        .map_err(|failure| logged(state, failure))?;
+    let written = [WrittenModel {
+        id: request.model_id.clone(),
+        model_info: row.get("model_info").cloned().unwrap_or(Json::Null),
+    }];
+    judge_reload(written, state, dependencies, reload)
+        .await
+        .map_err(|failure| logged(state, failure))?;
+    Ok(row)
 }
 
-async fn set_blocked(
-    request: &BlockModelRequest,
-    caller: &Caller<'_>,
-    state: BlockedState,
-    dependencies: &Dependencies<'_>,
-    reload: &mut dyn WriteReload,
-) -> Result<JsonObject, BlockFailure> {
-    check_gates(caller, dependencies)?;
-    locate_model(request, dependencies).await?;
-    let row = write_blocked(request, caller, state, dependencies).await?;
-    judge_reload(request, &row, state, dependencies, reload).await?;
-    Ok(row)
+// LiteLLM's catch-all log before it re-raises; the first failing stage stops the flow, so one error logs once.
+fn logged(state: BlockedState, failure: BlockFailure) -> BlockFailure {
+    tracing::error!("Error in model {}: {failure:?}", state.action());
+    failure
 }
 
 // _set_model_blocked_status's first three gates, in LiteLLM's order: the database client, the store flag, the role.
@@ -155,18 +157,13 @@ async fn write_blocked(
 
 // LiteLLM snapshots the live ids, runs its reload, schedules the audit write, then judges the reload.
 async fn judge_reload(
-    request: &BlockModelRequest,
-    row: &JsonObject,
+    written: [WrittenModel; 1],
     state: BlockedState,
     dependencies: &Dependencies<'_>,
     reload: &mut dyn WriteReload,
 ) -> Result<(), BlockFailure> {
     let live_before_reload = live_model_ids_snapshot(dependencies.catalog);
     let reload_outcome = reload.reload_after_write().await;
-    let written = [WrittenModel {
-        id: request.model_id.clone(),
-        model_info: row.get("model_info").cloned().unwrap_or(Json::Null),
-    }];
     let verdict_state = ReloadState {
         before: &live_before_reload,
         written: &written,
