@@ -9,6 +9,11 @@ pub(crate) struct Input {
     pub(crate) steps: Vec<Step>,
 }
 
+// A bool on the wire; the newtype keeps struct_excessive_bools off the case input.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Flag(pub(crate) bool);
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
@@ -16,13 +21,13 @@ pub(crate) struct Step {
     pub(crate) team_id: String,
     pub(crate) caller: Caller,
     pub(crate) team: Option<TeamCase>,
-    pub(crate) database: bool,
+    pub(crate) database: Flag,
     pub(crate) find_failure: Option<Failure>,
     pub(crate) update_failure: Option<Failure>,
-    pub(crate) update_missing: bool,
+    pub(crate) update_missing: Flag,
     pub(crate) changed_by: Option<String>,
-    pub(crate) stored_encrypted: bool,
-    pub(crate) org_admin: bool,
+    pub(crate) stored_encrypted: Flag,
+    pub(crate) org_admin: Flag,
 }
 
 // the endpoint a step calls

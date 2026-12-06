@@ -16,11 +16,11 @@ use crate::team_logging_controls::error::TeamLoggingError;
 pub fn stored_metadata(
     metadata: Option<&BTreeMap<String, JsonData>>,
 ) -> Result<Json, TeamLoggingError> {
-    let Some(metadata) = metadata else {
+    let Some(stored) = metadata else {
         return Ok(Json::Object(IndexMap::new()));
     };
     let value =
-        serde_json::to_value(metadata).map_err(|source| TeamLoggingError::Metadata { source })?;
+        serde_json::to_value(stored).map_err(|source| TeamLoggingError::Metadata { source })?;
     serde_json::from_value(value).map_err(|source| TeamLoggingError::Metadata { source })
 }
 
@@ -36,18 +36,18 @@ where
     let Json::Object(mut metadata) = before.clone() else {
         return Err(TeamLoggingError::NotMetadataObject);
     };
-    let settings = metadata
+    let stored_settings = metadata
         .get(CALLBACK_SETTINGS_KEY)
         .map_or_else(|| Json::Object(IndexMap::new()), Clone::clone);
-    let mut settings = TeamCallbackMetadata::from_value(&settings)
+    let mut callback_settings = TeamCallbackMetadata::from_value(&stored_settings)
         .map_err(|source| TeamCallbackError::CallbackSettings { source })?;
-    settings.success_callback = Vec::new();
-    settings.failure_callback = Vec::new();
-    let dumped =
-        serde_json::to_value(&settings).map_err(|source| TeamLoggingError::Metadata { source })?;
-    let dumped: Json =
-        serde_json::from_value(dumped).map_err(|source| TeamLoggingError::Metadata { source })?;
-    metadata.insert(CALLBACK_SETTINGS_KEY.to_owned(), dumped);
+    callback_settings.success_callback = Vec::new();
+    callback_settings.failure_callback = Vec::new();
+    let settings_json = serde_json::to_value(&callback_settings)
+        .map_err(|source| TeamLoggingError::Metadata { source })?;
+    let settings_value: Json = serde_json::from_value(settings_json)
+        .map_err(|source| TeamLoggingError::Metadata { source })?;
+    metadata.insert(CALLBACK_SETTINGS_KEY.to_owned(), settings_value);
     metadata.insert(LOGGING_KEY.to_owned(), Json::List(Vec::new()));
     let plain = serde_json::to_value(Json::Object(metadata))
         .map_err(|source| TeamLoggingError::Metadata { source })?;

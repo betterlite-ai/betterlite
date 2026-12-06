@@ -18,7 +18,6 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
-use betterlite_server_management::team_callback_policy::error::ErrorDetail;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_logging_controls::access::team_access;
 use betterlite_server_management::team_logging_controls::audit::postgres_team_callback_audit;
@@ -107,7 +106,7 @@ async fn disable_logging(
     }
     let changed_by = changed_by_header(&headers);
     let outcome = manage(caller, "disable_team_logging", move |auth| async move {
-        let caller = LoggingCaller::from_auth(&auth)
+        let logging_caller = LoggingCaller::from_auth(&auth)
             .map_err(|source| TeamLoggingError::Caller { source })?;
         let cache = NoTeamCache;
         let (audit_policy, audit_store) = state.audit;
@@ -120,7 +119,7 @@ async fn disable_logging(
         };
         let call = DisableCall {
             team_id: &team_id,
-            caller: &caller,
+            caller: &logging_caller,
             litellm_changed_by: changed_by.as_deref(),
         };
         disable_team_logging(&deps, &call, &state.cipher).await
@@ -148,22 +147,19 @@ async fn team_callbacks(
     if caller.is_none() {
         return unauthenticated();
     }
-    let team_id = team_id.to_owned();
-    let outcome = manage(caller, "get_team_callbacks", move |auth| {
-        let state = state.clone();
-        async move {
-            let caller = LoggingCaller::from_auth(&auth)
-                .map_err(|source| TeamLoggingError::Caller { source })?;
-            let deps = ReadDeps {
-                store: state.store.as_deref(),
-                access: &state.access,
-            };
-            let call = ReadCall {
-                team_id: &team_id,
-                caller: &caller,
-            };
-            get_team_callbacks(&deps, &call, &state.cipher).await
-        }
+    let owned_team_id = team_id.to_owned();
+    let outcome = manage(caller, "get_team_callbacks", move |auth| async move {
+        let logging_caller = LoggingCaller::from_auth(&auth)
+            .map_err(|source| TeamLoggingError::Caller { source })?;
+        let deps = ReadDeps {
+            store: state.store.as_deref(),
+            access: &state.access,
+        };
+        let call = ReadCall {
+            team_id: &owned_team_id,
+            caller: &logging_caller,
+        };
+        get_team_callbacks(&deps, &call, &state.cipher).await
     })
     .await;
     succeeded(outcome)

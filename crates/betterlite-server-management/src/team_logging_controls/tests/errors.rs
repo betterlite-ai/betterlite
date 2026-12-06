@@ -13,54 +13,17 @@ async fn http_error_passthrough() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let cache = RecordingCache::new(Arc::clone(&events));
     let (audit, _tasks) = audit_with_writer(Arc::new(RecordingWriter::default()));
-    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
-    let cipher = cipher();
-    let read_error = run_read(
-        Some(&store),
-        &team_access(false),
-        &caller,
-        "team-1",
-        &cipher,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        read_error.failure(),
-        TeamLoggingFailure::Detail(probe.clone())
-    );
-    let detail_failure = read_error.failure();
-    assert_eq!(detail_failure.class_name(), "HTTPException");
-    assert_eq!(detail_failure.message(), "teapot");
-    assert_eq!(detail_failure.status(), Some(418));
-    let disable_error = run_disable(
-        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
-        &caller,
-        None,
-        "team-1",
-        &cipher,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        disable_error.failure(),
-        TeamLoggingFailure::Detail(probe.clone())
-    );
+    let expected = TeamLoggingFailure::Detail(probe);
+    expect_read_failure(&store, &expected, "HTTPException", "teapot", 418).await;
+    expect_disable_failure(&store, &cache, &audit, &expected).await;
     let update_probe = HttpFailure {
         status: StatusCode::CONFLICT,
         detail: ErrorDetail::Text(String::from("conflict")),
     };
     let mut update_store = fake_store(Some(team("team-1", METADATA)));
     update_store.update_failure = Some(StoreFailure::Http(update_probe.clone()));
-    let error = run_disable(
-        &disable_deps(Some(&update_store), &team_access(false), &cache, &audit),
-        &caller,
-        None,
-        "team-1",
-        &cipher,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.failure(), TeamLoggingFailure::Detail(update_probe));
+    let update_expected = TeamLoggingFailure::Detail(update_probe);
+    expect_disable_failure(&update_store, &cache, &audit, &update_expected).await;
 }
 
 #[tokio::test]
@@ -79,42 +42,44 @@ async fn proxy_error_passthrough() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let cache = RecordingCache::new(Arc::clone(&events));
     let (audit, _tasks) = audit_with_writer(Arc::new(RecordingWriter::default()));
-    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
-    let cipher = cipher();
-    let read_error = run_read(
-        Some(&store),
-        &team_access(false),
-        &caller,
-        "team-1",
-        &cipher,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        read_error.failure(),
-        TeamLoggingFailure::Proxy(probe.clone())
-    );
-    let raised = read_error.failure();
-    assert_eq!(raised.class_name(), "ProxyException");
-    assert_eq!(raised.message(), "proxy exploded");
-    assert_eq!(raised.status(), Some(422));
-    let disable_error = run_disable(
-        &disable_deps(Some(&store), &team_access(false), &cache, &audit),
-        &caller,
-        None,
-        "team-1",
-        &cipher,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        disable_error.failure(),
-        TeamLoggingFailure::Proxy(probe.clone())
-    );
+    let expected = TeamLoggingFailure::Proxy(probe.clone());
+    expect_read_failure(&store, &expected, "ProxyException", "proxy exploded", 422).await;
+    expect_disable_failure(&store, &cache, &audit, &expected).await;
     let mut update_store = fake_store(Some(team("team-1", METADATA)));
     update_store.update_failure = Some(StoreFailure::Proxy(probe.clone()));
+    let update_expected = TeamLoggingFailure::Proxy(probe);
+    expect_disable_failure(&update_store, &cache, &audit, &update_expected).await;
+}
+
+async fn expect_read_failure(
+    store: &FakeStore,
+    expected: &TeamLoggingFailure,
+    class_name: &str,
+    message: &str,
+    status: u16,
+) {
+    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
+    let cipher = cipher();
+    let error = run_read(Some(store), &team_access(false), &caller, "team-1", &cipher)
+        .await
+        .unwrap_err();
+    let failure = error.failure();
+    assert_eq!(&failure, expected);
+    assert_eq!(failure.class_name(), class_name);
+    assert_eq!(failure.message(), message);
+    assert_eq!(failure.status(), Some(status));
+}
+
+async fn expect_disable_failure(
+    store: &FakeStore,
+    cache: &RecordingCache,
+    audit: &TeamCallbackAudit,
+    expected: &TeamLoggingFailure,
+) {
+    let caller = caller(Some(UserRole::ProxyAdmin), Some("admin"));
+    let cipher = cipher();
     let error = run_disable(
-        &disable_deps(Some(&update_store), &team_access(false), &cache, &audit),
+        &disable_deps(Some(store), &team_access(false), cache, audit),
         &caller,
         None,
         "team-1",
@@ -122,7 +87,7 @@ async fn proxy_error_passthrough() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.failure(), TeamLoggingFailure::Proxy(probe));
+    assert_eq!(&error.failure(), expected);
 }
 
 #[tokio::test]

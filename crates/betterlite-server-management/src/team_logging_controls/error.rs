@@ -50,30 +50,31 @@ impl TeamLoggingError {
     #[must_use]
     pub fn failure(&self) -> TeamLoggingFailure {
         match self {
-            Self::Callback(error) => match error.failure() {
-                Some(http) => TeamLoggingFailure::Detail(http),
-                None => internal_error(self),
-            },
-            Self::Access(error) => match error.proxy_exception() {
-                Some(exception) => TeamLoggingFailure::Proxy(exception),
-                None => error
-                    .status()
-                    .and_then(|status| StatusCode::from_u16(status).ok())
-                    .map_or_else(
-                        || internal_error(self),
-                        |status| {
-                            TeamLoggingFailure::Detail(HttpFailure {
-                                status,
-                                detail: ErrorDetail::Text(error.to_string()),
-                            })
-                        },
-                    ),
-            },
+            Self::Callback(error) => error
+                .failure()
+                .map_or_else(|| internal_error(self), TeamLoggingFailure::Detail),
+            Self::Access(error) => error.proxy_exception().map_or_else(
+                || {
+                    error
+                        .status()
+                        .and_then(|status| StatusCode::from_u16(status).ok())
+                        .map_or_else(
+                            || internal_error(self),
+                            |status| {
+                                TeamLoggingFailure::Detail(HttpFailure {
+                                    status,
+                                    detail: ErrorDetail::Text(error.to_string()),
+                                })
+                            },
+                        )
+                },
+                TeamLoggingFailure::Proxy,
+            ),
             Self::Store(TeamLoggingStoreError::RaisedHttp(http)) => {
                 TeamLoggingFailure::Detail(http.clone())
             }
             Self::Store(TeamLoggingStoreError::Raised(exception)) => {
-                TeamLoggingFailure::Proxy(exception.clone())
+                TeamLoggingFailure::Proxy((**exception).clone())
             }
             Self::Store(
                 TeamLoggingStoreError::Read(_)

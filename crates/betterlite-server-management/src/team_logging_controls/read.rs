@@ -42,8 +42,8 @@ pub async fn get_team_callbacks<N, D>(
     cipher: &StoredCipher<N, D>,
 ) -> Result<CallbackResponse, TeamLoggingError>
 where
-    N: NonceSource,
-    D: SecretDiagnostics,
+    N: NonceSource + Send + Sync,
+    D: SecretDiagnostics + Send + Sync,
 {
     let Some(store) = deps.store else {
         return Err(TeamLoggingError::from(TeamCallbackError::Callback {

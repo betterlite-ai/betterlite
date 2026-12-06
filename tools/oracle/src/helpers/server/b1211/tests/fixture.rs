@@ -85,7 +85,7 @@ pub(super) struct CaseStore {
 }
 
 impl CaseStore {
-    pub(super) fn new(
+    pub(super) const fn new(
         team: Option<LiteLLMTeamTable>,
         find_failure: Option<Failure>,
         update_failure: Option<Failure>,
@@ -172,7 +172,7 @@ fn failure(case: Option<Failure>) -> Result<(), TeamLoggingStoreError> {
                 error: String::from("teapot"),
             },
         })),
-        Some(Failure::Proxy) => Err(TeamLoggingStoreError::Raised(proxy_exception())),
+        Some(Failure::Proxy) => Err(TeamLoggingStoreError::Raised(Box::new(proxy_exception()))),
         Some(Failure::Runtime) => Err(TeamLoggingStoreError::Failed {
             message: String::from("boom"),
         }),

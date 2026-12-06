@@ -112,7 +112,7 @@ impl StoreFailure {
     fn error(&self) -> TeamLoggingStoreError {
         match self {
             Self::Http(failure) => TeamLoggingStoreError::RaisedHttp(failure.clone()),
-            Self::Proxy(exception) => TeamLoggingStoreError::Raised(exception.clone()),
+            Self::Proxy(exception) => TeamLoggingStoreError::Raised(Box::new(exception.clone())),
             Self::Failed(message) => TeamLoggingStoreError::Failed {
                 message: message.clone(),
             },

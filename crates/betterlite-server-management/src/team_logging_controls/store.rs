@@ -26,7 +26,7 @@ pub enum TeamLoggingStoreError {
     #[error("the team store raised an HTTPException")]
     RaisedHttp(HttpFailure),
     #[error("the team store raised {}", .0.message)]
-    Raised(ProxyException),
+    Raised(Box<ProxyException>),
 }
 
 // the two team-table operations these endpoints perform; the endpoints' except blocks see what a store raises

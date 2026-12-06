@@ -4,11 +4,11 @@ use async_trait::async_trait;
 use betterlite_config::sections::audit_events::Settings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
+use betterlite_server_base::audit_events::callbacks::TrackerSpawner;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
 use betterlite_server_base::audit_events::sink::{
-    AuditClock, AuditLogRepository as _, AuditRepositoryError, SystemAuditClock,
+    AuditLogRepository as _, AuditRepositoryError, SystemAuditClock,
 };
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -26,6 +26,7 @@ impl TeamAuditWriter for PostgresAuditLogRepository {
 }
 
 // _emit_team_callback_audit_log's dependencies, with the row writer the MIT fallback would use in its premium branch
+#[must_use]
 pub fn postgres_team_callback_audit(
     settings: Settings,
     store: PostgresStore,
