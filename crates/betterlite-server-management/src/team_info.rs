@@ -93,7 +93,14 @@ where
     let mut info = TeamInfoTeamTable::new(authorized.team);
     let active_budget = attach_default_budget(&request, store, &mut info).await;
     attach_access_groups::<_, Cache::Error>(store, &mut info).await?;
-    hydrate_members::<_, Cache::Error>(store, &mut info).await?;
+    // _hydrate_member_user_details: one user query for the sorted unique ids, skipped for email-only rosters.
+    let user_ids = info.hydration_ids();
+    let users = if user_ids.is_empty() {
+        Vec::new()
+    } else {
+        store.users(&user_ids).await?
+    };
+    info.hydrate(&users);
     info.extra.organization_models = authorized.organization_models;
     info.extra.model_max_budget_usage =
         attach_model_usage(&request, team_id, &info, usage_cache).await?;
@@ -110,8 +117,7 @@ where
     })
 }
 
-// The lookup and permission steps: a missing row and a lookup exception are both the 404, while a
-// row that cannot be decoded reaches the outer except's 400.
+// A missing row and a failed lookup are both the 404; an undecodable row reaches the outer 400.
 async fn authorize<Store, CacheError>(
     request: &TeamInfoRequest<'_>,
     store: &Store,
@@ -192,25 +198,6 @@ where
     };
     let groups = store.access_groups(&ids).await?;
     info.resolve_access_groups(&ids, &groups);
-    Ok(())
-}
-
-// _hydrate_member_user_details: one user query for the sorted unique ids, skipped for a roster of emails.
-async fn hydrate_members<Store, CacheError>(
-    store: &Store,
-    info: &mut TeamInfoTeamTable,
-) -> Result<(), TeamInfoError<CacheError>>
-where
-    Store: TeamInfoStore + ?Sized,
-    CacheError: StdError + 'static,
-{
-    let user_ids = info.hydration_ids();
-    let users = if user_ids.is_empty() {
-        Vec::new()
-    } else {
-        store.users(&user_ids).await?
-    };
-    info.hydrate(&users);
     Ok(())
 }
 

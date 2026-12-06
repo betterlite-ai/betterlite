@@ -7,7 +7,7 @@ use betterlite_db::budget_permission_rows::{
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::aliases::LiteLLMModelTable;
 use betterlite_db::team_rows::member::{BudgetLimitEntry, Member, MemberRole};
-use betterlite_db::team_rows::team::{LiteLLMTeamTable, Nullable, TeamBase, TeamFields};
+use betterlite_db::team_rows::team::{LiteLLMTeamTable, Nullable};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -58,38 +58,6 @@ pub struct TeamInfoTeamBase {
     pub default_team_member_models: Option<Vec<String>>,
 }
 
-impl TeamInfoTeamBase {
-    #[must_use]
-    fn new(base: TeamBase<String>) -> Self {
-        Self {
-            team_alias: base.team_alias,
-            team_id: base.team_id,
-            organization_id: base.organization_id,
-            admins: base.admins,
-            members: base.members,
-            members_with_roles: base
-                .members_with_roles
-                .into_iter()
-                .map(TeamInfoMember::from_member)
-                .collect(),
-            team_member_permissions: base.team_member_permissions,
-            metadata: base.metadata,
-            tpm_limit: base.tpm_limit,
-            rpm_limit: base.rpm_limit,
-            tpd_limit: base.tpd_limit,
-            max_budget: base.max_budget,
-            soft_budget: base.soft_budget,
-            budget_duration: base.budget_duration,
-            budget_limits: base.budget_limits,
-            models: base.models,
-            blocked: base.blocked,
-            router_settings: base.router_settings,
-            access_group_ids: base.access_group_ids,
-            default_team_member_models: base.default_team_member_models,
-        }
-    }
-}
-
 // The remaining team columns plus the eight TeamInfoResponseObjectTeamTable fields, flattened.
 #[derive(Debug, Clone, Serialize)]
 pub struct TeamInfoTeamExtra {
@@ -117,35 +85,6 @@ pub struct TeamInfoTeamExtra {
     pub caller_edit_access: TeamEditAccess,
 }
 
-impl TeamInfoTeamExtra {
-    #[must_use]
-    fn new(fields: TeamFields) -> Self {
-        Self {
-            spend: fields.spend,
-            max_parallel_requests: fields.max_parallel_requests,
-            budget_reset_at: fields.budget_reset_at,
-            model_id: fields.model_id,
-            model_spend: fields.model_spend,
-            model_max_budget: fields.model_max_budget,
-            policies: fields.policies,
-            allow_team_guardrail_config: fields.allow_team_guardrail_config,
-            litellm_model_table: fields.litellm_model_table,
-            object_permission: fields.object_permission,
-            object_permission_id: fields.object_permission_id,
-            updated_at: fields.updated_at,
-            created_at: fields.created_at,
-            team_member_budget_table: None,
-            access_group_models: None,
-            access_group_mcp_server_ids: None,
-            access_group_agent_ids: None,
-            access_group_details: None,
-            organization_models: None,
-            model_max_budget_usage: BTreeMap::new(),
-            caller_edit_access: TeamEditAccess::None,
-        }
-    }
-}
-
 // LiteLLM_TeamTable with the eight TeamInfoResponseObjectTeamTable fields, flattened over the base.
 #[derive(Debug, Clone, Serialize)]
 pub struct TeamInfoTeamTable {
@@ -159,10 +98,57 @@ impl TeamInfoTeamTable {
     #[must_use]
     pub fn new(team: LiteLLMTeamTable) -> Self {
         let fields = team.fields;
-        let base = TeamInfoTeamBase::new(fields.base.clone());
+        let base = fields.base;
         Self {
-            base,
-            extra: TeamInfoTeamExtra::new(fields),
+            base: TeamInfoTeamBase {
+                team_alias: base.team_alias,
+                team_id: base.team_id,
+                organization_id: base.organization_id,
+                admins: base.admins,
+                members: base.members,
+                members_with_roles: base
+                    .members_with_roles
+                    .into_iter()
+                    .map(TeamInfoMember::from_member)
+                    .collect(),
+                team_member_permissions: base.team_member_permissions,
+                metadata: base.metadata,
+                tpm_limit: base.tpm_limit,
+                rpm_limit: base.rpm_limit,
+                tpd_limit: base.tpd_limit,
+                max_budget: base.max_budget,
+                soft_budget: base.soft_budget,
+                budget_duration: base.budget_duration,
+                budget_limits: base.budget_limits,
+                models: base.models,
+                blocked: base.blocked,
+                router_settings: base.router_settings,
+                access_group_ids: base.access_group_ids,
+                default_team_member_models: base.default_team_member_models,
+            },
+            extra: TeamInfoTeamExtra {
+                spend: fields.spend,
+                max_parallel_requests: fields.max_parallel_requests,
+                budget_reset_at: fields.budget_reset_at,
+                model_id: fields.model_id,
+                model_spend: fields.model_spend,
+                model_max_budget: fields.model_max_budget,
+                policies: fields.policies,
+                allow_team_guardrail_config: fields.allow_team_guardrail_config,
+                litellm_model_table: fields.litellm_model_table,
+                object_permission: fields.object_permission,
+                object_permission_id: fields.object_permission_id,
+                updated_at: fields.updated_at,
+                created_at: fields.created_at,
+                team_member_budget_table: None,
+                access_group_models: None,
+                access_group_mcp_server_ids: None,
+                access_group_agent_ids: None,
+                access_group_details: None,
+                organization_models: None,
+                model_max_budget_usage: BTreeMap::new(),
+                caller_edit_access: TeamEditAccess::None,
+            },
         }
     }
 
