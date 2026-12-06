@@ -16,6 +16,13 @@ libfuzzer-sys = "0.4.9"
 rust_decimal.workspace = true
 
 [[bin]]
+name = "cost_management"
+path = "fuzz_targets/cost_management.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stream_usage_cost"
 path = "fuzz_targets/stream_usage_cost.rs"
 test = false
