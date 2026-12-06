@@ -128,8 +128,8 @@ pub(crate) async fn call(
     body: &str,
 ) -> (u16, Json) {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(context) = context {
-        builder = builder.extension(context.clone());
+    if let Some(extension) = context {
+        builder = builder.extension(extension.clone());
     }
     let request = builder
         .body(Body::from(body.to_owned()))
@@ -149,13 +149,10 @@ pub(crate) async fn response_parts(response: Response) -> (u16, Json) {
     if bytes.is_empty() {
         return (status, Json::Null);
     }
-    match serde_json::from_slice(&bytes) {
-        Ok(body) => (status, body),
-        Err(_) => (
-            status,
-            Json::Text(String::from_utf8(bytes.to_vec()).expect("the plain body is UTF-8")),
-        ),
-    }
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        Json::Text(String::from_utf8(bytes.to_vec()).expect("the plain body is UTF-8"))
+    });
+    (status, body)
 }
 
 pub(crate) fn snapshot(database: &FakeDatabase) -> Json {

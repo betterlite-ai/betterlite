@@ -56,16 +56,18 @@ async fn repaired_team_delta_vs_stored_key_delta() {
     assert_eq!(outcome.keys_to_remove, vec!["kghost".to_owned()]);
     assert_eq!(outcome.record.updated_by.as_deref(), Some("editor"));
 
-    let state = state.lock().expect("the fake state");
-    assert!(carries(&state.teams, "t1", "g1"));
-    assert!(!carries(&state.teams, "t2", "g1"));
-    assert!(carries(&state.keys, "k1", "g1"));
-    assert!(carries(&state.keys, "k2", "g1"));
-    let stored = state
+    let guard = state.lock().expect("the fake state");
+    assert!(carries(&guard.teams, "t1", "g1"));
+    assert!(!carries(&guard.teams, "t2", "g1"));
+    assert!(carries(&guard.keys, "k1", "g1"));
+    assert!(carries(&guard.keys, "k2", "g1"));
+    let stored = guard
         .groups
         .iter()
         .find(|group| group.access_group_id == "g1")
+        .cloned()
         .expect("the group row");
+    drop(guard);
     assert_eq!(stored.assigned_team_ids, Some(vec!["t1".to_owned()]));
     assert_eq!(stored.assigned_key_ids, Some(vec!["k1".to_owned()]));
 }
@@ -93,14 +95,16 @@ async fn unchanged_assignment_no_heal() {
     assert!(outcome.keys_to_remove.is_empty());
     assert_eq!(outcome.record.description.as_deref(), Some("note"));
 
-    let state = state.lock().expect("the fake state");
-    assert!(carries(&state.teams, "t2", "g1"));
-    assert!(carries(&state.keys, "k2", "g1"));
-    let stored = state
+    let guard = state.lock().expect("the fake state");
+    assert!(carries(&guard.teams, "t2", "g1"));
+    assert!(carries(&guard.keys, "k2", "g1"));
+    let stored = guard
         .groups
         .iter()
         .find(|group| group.access_group_id == "g1")
+        .cloned()
         .expect("the group row");
+    drop(guard);
     assert_eq!(stored.description.as_deref(), Some("note"));
     assert_eq!(stored.assigned_team_ids, Some(Vec::new()));
     assert_eq!(stored.assigned_key_ids, Some(Vec::new()));
@@ -124,12 +128,14 @@ async fn null_name_is_rejected_before_the_row_writes() {
         .await
         .expect_err("a null name cannot write");
     assert_eq!(error.to_string(), "access_group_name cannot be null");
-    let state = state.lock().expect("the fake state");
-    let stored = state
+    let guard = state.lock().expect("the fake state");
+    let stored = guard
         .groups
         .iter()
         .find(|group| group.access_group_id == "g1")
+        .cloned()
         .expect("the group row");
+    drop(guard);
     assert_eq!(stored.access_group_name, "math");
     assert_eq!(stored.description, None);
 }
@@ -166,10 +172,11 @@ async fn delete_outcome_lists_every_affected_row() {
         outcome.affected_key_tokens,
         vec!["k1".to_owned(), "k2".to_owned(), "kghost".to_owned()]
     );
-    let state = state.lock().expect("the fake state");
-    assert!(state.groups.is_empty());
-    assert!(!carries(&state.teams, "t1", "g1"));
-    assert!(!carries(&state.teams, "t2", "g1"));
-    assert!(!carries(&state.keys, "k1", "g1"));
-    assert!(!carries(&state.keys, "k2", "g1"));
+    let guard = state.lock().expect("the fake state");
+    assert!(guard.groups.is_empty());
+    assert!(!carries(&guard.teams, "t1", "g1"));
+    assert!(!carries(&guard.teams, "t2", "g1"));
+    assert!(!carries(&guard.keys, "k1", "g1"));
+    assert!(!carries(&guard.keys, "k2", "g1"));
+    drop(guard);
 }

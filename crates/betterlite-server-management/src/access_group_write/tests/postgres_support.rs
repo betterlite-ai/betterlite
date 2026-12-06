@@ -6,7 +6,6 @@ use clap::Parser;
 use deadpool_postgres::{Client, Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
-use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 #[derive(Parser)]
@@ -53,18 +52,6 @@ impl TestDatabase {
             .execute(statement, parameters)
             .await
             .expect("the fixture statement");
-    }
-
-    pub(crate) async fn query_one(
-        &self,
-        statement: &str,
-        parameters: &[&(dyn ToSql + Sync)],
-    ) -> Row {
-        self.client()
-            .await
-            .query_one(statement, parameters)
-            .await
-            .expect("the fixture query returns a row")
     }
 
     pub(crate) async fn close(self) {

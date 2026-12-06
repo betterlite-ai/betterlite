@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
@@ -38,6 +39,29 @@ fn still_carries(row: &Json, field_name: &str, access_group_id: &str) -> bool {
     texts(field(row, field_name)).contains(&access_group_id)
 }
 
+fn assert_create_defaults(response: &Json) {
+    assert_eq!(text_of(field(response, "access_group_id")), NEW_GROUP_ID);
+    assert_eq!(field(response, "description"), &Json::Null);
+    assert_eq!(
+        field(response, "access_model_names"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(response, "access_mcp_server_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(field(response, "access_agent_ids"), &Json::List(Vec::new()));
+    assert_eq!(
+        field(response, "assigned_team_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(field(response, "assigned_key_ids"), &Json::List(Vec::new()));
+    assert_eq!(text_of(field(response, "created_by")), "caller");
+    assert_eq!(text_of(field(response, "updated_by")), "caller");
+    assert_eq!(text_of(field(response, "created_at")), CREATED_AT);
+    assert_eq!(text_of(field(response, "updated_at")), CREATED_AT);
+}
+
 #[tokio::test]
 async fn create_null_defaults_and_actor() {
     let database = FakeDatabase::new(FakeState::default());
@@ -45,32 +69,7 @@ async fn create_null_defaults_and_actor() {
     let body = r#"{"access_group_name":"math","description":null,"access_model_names":null,"access_mcp_server_ids":null,"access_agent_ids":null,"assigned_team_ids":null,"assigned_key_ids":null}"#;
     let (status, response) = call(state, "POST", CREATE_PATH, Some(&admin()), body).await;
     assert_eq!(status, 201);
-    assert_eq!(text_of(field(&response, "access_group_id")), NEW_GROUP_ID);
-    assert_eq!(field(&response, "description"), &Json::Null);
-    assert_eq!(
-        field(&response, "access_model_names"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "access_mcp_server_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "access_agent_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "assigned_team_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "assigned_key_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(text_of(field(&response, "created_by")), "caller");
-    assert_eq!(text_of(field(&response, "updated_by")), "caller");
-    assert_eq!(text_of(field(&response, "created_at")), CREATED_AT);
-    assert_eq!(text_of(field(&response, "updated_at")), CREATED_AT);
+    assert_create_defaults(&response);
     let stored = snapshot(&database);
     let row = group_row(&stored, NEW_GROUP_ID);
     assert_eq!(field(row, "description"), &Json::Null);
@@ -312,6 +311,43 @@ async fn post_commit_response_failure() {
     );
 }
 
+fn assert_update_fields(response: &Json) {
+    assert_eq!(text_of(field(response, "access_group_name")), "math");
+    assert_eq!(field(response, "description"), &Json::Null);
+    assert_eq!(
+        field(response, "access_model_names"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(response, "access_mcp_server_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(
+        field(response, "assigned_team_ids"),
+        &Json::List(Vec::new())
+    );
+    assert_eq!(texts(field(response, "assigned_key_ids")), vec!["k1"]);
+    assert_eq!(text_of(field(response, "updated_by")), "caller");
+    assert_eq!(text_of(field(response, "created_at")), CREATED_AT);
+    assert_eq!(text_of(field(response, "updated_at")), UPDATED_AT);
+}
+
+fn assert_update_stored(stored: &Json) {
+    let row = group_row(stored, "g1");
+    assert_eq!(field(row, "description"), &Json::Null);
+    assert_eq!(field(row, "access_model_names"), &Json::List(Vec::new()));
+    assert_eq!(field(row, "assigned_team_ids"), &Json::List(Vec::new()));
+    assert_eq!(texts(field(row, "assigned_key_ids")), vec!["k1"]);
+    assert_eq!(
+        field(team_row(stored, "t1"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        texts(field(key_row(stored, "k1"), "access_group_ids")),
+        vec!["g1"]
+    );
+}
+
 #[tokio::test]
 async fn update_absent_null_and_empty() {
     let mut existing = seeded_group("g1", "math");
@@ -335,38 +371,8 @@ async fn update_absent_null_and_empty() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(text_of(field(&response, "access_group_name")), "math");
-    assert_eq!(field(&response, "description"), &Json::Null);
-    assert_eq!(
-        field(&response, "access_model_names"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "access_mcp_server_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(
-        field(&response, "assigned_team_ids"),
-        &Json::List(Vec::new())
-    );
-    assert_eq!(texts(field(&response, "assigned_key_ids")), vec!["k1"]);
-    assert_eq!(text_of(field(&response, "updated_by")), "caller");
-    assert_eq!(text_of(field(&response, "created_at")), CREATED_AT);
-    assert_eq!(text_of(field(&response, "updated_at")), UPDATED_AT);
-    let stored = snapshot(&database);
-    let row = group_row(&stored, "g1");
-    assert_eq!(field(row, "description"), &Json::Null);
-    assert_eq!(field(row, "access_model_names"), &Json::List(Vec::new()));
-    assert_eq!(field(row, "assigned_team_ids"), &Json::List(Vec::new()));
-    assert_eq!(texts(field(row, "assigned_key_ids")), vec!["k1"]);
-    assert_eq!(
-        field(team_row(&stored, "t1"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        texts(field(key_row(&stored, "k1"), "access_group_ids")),
-        vec!["g1"]
-    );
+    assert_update_fields(&response);
+    assert_update_stored(&snapshot(&database));
     assert_eq!(
         database.journal(),
         vec![
@@ -379,22 +385,36 @@ async fn update_absent_null_and_empty() {
     );
 }
 
-#[tokio::test]
-async fn update_effect_order() {
-    let mut existing = seeded_group("g1", "math");
-    existing.assigned_team_ids = Some(vec!["t1".to_owned(), "t2".to_owned()]);
-    existing.assigned_key_ids = Some(vec!["k1".to_owned()]);
-    let state_of = || FakeState {
-        groups: vec![existing.clone()],
-        teams: vec![
-            seeded_team("t1", Some("One"), &["g1"]),
-            seeded_team("t2", Some("Two"), &["g1"]),
-            seeded_team("t3", Some("Three"), &[]),
-        ],
-        keys: vec![seeded_key("k1", &["g1"]), seeded_key("k2", &[])],
-        agents: Vec::new(),
-    };
-    let database = FakeDatabase::new(state_of());
+fn assert_update_membership(stored: &Json) {
+    assert!(still_carries(
+        team_row(stored, "t1"),
+        "access_group_ids",
+        "g1"
+    ));
+    assert!(!still_carries(
+        team_row(stored, "t2"),
+        "access_group_ids",
+        "g1"
+    ));
+    assert!(still_carries(
+        team_row(stored, "t3"),
+        "access_group_ids",
+        "g1"
+    ));
+    assert!(!still_carries(
+        key_row(stored, "k1"),
+        "access_group_ids",
+        "g1"
+    ));
+    assert!(still_carries(
+        key_row(stored, "k2"),
+        "access_group_ids",
+        "g1"
+    ));
+}
+
+async fn assert_update_effects(initial: FakeState) {
+    let database = FakeDatabase::new(initial);
     let state = write_state(Some(database.clone()), NameStore::default());
     let (status, _) = call(
         state,
@@ -415,39 +435,16 @@ async fn update_effect_order() {
             "key_caches:remove",
         ]
     );
-    let stored = snapshot(&database);
-    assert!(still_carries(
-        team_row(&stored, "t1"),
-        "access_group_ids",
-        "g1"
-    ));
-    assert!(!still_carries(
-        team_row(&stored, "t2"),
-        "access_group_ids",
-        "g1"
-    ));
-    assert!(still_carries(
-        team_row(&stored, "t3"),
-        "access_group_ids",
-        "g1"
-    ));
-    assert!(!still_carries(
-        key_row(&stored, "k1"),
-        "access_group_ids",
-        "g1"
-    ));
-    assert!(still_carries(
-        key_row(&stored, "k2"),
-        "access_group_ids",
-        "g1"
-    ));
+    assert_update_membership(&snapshot(&database));
+}
 
+async fn assert_update_post_commit_failure(initial: FakeState) {
     let script = FakeScript {
         fail_post_commit: Some(PostCommitStep::TeamsRemove),
         fail_create_with: None,
         fail_update_with: None,
     };
-    let failing = FakeDatabase::with_script(state_of(), script);
+    let failing = FakeDatabase::with_script(initial, script);
     let state = write_state(Some(failing.clone()), NameStore::default());
     let (status, response) = call(
         state,
@@ -481,87 +478,125 @@ async fn update_effect_order() {
 }
 
 #[tokio::test]
-async fn unique_race_mapping() {
-    let script = FakeScript {
+async fn update_effect_order() {
+    let mut existing = seeded_group("g1", "math");
+    existing.assigned_team_ids = Some(vec!["t1".to_owned(), "t2".to_owned()]);
+    existing.assigned_key_ids = Some(vec!["k1".to_owned()]);
+    let state_of = || FakeState {
+        groups: vec![existing.clone()],
+        teams: vec![
+            seeded_team("t1", Some("One"), &["g1"]),
+            seeded_team("t2", Some("Two"), &["g1"]),
+            seeded_team("t3", Some("Three"), &[]),
+        ],
+        keys: vec![seeded_key("k1", &["g1"]), seeded_key("k2", &[])],
+        agents: Vec::new(),
+    };
+    assert_update_effects(state_of()).await;
+    assert_update_post_commit_failure(state_of()).await;
+}
+
+fn unique_conflict_script() -> FakeScript {
+    FakeScript {
         fail_create_with: Some(
             "Unique constraint failed on the fields: (`access_group_name`)".to_owned(),
         ),
-        fail_update_with: None,
+        fail_update_with: Some("P2002".to_owned()),
         fail_post_commit: None,
-    };
-    let database = FakeDatabase::with_script(FakeState::default(), script);
+    }
+}
+
+async fn call_with_script(
+    script: FakeScript,
+    initial: FakeState,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (u16, Json, FakeDatabase) {
+    let database = FakeDatabase::with_script(initial, script);
     let state = write_state(Some(database.clone()), NameStore::default());
-    let (status, response) = call(
-        state,
+    let (status, response) = call(state, method, uri, Some(&admin()), body).await;
+    (status, response, database)
+}
+
+fn assert_duplicate(status: u16, response: &Json, access_group_name: &str) {
+    assert_eq!(status, 409);
+    assert_eq!(
+        response,
+        &fixture(&format!(
+            r#"{{"detail":"Access group '{access_group_name}' already exists"}}"#
+        ))
+    );
+}
+
+#[tokio::test]
+async fn unique_race_mapping() {
+    let script = unique_conflict_script();
+    let (create_status, create_response, database) = call_with_script(
+        script.clone(),
+        FakeState::default(),
         "POST",
         CREATE_PATH,
-        Some(&admin()),
         r#"{"access_group_name":"math"}"#,
     )
     .await;
-    assert_eq!(status, 409);
-    assert_eq!(
-        response,
-        fixture(r#"{"detail":"Access group 'math' already exists"}"#)
-    );
+    assert_duplicate(create_status, &create_response, "math");
     assert!(items(field(&snapshot(&database), "groups")).is_empty());
 
-    let script = FakeScript {
-        fail_update_with: Some("P2002".to_owned()),
-        fail_create_with: None,
-        fail_post_commit: None,
+    let initial = FakeState {
+        groups: vec![seeded_group("g1", "math")],
+        ..FakeState::default()
     };
-    let database = FakeDatabase::with_script(
-        FakeState {
-            groups: vec![seeded_group("g1", "math")],
-            teams: Vec::new(),
-            keys: Vec::new(),
-            agents: Vec::new(),
-        },
-        script,
-    );
-    let state = write_state(Some(database), NameStore::default());
-    let (status, response) = call(
-        state,
+    let (rename_status, rename_response, _) = call_with_script(
+        script.clone(),
+        initial.clone(),
         "PUT",
         &member_uri("g1"),
-        Some(&admin()),
         r#"{"access_group_name":"taken","description":"x"}"#,
     )
     .await;
-    assert_eq!(status, 409);
-    assert_eq!(
-        response,
-        fixture(r#"{"detail":"Access group 'taken' already exists"}"#)
-    );
+    assert_duplicate(rename_status, &rename_response, "taken");
 
-    let script = FakeScript {
-        fail_update_with: Some("P2002".to_owned()),
-        fail_create_with: None,
-        fail_post_commit: None,
-    };
-    let database = FakeDatabase::with_script(
-        FakeState {
-            groups: vec![seeded_group("g1", "math")],
-            teams: Vec::new(),
-            keys: Vec::new(),
-            agents: Vec::new(),
-        },
+    let (unnamed_status, unnamed_response, _) = call_with_script(
         script,
-    );
-    let state = write_state(Some(database), NameStore::default());
-    let (status, response) = call(
-        state,
+        initial,
         "PUT",
         &member_uri("g1"),
-        Some(&admin()),
         r#"{"description":"x"}"#,
     )
     .await;
-    assert_eq!(status, 409);
+    assert_duplicate(unnamed_status, &unnamed_response, "");
+}
+
+fn assert_delete_effects(stored: &Json) {
+    assert!(items(field(stored, "groups")).is_empty());
     assert_eq!(
-        response,
-        fixture(r#"{"detail":"Access group '' already exists"}"#)
+        field(team_row(stored, "t1"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        field(team_row(stored, "t2"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        field(key_row(stored, "k1"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        field(key_row(stored, "k2"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        field(agent_row(stored, "a1"), "access_group_ids"),
+        &fixture("[]")
+    );
+    assert_eq!(
+        texts(field(team_row(stored, "t9"), "access_group_ids")),
+        vec!["other"]
+    );
+    assert_eq!(
+        texts(field(key_row(stored, "k9"), "access_group_ids")),
+        vec!["other"]
     );
 }
 
@@ -588,36 +623,7 @@ async fn delete_drifted_both_sides() {
     let (status, body) = call(state, "DELETE", &member_uri("g1"), Some(&admin()), "").await;
     assert_eq!(status, 204);
     assert_eq!(body, Json::Null);
-    let stored = snapshot(&database);
-    assert!(items(field(&stored, "groups")).is_empty());
-    assert_eq!(
-        field(team_row(&stored, "t1"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        field(team_row(&stored, "t2"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        field(key_row(&stored, "k1"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        field(key_row(&stored, "k2"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        field(agent_row(&stored, "a1"), "access_group_ids"),
-        &fixture("[]")
-    );
-    assert_eq!(
-        texts(field(team_row(&stored, "t9"), "access_group_ids")),
-        vec!["other"]
-    );
-    assert_eq!(
-        texts(field(key_row(&stored, "k9"), "access_group_ids")),
-        vec!["other"]
-    );
+    assert_delete_effects(&snapshot(&database));
     assert_eq!(
         database.journal(),
         vec![
@@ -662,34 +668,13 @@ async fn delete_agent_then_group() {
     );
 }
 
-#[tokio::test]
-async fn delete_post_commit_effect_order() {
-    let state_of = || FakeState {
-        groups: vec![seeded_group("g1", "math")],
-        teams: vec![seeded_team("t1", Some("One"), &["g1"])],
-        keys: vec![seeded_key("k1", &["g1"])],
-        agents: Vec::new(),
-    };
-    let database = FakeDatabase::new(state_of());
-    let state = write_state(Some(database.clone()), NameStore::default());
-    let (status, _) = call(state, "DELETE", &member_uri("g1"), Some(&admin()), "").await;
-    assert_eq!(status, 204);
-    assert_eq!(
-        database.journal(),
-        vec![
-            "invalidate_group",
-            "registry_detach",
-            "team_caches:remove",
-            "key_caches:remove",
-        ]
-    );
-
+async fn assert_delete_registry_failure(initial: FakeState) {
     let script = FakeScript {
         fail_post_commit: Some(PostCommitStep::Registry),
         fail_create_with: None,
         fail_update_with: None,
     };
-    let failing = FakeDatabase::with_script(state_of(), script);
+    let failing = FakeDatabase::with_script(initial, script);
     let state = write_state(Some(failing.clone()), NameStore::default());
     let (status, response) = call(state, "DELETE", &member_uri("g1"), Some(&admin()), "").await;
     assert_eq!(status, 500);
@@ -711,127 +696,135 @@ async fn delete_post_commit_effect_order() {
 }
 
 #[tokio::test]
+async fn delete_post_commit_effect_order() {
+    let state_of = || FakeState {
+        groups: vec![seeded_group("g1", "math")],
+        teams: vec![seeded_team("t1", Some("One"), &["g1"])],
+        keys: vec![seeded_key("k1", &["g1"])],
+        agents: Vec::new(),
+    };
+    let database = FakeDatabase::new(state_of());
+    let state = write_state(Some(database.clone()), NameStore::default());
+    let (delete_status, _) = call(state, "DELETE", &member_uri("g1"), Some(&admin()), "").await;
+    assert_eq!(delete_status, 204);
+    assert_eq!(
+        database.journal(),
+        vec![
+            "invalidate_group",
+            "registry_detach",
+            "team_caches:remove",
+            "key_caches:remove",
+        ]
+    );
+    assert_delete_registry_failure(state_of()).await;
+}
+
+#[tokio::test]
 async fn write_roles_and_db_order() {
     let body = r#"{"access_group_name":"math"}"#;
     let missing_database = write_state(None, NameStore::default());
-    let (status, response) = call(missing_database.clone(), "POST", CREATE_PATH, None, body).await;
-    assert_eq!(status, 500);
-    assert_eq!(response, Json::Text("Internal Server Error".to_owned()));
+    let (anonymous_status, anonymous_body) = call(
+        Arc::clone(&missing_database),
+        "POST",
+        CREATE_PATH,
+        None,
+        body,
+    )
+    .await;
+    assert_eq!(anonymous_status, 500);
+    assert_eq!(
+        anonymous_body,
+        Json::Text("Internal Server Error".to_owned())
+    );
 
-    let (status, response) = call(
-        missing_database.clone(),
+    let (member_status, member_body) = call(
+        Arc::clone(&missing_database),
         "POST",
         CREATE_PATH,
         Some(&member()),
         body,
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(member_status, 403);
     assert_eq!(
-        field(field(&response, "detail"), "error"),
+        field(field(&member_body, "detail"), "error"),
         &Json::Text(CommonProxyErrors::NotAllowedAccess.as_str().to_owned())
     );
 
-    let (status, response) =
+    let (admin_status, admin_body) =
         call(missing_database, "POST", CREATE_PATH, Some(&admin()), body).await;
-    assert_eq!(status, 500);
+    assert_eq!(admin_status, 500);
     assert_eq!(
-        field(field(&response, "detail"), "error"),
+        field(field(&admin_body, "detail"), "error"),
         &Json::Text(CommonProxyErrors::DbNotConnectedError.as_str().to_owned())
     );
 
     let database = FakeDatabase::new(FakeState::default());
     let state = write_state(Some(database), NameStore::default());
-    let (status, _) = call(state, "POST", CREATE_PATH, Some(&admin()), body).await;
-    assert_eq!(status, 201);
+    let (created_status, _) = call(state, "POST", CREATE_PATH, Some(&admin()), body).await;
+    assert_eq!(created_status, 201);
 }
 
-#[tokio::test]
-async fn unified_write_statuses() {
+async fn assert_write_cycle(create_path: &str, member_path: &str, name: &str) {
     let database = FakeDatabase::new(FakeState::default());
     let state = write_state(Some(database), NameStore::default());
-    let (status, _) = call(
-        state.clone(),
+    let create_body = format!(r#"{{"access_group_name":"{name}"}}"#);
+    let (create_status, _) = call(
+        Arc::clone(&state),
         "POST",
-        UNIFIED_CREATE_PATH,
+        create_path,
         Some(&admin()),
-        r#"{"access_group_name":"unified-one"}"#,
+        &create_body,
     )
     .await;
-    assert_eq!(status, 201);
-    let (status, _) = call(
-        state.clone(),
+    assert_eq!(create_status, 201);
+    let (update_status, _) = call(
+        Arc::clone(&state),
         "PUT",
-        &unified_member_uri(NEW_GROUP_ID),
+        member_path,
         Some(&admin()),
         r#"{"description":"one"}"#,
     )
     .await;
-    assert_eq!(status, 200);
-    let (status, body) = call(
-        state,
-        "DELETE",
-        &unified_member_uri(NEW_GROUP_ID),
-        Some(&admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, 204);
+    assert_eq!(update_status, 200);
+    let (delete_status, body) = call(state, "DELETE", member_path, Some(&admin()), "").await;
+    assert_eq!(delete_status, 204);
     assert_eq!(body, Json::Null);
+}
 
-    let database = FakeDatabase::new(FakeState::default());
-    let state = write_state(Some(database), NameStore::default());
-    let (status, _) = call(
-        state.clone(),
-        "POST",
-        CREATE_PATH,
-        Some(&admin()),
-        r#"{"access_group_name":"legacy-two"}"#,
+#[tokio::test]
+async fn unified_write_statuses() {
+    assert_write_cycle(
+        UNIFIED_CREATE_PATH,
+        &unified_member_uri(NEW_GROUP_ID),
+        "unified-one",
     )
     .await;
-    assert_eq!(status, 201);
-    let (status, _) = call(
-        state.clone(),
-        "PUT",
-        &member_uri(NEW_GROUP_ID),
-        Some(&admin()),
-        r#"{"description":"two"}"#,
-    )
-    .await;
-    assert_eq!(status, 200);
-    let (status, _) = call(
-        state,
-        "DELETE",
-        &member_uri(NEW_GROUP_ID),
-        Some(&admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, 204);
+    assert_write_cycle(CREATE_PATH, &member_uri(NEW_GROUP_ID), "legacy-two").await;
 }
 
 #[tokio::test]
 async fn missing_group_answers_404() {
     let database = FakeDatabase::new(FakeState::default());
     let state = write_state(Some(database), NameStore::default());
-    let (status, response) = call(
-        state.clone(),
+    let (update_status, update_body) = call(
+        Arc::clone(&state),
         "PUT",
         &member_uri("missing"),
         Some(&admin()),
         r#"{"description":"x"}"#,
     )
     .await;
-    assert_eq!(status, 404);
+    assert_eq!(update_status, 404);
     assert_eq!(
-        response,
+        update_body,
         fixture(r#"{"detail":"Access group 'missing' not found"}"#)
     );
-    let (status, response) =
+    let (delete_status, delete_body) =
         call(state, "DELETE", &member_uri("missing"), Some(&admin()), "").await;
-    assert_eq!(status, 404);
+    assert_eq!(delete_status, 404);
     assert_eq!(
-        response,
+        delete_body,
         fixture(r#"{"detail":"Access group 'missing' not found"}"#)
     );
 }

@@ -1,6 +1,6 @@
 use betterlite_server_management::access_group_read::protocols::postgres::PgAccessGroupTables;
 use betterlite_server_management::access_group_write::effects::{
-    MemberTarget, MembershipDirection, PostCommitEffects, TransactionEffects,
+    MemberTarget, MembershipDirection, MembershipEdit, PostCommitEffects, TransactionEffects,
 };
 use betterlite_server_management::access_group_write::error::AccessGroupWriteError;
 use deadpool_postgres::GenericClient;
@@ -34,23 +34,20 @@ impl TransactionEffects for GatewayEffects {
     async fn change_membership<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
-        target: MemberTarget,
-        direction: MembershipDirection,
-        ids: &[String],
-        access_group_id: &str,
+        edit: MembershipEdit<'_>,
     ) -> Result<(), AccessGroupWriteError>
     where
         C: GenericClient + Sync,
     {
-        let target = match target {
+        let target = match edit.target {
             MemberTarget::Team => MembershipTarget::Team,
             MemberTarget::Key => MembershipTarget::Key,
         };
-        let change = match direction {
+        let change = match edit.direction {
             MembershipDirection::Add => MembershipChange::Add,
             MembershipDirection::Remove => MembershipChange::Remove,
         };
-        apply_membership(tx, target, ids, access_group_id, change)
+        apply_membership(tx, target, edit.ids, edit.access_group_id, change)
             .await
             .map_err(member_error)
     }

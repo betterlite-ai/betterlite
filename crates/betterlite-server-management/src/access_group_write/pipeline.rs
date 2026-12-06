@@ -250,7 +250,7 @@ async fn detach_members<Session, Row>(
 ) -> Result<Vec<String>, AccessGroupWriteError>
 where
     Session: WriteSession + ?Sized,
-    Row: MemberRow,
+    Row: MemberRow + Sync,
 {
     let mut present: BTreeSet<String> = BTreeSet::new();
     for row in rows {

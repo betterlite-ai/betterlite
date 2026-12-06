@@ -11,7 +11,7 @@ use crate::access_group_read::protocols::tables::{
 };
 use crate::access_group_read::teams::require_teams_exist as require_known_teams;
 
-use super::effects::{MemberTarget, MembershipDirection, TransactionEffects};
+use super::effects::{MemberTarget, MembershipDirection, MembershipEdit, TransactionEffects};
 use super::error::{AccessGroupWriteError, from_read_error};
 
 // Everything one write transaction reads and writes, so the Postgres adapter and the fixtures run the same pipeline
@@ -163,7 +163,15 @@ where
         ids: &[String],
     ) -> Result<(), AccessGroupWriteError> {
         self.effects
-            .change_membership(self.tables, target, direction, ids, access_group_id)
+            .change_membership(
+                self.tables,
+                MembershipEdit {
+                    target,
+                    direction,
+                    ids,
+                    access_group_id,
+                },
+            )
             .await
     }
 

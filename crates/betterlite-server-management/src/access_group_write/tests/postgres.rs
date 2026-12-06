@@ -23,7 +23,7 @@ use crate::access_group_write::database::{
     AccessGroupWriteDatabase as _, PostgresAccessGroupWrite,
 };
 use crate::access_group_write::effects::{
-    MemberTarget, MembershipDirection, PostCommitEffects, TransactionEffects,
+    MemberTarget, MembershipDirection, MembershipEdit, PostCommitEffects, TransactionEffects,
 };
 use crate::access_group_write::error::AccessGroupWriteError;
 
@@ -151,28 +151,25 @@ impl TransactionEffects for TestEffects {
     async fn change_membership<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
-        target: MemberTarget,
-        direction: MembershipDirection,
-        ids: &[String],
-        access_group_id: &str,
+        edit: MembershipEdit<'_>,
     ) -> Result<(), AccessGroupWriteError>
     where
         C: GenericClient + Sync,
     {
         if self.failure == Failure::AddKeys
-            && target == MemberTarget::Key
-            && direction == MembershipDirection::Add
+            && edit.target == MemberTarget::Key
+            && edit.direction == MembershipDirection::Add
         {
             return Err(AccessGroupWriteError::internal("key membership failed"));
         }
-        match target {
+        match edit.target {
             MemberTarget::Team => {
                 let table = tx.litellm_teamtable();
-                change_team_membership(&table, ids, access_group_id, direction).await
+                change_team_membership(&table, edit.ids, edit.access_group_id, edit.direction).await
             }
             MemberTarget::Key => {
                 let table = tx.litellm_verificationtoken();
-                change_key_membership(&table, access_group_id, direction, ids).await
+                change_key_membership(&table, edit.access_group_id, edit.direction, edit.ids).await
             }
         }
     }
@@ -349,18 +346,34 @@ pub(crate) async fn pinned_rows(database: &TestDatabase) {
         effects: TestEffects::default(),
     };
     let request = create_request("math", &["t1", "t2"], &["k1", "k2"]);
-    let created = write
-        .create(&request, Some("creator".to_owned()))
-        .await
-        .expect("the group creates");
-    assert_created_fields(&created);
+    let created = create_and_reads(&write, &request).await;
 
     let client = database.client().await;
     let tables = PgAccessGroupTables { client: &client };
     assert_created(&tables, &created).await;
-
     assert_create_rejections(&write, &request).await;
 
+    let update = touching_update();
+    reset_timestamp(database, &created.access_group_id).await;
+    apply_update(&write, &tables, &created, &update).await;
+    delete_and_check(database, &write, &tables, &created).await;
+    assert_missing(&write, &update).await;
+}
+
+async fn create_and_reads(
+    write: &PostgresAccessGroupWrite<TestEffects>,
+    request: &AccessGroupCreateRequest,
+) -> AccessGroupRecord {
+    let created = write
+        .create(request, Some("creator".to_owned()))
+        .await
+        .expect("the group creates");
+    assert_created_fields(&created);
+    assert_reads(write, &created).await;
+    created
+}
+
+async fn assert_reads(write: &PostgresAccessGroupWrite<TestEffects>, created: &AccessGroupRecord) {
     let listed = write
         .list_newest_first()
         .await
@@ -379,12 +392,6 @@ pub(crate) async fn pinned_rows(database: &TestDatabase) {
     let mut team_ids: Vec<&str> = teams.iter().map(|team| team.team_id.as_str()).collect();
     team_ids.sort_unstable();
     assert_eq!(team_ids, vec!["t1", "t2"]);
-
-    let update = touching_update();
-    reset_timestamp(database, &created.access_group_id).await;
-    apply_update(&write, &tables, &created, &update).await;
-    delete_and_check(database, &write, &tables, &created).await;
-    assert_missing(&write, &update).await;
 }
 
 fn assert_created_fields(created: &AccessGroupRecord) {
@@ -519,19 +526,7 @@ async fn apply_update<C>(
     assert_eq!(updated.updated_by.as_deref(), Some("editor"));
     assert_eq!(updated.created_at, created.created_at);
     assert!(updated.updated_at > seeded_at());
-    assert_eq!(
-        write.effects.calls(),
-        vec![
-            "cache_group",
-            "team_caches:add",
-            "key_caches:add",
-            "cache_group",
-            "team_caches:add",
-            "team_caches:remove",
-            "key_caches:add",
-            "key_caches:remove",
-        ]
-    );
+    assert_update_calls(write);
     assert_eq!(
         stored_group(tables, &created.access_group_id).await,
         Some(updated.clone())
@@ -552,6 +547,22 @@ async fn apply_update<C>(
         false,
     )
     .await;
+}
+
+fn assert_update_calls(write: &PostgresAccessGroupWrite<TestEffects>) {
+    assert_eq!(
+        write.effects.calls(),
+        vec![
+            "cache_group",
+            "team_caches:add",
+            "key_caches:add",
+            "cache_group",
+            "team_caches:add",
+            "team_caches:remove",
+            "key_caches:add",
+            "key_caches:remove",
+        ]
+    );
 }
 
 async fn delete_and_check<C>(
@@ -708,16 +719,16 @@ async fn delete_failures_keep_rows<C>(
     assert!(stored_group(tables, committed_id).await.is_some());
     assert_membership(tables, committed_id, &["t1"], &["k1"], true).await;
 
-    let write = PostgresAccessGroupWrite {
+    let invalidate_write = PostgresAccessGroupWrite {
         store: store(database),
         effects: TestEffects::with(Failure::Invalidate),
     };
-    let error = write
+    let invalidate_error = invalidate_write
         .delete(committed_id)
         .await
         .expect_err("the invalidation fails after the commit");
-    assert_eq!(error.to_string(), "invalidate failed");
-    assert_eq!(write.effects.calls(), vec!["invalidate_group"]);
+    assert_eq!(invalidate_error.to_string(), "invalidate failed");
+    assert_eq!(invalidate_write.effects.calls(), vec!["invalidate_group"]);
     assert_eq!(stored_group(tables, committed_id).await, None);
     assert_membership(tables, committed_id, &["t1"], &["k1"], false).await;
 }

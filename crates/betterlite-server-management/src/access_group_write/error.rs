@@ -3,7 +3,7 @@ use std::fmt::Display;
 
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -44,20 +44,20 @@ impl AccessGroupWriteError {
 }
 
 // The read layer's failures a write transaction can meet; only the two the write path names keep their shape
-pub(super) fn from_read_error(error: AccessGroupReadError) -> AccessGroupWriteError {
-    match error {
+pub(super) fn from_read_error(read_error: AccessGroupReadError) -> AccessGroupWriteError {
+    match read_error {
         AccessGroupReadError::UnknownTeams { team_ids } => {
             AccessGroupWriteError::UnknownTeams { team_ids }
         }
-        AccessGroupReadError::Store(error) => AccessGroupWriteError::Store(error),
-        error @ (AccessGroupReadError::NotFound { .. }
+        AccessGroupReadError::Store(store_error) => AccessGroupWriteError::Store(store_error),
+        other @ (AccessGroupReadError::NotFound { .. }
         | AccessGroupReadError::NotAllowed
         | AccessGroupReadError::DatabaseNotConnected
         | AccessGroupReadError::InvalidStoredRow { .. }
         | AccessGroupReadError::Names(_)
         | AccessGroupReadError::Cache(_)
         | AccessGroupReadError::MissingResponse) => {
-            AccessGroupWriteError::internal(error.to_string())
+            AccessGroupWriteError::internal(other.to_string())
         }
     }
 }
@@ -168,8 +168,8 @@ pub fn create_response(error: AccessGroupWriteError) -> Response {
 
 // DELETE's catch maps both transaction and post-commit failures; infrastructure classification wins first
 #[must_use]
-pub fn delete_response(error: AccessGroupWriteError, access_group_id: &str) -> Response {
-    if is_infrastructure(&error) {
+pub fn delete_response(error: &AccessGroupWriteError, access_group_id: &str) -> Response {
+    if is_infrastructure(error) {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(DetailBody {
@@ -178,7 +178,7 @@ pub fn delete_response(error: AccessGroupWriteError, access_group_id: &str) -> R
         )
             .into_response();
     }
-    if is_record_not_found(&error) {
+    if is_record_not_found(error) {
         return (
             StatusCode::NOT_FOUND,
             Json(DetailBody {

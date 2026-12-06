@@ -37,10 +37,7 @@ pub struct FakeState {
 
 #[must_use]
 pub fn pinned(text: &str) -> NaiveDateTime {
-    match NaiveDateTime::parse_from_str(text, TIMESTAMP_FORMAT) {
-        Ok(timestamp) => timestamp,
-        Err(_) => NaiveDateTime::MIN,
-    }
+    NaiveDateTime::parse_from_str(text, TIMESTAMP_FORMAT).unwrap_or(NaiveDateTime::MIN)
 }
 
 #[must_use]

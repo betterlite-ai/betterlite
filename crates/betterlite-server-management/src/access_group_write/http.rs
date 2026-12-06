@@ -57,10 +57,10 @@ where
 }
 
 // The proxy_admin check comes first and the database handle second, neither inside the handler's own catch
-fn admitted<'state, Database, Names>(
-    state: &'state AccessGroupWriteState<Database, Names>,
+fn admitted<Database, Names>(
+    state: &AccessGroupWriteState<Database, Names>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<(&'state Database, AuthContext), Box<Response>> {
+) -> Result<(&Database, AuthContext), Box<Response>> {
     let Some(Extension(context)) = caller else {
         return Err(Box::new(
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
@@ -139,38 +139,34 @@ where
         Ok((database, context)) => (database, context),
         Err(response) => return *response,
     };
-    match access_group_id {
-        Some(Path(group_id)) => {
-            let request = match decode_update(&body) {
-                Ok(request) => request,
-                Err(response) => return *response,
-            };
-            let actor = match actor_of(&context) {
-                Ok(actor) => actor,
-                Err(error) => return create_response(error),
-            };
-            let record = match database.update(&group_id, &request, actor).await {
-                Ok(record) => record,
-                Err(error) => return create_response(error),
-            };
-            respond_with_record(database, &state.names, record, StatusCode::OK).await
-        }
-        None => {
-            let request: AccessGroupCreateRequest = match serde_json::from_slice(&body) {
-                Ok(request) => request,
-                Err(error) => return unprocessable(error.to_string()),
-            };
-            let actor = match actor_of(&context) {
-                Ok(actor) => actor,
-                Err(error) => return create_response(error),
-            };
-            let record = match database.create(&request, actor).await {
-                Ok(record) => record,
-                Err(error) => return create_response(error),
-            };
-            respond_with_record(database, &state.names, record, StatusCode::CREATED).await
-        }
-    }
+    let Some(Path(group_id)) = access_group_id else {
+        let request: AccessGroupCreateRequest = match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(error) => return unprocessable(error.to_string()),
+        };
+        let actor = match actor_of(&context) {
+            Ok(actor) => actor,
+            Err(error) => return create_response(error),
+        };
+        let record = match database.create(&request, actor).await {
+            Ok(record) => record,
+            Err(error) => return create_response(error),
+        };
+        return respond_with_record(database, &state.names, record, StatusCode::CREATED).await;
+    };
+    let request = match decode_update(&body) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let actor = match actor_of(&context) {
+        Ok(actor) => actor,
+        Err(error) => return create_response(error),
+    };
+    let record = match database.update(&group_id, &request, actor).await {
+        Ok(record) => record,
+        Err(error) => return create_response(error),
+    };
+    respond_with_record(database, &state.names, record, StatusCode::OK).await
 }
 
 async fn delete_group<Database, Names>(
@@ -188,6 +184,6 @@ where
     };
     match database.delete(&access_group_id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => delete_response(error, &access_group_id),
+        Err(error) => delete_response(&error, &access_group_id),
     }
 }

@@ -58,7 +58,7 @@ pub(super) fn keys_carrying(state: &FakeState, access_group_id: &str) -> Vec<Key
     let carrying = state
         .keys
         .iter()
-        .filter(|key| carries(&key.access_group_ids, access_group_id));
+        .filter(|key| carries(key.access_group_ids.as_deref(), access_group_id));
     carrying.cloned().collect()
 }
 
@@ -67,26 +67,25 @@ pub(super) fn team_matches(team: &TeamRecord, filter: &TeamWhere) -> bool {
         TeamWhere::IdIn(ids) => ids.contains(&team.team_id),
         TeamWhere::CarryingAny(groups) => groups
             .iter()
-            .any(|group| carries(&team.access_group_ids, group)),
+            .any(|group| carries(team.access_group_ids.as_deref(), group)),
         TeamWhere::CarryingAnyOrIdIn { groups, ids } => {
             ids.contains(&team.team_id)
                 || groups
                     .iter()
-                    .any(|group| carries(&team.access_group_ids, group))
+                    .any(|group| carries(team.access_group_ids.as_deref(), group))
         }
     }
 }
 
-pub(super) fn carries(groups: &Option<Vec<String>>, access_group_id: &str) -> bool {
+pub(super) fn carries(groups: Option<&[String]>, access_group_id: &str) -> bool {
     groups
-        .as_deref()
         .unwrap_or_default()
         .iter()
         .any(|id| id.as_str() == access_group_id)
 }
 
 // The write side of the fake's membership rows; the production delete path only reads them
-trait SetGroups {
+pub(super) trait SetGroups {
     fn set_groups(&mut self, groups: Option<Vec<String>>);
 }
 

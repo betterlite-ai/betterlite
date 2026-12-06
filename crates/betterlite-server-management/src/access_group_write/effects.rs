@@ -19,15 +19,21 @@ pub enum MemberTarget {
     Key,
 }
 
+// The four values one membership write needs, bundled so the effects take a single argument
+#[derive(Clone, Copy, Debug)]
+pub struct MembershipEdit<'a> {
+    pub target: MemberTarget,
+    pub direction: MembershipDirection,
+    pub ids: &'a [String],
+    pub access_group_id: &'a str,
+}
+
 // B2340's transaction-scoped effects, run on the caller's transaction through its table view
 pub trait TransactionEffects: Send + Sync {
     fn change_membership<C>(
         &self,
         tx: &PgAccessGroupTables<'_, C>,
-        target: MemberTarget,
-        direction: MembershipDirection,
-        ids: &[String],
-        access_group_id: &str,
+        edit: MembershipEdit<'_>,
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send
     where
         C: GenericClient + Sync;

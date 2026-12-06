@@ -51,10 +51,9 @@ impl WriteSession for FakeSession<'_> {
         team_ids: &[String],
     ) -> impl Future<Output = Result<(), AccessGroupWriteError>> + Send {
         let missing = unknown_teams(&lock_state(self.state), team_ids);
-        ready(match missing {
-            Some(team_ids) => Err(AccessGroupWriteError::UnknownTeams { team_ids }),
-            None => Ok(()),
-        })
+        ready(missing.map_or(Ok(()), |unknown| {
+            Err(AccessGroupWriteError::UnknownTeams { team_ids: unknown })
+        }))
     }
 
     fn find_teams(
@@ -124,6 +123,7 @@ impl WriteSession for FakeSession<'_> {
         if let Some(slot) = state.groups.get_mut(index) {
             *slot = record.clone();
         }
+        drop(state);
         ready(Ok(record))
     }
 
@@ -142,6 +142,7 @@ impl WriteSession for FakeSession<'_> {
             )));
         };
         state.groups.remove(index);
+        drop(state);
         ready(Ok(()))
     }
 
@@ -156,6 +157,7 @@ impl WriteSession for FakeSession<'_> {
             MemberTarget::Team => assign(&mut state.teams, owner, ids),
             MemberTarget::Key => assign(&mut state.keys, owner, ids),
         };
+        drop(state);
         ready(assigned)
     }
 
@@ -175,6 +177,7 @@ impl WriteSession for FakeSession<'_> {
                 apply_memberships(&mut state.keys, ids, access_group_id, direction);
             }
         }
+        drop(state);
         ready(Ok(()))
     }
 
@@ -185,7 +188,7 @@ impl WriteSession for FakeSession<'_> {
         let mut state = lock_state(self.state);
         let mut detached = Vec::new();
         for agent in &mut state.agents {
-            if !carries(&agent.access_group_ids, access_group_id) {
+            if !carries(agent.access_group_ids.as_deref(), access_group_id) {
                 continue;
             }
             detached.push(agent.agent_id.clone());
@@ -194,6 +197,7 @@ impl WriteSession for FakeSession<'_> {
                 access_group_id,
             ));
         }
+        drop(state);
         ready(Ok(detached))
     }
 }
@@ -201,7 +205,7 @@ impl WriteSession for FakeSession<'_> {
 // The columns a PUT moves before the row is stored, in LiteLLM's exclude_unset order
 fn apply_changes(record: &mut AccessGroupRecord, changes: &AccessGroupChanges) {
     if let Some(name) = &changes.access_group_name {
-        record.access_group_name = name.clone();
+        record.access_group_name.clone_from(name);
     }
     match &changes.description {
         FieldWrite::Unchanged => {}
@@ -223,6 +227,6 @@ fn apply_changes(record: &mut AccessGroupRecord, changes: &AccessGroupChanges) {
     if let Some(list) = &changes.assigned_key_ids {
         record.assigned_key_ids = Some(list.clone());
     }
-    record.updated_by = changes.updated_by.clone();
+    record.updated_by.clone_from(&changes.updated_by);
     record.updated_at = pinned(UPDATED_AT);
 }
