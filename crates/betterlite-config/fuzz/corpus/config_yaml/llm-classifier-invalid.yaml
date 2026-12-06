@@ -1,0 +1,9 @@
+model_list:
+  - model_name: llm-classifier-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: heuristic_first
+        classifier_llm_config:
+          model: judge-model
+          circuit_breaker_cooldown_seconds: 0

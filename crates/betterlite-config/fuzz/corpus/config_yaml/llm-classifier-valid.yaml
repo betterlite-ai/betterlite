@@ -1,0 +1,16 @@
+model_list:
+  - model_name: llm-classifier-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: hybrid
+        classifier_fallback: default_model
+        classifier_llm_config:
+          model: judge-model
+          timeout_ms: 2500
+          circuit_breaker_enabled: true
+          circuit_breaker_cooldown_seconds: 12.5
+          reasoning_effort: medium
+          vision:
+            enabled: true
+            max_images: 2
