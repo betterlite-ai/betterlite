@@ -8,8 +8,8 @@ use secrecy::SecretString;
 
 use super::helpers::{
     DEFAULT_COHERE_BASE, DEFAULT_MISTRAL_BASE, DEFAULT_OPENROUTER_BASE, DEFAULT_TYPESAFE_BASE,
-    authorization_header, bearer_value, environment_base, is_url_streaming, openrouter_api_root,
-    provider_target,
+    RouteResult, authorization_header, bearer_value, environment_base, is_url_streaming,
+    openrouter_api_root, provider_target,
 };
 use super::ports::RequestStreaming;
 use super::router::CommonRoutesDeps;
@@ -89,7 +89,7 @@ pub(super) async fn bearer_route(
     };
     let target = match bearer_target(deps, spec, &endpoint) {
         Ok(target) => target,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let api_key = deps
         .credentials
@@ -97,11 +97,11 @@ pub(super) async fn bearer_route(
     let streaming =
         match route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await {
             Ok(streaming) => streaming,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
     let headers = match bearer_headers(api_key.as_ref(), spec.content_type) {
         Ok(headers) => headers,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     deps.handler
         .call_route(
@@ -126,7 +126,7 @@ fn bearer_target(
     deps: &CommonRoutesDeps,
     spec: &BearerRouteSpec,
     endpoint: &str,
-) -> Result<String, Response> {
+) -> RouteResult<String> {
     let base = environment_base(
         deps.credentials.environment.as_ref(),
         spec.base_variable,
@@ -145,10 +145,10 @@ async fn route_streaming(
     target: &str,
     request: &mut Request,
     streaming: &dyn RequestStreaming,
-) -> Result<bool, Response> {
+) -> RouteResult<bool> {
     match spec.streaming {
         StreamingRule::TargetText => Ok(is_url_streaming(target)),
-        StreamingRule::RequestBody => streaming.is_streaming(request).await,
+        StreamingRule::RequestBody => streaming.is_streaming(request).await.map_err(Box::new),
         StreamingRule::Never => Ok(false),
     }
 }
@@ -157,7 +157,7 @@ async fn route_streaming(
 fn bearer_headers(
     api_key: Option<&SecretString>,
     content_type: Option<&'static str>,
-) -> Result<HeaderMap, Response> {
+) -> RouteResult<HeaderMap> {
     let mut headers = authorization_header(&bearer_value(api_key))?;
     if let Some(fixed_type) = content_type {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(fixed_type));

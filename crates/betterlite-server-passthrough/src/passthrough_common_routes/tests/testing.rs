@@ -153,10 +153,10 @@ impl KeyAuthPort for FakeKeyAuth {
         _request: &mut Request,
     ) -> Result<UserAPIKeyAuth, Response> {
         lock(&self.seen).push(api_key.expose_secret().to_owned());
-        match self.failure {
-            Some(status) => Err((status, "denied").into_response()),
-            None => Ok(user_key().expect("the test key builds")),
-        }
+        self.failure.map_or_else(
+            || Ok(user_key().expect("the test key builds")),
+            |status| Err((status, "denied").into_response()),
+        )
     }
 }
 

@@ -23,9 +23,12 @@ pub(super) const DEFAULT_ANTHROPIC_BASE: &str = "https://api.anthropic.com";
 pub(super) const DEFAULT_CURSOR_BASE: &str = "https://api.cursor.com";
 
 pub(super) const GEMINI_MISSING_KEY: &str = "Required 'GEMINI_API_KEY'/'GOOGLE_API_KEY' in environment to make pass-through calls to Google AI Studio.";
-pub(super) const CURSOR_MISSING_KEY: &str = "Cursor API key not found. Add Cursor credentials via the UI (Models + Endpoints → LLM Credentials) or set CURSOR_API_KEY environment variable.";
+pub(super) const CURSOR_MISSING_KEY: &str = "Cursor API key not found. Add Cursor credentials via the UI (Models + Endpoints \u{2192} LLM Credentials) or set CURSOR_API_KEY environment variable.";
 pub(super) const INVALID_CREDENTIAL_HEADER: &str =
     "the pass-through credential is not a valid header value";
+
+// a failure is an already-built response, boxed so it stays out of every Result's Err slot
+pub(super) type RouteResult<T> = Result<T, Box<Response>>;
 
 // Python's `os.getenv(name) or fallback`: an empty variable counts as unset
 pub(super) fn environment_base(
@@ -43,25 +46,25 @@ pub(super) fn provider_target(
     deps: &CommonRoutesDeps,
     base: &str,
     endpoint: &str,
-) -> Result<String, Response> {
+) -> RouteResult<String> {
     deps.target_url.target_url(base, endpoint).map_err(|error| {
         tracing::error!(%error, "the pass-through target URL could not be built");
-        internal_error(&error.to_string())
+        Box::new(internal_error(&error.to_string()))
     })
 }
 
 // an undeclared password is what LiteLLM formats into the header, so the text is Bearer None
 pub(super) fn bearer_value(key: Option<&SecretString>) -> SecretString {
-    match key {
-        Some(secret) => SecretString::from(format!("Bearer {}", secret.expose_secret())),
-        None => SecretString::from("Bearer None".to_owned()),
-    }
+    key.map_or_else(
+        || SecretString::from("Bearer None".to_owned()),
+        |secret| SecretString::from(format!("Bearer {}", secret.expose_secret())),
+    )
 }
 
-pub(super) fn authorization_header(value: &SecretString) -> Result<HeaderMap, Response> {
+pub(super) fn authorization_header(value: &SecretString) -> RouteResult<HeaderMap> {
     let header = HeaderValue::from_str(value.expose_secret()).map_err(|error| {
         tracing::error!(%error, "the pass-through credential is not a valid header value");
-        internal_error(INVALID_CREDENTIAL_HEADER)
+        Box::new(internal_error(INVALID_CREDENTIAL_HEADER))
     })?;
     let mut headers = HeaderMap::with_capacity(1);
     headers.insert(AUTHORIZATION, header);
@@ -121,16 +124,18 @@ pub(super) fn gemini_caller_key(request: &Request) -> Option<String> {
             from_query = Some(value.into_owned());
         }
     }
-    match from_query.filter(|value| !value.is_empty()) {
-        Some(key) => Some(key),
-        None => request.headers().get("x-goog-api-key").map(|value| {
-            value
-                .as_bytes()
-                .iter()
-                .map(|byte| char::from(*byte))
-                .collect::<String>()
-        }),
-    }
+    from_query.filter(|value| !value.is_empty()).map_or_else(
+        || {
+            request.headers().get("x-goog-api-key").map(|value| {
+                value
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| char::from(*byte))
+                    .collect::<String>()
+            })
+        },
+        Some,
+    )
 }
 
 // dict(request.query_params) with the upstream key replacing any caller key

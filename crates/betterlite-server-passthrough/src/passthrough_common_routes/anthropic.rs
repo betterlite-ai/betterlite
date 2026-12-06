@@ -13,7 +13,9 @@ use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::helpers::{DEFAULT_ANTHROPIC_BASE, detail_response, provider_target, secret_header_map};
+use super::helpers::{
+    DEFAULT_ANTHROPIC_BASE, RouteResult, detail_response, provider_target, secret_header_map,
+};
 use super::router::CommonRoutesDeps;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 use crate::passthrough_openai_routes::ports::{RouteCall, RouteParams};
@@ -30,7 +32,7 @@ pub(super) async fn anthropic_route(
     let base = anthropic_base(deps.credentials.environment.as_ref());
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let api_key = deps
         .credentials
@@ -42,7 +44,7 @@ pub(super) async fn anthropic_route(
     };
     let headers = match upstream_headers(&deps, &request, &key, api_key.as_ref(), &base) {
         Ok(headers) => headers,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     deps.handler
         .call_route(
@@ -82,7 +84,7 @@ fn upstream_headers(
     key: &UserAPIKeyAuth,
     api_key: Option<&SecretString>,
     base: &str,
-) -> Result<HeaderMap, Response> {
+) -> RouteResult<HeaderMap> {
     let environment = deps.credentials.environment.as_ref();
     let settings = AnthropicSettings {
         api_key: environment
@@ -111,7 +113,12 @@ fn upstream_headers(
     let upstream =
         match anthropic_upstream_headers(request.headers(), key, proxy_header.as_ref(), &filters) {
             Ok(headers) => headers,
-            Err(error) => return Err(detail_response(error.status(), &error.to_string())),
+            Err(error) => {
+                return Err(Box::new(detail_response(
+                    error.status(),
+                    &error.to_string(),
+                )));
+            }
         };
-    secret_header_map(&upstream).map_err(|error| internal_error(&error.to_string()))
+    secret_header_map(&upstream).map_err(|error| Box::new(internal_error(&error.to_string())))
 }

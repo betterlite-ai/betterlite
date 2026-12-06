@@ -10,7 +10,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use secrecy::SecretString;
 
 use super::helpers::{
-    CURSOR_MISSING_KEY, DEFAULT_CURSOR_BASE, authorization_header, cursor_basic_auth,
+    CURSOR_MISSING_KEY, DEFAULT_CURSOR_BASE, RouteResult, authorization_header, cursor_basic_auth,
     detail_response, environment_base, provider_target,
 };
 use super::router::CommonRoutesDeps;
@@ -59,16 +59,16 @@ pub(super) async fn cursor_route(
     };
     let (base, upstream_key) = match cursor_upstream(&deps) {
         Ok(upstream) => upstream,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let basic = SecretString::from(cursor_basic_auth(&upstream_key));
     let headers = match authorization_header(&basic) {
         Ok(headers) => headers,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     deps.handler
         .call_route(
@@ -89,7 +89,7 @@ pub(super) async fn cursor_route(
 }
 
 // the base and upstream key, the first cursor entry filling in what the environment leaves unset
-fn cursor_upstream(deps: &CommonRoutesDeps) -> Result<(String, SecretString), Response> {
+fn cursor_upstream(deps: &CommonRoutesDeps) -> RouteResult<(String, SecretString)> {
     let mut base = environment_base(
         deps.credentials.environment.as_ref(),
         "CURSOR_API_BASE",
@@ -104,11 +104,13 @@ fn cursor_upstream(deps: &CommonRoutesDeps) -> Result<(String, SecretString), Re
             base = api_base;
         }
     }
-    match api_key {
-        Some(key) => Ok((base, key)),
-        None => Err(detail_response(
-            StatusCode::UNAUTHORIZED,
-            CURSOR_MISSING_KEY,
-        )),
-    }
+    api_key.map_or_else(
+        || {
+            Err(Box::new(detail_response(
+                StatusCode::UNAUTHORIZED,
+                CURSOR_MISSING_KEY,
+            )))
+        },
+        |key| Ok((base, key)),
+    )
 }

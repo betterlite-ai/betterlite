@@ -8,7 +8,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use secrecy::SecretString;
 
 use super::helpers::{
-    DEFAULT_GEMINI_BASE, GEMINI_MISSING_KEY, environment_base, gemini_caller_key,
+    DEFAULT_GEMINI_BASE, GEMINI_MISSING_KEY, RouteResult, environment_base, gemini_caller_key,
     gemini_query_params, is_url_streaming, provider_target,
 };
 use super::ports::QueryRouteParams;
@@ -24,7 +24,7 @@ pub(super) async fn gemini_route(
 ) -> Response {
     let key = match authenticate_caller(&deps, &mut request).await {
         Ok(key) => key,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let base = environment_base(
         deps.credentials.environment.as_ref(),
@@ -33,7 +33,7 @@ pub(super) async fn gemini_route(
     );
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(api_key) = deps.credentials.get_credentials("gemini", None) else {
         return internal_error(GEMINI_MISSING_KEY);
@@ -66,10 +66,13 @@ pub(super) async fn gemini_route(
 async fn authenticate_caller(
     deps: &CommonRoutesDeps,
     request: &mut Request,
-) -> Result<UserAPIKeyAuth, Response> {
-    let auth_value = match gemini_caller_key(request) {
-        Some(key) => SecretString::from(format!("Bearer {key}")),
-        None => SecretString::from("Bearer None".to_owned()),
-    };
-    deps.key_auth.authenticate(&auth_value, request).await
+) -> RouteResult<UserAPIKeyAuth> {
+    let auth_value = gemini_caller_key(request).map_or_else(
+        || SecretString::from("Bearer None".to_owned()),
+        |key| SecretString::from(format!("Bearer {key}")),
+    );
+    deps.key_auth
+        .authenticate(&auth_value, request)
+        .await
+        .map_err(Box::new)
 }
