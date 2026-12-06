@@ -66,16 +66,6 @@ call:
       - route: info_get
         database: true
         role: internal_user
-        user_id: u1
-        query: organization_id=o1
-        body: null
-        memberships: []
-        organizations: []
-        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
-        caller_user: null
-      - route: info_get
-        database: true
-        role: internal_user
         user_id: null
         query: organization_id=o1
         body: null

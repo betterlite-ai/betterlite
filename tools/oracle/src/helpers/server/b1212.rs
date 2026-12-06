@@ -173,16 +173,16 @@ impl OrganizationReadStore for ScenarioStore {
         &self,
         organization_ids: &[String],
     ) -> Result<Vec<RawOrganization>, OrganizationReadError> {
-        Ok(self
-            .raw_organizations
-            .iter()
-            .filter(|row| {
-                organization_ids
-                    .iter()
-                    .any(|requested| requested == &row.organization_id)
-            })
-            .cloned()
-            .collect())
+        let mut found = Vec::new();
+        for row in &self.raw_organizations {
+            if organization_ids
+                .iter()
+                .any(|requested| requested == &row.organization_id)
+            {
+                found.push(row.clone());
+            }
+        }
+        Ok(found)
     }
 }
 fn matches_query(query: &OrganizationQuery, row: &OrganizationTableWithMembers) -> bool {
@@ -210,18 +210,21 @@ impl OrgUserLookup for ScenarioAccess {
         Ok(self.user.clone())
     }
 }
+fn access_failure(error: OrgAccessError) -> OrganizationAccessFailure {
+    match error {
+        OrgAccessError::Denied => OrganizationAccessFailure::Denied,
+        OrgAccessError::DatabaseNotConnected
+        | OrgAccessError::Session(_)
+        | OrgAccessError::MembershipRead(_)
+        | OrgAccessError::Record(_) => OrganizationAccessFailure::Unavailable,
+    }
+}
+
 #[async_trait]
 impl OrgAccessCheck for ScenarioAccess {
     async fn verify(&self, organization_id: &str) -> Result<(), OrganizationAccessFailure> {
-        match verify_org_access(organization_id, &self.caller, self).await {
-            Ok(()) => Ok(()),
-            Err(OrgAccessError::Denied) => Err(OrganizationAccessFailure::Denied),
-            Err(
-                OrgAccessError::DatabaseNotConnected
-                | OrgAccessError::Session(_)
-                | OrgAccessError::MembershipRead(_)
-                | OrgAccessError::Record(_),
-            ) => Err(OrganizationAccessFailure::Unavailable),
-        }
+        verify_org_access(organization_id, &self.caller, self)
+            .await
+            .map_err(access_failure)
     }
 }
