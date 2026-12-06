@@ -4,16 +4,9 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::team_rows::membership::{Counter, LiteLLMTeamMembership, MembershipBudget};
-use serde::{Serialize, Serializer};
-
-// LiteLLM declares both counters as floats, so an integral spend keeps its trailing .0 in the JSON.
-fn counter_float<S>(counter: &Counter, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    rust_decimal::serde::float_option::serialize(&counter.0, serializer)
-}
+use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
+use rust_decimal::Decimal;
+use serde::Serialize;
 
 use self::table::TeamInfoTeamTable;
 
@@ -47,10 +40,10 @@ pub struct TeamInfoMembership {
     pub user_id: String,
     pub team_id: String,
     pub budget_id: Option<String>,
-    #[serde(serialize_with = "counter_float")]
-    pub spend: Counter,
-    #[serde(serialize_with = "counter_float")]
-    pub total_spend: Counter,
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
+    pub spend: Option<Decimal>,
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
+    pub total_spend: Option<Decimal>,
     pub litellm_budget_table: Option<MembershipBudget>,
     pub budget_source: MemberBudgetSource,
 }
@@ -65,8 +58,8 @@ impl TeamInfoMembership {
             user_id: membership.user_id,
             team_id: membership.team_id,
             budget_id: membership.budget_id,
-            spend: membership.spend,
-            total_spend: membership.total_spend,
+            spend: membership.spend.0,
+            total_spend: membership.total_spend.0,
             litellm_budget_table: membership.litellm_budget_table,
             budget_source,
         }
