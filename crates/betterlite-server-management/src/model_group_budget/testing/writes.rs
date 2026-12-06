@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use crate::model_group_budget::budget::{BudgetFields, SharedBudgetWrites};
 use crate::model_group_budget::errors::BudgetRouteError;
 use crate::model_group_budget::testing::cache::lock;
-use crate::model_group_budget::testing::database::{ScriptedDatabase, script_failure};
+use crate::model_group_budget::testing::database::{FailingCall, ScriptedDatabase};
 use crate::model_group_budget::testing::effects::{BudgetEffectFields, Effect};
 use crate::model_group_data::types::BudgetRow;
 
@@ -15,9 +15,7 @@ impl SharedBudgetWrites for ScriptedDatabase {
         fields: &BudgetFields,
         actor: &str,
     ) -> Result<String, BudgetRouteError> {
-        if self.failures.budget_create {
-            return Err(BudgetRouteError::Data(script_failure()));
-        }
+        self.check(FailingCall::BudgetCreate)?;
         let budget_id = "budget-created".to_owned();
         let mut tables = lock(&self.tables);
         let budget = BudgetRow {
@@ -49,9 +47,7 @@ impl SharedBudgetWrites for ScriptedDatabase {
         reset_at: Option<&str>,
         actor: &str,
     ) -> Result<(), BudgetRouteError> {
-        if self.failures.budget_update {
-            return Err(BudgetRouteError::Data(script_failure()));
-        }
+        self.check(FailingCall::BudgetUpdate)?;
         let mut tables = lock(&self.tables);
         let Some(budget) = tables.budgets.get_mut(budget_id) else {
             return Err(BudgetRouteError::MissingBudgetRow);

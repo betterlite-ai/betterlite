@@ -128,17 +128,27 @@ fn decode_object(
     })
 }
 
+// one pydantic detail entry at ["body", field], the loc every field failure carries
+fn push_issue(
+    issues: &mut Vec<ValidationIssue>,
+    field: &str,
+    kind: &'static str,
+    msg: &'static str,
+) {
+    issues.push(ValidationIssue {
+        kind,
+        loc: vec![BODY_LOC.to_owned(), field.to_owned()],
+        msg,
+    });
+}
+
 // pydantic validates fields in declaration order and reports each supplied field once
 fn text_field(value: &Json, field: &str, issues: &mut Vec<ValidationIssue>) -> Option<String> {
     match value {
         Json::Null => None,
         Json::Text(text) => Some(text.clone()),
         Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            issues.push(ValidationIssue {
-                kind: "string_type",
-                loc: vec![BODY_LOC.to_owned(), field.to_owned()],
-                msg: STRING_MESSAGE,
-            });
+            push_issue(issues, field, "string_type", STRING_MESSAGE);
             None
         }
     }
@@ -146,32 +156,23 @@ fn text_field(value: &Json, field: &str, issues: &mut Vec<ValidationIssue>) -> O
 
 // Field(default=None, ge=0): a parsed number below zero is greater_than_equal, never a stored value.
 fn money_field(value: &Json, field: &str, issues: &mut Vec<ValidationIssue>) -> Option<Decimal> {
-    let number = match value {
-        Json::Null => return None,
-        Json::Number(number) => number,
-        Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-            issues.push(ValidationIssue {
-                kind: "float_type",
-                loc: vec![BODY_LOC.to_owned(), field.to_owned()],
-                msg: NUMBER_MESSAGE,
-            });
-            return None;
+    let Json::Number(number) = value else {
+        if !matches!(value, Json::Null) {
+            push_issue(issues, field, "float_type", NUMBER_MESSAGE);
         }
+        return None;
     };
     let Some(parsed) = decimal_of(number) else {
-        issues.push(ValidationIssue {
-            kind: "float_type",
-            loc: vec![BODY_LOC.to_owned(), field.to_owned()],
-            msg: NUMBER_MESSAGE,
-        });
+        push_issue(issues, field, "float_type", NUMBER_MESSAGE);
         return None;
     };
     if parsed < Decimal::ZERO {
-        issues.push(ValidationIssue {
-            kind: "greater_than_equal",
-            loc: vec![BODY_LOC.to_owned(), field.to_owned()],
-            msg: GREATER_THAN_OR_EQUAL_MESSAGE,
-        });
+        push_issue(
+            issues,
+            field,
+            "greater_than_equal",
+            GREATER_THAN_OR_EQUAL_MESSAGE,
+        );
         return None;
     }
     Some(parsed)

@@ -41,6 +41,13 @@ impl BudgetActor<'_> {
     }
 }
 
+// the write-side dependencies set_budget reaches once the body and the group check have passed
+pub struct BudgetWriteDeps<'context, Writes: ?Sized, Cache: ?Sized> {
+    pub writes: &'context Writes,
+    pub cache: &'context Cache,
+    pub clock: BudgetClock<'context>,
+}
+
 // get_access_group_budget: existence first, then the joined row, with no budget reading as spend 0.0.
 pub async fn read_budget<Database>(
     database: &Database,
@@ -59,12 +66,10 @@ where
 // set_access_group_budget: the order is presence, duration, existence, existing row, budget write, link, eviction.
 pub async fn set_budget<Database, Writes, Cache>(
     database: &Database,
-    writes: &Writes,
-    cache: &Cache,
+    deps: BudgetWriteDeps<'_, Writes, Cache>,
     access_group: &str,
     request: &AccessGroupBudgetRequest,
     actor: &BudgetActor<'_>,
-    clock: BudgetClock<'_>,
 ) -> Result<AccessGroupBudgetResponse, BudgetRouteError>
 where
     Database: GroupDatabase + ?Sized,
@@ -77,13 +82,13 @@ where
     validate_budget_duration(
         request.budget_duration.as_deref(),
         StatusCode::BAD_REQUEST,
-        clock.reset,
+        deps.clock.reset,
         ResetClocks {
-            reset_now: clock.now,
-            calendar_now: clock.now,
+            reset_now: deps.clock.now,
+            calendar_now: deps.clock.now,
             calendar_timezone: None,
         },
-        clock.database,
+        deps.clock.database,
     )?;
     require_group_exists(access_group, database).await?;
     let existing = database
@@ -92,9 +97,9 @@ where
     let existing_budget_id = existing.as_ref().and_then(|row| row.budget_id.as_deref());
     let plan = plan_budget(request, existing_budget_id)?;
     let actor_name = actor.name();
-    let budget_id = apply_plan(writes, plan, actor_name, clock).await?;
+    let budget_id = apply_plan(deps.writes, plan, actor_name, deps.clock).await?;
     let linked =
-        link_row_budget_response(database, access_group, budget_id, actor_name, cache).await?;
+        link_row_budget_response(database, access_group, budget_id, actor_name, deps.cache).await?;
     Ok(linked)
 }
 

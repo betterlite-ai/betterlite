@@ -9,10 +9,12 @@ use crate::model_group_budget::errors::{
     BudgetFailureBody, BudgetRouteError, INTERNAL_KIND, INTERNAL_MESSAGE,
 };
 use crate::model_group_budget::handlers::{
-    BUDGET_FIELDS_REQUIRED, BudgetActor, clear_budget, read_budget, set_budget,
+    BUDGET_FIELDS_REQUIRED, BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
 use crate::model_group_budget::request::{AccessGroupBudgetRequest, decode_access_group_budget};
-use crate::model_group_budget::testing::{Effect, FailingCache, Failures, ScriptedState, lock};
+use crate::model_group_budget::testing::{
+    Effect, FailingCache, FailingCall, Failures, ScriptedState, lock,
+};
 use crate::model_group_budget::types::DeleteBudgetResponse;
 use crate::model_group_data::types::AccessGroupBudgetResponse;
 
@@ -138,12 +140,14 @@ async fn set_empty_patch_is_the_presence_400() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, None, None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("no field is supplied");
@@ -161,12 +165,14 @@ async fn set_all_null_fields_is_the_presence_400() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &decoded,
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("all null is an empty patch");
@@ -179,12 +185,14 @@ async fn set_zero_budget_creates_a_budget() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     let response = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(0), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("zero is a supplied budget");
@@ -200,12 +208,14 @@ async fn set_invalid_duration_is_400_before_the_group_lookup() {
         super::support::Fixture::new(Vec::new(), Vec::new(), Vec::new(), Failures::default());
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, None, None, Some("0h")),
         &actor(),
-        fixture.clock(),
     )
     .await;
     let expected = budget_duration_error(
@@ -231,12 +241,14 @@ async fn set_unknown_group_is_404_after_the_duration_check() {
         super::support::Fixture::new(Vec::new(), Vec::new(), Vec::new(), Failures::default());
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(5), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("no deployment carries the group");
@@ -253,12 +265,14 @@ async fn set_supplied_budget_id_wins_over_the_fields() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     let response = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(Some("budget-ext"), Some(7), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -280,12 +294,14 @@ async fn set_creates_the_budget_before_linking_it() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(10), Some(8), Some("30d")),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -320,12 +336,14 @@ async fn set_updates_the_linked_budget_and_recomputes_its_reset() {
     );
     let response = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(15), None, Some("30d")),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -359,12 +377,14 @@ async fn set_explicit_budget_id_on_a_linked_group_is_internal_error() {
     );
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(Some("budget-1"), None, None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("the duplicate budget_id keyword fails before any write");
@@ -382,12 +402,14 @@ async fn set_actor_falls_back_to_the_proxy_admin_name() {
     };
     set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(1), None, None),
         &actor,
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -424,12 +446,14 @@ async fn set_upsert_preserves_spend_and_created_by() {
     );
     set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, None, Some(2), None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -449,12 +473,14 @@ async fn row_then_registry_eviction() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(2), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");
@@ -477,12 +503,14 @@ async fn cache_failure_keeps_link() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     let response = set_budget(
         &fixture.database,
-        &fixture.database,
-        &FailingCache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &FailingCache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(2), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("a failed eviction is best effort");
@@ -498,23 +526,18 @@ async fn cache_failure_keeps_link() {
 
 #[tokio::test]
 async fn budget_write_survives_link_failure() {
-    let failures = Failures {
-        deployment_read: false,
-        budget_read: false,
-        budget_upsert: true,
-        budget_delete: false,
-        budget_create: false,
-        budget_update: false,
-    };
+    let failures = Failures::at(&[FailingCall::BudgetUpsert]);
     let fixture = super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), failures);
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(9), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("the link write fails");
@@ -531,23 +554,18 @@ async fn budget_write_survives_link_failure() {
 
 #[tokio::test]
 async fn set_budget_write_failure_leaves_no_link() {
-    let failures = Failures {
-        deployment_read: false,
-        budget_read: false,
-        budget_upsert: false,
-        budget_delete: false,
-        budget_create: true,
-        budget_update: false,
-    };
+    let failures = Failures::at(&[FailingCall::BudgetCreate]);
     let fixture = super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), failures);
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, Some(9), None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("the budget write fails");
@@ -606,14 +624,7 @@ async fn delete_false_response() {
 
 #[tokio::test]
 async fn repository_error_not_swallowed() {
-    let failures = Failures {
-        deployment_read: false,
-        budget_read: false,
-        budget_upsert: false,
-        budget_delete: true,
-        budget_create: false,
-        budget_update: false,
-    };
+    let failures = Failures::at(&[FailingCall::BudgetDelete]);
     let fixture = super::support::Fixture::new(
         deployments(),
         Vec::new(),
@@ -744,12 +755,14 @@ async fn set_empty_duration_is_rejected_before_the_lookup() {
         super::support::Fixture::new(Vec::new(), Vec::new(), Vec::new(), Failures::default());
     let error = set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(None, None, None, Some("")),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect_err("an empty duration is invalid");
@@ -762,12 +775,14 @@ async fn set_standalone_budget_id_links_without_creating_a_budget() {
         super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), Failures::default());
     set_budget(
         &fixture.database,
-        &fixture.database,
-        &fixture.cache,
+        BudgetWriteDeps {
+            writes: &fixture.database,
+            cache: &fixture.cache,
+            clock: fixture.clock(),
+        },
         GROUP,
         &request(Some("budget-ext"), None, None, None),
         &actor(),
-        fixture.clock(),
     )
     .await
     .expect("the group exists");

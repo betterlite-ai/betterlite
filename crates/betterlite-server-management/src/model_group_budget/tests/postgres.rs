@@ -15,7 +15,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::model_group_budget::budget::BudgetClock;
-use crate::model_group_budget::handlers::{BudgetActor, clear_budget, set_budget};
+use crate::model_group_budget::handlers::{BudgetActor, BudgetWriteDeps, clear_budget, set_budget};
 use crate::model_group_budget::postgres::PostgresSharedBudgets;
 use crate::model_group_budget::request::AccessGroupBudgetRequest;
 use crate::model_group_budget::testing::{RecordingCache, lock};
@@ -154,18 +154,22 @@ async fn postgres_create_commits_the_budget_before_linking_it() {
     let settings = BudgetResetSettings::default();
     let timezones = TimeZoneDatabase::from_env();
     let cache = RecordingCache::new();
-    let response = set_budget(
-        &store.database(),
-        &store.writes(),
-        &cache,
-        GROUP,
-        &max_budget_request(42),
-        &actor(),
-        BudgetClock {
+    let writes = store.writes();
+    let deps = BudgetWriteDeps {
+        writes: &writes,
+        cache: &cache,
+        clock: BudgetClock {
             now: now(),
             reset: &settings,
             database: &timezones,
         },
+    };
+    let response = set_budget(
+        &store.database(),
+        deps,
+        GROUP,
+        &max_budget_request(42),
+        &actor(),
     )
     .await
     .expect("the group exists");
@@ -204,18 +208,22 @@ async fn postgres_update_keeps_the_link_spend_and_creator() {
     let settings = BudgetResetSettings::default();
     let timezones = TimeZoneDatabase::from_env();
     let cache = RecordingCache::new();
-    let response = set_budget(
-        &store.database(),
-        &store.writes(),
-        &cache,
-        GROUP,
-        &max_budget_request(50),
-        &actor(),
-        BudgetClock {
+    let writes = store.writes();
+    let deps = BudgetWriteDeps {
+        writes: &writes,
+        cache: &cache,
+        clock: BudgetClock {
             now: now(),
             reset: &settings,
             database: &timezones,
         },
+    };
+    let response = set_budget(
+        &store.database(),
+        deps,
+        GROUP,
+        &max_budget_request(50),
+        &actor(),
     )
     .await
     .expect("the group exists");

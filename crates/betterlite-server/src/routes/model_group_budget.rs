@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -23,7 +23,7 @@ use betterlite_server_management::model_group_budget::errors::{
     BudgetFailureBody, BudgetRouteError,
 };
 use betterlite_server_management::model_group_budget::handlers::{
-    BudgetActor, clear_budget, read_budget, set_budget,
+    BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
 use betterlite_server_management::model_group_budget::postgres::PostgresSharedBudgets;
 use betterlite_server_management::model_group_budget::request::decode_access_group_budget;
@@ -55,15 +55,16 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         timezones: TimeZoneDatabase::from_env(),
     });
     Router::new()
-        .route(BUDGET_PATH, get(read).put(set).delete(clear))
+        .route(BUDGET_PATH, get(without_body).put(set).delete(without_body))
         .with_state(shared)
 }
 
-// GET checks the key, the database, then the group's existence before reading its joined row
-async fn read(
+// GET and DELETE check the key and the database before the group's existence; only the call after them differs
+async fn without_body(
     State(state): State<Arc<BudgetRouteState>>,
     caller: Option<Extension<AuthContext>>,
     Path(access_group): Path<String>,
+    method: Method,
 ) -> Response {
     let Some(_caller) = caller else {
         return unauthenticated();
@@ -75,8 +76,19 @@ async fn read(
     let database = PostgresGroupData {
         client: Some(client(&store, &availability)),
     };
-    match read_budget(&database, &access_group).await {
-        Ok(body) => Json(body).into_response(),
+    let cache = UnwiredModelAccessGroupCache;
+    let outcome: Result<Response, BudgetRouteError> =
+        if method == Method::HEAD || method == Method::GET {
+            read_budget(&database, &access_group)
+                .await
+                .map(|body| Json(body).into_response())
+        } else {
+            clear_budget(&database, &cache, &access_group)
+                .await
+                .map(|body| Json(body).into_response())
+        };
+    match outcome {
+        Ok(response) => response,
         Err(error) => failure(error),
     }
 }
@@ -88,7 +100,7 @@ async fn set(
     Path(access_group): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Some(caller) = caller else {
+    let Some(extension) = caller else {
         return unauthenticated();
     };
     let request = match decode_access_group_budget(&body) {
@@ -104,7 +116,12 @@ async fn set(
     };
     let writes = PostgresSharedBudgets::new(Arc::clone(&store));
     let cache = UnwiredModelAccessGroupCache;
-    let user_id = caller.principal.user.as_ref().map(|user| user.id.as_str());
+    let user_id = extension
+        .0
+        .principal
+        .user
+        .as_ref()
+        .map(|user| user.id.as_str());
     let actor = BudgetActor {
         user_id,
         admin_name: LITELLM_PROXY_ADMIN_NAME,
@@ -114,40 +131,13 @@ async fn set(
         reset: &state.settings,
         database: &state.timezones,
     };
-    let outcome = set_budget(
-        &database,
-        &writes,
-        &cache,
-        &access_group,
-        &request,
-        &actor,
+    let deps = BudgetWriteDeps {
+        writes: &writes,
+        cache: &cache,
         clock,
-    )
-    .await;
+    };
+    let outcome = set_budget(&database, deps, &access_group, &request, &actor).await;
     match outcome {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => failure(error),
-    }
-}
-
-// DELETE checks the key, the database, then the group's existence before dropping the linking row
-async fn clear(
-    State(state): State<Arc<BudgetRouteState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(access_group): Path<String>,
-) -> Response {
-    let Some(_caller) = caller else {
-        return unauthenticated();
-    };
-    let Some(store) = state.store.clone() else {
-        return failure(database_missing());
-    };
-    let availability = Availability::default();
-    let database = PostgresGroupData {
-        client: Some(client(&store, &availability)),
-    };
-    let cache = UnwiredModelAccessGroupCache;
-    match clear_budget(&database, &cache, &access_group).await {
         Ok(body) => Json(body).into_response(),
         Err(error) => failure(error),
     }

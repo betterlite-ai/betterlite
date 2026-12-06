@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use rust_decimal::Decimal;
@@ -12,16 +12,32 @@ use crate::model_group_data::ports::{
 };
 use crate::model_group_data::types::{BudgetRow, DeploymentRow, GroupBudgetRow};
 
-// the table writes a test can make fail, each at the call the route reaches
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+// the table call a test can make fail, each at the call the route reaches
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum FailingCall {
+    DeploymentRead,
+    BudgetRead,
+    BudgetUpsert,
+    BudgetDelete,
+    BudgetCreate,
+    BudgetUpdate,
+}
+
+// the calls the route reaches that this case makes raise
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Failures {
-    pub deployment_read: bool,
-    pub budget_read: bool,
-    pub budget_upsert: bool,
-    pub budget_delete: bool,
-    pub budget_create: bool,
-    pub budget_update: bool,
+    pub calls: BTreeSet<FailingCall>,
+}
+
+impl Failures {
+    #[must_use]
+    pub fn at(calls: &[FailingCall]) -> Self {
+        Self {
+            calls: calls.iter().copied().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -59,6 +75,14 @@ impl ScriptedDatabase {
             failures,
         }
     }
+
+    // the scripted failure of one table call, when the test asked for it
+    pub(super) fn check(&self, call: FailingCall) -> Result<(), GroupDataError> {
+        if self.failures.calls.contains(&call) {
+            return Err(script_failure());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn script_failure() -> GroupDataError {
@@ -86,18 +110,16 @@ impl GroupDatabase for ScriptedDatabase {
         &self,
         model_names: Option<&[String]>,
     ) -> Result<Vec<DeploymentRow>, GroupDataError> {
-        if self.failures.deployment_read {
-            return Err(script_failure());
-        }
-        let found = match model_names {
-            None => self.deployments.clone(),
-            Some(names) => self
-                .deployments
-                .iter()
-                .filter(|row| names.contains(&row.model_name))
-                .cloned()
-                .collect(),
+        self.check(FailingCall::DeploymentRead)?;
+        let Some(names) = model_names else {
+            return Ok(self.deployments.clone());
         };
+        let mut found = Vec::new();
+        for row in &self.deployments {
+            if names.contains(&row.model_name) {
+                found.push(row.clone());
+            }
+        }
         Ok(found)
     }
 
@@ -105,15 +127,12 @@ impl GroupDatabase for ScriptedDatabase {
         &self,
         model_id: &str,
     ) -> Result<Option<DeploymentRow>, GroupDataError> {
-        if self.failures.deployment_read {
-            return Err(script_failure());
-        }
-        let found = self
+        self.check(FailingCall::DeploymentRead)?;
+        Ok(self
             .deployments
             .iter()
             .find(|row| row.model_id == model_id)
-            .cloned();
-        Ok(found)
+            .cloned())
     }
 
     async fn update_model_info(
@@ -129,9 +148,7 @@ impl GroupDatabase for ScriptedDatabase {
         access_group: &str,
         _include: BudgetInclude,
     ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
-        if self.failures.budget_read {
-            return Err(script_failure());
-        }
+        self.check(FailingCall::BudgetRead)?;
         let tables = lock(&self.tables);
         Ok(tables
             .links
@@ -143,15 +160,13 @@ impl GroupDatabase for ScriptedDatabase {
         &self,
         _include: BudgetInclude,
     ) -> Result<Vec<GroupBudgetRow>, GroupDataError> {
-        if self.failures.budget_read {
-            return Err(script_failure());
-        }
+        self.check(FailingCall::BudgetRead)?;
         let tables = lock(&self.tables);
-        Ok(tables
-            .links
-            .values()
-            .map(|link| joined(link, &tables.budgets))
-            .collect())
+        let mut rows = Vec::with_capacity(tables.links.len());
+        for link in tables.links.values() {
+            rows.push(joined(link, &tables.budgets));
+        }
+        Ok(rows)
     }
 
     async fn budget_upsert(
@@ -160,9 +175,7 @@ impl GroupDatabase for ScriptedDatabase {
         update: &GroupBudgetUpdate,
         _include: BudgetInclude,
     ) -> Result<GroupBudgetRow, GroupDataError> {
-        if self.failures.budget_upsert {
-            return Err(script_failure());
-        }
+        self.check(FailingCall::BudgetUpsert)?;
         let mut tables = lock(&self.tables);
         match tables.links.get_mut(&create.access_group_name) {
             Some(link) => {
@@ -200,9 +213,7 @@ impl GroupDatabase for ScriptedDatabase {
         &self,
         access_group: &str,
     ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
-        if self.failures.budget_delete {
-            return Err(script_failure());
-        }
+        self.check(FailingCall::BudgetDelete)?;
         let mut tables = lock(&self.tables);
         let Some(link) = tables.links.remove(access_group) else {
             return Ok(None);
