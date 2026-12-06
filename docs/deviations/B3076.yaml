@@ -18,4 +18,8 @@ deviations:
       A CloudZero request body carrying a key its model does not declare is answered 422 with a value_error issue at ["body"]. Pydantic's default extra behaviour parses the body and ignores the key, so LiteLLM answers 200.
     why: Rule no-silent-drops; B3079's request models deny unknown fields, so an unmodelled key is refused where it enters instead of being lost without a word.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/cloudzero_endpoints.py#L11
+  - what: >-
+      A request with a JSON null body is answered 422 with a missing issue at ["body"] and "Field required". FastAPI reads null as a body value rather than an absent one and answers model_attributes_type at ["body"] with "Input should be a valid dictionary or object to extract fields from"; a body that is actually absent answers missing, as betterlite does.
+    why: The shared decoder in betterlite-server-base reads an empty or null body as absent. The status, the detail envelope and the body location match, and compatibility.md leaves validation messages to betterlite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L198-L199
 kept_bugs: []
