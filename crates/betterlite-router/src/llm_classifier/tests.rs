@@ -242,54 +242,56 @@ fn fixture(spec: &Fixture) -> (Settings, Scorer) {
 }
 
 fn scoring_input(spec: &Fixture) -> scoring_section::Config {
-    scoring_section::Config {
-        dimension_weights: Some(weights(spec)),
-        tier_boundaries: spec.boundaries.as_ref().map(boundaries),
-        ..keyword_input()
-    }
-}
-
-fn weights(spec: &Fixture) -> BTreeMap<String, f64> {
-    BTreeMap::from([
+    let weights = BTreeMap::from([
         ("codePresence".to_owned(), spec.code_weight),
         ("simpleIndicators".to_owned(), spec.simple_weight),
-    ])
-}
-
-fn boundaries(edges: &[f64; 3]) -> BTreeMap<String, f64> {
-    BTreeMap::from([
-        ("simple_medium".to_owned(), edges[0]),
-        ("medium_complex".to_owned(), edges[1]),
-        ("complex_reasoning".to_owned(), edges[2]),
-    ])
-}
-
-fn keyword_input() -> scoring_section::Config {
+    ]);
     scoring_section::Config {
+        tier_models: None,
+        complexity_thresholds: None,
+        dimension_weights: Some(weights),
+        tier_boundaries: spec.boundaries.map(|edges| {
+            BTreeMap::from([
+                ("simple_medium".to_owned(), edges[0]),
+                ("medium_complex".to_owned(), edges[1]),
+                ("complex_reasoning".to_owned(), edges[2]),
+            ])
+        }),
+        reasoning_override_min_score: None,
         code_keywords: Some(vec!["api".to_owned()]),
+        reasoning_keywords: None,
+        technical_keywords: None,
+        custom_technical_keywords: None,
         simple_keywords: Some(vec!["hello".to_owned()]),
-        ..scoring_section::Config::default()
+        default_model: None,
     }
 }
 
 fn classifier_config(spec: &Fixture) -> section::Config {
-    let llm_config = spec.model.map(|model| section::LlmConfig {
+    section::Config {
+        classifier_type: spec.kind,
+        classifier_llm_config: spec.model.map(|model| llm_config(spec, model)),
+        classifier_fallback: spec.fallback,
+    }
+}
+
+fn llm_config(spec: &Fixture, model: &str) -> section::LlmConfig {
+    section::LlmConfig {
         model: model.to_owned(),
-        vision: section::VisionConfig {
-            enabled: spec.vision.is_some(),
-            max_images: spec.vision.unwrap_or(1),
-        },
+        vision: vision_config(spec),
         reasoning_effort: spec.effort,
         timeout_ms: spec.timeout_ms,
         circuit_breaker_enabled: spec.cooldown.is_some(),
         cooldown_seconds: spec.cooldown.unwrap_or(section::DEFAULT_COOLDOWN_SECONDS),
         classification_rubric: spec.rubric,
         system_prompt: spec.system_prompt.map(str::to_owned),
-    });
-    section::Config {
-        classifier_type: spec.kind,
-        classifier_llm_config: llm_config,
-        classifier_fallback: spec.fallback,
+    }
+}
+
+fn vision_config(spec: &Fixture) -> section::VisionConfig {
+    section::VisionConfig {
+        enabled: spec.vision.is_some(),
+        max_images: spec.vision.unwrap_or(1),
     }
 }
 
@@ -322,13 +324,11 @@ fn harness(
 ) -> (ClassifierService, Arc<ScriptedCompletion>, Arc<AtomicU64>) {
     let (settings, scorer) = fixture(spec);
     let completion = Arc::new(ScriptedCompletion::new(replies));
-    let completion_port: Arc<dyn ClassifierCompletion> =
-        Arc::<ScriptedCompletion>::clone(&completion);
     let clock = Arc::new(AtomicU64::new(0));
     let service = ClassifierService::new(
         settings,
         scorer,
-        completion_port,
+        Arc::<ScriptedCompletion>::clone(&completion),
         clock_fn(Arc::clone(&clock)),
     );
     (service, completion, clock)
