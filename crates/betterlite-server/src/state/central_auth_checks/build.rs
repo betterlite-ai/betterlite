@@ -62,7 +62,7 @@ pub(super) fn build(
     let deadline_seconds = settings.deadline_seconds;
     let team_lookup = team_lookup(state, store, &cache, settings, tasks)?;
     let org = org_lookup(state, store, &cache, deadline_seconds, tasks);
-    let rows = store.map(|store| production_end_users(store, deadline_seconds, tasks));
+    let rows = store.map(|writer| production_end_users(writer, deadline_seconds, tasks));
     let registry = Arc::new(EndUserRegistry::new(
         state.config.sections.end_user_registry.clone(),
     ));
@@ -130,17 +130,17 @@ fn team_lookup(
         cache: Arc::clone(cache),
         invalidation,
     });
-    let database = store.map(|store| TeamDatabase {
+    let database = store.map(|writer| TeamDatabase {
         store: Arc::new(DatabaseTeamStore {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
+            reader: writer.as_ref().clone(),
+            writer: writer.as_ref().clone(),
             availability: Arc::new(Availability::default()),
             default_deadline_seconds: settings.deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
         }),
-        permission_reader: Arc::new(permission_store(store, settings, tasks)),
-        permission_writer: Arc::new(permission_store(store, settings, tasks)),
+        permission_reader: Arc::new(permission_store(writer, settings, tasks)),
+        permission_writer: Arc::new(permission_store(writer, settings, tasks)),
     });
     Some(Arc::new(TeamLookup {
         cache: team_cache,
@@ -219,20 +219,17 @@ fn org_lookup(
     let org_cache: Arc<dyn OrgCache> = Arc::new(GatewayOrgCache {
         cache: Arc::clone(cache),
     });
-    let store: Option<Arc<dyn OrgStore>> = store.map(|store| {
-        let database: Arc<DatabaseOrgStore> = Arc::new(DatabaseOrgStore {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
-            default_deadline_seconds: deadline_seconds,
-            tracker: Arc::new(tracker()),
-            tasks: tasks.clone(),
-        });
-        let org_store: Arc<dyn OrgStore> = database;
-        org_store
-    });
     Arc::new(OrgLookup {
-        store,
+        store: store.map(|writer| -> Arc<dyn OrgStore> {
+            Arc::new(DatabaseOrgStore {
+                reader: writer.as_ref().clone(),
+                writer: writer.as_ref().clone(),
+                availability: Arc::new(Availability::default()),
+                default_deadline_seconds: deadline_seconds,
+                tracker: Arc::new(tracker()),
+                tasks: tasks.clone(),
+            })
+        }),
         cache: org_cache,
         in_memory_ttl: state.config.sections.auth_org_lookup.in_memory_ttl,
     })

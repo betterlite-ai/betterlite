@@ -205,8 +205,8 @@ pub(crate) fn user_lookup(
     let lookup_cache = Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(cache);
     Some(Arc::new(UserLookup {
         cache: lookup_cache,
-        store: store.map(|writer| {
-            let database: Arc<DatabaseUserStore> = Arc::new(DatabaseUserStore {
+        store: store.map(|writer| -> Arc<dyn UserStore> {
+            Arc::new(DatabaseUserStore {
                 reader: writer.as_ref().clone(),
                 writer: writer.as_ref().clone(),
                 availability: Arc::new(Availability::default()),
@@ -216,9 +216,7 @@ pub(crate) fn user_lookup(
                     last_hit: Mutex::new(None),
                 }),
                 tasks: tasks.clone(),
-            });
-            let user_store: Arc<dyn UserStore> = database;
-            user_store
+            })
         }),
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         db_cache_expiry: DB_CACHE_EXPIRY,

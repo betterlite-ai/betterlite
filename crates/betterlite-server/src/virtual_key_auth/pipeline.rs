@@ -265,7 +265,7 @@ async fn run_stages(
     if let Some(context) = prepared
         .extensions()
         .get::<PreAuthenticated>()
-        .map(|prepared| prepared.0.clone())
+        .map(|authenticated| authenticated.0.clone())
     {
         let facts = crate::auth::auth_admission::install::AdmissionFacts {
             token,
