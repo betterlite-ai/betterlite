@@ -259,6 +259,12 @@ fn a_definition_named_like_the_synthetic_companion_still_resolves() {
 }
 
 #[test]
+fn an_arbitrary_definition_name_resolves_beside_the_synthetic_companion() {
+    let body = r#"{"tier_definitions": [{"name": "xyzzy", "description": "x"}]}"#;
+    assert!(serde_json::from_str::<PreviewRequest>(body).is_ok());
+}
+
+#[test]
 fn invalid_tier_definitions_are_rejected() {
     for invalid in [
         r#"{"tier_definitions": [{"name": "  "}]}"#,
