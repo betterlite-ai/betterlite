@@ -42,6 +42,7 @@ impl ConfigOverlayPort for FakeOverlay {
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
         let mut reloads = self.reloads.lock().unwrap_or_else(PoisonError::into_inner);
         *reloads = reloads.saturating_add(1);
+        drop(reloads);
         let reload_error = *self
             .reload_error
             .lock()
