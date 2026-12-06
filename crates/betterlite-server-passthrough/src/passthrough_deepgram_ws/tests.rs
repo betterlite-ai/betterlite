@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::http::StatusCode;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use tower::ServiceExt as _;
 
@@ -112,7 +113,8 @@ async fn deepgram_route_relays_a_priced_target() {
         catalog(&["deepgram/streaming/nova-3"]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     assert_eq!(socket.events(), vec![SocketEvent::Accepted(None)]);
     let calls = relay.calls();
     assert_eq!(calls.len(), 1);
@@ -151,7 +153,8 @@ async fn deepgram_route_authenticates_with_the_requested_model() {
         catalog(&["deepgram/streaming/nova-2"]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     assert_eq!(auth.models(), vec!["nova-2".to_owned()]);
     assert_eq!(
         relay.calls()[0].target,
@@ -168,7 +171,8 @@ async fn deepgram_route_missing_key_closes_1011_without_accept() {
     let relay = relay();
     let sockets = unserved();
     let deps = deps(&[], auth, Arc::clone(&relay), catalog(&[]), sockets);
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     assert_eq!(
         socket.events(),
         vec![SocketEvent::Closed {
@@ -198,7 +202,8 @@ async fn deepgram_route_callback_params_close_1008_after_accept() {
         catalog(&["deepgram/streaming/nova-3"]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     let events = socket.events();
     assert_eq!(events[0], SocketEvent::Accepted(None));
     assert_eq!(
@@ -228,7 +233,8 @@ async fn deepgram_route_unpriced_target_closes_1008() {
         catalog(&[]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     let events = socket.events();
     assert_eq!(events[0], SocketEvent::Accepted(None));
     assert_eq!(
@@ -255,7 +261,8 @@ async fn deepgram_route_auth_closed_returns_without_events() {
         catalog(&[]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     assert!(socket.events().is_empty());
     assert!(relay.calls().is_empty());
 }
@@ -279,7 +286,8 @@ async fn deepgram_route_accepts_the_negotiated_subprotocol() {
         catalog(&["deepgram/streaming/nova-3"]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     assert_eq!(
         socket.events(),
         vec![SocketEvent::Accepted(Some("realtime".to_owned()))]
@@ -304,7 +312,8 @@ async fn deepgram_route_invalid_api_base_closes_1011() {
         catalog(&[]),
         sockets,
     );
-    deepgram_listen_route(Arc::clone(&socket), &deps).await;
+    let socket_handle = Arc::clone(&socket);
+    deepgram_listen_route(socket_handle, &deps).await;
     let events = socket.events();
     assert_eq!(events[0], SocketEvent::Accepted(None));
     assert_eq!(
@@ -325,7 +334,8 @@ async fn deepgram_router_serves_both_paths_with_route_auth() {
         None,
     ));
     let serve = Arc::new(RecordingServe::new(Arc::clone(&socket)));
-    let sockets: Arc<dyn SocketServePort> = Arc::clone(&serve);
+    let serve_handle = Arc::clone(&serve);
+    let sockets: Arc<dyn SocketServePort> = serve_handle;
     let auth = Arc::new(StaticModelAuth::new(Some(
         user_key().expect("the test key builds"),
     )));
@@ -348,7 +358,7 @@ async fn deepgram_router_serves_both_paths_with_route_auth() {
         )
         .await
         .expect("the router answers");
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK);
     let seen = serve.seen();
     assert_eq!(seen.len(), 1);
     assert!(!seen[0].authenticated);

@@ -192,11 +192,8 @@ pub async fn openai_ws_refusal(
 
 #[must_use]
 pub fn negotiated_subprotocol(socket: &dyn RouteSocket) -> Option<String> {
-    let header = socket
-        .headers()
-        .get("sec-websocket-protocol")?
-        .to_str()
-        .ok()?;
+    let headers = socket.headers();
+    let header = headers.get("sec-websocket-protocol")?.to_str().ok()?;
     header
         .split(',')
         .map(str::trim)

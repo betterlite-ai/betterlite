@@ -42,9 +42,12 @@ fn harness(
     let handler = Arc::new(RecordingRouteHandler::new());
     let serve = Arc::new(RecordingServe::new(socket));
     let relay = Arc::new(RecordingRelay::new());
-    let handler_port: Arc<dyn PassThroughRoutePort> = Arc::clone(&handler);
-    let sockets: Arc<dyn SocketServePort> = Arc::clone(&serve);
-    let relay_port: Arc<dyn WebSocketRelayPort> = Arc::clone(&relay);
+    let handler_handle = Arc::clone(&handler);
+    let serve_handle = Arc::clone(&serve);
+    let relay_handle = Arc::clone(&relay);
+    let handler_port: Arc<dyn PassThroughRoutePort> = handler_handle;
+    let sockets: Arc<dyn SocketServePort> = serve_handle;
+    let relay_port: Arc<dyn WebSocketRelayPort> = relay_handle;
     let allowlists: Arc<dyn ModelAllowlistPort> = Arc::new(StaticAllowlists::new(Vec::new()));
     let router = openai_router(OpenAiRouterDeps {
         handler: handler_port,

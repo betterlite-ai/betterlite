@@ -51,8 +51,11 @@ fn upgrade_headers(request: &mut Request) {
         .insert("upgrade", HeaderValue::from_static("websocket"));
 }
 
-pub async fn body_json<T: DeserializeOwned>(response: Response) -> T {
-    let bytes = axum::body::to_bytes(response.into_body(), 1_048_576)
+pub async fn body_json<T>(response: Response) -> T
+where
+    T: DeserializeOwned,
+{
+    let bytes = axum::body::to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the response body reads");
     serde_json::from_slice(&bytes).expect("the response body parses")
