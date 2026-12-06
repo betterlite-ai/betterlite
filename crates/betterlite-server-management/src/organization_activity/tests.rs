@@ -313,6 +313,19 @@ fn pydantic_integer_forms_are_parsed() {
 }
 
 #[test]
+fn pagination_outside_the_64_bit_range_is_refused() {
+    // the page and page size travel as i64, narrower than LiteLLM's Python int
+    let Err(invalid) = decode(Some("page=9223372036854775808")) else {
+        panic!("a page above the signed 64-bit range is refused");
+    };
+    assert_eq!(invalid.parameters, vec!["page"]);
+    let Err(invalid) = decode(Some("page_size=-9223372036854775809")) else {
+        panic!("a page size below the signed 64-bit range is refused");
+    };
+    assert_eq!(invalid.parameters, vec!["page_size"]);
+}
+
+#[test]
 fn invalid_pagination_parameters_are_reported_together_in_signature_order() {
     let Err(invalid) = decode(Some("page_size=eight&page=seven")) else {
         panic!("both invalid pagination parameters are refused together");

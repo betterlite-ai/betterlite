@@ -19,4 +19,12 @@ deviations:
       into the client's response. betterlite logs the failure and returns its shared 500 body instead; the status
       code, the 400 date-range answer and the 403 refusal keep LiteLLM's shape.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L966-L970
+  - what: >-
+      A page or page_size value outside the signed 64-bit range answers 422 int_parsing, where
+      LiteLLM's page: int = 1 and page_size: int = 10 take a Python arbitrary-precision integer and
+      hand it to get_daily_activity.
+    why: >-
+      The page and page size are i64, the width this route's pagination contract uses, so a value
+      past that range cannot reach the daily activity query without changing type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L571-L572
 kept_bugs: []
