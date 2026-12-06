@@ -26,6 +26,8 @@ use super::support::{RouteRequest, manage, team_lookup, validation_response};
 
 const LIST_PATH: &str = "/key/list";
 
+// the route wiring and its adapters are proven by the oracle cases in tools/oracle/cases/management/key-list over HTTP, which nextest never mounts
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn list_keys(
     State(state): State<Arc<ServerState>>,
     caller: Option<Extension<AuthContext>>,
@@ -57,6 +59,7 @@ pub(super) async fn list_keys(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn execute_list(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,

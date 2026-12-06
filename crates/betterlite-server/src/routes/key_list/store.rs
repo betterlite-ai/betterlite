@@ -10,7 +10,7 @@ use betterlite_server_management::key_query_plan::sql::{RenderedQuery, SqlValue}
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
-// the two raw reads key_aliases makes against LiteLLM's verification token table
+// the two raw reads key_aliases makes against LiteLLM's verification token table; the oracle cases drive them over HTTP, which nextest never mounts
 pub(super) struct PostgresAliasStore<'store> {
     pub writer: &'store PostgresStore,
     pub reader: &'store PostgresStore,
@@ -19,6 +19,7 @@ pub(super) struct PostgresAliasStore<'store> {
 
 #[async_trait]
 impl AliasStore for PostgresAliasStore<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn count(&self, query: &RenderedQuery) -> Result<Option<i64>, AliasStoreError> {
         let rows = self.rows(query).await?;
         let Some(row) = rows.first() else {
@@ -30,6 +31,7 @@ impl AliasStore for PostgresAliasStore<'_> {
         Ok(Some(total))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn aliases(&self, query: &RenderedQuery) -> Result<Vec<String>, AliasStoreError> {
         let rows = self.rows(query).await?;
         rows.iter()
@@ -42,6 +44,7 @@ impl AliasStore for PostgresAliasStore<'_> {
 }
 
 impl PostgresAliasStore<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn rows(&self, query: &RenderedQuery) -> Result<Vec<Row>, AliasStoreError> {
         let store = if self.availability.reader_unavailable.load(Ordering::SeqCst) {
             self.writer

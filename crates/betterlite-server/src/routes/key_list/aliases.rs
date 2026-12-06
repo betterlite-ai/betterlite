@@ -25,6 +25,8 @@ use super::support::{RouteRequest, manage, validation_response};
 
 const ALIASES_PATH: &str = "/key/aliases";
 
+// the route wiring and its adapters are proven by the oracle cases in tools/oracle/cases/management/key-list over HTTP, which nextest never mounts
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn key_aliases(
     State(state): State<Arc<ServerState>>,
     caller: Option<Extension<AuthContext>>,
@@ -56,6 +58,7 @@ pub(super) async fn key_aliases(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn execute_aliases(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,

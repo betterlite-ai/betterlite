@@ -26,11 +26,13 @@ pub(super) struct ProductionListScope<'scope> {
     pub teams: Option<&'scope TeamLookup>,
 }
 
+// these adapters are reached only through the routes the oracle cases drive over HTTP, which nextest never mounts
 #[async_trait]
 impl KeyListScope for ProductionListScope<'_> {
     type User = LiteLLMUserTable;
     type Team = LiteLLMTeamTable;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn validate(
         &self,
         selectors: &ScopeSelectors<'_>,
@@ -50,6 +52,7 @@ impl KeyListScope for ProductionListScope<'_> {
             .map_err(scope_failure)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn team_objects(
         &self,
         user: Option<&LiteLLMUserTable>,
@@ -62,14 +65,17 @@ impl KeyListScope for ProductionListScope<'_> {
             .map_err(scope_failure)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn member_team_ids(&self, teams: &[LiteLLMTeamTable]) -> Vec<String> {
         teams::member_team_ids(self.team_caller, teams)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn admin_team_ids(&self, teams: &[LiteLLMTeamTable]) -> Vec<String> {
         teams::admin_team_ids(self.team_caller, teams)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn list_permission_team_ids(&self, teams: &[LiteLLMTeamTable]) -> Vec<String> {
         teams::list_permission_team_ids(self.team_caller, teams)
     }
@@ -83,6 +89,7 @@ pub(super) struct ProductionAliasScope<'scope> {
 
 #[async_trait]
 impl AliasScope for ProductionAliasScope<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn alias_scope(&self, bound_before: &[String]) -> Result<AliasScopeSql, ScopeFailure> {
         let Some(filters) = self.filters else {
             return Err(ScopeFailure::Read(String::from("Database not connected")));
@@ -116,6 +123,7 @@ impl AliasScope for ProductionAliasScope<'_> {
 }
 
 // a ProxyException denial keeps its own type and param, the two HTTPException-like failures take the route's mapping
+#[cfg_attr(test, mutants::skip)]
 fn scope_failure(error: KeyListFiltersError) -> ScopeFailure {
     if let Some(exception) = error.proxy_exception() {
         return ScopeFailure::Proxy(Box::new(exception));

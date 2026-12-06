@@ -91,6 +91,32 @@ fn list_query_parsing_forms() {
         parse_key_list_query("expand=a&expand=b").unwrap().expand,
         ["a", "b"]
     );
+    assert_eq!(
+        parse_key_list_query("return_full_object=true")
+            .unwrap()
+            .return_full_object,
+        KeyFlag(true)
+    );
+    assert_eq!(
+        parse_key_list_query("substring_matching=false")
+            .unwrap()
+            .substring_matching,
+        KeyFlag(false)
+    );
+    assert_eq!(parse_key_list_query("size=100").unwrap().size, 100);
+    let trailing_dot = parse_key_list_query("page=1.").unwrap_err();
+    assert_eq!(trailing_dot[0].kind, "int_parsing");
+    let trailing_fraction = parse_key_list_query("page=1.10").unwrap_err();
+    assert_eq!(trailing_fraction[0].kind, "int_parsing");
+}
+
+#[test]
+fn aliases_query_parsing() {
+    let params = parse_aliases_query("page=2&size=10&search=alp&team_id=team-a").unwrap();
+    assert_eq!(params.page, 2);
+    assert_eq!(params.size, 10);
+    assert_eq!(params.search.as_deref(), Some("alp"));
+    assert_eq!(params.team_id.as_deref(), Some("team-a"));
 }
 
 #[tokio::test]
@@ -149,6 +175,47 @@ async fn list_scope_selectors() {
             Some(String::from("hash-1")),
         ]]
     );
+}
+
+#[tokio::test]
+async fn list_sort_error() {
+    let source = FakeSource {
+        page_fault: Some(SourceFault::Sort),
+        ..FakeSource::default()
+    };
+    let error = run_list(
+        Some(&source),
+        &FakeScope::default(),
+        &admin(),
+        defaults(),
+        fixed_now(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.error_type, "internal_server_error");
+    assert_eq!(error.param, Some(String::from("None")));
+    assert_eq!(error.code, "400");
+    assert!(error.message.contains("Invalid sort order"));
+}
+
+#[tokio::test]
+async fn list_query_database_error() {
+    let source = FakeSource {
+        page_fault: Some(SourceFault::Database),
+        ..FakeSource::default()
+    };
+    let error = run_list(
+        Some(&source),
+        &FakeScope::default(),
+        &admin(),
+        defaults(),
+        fixed_now(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.error_type, "internal_server_error");
+    assert_eq!(error.code, "500");
+    assert!(error.message.starts_with("Authentication Error, "));
 }
 
 #[tokio::test]

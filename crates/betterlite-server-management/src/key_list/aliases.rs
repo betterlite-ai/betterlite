@@ -143,7 +143,7 @@ fn aliases_response(
     params: &AliasesParams,
 ) -> KeyAliasesResponse {
     let aliases = rows.into_iter().filter(|alias| !alias.is_empty()).collect();
-    let total_pages = if total_count > 0 {
+    let total_pages = if total_count != 0 {
         total_count.div_ceil(params.size)
     } else {
         0

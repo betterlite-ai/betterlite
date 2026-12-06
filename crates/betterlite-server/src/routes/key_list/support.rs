@@ -48,7 +48,9 @@ pub(super) struct RouteRequest<'request> {
     pub headers: &'request HeaderMap,
 }
 
+// the HTTP boundary these helpers build is proven by the oracle cases in tools/oracle/cases/management/key-list over HTTP, which nextest never mounts
 // FastAPI rejects a malformed query before the endpoint runs, so the wrapper never sees it
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn validation_response(detail: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -58,6 +60,7 @@ pub(super) fn validation_response(detail: Vec<QueryIssue>) -> Response {
 }
 
 // the canonical ProxyException handler the other routes answer through
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn failure_response(
     state: &Arc<ServerState>,
     request: RouteRequest<'_>,
@@ -83,6 +86,7 @@ pub(super) fn failure_response(
 }
 
 // the wrapper's auth: the caller's resolved key, or LiteLLM's bare auth when the middleware left none
+#[cfg_attr(test, mutants::skip)]
 fn management_auth(
     state: &Arc<ServerState>,
     request: RouteRequest<'_>,
@@ -98,6 +102,7 @@ fn management_auth(
 }
 
 // B865's wrapper around one key-list handler: no alert, no span and no cached key, as the decorator runs with defaults
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn manage<R, Body, Fut>(
     state: &Arc<ServerState>,
     caller: &Option<Extension<AuthContext>>,
@@ -150,6 +155,7 @@ where
 }
 
 // the proxy's team lookup, with the cache writes left out: a fresh read still answers the same way
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn team_lookup(state: &Arc<ServerState>, store: PostgresStore) -> TeamLookup {
     let tracker = Arc::new(DbLookupStallTracker {
         clock: SystemClock,
@@ -197,6 +203,7 @@ struct UncachedTeam;
 
 #[async_trait]
 impl TeamCache for UncachedTeam {
+    #[cfg_attr(test, mutants::skip)]
     async fn read_team(
         &self,
         _key: &str,
@@ -221,6 +228,7 @@ impl TeamCache for UncachedTeam {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn read_access_group(
         &self,
         _key: &str,
@@ -239,6 +247,7 @@ impl TeamCache for UncachedTeam {
 
 #[async_trait]
 impl ObjectPermissionCache for UncachedTeam {
+    #[cfg_attr(test, mutants::skip)]
     async fn read(&self, _key: &str) -> PermissionAnswer {
         Ok(None)
     }
@@ -252,6 +261,7 @@ impl ObjectPermissionCache for UncachedTeam {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn management_ttl(&self) -> f64 {
         60.0_f64
     }
