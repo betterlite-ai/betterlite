@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::team_access::access::TEAM_OR_ORG_ADMIN;
@@ -8,6 +9,7 @@ use betterlite_server_base::team_access::access::TEAM_OR_ORG_ADMIN;
 use crate::team_callback_policy::error::{TeamCallbackError, unknown_team_error};
 use crate::team_callbacks::TeamCallbackDeps;
 use crate::team_callbacks::error::CallbackFailure;
+use crate::team_limits::write::TeamWriteError;
 
 // get_data(table_name="team", query_type="find_unique") and TeamRepository.table.update(include={"object_permission": True})
 #[async_trait]
@@ -69,12 +71,32 @@ pub(crate) async fn written_metadata(
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("the team table query failed: {0}")]
-    Query(String),
+    #[error("the team table query failed: {source}")]
+    Find {
+        #[source]
+        source: TeamQueryError,
+    },
+    #[error("the team metadata write failed: {source}")]
+    Write {
+        #[source]
+        source: TeamWriteError,
+    },
     #[error("the stored team row cannot be decoded")]
     Record(#[source] TeamRecordError),
     #[error("the team metadata does not serialize")]
     Metadata(#[source] serde_json::Error),
     #[error("the written team metadata is not JSON")]
     Encode(#[source] serde_json::Error),
+}
+
+impl From<TeamQueryError> for StoreError {
+    fn from(source: TeamQueryError) -> Self {
+        Self::Find { source }
+    }
+}
+
+impl From<TeamWriteError> for StoreError {
+    fn from(source: TeamWriteError) -> Self {
+        Self::Write { source }
+    }
 }

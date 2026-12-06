@@ -10,7 +10,9 @@ use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_logging::callback_config::FeatureFlags;
@@ -173,7 +175,9 @@ impl TeamCallbackStore for FakeStore {
             .unwrap_or_else(PoisonError::into_inner)
             .push("find");
         if self.query_error {
-            return Err(StoreError::Query("boom".to_owned()));
+            return Err(StoreError::Find {
+                source: TeamQueryError::from(DbError::NoDbConnected),
+            });
         }
         Ok(self
             .team

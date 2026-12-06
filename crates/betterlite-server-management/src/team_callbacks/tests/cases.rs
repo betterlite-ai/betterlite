@@ -103,7 +103,7 @@ fn add_exception_delete_error_debug_catchall500() {
     else {
         panic!("a store failure is the catch-all 500");
     };
-    assert!(added_message.contains("boom"));
+    assert!(added_message.contains("the team table query failed"));
     assert_eq!(added_param, "None");
     let CallbackFailure::Internal {
         message: deleted_message,
@@ -112,7 +112,7 @@ fn add_exception_delete_error_debug_catchall500() {
     else {
         panic!("a store failure is the catch-all 500");
     };
-    assert!(deleted_message.contains("boom"));
+    assert!(deleted_message.contains("the team table query failed"));
     assert_eq!(deleted_param, "None");
     let text = log_text(&log);
     assert!(text.contains("add_team_callbacks"));

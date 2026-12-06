@@ -52,10 +52,7 @@ impl TeamCallbackStore for PostgresTeamCallbackStore {
         let table = TeamTable {
             store: self.store.as_ref(),
         };
-        let record = table
-            .find_unique(team_id)
-            .await
-            .map_err(|error| StoreError::Query(error.to_string()))?;
+        let record = table.find_unique(team_id).await?;
         decode_team_record(record.as_ref()).map_err(StoreError::Record)
     }
 
@@ -66,9 +63,9 @@ impl TeamCallbackStore for PostgresTeamCallbackStore {
     ) -> Result<Option<LiteLLMTeamTable>, StoreError> {
         let metadata: JsonData = serde_json::from_str(metadata_json).map_err(StoreError::Encode)?;
         let data = BTreeMap::from([(TeamColumn::Metadata, TokenValue::Json(metadata))]);
-        write_team_update(self.store.as_ref(), team_id, &data, None, Utc::now())
-            .await
-            .map_err(|error| StoreError::Query(error.to_string()))
+        let written =
+            write_team_update(self.store.as_ref(), team_id, &data, None, Utc::now()).await?;
+        Ok(written)
     }
 }
 
