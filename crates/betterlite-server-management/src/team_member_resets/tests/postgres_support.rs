@@ -31,7 +31,6 @@ const SELECT_SPEND: &str =
 const SELECT_BUDGET: &str =
     r#"SELECT "budget_id" FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1 AND "team_id" = $2"#;
 const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ('membership')"#;
-const CLEAR_FAILURES: &str = "DELETE FROM test_failures";
 const TRIGGER: &str = r#"CREATE TRIGGER test_fail_membership BEFORE UPDATE ON "LiteLLM_TeamMembership" FOR EACH ROW EXECUTE FUNCTION test_fail_membership_update()"#;
 
 #[derive(Parser)]
@@ -116,10 +115,6 @@ impl Harness {
 
     pub(super) async fn mark_failure(&self) {
         self.exec(INSERT_FAILURE, &[]).await;
-    }
-
-    pub(super) async fn clear_failure(&self) {
-        self.exec(CLEAR_FAILURES, &[]).await;
     }
 
     pub(super) async fn close(self) {
