@@ -144,7 +144,8 @@ impl TeamLoggingStore for CaseStore {
         let Some(team) = self.team.as_ref() else {
             return Ok(None);
         };
-        let parsed: JsonData = serde_json::from_str(metadata).map_err(storage_failure)?;
+        let parsed: JsonData =
+            serde_json::from_str(metadata).map_err(|error| storage_failure(&error))?;
         let JsonData::Object(fields) = parsed else {
             return Err(TeamLoggingStoreError::Failed {
                 message: String::from("the written metadata is not an object"),
@@ -156,7 +157,7 @@ impl TeamLoggingStore for CaseStore {
     }
 }
 
-fn storage_failure(error: serde_json::Error) -> TeamLoggingStoreError {
+fn storage_failure(error: &serde_json::Error) -> TeamLoggingStoreError {
     TeamLoggingStoreError::Failed {
         message: error.to_string(),
     }
