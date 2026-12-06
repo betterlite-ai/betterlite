@@ -1,5 +1,9 @@
+use axum::Extension;
 use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
 use axum::routing::{get, post};
+use betterlite_server_base::auth_context::AuthContext;
 
 pub mod audit;
 pub mod error;
@@ -10,6 +14,7 @@ pub mod service;
 pub mod state;
 mod tests;
 
+use self::service::RuntimeEdit;
 use self::state::AllowedIpState;
 
 pub const GENERAL_SETTINGS: &str = "general_settings";
@@ -71,9 +76,22 @@ pub const ROUTES: [RouteSpec; 3] = [
 ];
 
 pub fn routes(state: AllowedIpState) -> Router {
+    let get_ips = |State(state): State<AllowedIpState>, caller: Option<Extension<AuthContext>>| async move {
+        handlers::get_response(&state, caller)
+    };
+    let add = |State(state): State<AllowedIpState>,
+               caller: Option<Extension<AuthContext>>,
+               body: Bytes| async move {
+        handlers::edit_response(&state, caller, body, RuntimeEdit::Add).await
+    };
+    let delete = |State(state): State<AllowedIpState>,
+                  caller: Option<Extension<AuthContext>>,
+                  body: Bytes| async move {
+        handlers::edit_response(&state, caller, body, RuntimeEdit::Delete).await
+    };
     Router::new()
-        .route(GET_ALLOWED_IPS_PATH, get(handlers::get_handler))
-        .route(ADD_ALLOWED_IP_PATH, post(handlers::add_handler))
-        .route(DELETE_ALLOWED_IP_PATH, post(handlers::delete_handler))
+        .route(GET_ALLOWED_IPS_PATH, get(get_ips))
+        .route(ADD_ALLOWED_IP_PATH, post(add))
+        .route(DELETE_ALLOWED_IP_PATH, post(delete))
         .with_state(state)
 }

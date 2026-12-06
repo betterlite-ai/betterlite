@@ -11,6 +11,13 @@ use super::overlay::ConfigValues;
 use super::state::AllowedIpState;
 use super::{ALLOWED_IPS, GENERAL_SETTINGS};
 
+// which side of LiteLLM's edit a route asks for: add appends after a duplicate check, delete filters after a membership check
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeEdit {
+    Add,
+    Delete,
+}
+
 // proxy_server.py's get_allowed_ips: general_settings.get("allowed_ips"), null when it is unset
 pub fn allowed_ips(state: &AllowedIpState) -> JsonValue {
     let store = state
@@ -25,41 +32,7 @@ pub async fn add_allowed_ip(
     ip: &str,
     caller: &CallerIdentity,
 ) -> Result<(), AllowedIpError> {
-    if !state.database_connected {
-        return Err(AllowedIpError::Internal);
-    }
-    {
-        let mut store = state
-            .general_settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let current = runtime_allowed_ips(&store)?;
-        let requested = JsonValue::String(ip.to_owned());
-        if current.contains(&requested) {
-            return Err(AllowedIpError::Duplicate);
-        }
-        let mut updated = current;
-        updated.push(requested);
-        store
-            .insert(ALLOWED_IPS, JsonValue::Array(updated))
-            .map_err(AllowedIpError::ConfigOwned)?;
-    }
-    if !state.store_model_in_db {
-        return Err(AllowedIpError::StorageDisabled);
-    }
-    let mut config = state
-        .overlay
-        .reload_config()
-        .await
-        .map_err(AllowedIpError::ConfigOverlay)?;
-    let (before, after) = append_persisted(&mut config, ip)?;
-    state
-        .overlay
-        .save_config(config)
-        .await
-        .map_err(AllowedIpError::ConfigOverlay)?;
-    submit_audit(state, AuditAction::Updated, &before, &after, caller);
-    Ok(())
+    edit_allowed_ip(state, ip, caller, RuntimeEdit::Add).await
 }
 
 pub async fn delete_allowed_ip(
@@ -67,36 +40,81 @@ pub async fn delete_allowed_ip(
     ip: &str,
     caller: &CallerIdentity,
 ) -> Result<(), AllowedIpError> {
-    {
-        let mut store = state
-            .general_settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let current = runtime_allowed_ips(&store)?;
-        let requested = JsonValue::String(ip.to_owned());
-        if !current.contains(&requested) {
-            return Err(AllowedIpError::NotFound);
-        }
-        let updated: Vec<JsonValue> = current
-            .into_iter()
-            .filter(|item| *item != requested)
-            .collect();
-        store
-            .insert(ALLOWED_IPS, JsonValue::Array(updated))
-            .map_err(AllowedIpError::ConfigOwned)?;
+    edit_allowed_ip(state, ip, caller, RuntimeEdit::Delete).await
+}
+
+// add's guards are the source's: a DB before the duplicate check, and storage after the runtime append; delete has neither
+async fn edit_allowed_ip(
+    state: &AllowedIpState,
+    ip: &str,
+    caller: &CallerIdentity,
+    edit: RuntimeEdit,
+) -> Result<(), AllowedIpError> {
+    if edit == RuntimeEdit::Add && !state.database_connected {
+        return Err(AllowedIpError::Internal);
     }
+    edit_runtime(state, ip, edit)?;
+    if edit == RuntimeEdit::Add && !state.store_model_in_db {
+        return Err(AllowedIpError::StorageDisabled);
+    }
+    persist_edit(state, ip, caller, edit).await
+}
+
+// the runtime assignment itself: add refuses an exact duplicate, delete refuses an absent IP and drops every occurrence
+fn edit_runtime(state: &AllowedIpState, ip: &str, edit: RuntimeEdit) -> Result<(), AllowedIpError> {
+    let mut store = state
+        .general_settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let current = runtime_allowed_ips(&store)?;
+    let requested = JsonValue::String(ip.to_owned());
+    let updated: Vec<JsonValue> = match edit {
+        RuntimeEdit::Add => {
+            if current.contains(&requested) {
+                return Err(AllowedIpError::Duplicate);
+            }
+            let mut items = current;
+            items.push(requested);
+            items
+        }
+        RuntimeEdit::Delete => {
+            if !current.contains(&requested) {
+                return Err(AllowedIpError::NotFound);
+            }
+            current
+                .into_iter()
+                .filter(|item| *item != requested)
+                .collect()
+        }
+    };
+    store
+        .insert(ALLOWED_IPS, JsonValue::Array(updated))
+        .map_err(AllowedIpError::ConfigOwned)
+}
+
+// both edits reload the stored config, rewrite the one list and save it before the audit record
+async fn persist_edit(
+    state: &AllowedIpState,
+    ip: &str,
+    caller: &CallerIdentity,
+    edit: RuntimeEdit,
+) -> Result<(), AllowedIpError> {
     let mut config = state
         .overlay
         .reload_config()
         .await
         .map_err(AllowedIpError::ConfigOverlay)?;
-    let (before, after) = remove_persisted(&mut config, ip)?;
+    let (before, after) = edit_persisted(&mut config, ip, edit)?;
     state
         .overlay
         .save_config(config)
         .await
         .map_err(AllowedIpError::ConfigOverlay)?;
-    submit_audit(state, AuditAction::Deleted, &before, &after, caller);
+    let action = match edit {
+        RuntimeEdit::Add => AuditAction::Updated,
+        RuntimeEdit::Delete => AuditAction::Deleted,
+    };
+    submit_audit(state, action, &before, &after, caller);
     Ok(())
 }
 
@@ -148,32 +166,27 @@ fn persisted_allowed_ips(general: &JsonMap) -> Result<Vec<JsonValue>, AllowedIpE
     }
 }
 
-fn append_persisted(
+// list.remove drops only the first equal value, unlike _store_allowed_ips' tuple comprehension
+fn edit_persisted(
     config: &mut ConfigValues,
     ip: &str,
+    edit: RuntimeEdit,
 ) -> Result<(Vec<JsonValue>, Vec<JsonValue>), AllowedIpError> {
     let general = general_settings_object(config)?;
     let before = persisted_allowed_ips(general)?;
     let mut after = before.clone();
     let requested = JsonValue::String(ip.to_owned());
-    if !after.contains(&requested) {
-        after.push(requested);
-    }
-    general.insert(ALLOWED_IPS.to_owned(), JsonValue::Array(after.clone()));
-    Ok((before, after))
-}
-
-// list.remove removes only the first equal value, unlike _store_allowed_ips' tuple comprehension
-fn remove_persisted(
-    config: &mut ConfigValues,
-    ip: &str,
-) -> Result<(Vec<JsonValue>, Vec<JsonValue>), AllowedIpError> {
-    let general = general_settings_object(config)?;
-    let before = persisted_allowed_ips(general)?;
-    let mut after = before.clone();
-    let requested = JsonValue::String(ip.to_owned());
-    if let Some(index) = after.iter().position(|item| *item == requested) {
-        after.remove(index);
+    match edit {
+        RuntimeEdit::Add => {
+            if !after.contains(&requested) {
+                after.push(requested);
+            }
+        }
+        RuntimeEdit::Delete => {
+            if let Some(index) = after.iter().position(|item| *item == requested) {
+                after.remove(index);
+            }
+        }
     }
     general.insert(ALLOWED_IPS.to_owned(), JsonValue::Array(after.clone()));
     Ok((before, after))

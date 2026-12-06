@@ -30,6 +30,12 @@ pub(super) struct FakeOverlay {
     pub(super) saved: Mutex<Option<ConfigValues>>,
 }
 
+impl FakeOverlay {
+    fn fail(slot: &Mutex<Option<ConfigOverlayPortError>>, error: ConfigOverlayPortError) {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+    }
+}
+
 #[async_trait]
 impl ConfigOverlayPort for FakeOverlay {
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
@@ -135,11 +141,10 @@ pub(super) fn harness() -> Harness {
 
 impl Harness {
     pub(super) fn with_yaml(self, text: &str) -> Self {
-        let values = config_from_str(text);
         self.store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .load_yaml(values);
+            .load_yaml(config_from_str(text));
         self
     }
 
@@ -173,20 +178,12 @@ impl Harness {
     }
 
     pub(super) fn failing_reload(self, error: ConfigOverlayPortError) -> Self {
-        *self
-            .overlay
-            .reload_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(error);
+        FakeOverlay::fail(&self.overlay.reload_error, error);
         self
     }
 
     pub(super) fn failing_save(self, error: ConfigOverlayPortError) -> Self {
-        *self
-            .overlay
-            .save_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(error);
+        FakeOverlay::fail(&self.overlay.save_error, error);
         self
     }
 
