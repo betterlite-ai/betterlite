@@ -119,6 +119,18 @@ async fn a_non_admin_is_forbidden_with_the_litellm_detail() {
     assert_eq!(body.detail, "Only proxy admins can read /debug/report");
 }
 
+#[test]
+fn the_route_stays_out_of_the_openapi_document() {
+    let inputs = crate::app::edge::openapi::document_inputs("", "test");
+    assert!(!inputs.routes.is_empty());
+    assert!(
+        inputs
+            .routes
+            .iter()
+            .all(|route| route.path != "/debug/report")
+    );
+}
+
 #[tokio::test]
 async fn a_missing_caller_gets_the_authentication_error() {
     let application = routes(&state_for(&config()));

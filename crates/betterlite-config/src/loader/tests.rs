@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::loader::ConfigLoader;
 use crate::types::Config;
@@ -41,6 +42,32 @@ fn the_document_holds_the_top_level_map_and_general_settings() {
             String::from("drop_params"),
             ConfigValue::Bool(true),
         )])))
+    );
+}
+
+#[test]
+fn a_reference_stays_literal_in_the_document_copy() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([(
+            String::from("B4171_MASTER_KEY"),
+            String::from("resolved-master"),
+        )]),
+    }
+    .load("general_settings:\n  master_key: os.environ/B4171_MASTER_KEY\n")
+    .expect("a valid config");
+    assert_eq!(
+        config.document.general_settings.get("master_key"),
+        Some(&ConfigValue::Text(String::from(
+            "os.environ/B4171_MASTER_KEY"
+        )))
+    );
+    assert_eq!(
+        config
+            .general_settings
+            .master_key
+            .as_ref()
+            .map(SecretString::expose_secret),
+        Some("resolved-master")
     );
 }
 
