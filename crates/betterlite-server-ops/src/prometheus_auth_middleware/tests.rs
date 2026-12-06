@@ -111,7 +111,7 @@ fn auth_app(middleware: PrometheusAuthMiddleware) -> Router {
         .layer(from_fn_with_state(middleware, prometheus_auth))
 }
 
-fn echo_body(body: Bytes) -> Vec<u8> {
+async fn echo_body(body: Bytes) -> Vec<u8> {
     body.to_vec()
 }
 
@@ -182,7 +182,7 @@ fn is_metrics_route_matches_the_mount_and_its_children(#[case] path: &str, #[cas
 #[tokio::test]
 async fn prometheus_auth_runs_auth_when_the_setting_is_unset() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware::new(&settings(""), port);
     let response = auth_app(middleware)
         .oneshot(get_request("/metrics"))
@@ -195,7 +195,7 @@ async fn prometheus_auth_runs_auth_when_the_setting_is_unset() {
 #[tokio::test]
 async fn prometheus_auth_runs_auth_when_the_setting_is_true() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware::new(
         &settings("litellm_settings:\n  require_auth_for_metrics_endpoint: true"),
         port,
@@ -211,7 +211,7 @@ async fn prometheus_auth_runs_auth_when_the_setting_is_true() {
 #[tokio::test]
 async fn prometheus_auth_skips_auth_when_the_setting_is_false() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware::new(
         &settings("litellm_settings:\n  require_auth_for_metrics_endpoint: false"),
         port,
@@ -250,7 +250,7 @@ async fn prometheus_auth_answers_401_with_the_error_and_the_hint(#[case] path: &
 #[tokio::test]
 async fn prometheus_auth_leaves_other_routes_alone() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
@@ -266,7 +266,7 @@ async fn prometheus_auth_leaves_other_routes_alone() {
 #[tokio::test]
 async fn prometheus_auth_leaves_a_lookalike_path_alone() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
@@ -283,7 +283,7 @@ async fn prometheus_auth_leaves_a_lookalike_path_alone() {
 #[tokio::test]
 async fn prometheus_auth_treats_a_percent_encoded_path_as_unmatched() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
@@ -302,7 +302,7 @@ async fn prometheus_auth_treats_a_percent_encoded_path_as_unmatched() {
 #[tokio::test]
 async fn prometheus_auth_authenticates_a_request_with_a_query() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
@@ -319,7 +319,7 @@ async fn prometheus_auth_authenticates_a_request_with_a_query() {
 #[tokio::test]
 async fn prometheus_auth_authenticates_a_websocket_upgrade_request() {
     let denying = DenyingAuth::new("the API key is not valid");
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&denying);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<DenyingAuth>::clone(&denying);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
@@ -339,7 +339,7 @@ async fn prometheus_auth_authenticates_a_websocket_upgrade_request() {
 #[tokio::test]
 async fn prometheus_auth_replays_the_body_the_authenticator_read() {
     let replay = ReplayAuth::new();
-    let port: Arc<dyn MetricsAuthenticator> = Arc::clone(&replay);
+    let port: Arc<dyn MetricsAuthenticator> = Arc::<ReplayAuth>::clone(&replay);
     let middleware = PrometheusAuthMiddleware {
         require_auth: true,
         authenticator: port,
