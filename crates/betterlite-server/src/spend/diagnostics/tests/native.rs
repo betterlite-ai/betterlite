@@ -79,13 +79,13 @@ INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_us
 "#;
 
 const VIEW_ROWS_SQL: &str = r#"
+INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user) VALUES
+    ('r1', 'k', 1.0, '2024-01-01 10:00:00', 'alice'),
+    ('r2', 'k', 2.0, '2024-01-01 11:00:00', 'bob');
 CREATE MATERIALIZED VIEW "MonthlyGlobalSpend" AS
     SELECT date_trunc('day', "startTime")::date AS date, SUM(spend) AS spend
     FROM "LiteLLM_SpendLogs"
-    GROUP BY 1;
-INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user) VALUES
-    ('r1', 'k', 1.0, '2024-01-01 10:00:00', 'alice'),
-    ('r2', 'k', 2.0, '2024-01-01 11:00:00', 'bob')
+    GROUP BY 1
 "#;
 
 #[derive(Parser)]
@@ -302,7 +302,7 @@ async fn a_plain_view_is_not_materialized() {
         database(r#"CREATE VIEW "MonthlyGlobalSpend" AS SELECT 1 AS spend"#).await;
     assert_eq!(
         store.monthly_global_spend_relkind().await.unwrap(),
-        Some("r".to_owned())
+        Some("v".to_owned())
     );
 }
 
@@ -347,7 +347,7 @@ fn spend_rows(count: u32) -> String {
         writeln!(
             rows,
             r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, api_key, spend, "startTime", end_user)
-               VALUES ('r{index}', 'k', 1.0, '2024-01-01 10:00:00', 'user{index}')"#
+               VALUES ('r{index}', 'k', 1.0, '2024-01-01 10:00:00', 'user{index}');"#
         )
         .unwrap();
     }
