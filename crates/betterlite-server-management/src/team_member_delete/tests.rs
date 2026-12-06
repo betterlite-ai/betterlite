@@ -23,10 +23,10 @@ async fn delete(
 }
 
 fn rejection(error: MemberDeleteError) -> MemberDeleteRejection {
-    let MemberDeleteError::Rejection(rejection) = &error else {
+    let MemberDeleteError::Rejection(rejection) = error else {
         panic!("expected a rejection, got {error:?}");
     };
-    rejection.clone()
+    rejection
 }
 
 #[tokio::test]

@@ -589,7 +589,7 @@ async fn vanished_team() {
     };
     let input = member_input("team-1", "u1");
     let error = run(&fixture, &vanishing, &input).await.unwrap_err();
-    let MemberDeleteError::Rejection(rejection) = &error else {
+    let MemberDeleteError::Rejection(rejection) = error else {
         panic!("a vanished team is a rejection, got {error:?}");
     };
     assert_eq!(rejection.to_string(), "Team id=team-1 does not exist in db");
