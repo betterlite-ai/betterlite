@@ -32,6 +32,25 @@ async fn update_settings_merges_the_provided_field() {
 }
 
 #[tokio::test]
+async fn update_settings_accepts_an_api_key_alone() {
+    let fake = FakeCloudZero::with_settings(stored_settings());
+    let reply = call(
+        &fake.state(),
+        put_request(
+            "/cloudzero/settings",
+            Some(admin()),
+            r#"{"api_key": "sk-api-key-only"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let written = fake.written().expect("a write");
+    assert_eq!(written.api_key.expose_secret(), "sk-api-key-only");
+    assert_eq!(written.connection_id, "connection-1");
+    assert_eq!(written.timezone, "UTC");
+}
+
+#[tokio::test]
 async fn update_settings_replaces_every_provided_field() {
     let fake = FakeCloudZero::with_settings(stored_settings());
     let body = r#"{"api_key": "sk-new-key-value", "connection_id": "connection-9", "timezone": "Europe/Paris"}"#;
