@@ -21,9 +21,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_management::model_group_budget::budget::BudgetClock;
-use betterlite_server_management::model_group_budget::errors::{
-    BudgetFailureBody, BudgetRouteError,
-};
+use betterlite_server_management::model_group_budget::errors::BudgetRouteError;
 use betterlite_server_management::model_group_budget::handlers::{
     BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
@@ -148,7 +146,7 @@ async fn set(
     };
     let outcome = set_budget(&database, deps, &access_group, &request, &actor).await;
     match outcome {
-        Ok(body) => Json(body).into_response(),
+        Ok(response) => Json(response).into_response(),
         Err(error) => failure(error),
     }
 }
@@ -162,6 +160,6 @@ fn database_missing() -> BudgetRouteError {
 
 fn failure(error: BudgetRouteError) -> Response {
     let status = error.status();
-    let body: BudgetFailureBody = error.into_body();
+    let body = error.into_body();
     (status, Json(body)).into_response()
 }

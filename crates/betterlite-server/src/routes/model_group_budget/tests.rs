@@ -130,12 +130,12 @@ async fn missing_store_answers_database_not_connected() {
     assert_eq!(delete.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text_of(delete).await, DATABASE_MISSING);
 
-    let put = set(
+    let put = Box::pin(set(
         State(route_state(None)),
         Some(caller()),
         Path(GROUP.to_owned()),
         Bytes::from_static(br#"{"max_budget": 5}"#),
-    )
+    ))
     .await;
     assert_eq!(put.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text_of(put).await, DATABASE_MISSING);
@@ -196,8 +196,8 @@ async fn read_and_delete_reach_their_own_queries() {
         client
             .batch_execute(&format!("{GROUP_DEPLOYMENT}{SEEDED_BUDGET}{SEEDED_LINK}"))
             .await
-            .expect("the seeded rows");
-    }
+            .expect("the seeded rows")
+    };
     let read = read_or_delete(
         State(Arc::clone(&state)),
         Some(caller()),

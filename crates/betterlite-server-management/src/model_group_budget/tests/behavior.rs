@@ -61,10 +61,10 @@ fn assert_internal(error: BudgetRouteError) {
     }
 }
 
-fn deps<'a, Cache>(
-    fixture: &'a super::support::Fixture,
-    cache: &'a Cache,
-) -> BudgetWriteDeps<'a, ScriptedDatabase, Cache> {
+fn deps<'fixture, Cache>(
+    fixture: &'fixture super::support::Fixture,
+    cache: &'fixture Cache,
+) -> BudgetWriteDeps<'fixture, ScriptedDatabase, Cache> {
     BudgetWriteDeps {
         writes: &fixture.database,
         cache,
@@ -72,12 +72,15 @@ fn deps<'a, Cache>(
     }
 }
 
-async fn set_with<Cache: ModelAccessGroupCache>(
+async fn set_with<Cache>(
     fixture: &super::support::Fixture,
     cache: &Cache,
     request: &AccessGroupBudgetRequest,
     caller: &BudgetActor<'_>,
-) -> Result<AccessGroupBudgetResponse, BudgetRouteError> {
+) -> Result<AccessGroupBudgetResponse, BudgetRouteError>
+where
+    Cache: ModelAccessGroupCache,
+{
     set_budget(
         &fixture.database,
         deps(fixture, cache),

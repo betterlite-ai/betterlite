@@ -49,7 +49,7 @@ struct Call {
     caller: Caller,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Method {
     Get,
