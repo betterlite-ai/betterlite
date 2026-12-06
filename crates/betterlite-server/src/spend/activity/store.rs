@@ -1,4 +1,3 @@
-use std::str::FromStr as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -131,15 +130,18 @@ async fn query<T: RowDecode>(
     Ok(Some(decoded))
 }
 
-// Postgres prints tiny double sums in exponent notation, which Decimal::from_str refuses
+// Postgres prints tiny double sums in exponent notation; read those with the strict scientific parser
+fn parse_spend(text: &str) -> Result<Decimal, rust_decimal::Error> {
+    if text.contains(['e', 'E']) {
+        Decimal::from_scientific(text)
+    } else {
+        text.parse::<Decimal>()
+    }
+}
+
 fn spend(row: &tokio_postgres::Row) -> Result<Decimal, ActivityStoreError> {
     let text: String = row.try_get("spend_text").map_err(backend)?;
-    let parsed = if text.contains(['e', 'E']) {
-        Decimal::from_scientific(&text)
-    } else {
-        Decimal::from_str(&text)
-    };
-    parsed.map_err(|source| ActivityStoreError::Spend {
+    parse_spend(&text).map_err(|source| ActivityStoreError::Spend {
         column: "spend_text",
         source,
     })
