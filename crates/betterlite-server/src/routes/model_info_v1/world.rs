@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::sections::model_info_v1::Deployment;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment};
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
@@ -34,13 +35,19 @@ pub(super) struct World {
 impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         let config = &state.config;
-        let rows: Vec<JsonObject> = config.model_list.iter().filter_map(config_row).collect();
+        let settings = &config.sections.model_info_v1;
+        let rows: Vec<JsonObject> = config
+            .model_list
+            .iter()
+            .zip(&settings.deployments)
+            .filter_map(|(deployment, section)| config_row(deployment, section))
+            .collect();
         let configured = &config.sections.deployment_catalog.model_group_alias;
         Self {
             state: Arc::clone(state),
             aliases: alias_rows(&rows, configured),
             alias_map: alias::from_config(configured),
-            infer_model_from_keys: config.sections.model_info_v1.infer_model_from_keys,
+            infer_model_from_keys: settings.infer_model_from_keys,
             registry: ModelRegistry::default(),
             store: crate::app::spend::cli_writer_store(state),
             availability: Availability::default(),
@@ -81,8 +88,11 @@ impl World {
 }
 
 // Deployment.__init__ over one config row; the typed section keeps the fields the proxy reads.
-fn config_row(deployment: &ModelDeployment) -> Option<JsonObject> {
-    let params = config_params(&deployment.litellm_params);
+fn config_row(deployment: &ModelDeployment, section: &Deployment) -> Option<JsonObject> {
+    let params = config_params(
+        &deployment.litellm_params,
+        section.litellm_credential_name.as_deref(),
+    );
     let mut info = JsonObject::new();
     if let Some(id) = &deployment.model_info.id {
         info.insert("id".to_owned(), Json::Text(id.clone()));
@@ -112,7 +122,7 @@ fn config_row(deployment: &ModelDeployment) -> Option<JsonObject> {
     Some(spec.to_json())
 }
 
-fn config_params(params: &LiteLlmParams) -> JsonObject {
+fn config_params(params: &LiteLlmParams, credential_name: Option<&str>) -> JsonObject {
     let mut fields = JsonObject::new();
     if let Some(model) = &params.model {
         fields.insert("model".to_owned(), Json::Text(model.clone()));
@@ -143,6 +153,12 @@ fn config_params(params: &LiteLlmParams) -> JsonObject {
     }
     if let Some(weight) = params.weight {
         insert_number(&mut fields, "weight", Some(Number::from(weight)));
+    }
+    if let Some(name) = credential_name {
+        fields.insert(
+            "litellm_credential_name".to_owned(),
+            Json::Text(name.to_owned()),
+        );
     }
     fields
 }

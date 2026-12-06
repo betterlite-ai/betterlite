@@ -23,4 +23,12 @@ deviations:
       betterlite has no CLI user-model source in its server state; the branch is exercised
       through the management pipeline tests instead.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16122-L16140
+  - what: >-
+      A litellm_credential_name that names an unset environment variable fails the config load,
+      while LiteLLM resolves it to None and lists the deployment with no credential name.
+    why: >-
+      One shared reader resolves every os.environ reference in betterlite's config layer and
+      rejects a missing variable by name; keeping that rule here avoids a reference that
+      silently disappears.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L344
 kept_bugs: []

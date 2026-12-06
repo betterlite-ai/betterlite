@@ -26,7 +26,7 @@ use crate::state::ServerState;
 const CONFIG: &str = "
 model_list:
   - model_name: first
-    litellm_params: {model: openai/gpt-4o, api_key: sk-first, timeout: 30, ssl_verify: false}
+    litellm_params: {model: openai/gpt-4o, api_key: sk-first, timeout: 30, ssl_verify: false, litellm_credential_name: cred-a}
     model_info: {id: id-first, access_groups: [group-a]}
   - model_name: second
     litellm_params: {model: openai/gpt-4o-mini, api_key: sk-second}
@@ -142,6 +142,27 @@ async fn model_info_answers_both_paths(#[case] path: &str) {
 }
 
 #[tokio::test]
+async fn listing_keeps_the_credential_name() {
+    let state = state_of(CONFIG);
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), "/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    let Json::Object(fields) = &body else {
+        panic!("object body");
+    };
+    let Some(Json::List(rows)) = fields.get("data") else {
+        panic!("data list");
+    };
+    let Some(Json::Object(first)) = rows.first() else {
+        panic!("first row");
+    };
+    let Some(Json::Object(params)) = first.get("litellm_params") else {
+        panic!("litellm_params object");
+    };
+    assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
+}
+
+#[tokio::test]
 async fn model_info_answers_one_id_and_a_missing_id() {
     let state = state_of(CONFIG);
     let master = master_caller();
@@ -179,6 +200,7 @@ fn world_rows_carry_config_params_and_aliases() {
     assert_eq!(world.rows.len(), 2);
     let mut params = JsonObject::new();
     params.insert("model".to_owned(), text("openai/gpt-4o"));
+    params.insert("litellm_credential_name".to_owned(), text("cred-a"));
     params.insert("ssl_verify".to_owned(), Json::Bool(false));
     params.insert(
         "timeout".to_owned(),
