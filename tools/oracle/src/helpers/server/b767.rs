@@ -47,32 +47,50 @@ impl Helper for Op {
     }
 }
 
-async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
-    let role =
-        UserRole::from_str(&call.caller.user_role).map_err(|error| failure(error.to_string()))?;
-    let caller = caller_context(&call.caller.user_id, role);
-    let store = call.rows.as_ref().map(|rows| {
+fn seeded_store(call: &Call) -> Option<Arc<ScriptedStore>> {
+    call.rows.as_ref().map(|rows| {
         Arc::new(ScriptedStore::with_rows(
             rows.iter().map(mapping_row).collect(),
         ))
-    });
-    if let Some(name) = &call.failure {
-        let operation = operation(name)?;
-        let kind = failure_kind(call.failure_kind.as_deref())?;
-        let Some(store) = store.as_ref() else {
-            return Err(failure("a store failure needs seeded rows".to_owned()));
-        };
-        store.set_failing_with(operation, kind);
-    }
-    let cache = if call.cache_failure {
+    })
+}
+
+fn refuse_with_failure(call: &Call, store: Option<&ScriptedStore>) -> Result<(), Box<HelperError>> {
+    let Some(name) = &call.failure else {
+        return Ok(());
+    };
+    let operation = operation(name)?;
+    let kind = failure_kind(call.failure_kind.as_deref())?;
+    let Some(scripted) = store else {
+        return Err(failure("a store failure needs seeded rows".to_owned()));
+    };
+    scripted.set_failing_with(operation, kind);
+    Ok(())
+}
+
+fn recording_cache(call: &Call) -> Arc<RecordingCache> {
+    let recorder = if call.cache_failure {
         RecordingCache::failing()
     } else {
         RecordingCache::new()
     };
-    let cache = Arc::new(cache);
+    Arc::new(recorder)
+}
+
+fn caller_for(call: &Call) -> Result<AuthContext, Box<HelperError>> {
+    let role =
+        UserRole::from_str(&call.caller.user_role).map_err(|error| failure(error.to_string()))?;
+    caller_context(&call.caller.user_id, role).map_err(|error| failure(error.to_string()))
+}
+
+async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
+    let caller = caller_for(call)?;
+    let store = seeded_store(call);
+    refuse_with_failure(call, store.as_deref())?;
+    let cache = recording_cache(call);
     let store_port: Option<Arc<dyn JwtMappingStore>> = store
         .as_ref()
-        .map(|store| -> Arc<dyn JwtMappingStore> { Arc::clone(store) });
+        .map(|seeded| -> Arc<dyn JwtMappingStore> { Arc::clone(seeded) });
     let cache_port: Arc<dyn JwtMappingCache> = Arc::clone(&cache);
     let state = JwtMappingState {
         store: store_port,
@@ -89,11 +107,11 @@ async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
         .map_err(|error| failure(error.to_string()))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?;
     let database = match store.as_ref() {
-        Some(store) => snapshot(&store.rows()),
+        Some(seeded) => snapshot(&seeded.rows()),
         None => Value::Null,
     };
     let calls = match store.as_ref() {
-        Some(store) => store.events(),
+        Some(seeded) => seeded.events(),
         None => Vec::new(),
     };
     let evictions: Vec<String> = cache.calls().into_iter().flatten().collect();

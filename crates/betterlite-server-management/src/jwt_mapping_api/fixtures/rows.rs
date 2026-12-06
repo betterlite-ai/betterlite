@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_auth::auth_identity::records::CredentialRef;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
@@ -11,12 +11,14 @@ use chrono::{DateTime, TimeZone as _, Utc};
 
 use super::super::types::JwtMappingRow;
 
+#[must_use]
 pub fn fixed_time(hour: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 1, hour, 0, 0)
         .single()
-        .expect("a valid timestamp")
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
+#[must_use]
 pub fn mapping_row(id: &str, claim_name: &str, claim_value: &str) -> JwtMappingRow {
     JwtMappingRow {
         id: id.to_owned(),
@@ -33,15 +35,7 @@ pub fn mapping_row(id: &str, claim_name: &str, claim_value: &str) -> JwtMappingR
     }
 }
 
-pub fn caller(user_id: &str, role: UserRole) -> UserAPIKeyAuth {
-    caller_context(user_id, role)
-        .principal
-        .source_key
-        .0
-        .expect("the fixture key")
-}
-
-pub fn caller_context(user_id: &str, role: UserRole) -> AuthContext {
+pub fn caller(user_id: &str, role: UserRole) -> Result<UserAPIKeyAuth, AuthError> {
     let fields = BTreeMap::from([
         (
             "api_key".to_owned(),
@@ -50,7 +44,11 @@ pub fn caller_context(user_id: &str, role: UserRole) -> AuthContext {
         ("user_id".to_owned(), JsonData::String(user_id.to_owned())),
         ("user_role".to_owned(), JsonData::String(role.to_string())),
     ]);
-    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("a valid caller");
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields))
+}
+
+pub fn caller_context(user_id: &str, role: UserRole) -> Result<AuthContext, AuthError> {
+    let auth = caller(user_id, role)?;
     let projection = Projection {
         auth_method: AuthMethod::ApiKey,
         issuer: None,
@@ -62,7 +60,7 @@ pub fn caller_context(user_id: &str, role: UserRole) -> AuthContext {
         }),
         network: None,
     };
-    AuthContext {
+    Ok(AuthContext {
         principal: principal_from_key(&auth, projection),
-    }
+    })
 }

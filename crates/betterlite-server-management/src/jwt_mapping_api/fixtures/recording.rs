@@ -15,6 +15,7 @@ pub struct RecordingCache {
 }
 
 impl RecordingCache {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(CacheState {
@@ -24,12 +25,14 @@ impl RecordingCache {
         }
     }
 
+    #[must_use]
     pub fn failing() -> Self {
         let cache = Self::new();
         lock(&cache.state).failing = true;
         cache
     }
 
+    #[must_use]
     pub fn calls(&self) -> Vec<Vec<String>> {
         lock(&self.state).calls.clone()
     }

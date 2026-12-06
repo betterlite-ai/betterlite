@@ -22,11 +22,11 @@ use crate::jwt_mapping_api::types::{
 };
 
 pub(super) fn admin() -> UserAPIKeyAuth {
-    caller("default_user_id", UserRole::ProxyAdmin)
+    caller("default_user_id", UserRole::ProxyAdmin).expect("the admin caller")
 }
 
 pub(super) fn admin_context() -> AuthContext {
-    caller_context("default_user_id", UserRole::ProxyAdmin)
+    caller_context("default_user_id", UserRole::ProxyAdmin).expect("the admin context")
 }
 
 pub(super) fn state_for(
@@ -34,9 +34,9 @@ pub(super) fn state_for(
     cache: Option<Arc<RecordingCache>>,
 ) -> JwtMappingState {
     let store_port: Option<Arc<dyn JwtMappingStore>> =
-        store.map(|store| -> Arc<dyn JwtMappingStore> { store });
+        store.map(|handle| -> Arc<dyn JwtMappingStore> { handle });
     let cache_port: Option<Arc<dyn JwtMappingCache>> =
-        cache.map(|cache| -> Arc<dyn JwtMappingCache> { cache });
+        cache.map(|handle| -> Arc<dyn JwtMappingCache> { handle });
     JwtMappingState {
         store: store_port,
         cache: cache_port,
@@ -126,6 +126,6 @@ pub(super) async fn ask(
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body");
-    let body = serde_json::from_slice(&bytes).expect("a JSON response");
-    (status, body)
+    let json = serde_json::from_slice(&bytes).expect("a JSON response");
+    (status, json)
 }

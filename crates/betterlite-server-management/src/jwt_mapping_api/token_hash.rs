@@ -41,8 +41,8 @@ pub fn token_hash_for_create(
     token: Option<&str>,
 ) -> Result<String, JwtMappingFailure> {
     match (key, token) {
-        (Some(key), None) => Ok(hash_token(key)),
-        (None, Some(token)) => validated_token_hash(token),
+        (Some(plaintext), None) => Ok(hash_token(plaintext)),
+        (None, Some(hash)) => validated_token_hash(hash),
         (Some(_), Some(_)) | (None, None) => Err(refusal(EXACTLY_ONE_IDENTIFIER)),
     }
 }
@@ -54,11 +54,11 @@ pub fn token_hash_for_update(
     if key.is_some() && token.is_some() {
         return Err(refusal(AT_MOST_ONE_IDENTIFIER));
     }
-    if let Some(token) = token {
-        return Ok(Some(validated_token_hash(token)?));
+    if let Some(hash) = token {
+        return Ok(Some(validated_token_hash(hash)?));
     }
-    if let Some(key) = key {
-        return Ok(Some(hash_token(key)));
+    if let Some(plaintext) = key {
+        return Ok(Some(hash_token(plaintext)));
     }
     Ok(None)
 }

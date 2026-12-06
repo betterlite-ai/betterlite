@@ -30,24 +30,24 @@ async fn update_unset_vs_null() {
         Some("default_user_id")
     );
 
-    let mut request = update_request("m1");
-    request.description = Some(None);
-    let response = update_mapping(&state, &admin(), &request)
+    let mut null_description = update_request("m1");
+    null_description.description = Some(None);
+    let nulled_response = update_mapping(&state, &admin(), &null_description)
         .await
         .expect("the explicit null clears the description");
-    assert_eq!(response.description, None);
+    assert_eq!(nulled_response.description, None);
 
-    let mut request = update_request("m1");
-    request.jwt_issuer = Some(Some(String::new()));
-    let response = update_mapping(&state, &admin(), &request)
+    let mut empty_issuer = update_request("m1");
+    empty_issuer.jwt_issuer = Some(Some(String::new()));
+    let global_response = update_mapping(&state, &admin(), &empty_issuer)
         .await
         .expect("the empty issuer is stored as the global scope");
-    assert_eq!(response.jwt_issuer, None);
+    assert_eq!(global_response.jwt_issuer, None);
     assert_eq!(store.rows()[0].jwt_issuer, "");
 
-    let mut request = update_request("m1");
-    request.is_active = Some(None);
-    let failure = update_mapping(&state, &admin(), &request)
+    let mut null_active = update_request("m1");
+    null_active.is_active = Some(None);
+    let failure = update_mapping(&state, &admin(), &null_active)
         .await
         .expect_err("a null is_active reaches the not-null column");
     assert_eq!(failure.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -59,71 +59,80 @@ async fn update_unset_vs_null() {
 async fn identifier_rules() {
     let store = Arc::new(ScriptedStore::new());
     let state = state_for(Some(store), None);
-    let mut request = create_request("sub", "u1");
-    request.key = Some("sk-a".to_owned());
-    request.token = Some("a".repeat(64));
-    let failure = create_mapping(&state, &admin(), &request)
+    let mut both_create = create_request("sub", "u1");
+    both_create.key = Some("sk-a".to_owned());
+    both_create.token = Some("a".repeat(64));
+    let both_create_failure = create_mapping(&state, &admin(), &both_create)
         .await
         .expect_err("both identifiers are refused");
-    assert_eq!(failure.status, StatusCode::BAD_REQUEST);
-    assert_eq!(failure.detail, EXACTLY_ONE_IDENTIFIER);
+    assert_eq!(both_create_failure.status, StatusCode::BAD_REQUEST);
+    assert_eq!(both_create_failure.detail, EXACTLY_ONE_IDENTIFIER);
 
-    let failure = create_mapping(&state, &admin(), &create_request("sub", "u1"))
+    let missing_create_failure = create_mapping(&state, &admin(), &create_request("sub", "u1"))
         .await
         .expect_err("no identifier is refused");
-    assert_eq!(failure.detail, EXACTLY_ONE_IDENTIFIER);
+    assert_eq!(missing_create_failure.detail, EXACTLY_ONE_IDENTIFIER);
 
-    let mut request = create_request("sub", "u1");
-    request.token = Some("A".repeat(64));
-    let failure = create_mapping(&state, &admin(), &request)
+    let mut uppercase_create = create_request("sub", "u1");
+    uppercase_create.token = Some("A".repeat(64));
+    let uppercase_failure = create_mapping(&state, &admin(), &uppercase_create)
         .await
         .expect_err("an uppercase hash is refused");
-    assert_eq!(failure.status, StatusCode::BAD_REQUEST);
-    assert_eq!(failure.detail, TOKEN_HASH_DETAIL);
+    assert_eq!(uppercase_failure.status, StatusCode::BAD_REQUEST);
+    assert_eq!(uppercase_failure.detail, TOKEN_HASH_DETAIL);
 
-    let mut request = create_request("sub", "u1");
-    request.token = Some("a".repeat(63));
-    let failure = create_mapping(&state, &admin(), &request)
+    let mut short_create = create_request("sub", "u1");
+    short_create.token = Some("a".repeat(63));
+    let short_failure = create_mapping(&state, &admin(), &short_create)
         .await
         .expect_err("a short hash is refused");
-    assert_eq!(failure.detail, TOKEN_HASH_DETAIL);
+    assert_eq!(short_failure.detail, TOKEN_HASH_DETAIL);
+}
 
-    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+#[tokio::test]
+async fn update_identifier_rules() {
+    let update_store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
         "m1", "sub", "u1",
     )]));
-    let state = state_for(Some(store.clone()), None);
-    let mut request = update_request("m1");
-    request.key = Some("sk-a".to_owned());
-    request.token = Some("a".repeat(64));
-    let failure = update_mapping(&state, &admin(), &request)
+    let update_state = state_for(Some(update_store.clone()), None);
+    let mut both_update = update_request("m1");
+    both_update.key = Some("sk-a".to_owned());
+    both_update.token = Some("a".repeat(64));
+    let both_update_failure = update_mapping(&update_state, &admin(), &both_update)
         .await
         .expect_err("both identifiers are refused");
-    assert_eq!(failure.status, StatusCode::BAD_REQUEST);
-    assert_eq!(failure.detail, AT_MOST_ONE_IDENTIFIER);
-    assert!(store.events().is_empty());
+    assert_eq!(both_update_failure.status, StatusCode::BAD_REQUEST);
+    assert_eq!(both_update_failure.detail, AT_MOST_ONE_IDENTIFIER);
+    assert!(update_store.events().is_empty());
 
-    let mut request = update_request("m1");
-    request.token = Some("g".repeat(64));
-    let failure = update_mapping(&state, &admin(), &request)
+    let mut non_hex_update = update_request("m1");
+    non_hex_update.token = Some("g".repeat(64));
+    let non_hex_failure = update_mapping(&update_state, &admin(), &non_hex_update)
         .await
         .expect_err("a non-hex hash is refused");
-    assert_eq!(failure.detail, TOKEN_HASH_DETAIL);
+    assert_eq!(non_hex_failure.detail, TOKEN_HASH_DETAIL);
 
-    let mut request = update_request("m1");
-    request.key = Some("sk-new".to_owned());
-    let response = update_mapping(&state, &admin(), &request)
+    let mut new_key_update = update_request("m1");
+    new_key_update.key = Some("sk-new".to_owned());
+    let new_key_response = update_mapping(&update_state, &admin(), &new_key_update)
         .await
         .expect("a plaintext key is hashed once");
-    assert_eq!(response.id, "m1");
-    assert_eq!(store.rows()[0].token, hash_token("sk-new"));
+    assert_eq!(new_key_response.id, "m1");
+    assert_eq!(update_store.rows()[0].token, hash_token("sk-new"));
+}
 
+#[tokio::test]
+async fn database_check_precedes_identifier_check() {
     let no_database = state_for(None, None);
-    let mut request = create_request("sub", "u1");
-    request.key = Some("sk-a".to_owned());
-    request.token = Some("a".repeat(64));
-    let failure = create_mapping(&no_database, &admin(), &request)
+    let mut no_database_create = create_request("sub", "u1");
+    no_database_create.key = Some("sk-a".to_owned());
+    no_database_create.token = Some("a".repeat(64));
+    let no_database_failure = create_mapping(&no_database, &admin(), &no_database_create)
         .await
         .expect_err("the database check precedes the identifier check");
-    assert_eq!(failure.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(failure.detail, DATABASE_MISSING);
+    assert_eq!(
+        no_database_failure.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(no_database_failure.detail, DATABASE_MISSING);
 }

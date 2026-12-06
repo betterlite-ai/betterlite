@@ -17,8 +17,9 @@ async fn http_routes_return_redacted_json() {
     let store = Arc::new(ScriptedStore::new());
     let context = admin_context();
     let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext", "jwt_issuer": "https://issuer.example", "description": "a mapping"}"#;
-    let (status, created) = ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
-    assert_eq!(status, StatusCode::OK);
+    let (created_status, created) =
+        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    assert_eq!(created_status, StatusCode::OK);
     assert_eq!(fields(&created).len(), 10);
     assert!(!fields(&created).contains_key("token"));
     assert!(!fields(&created).contains_key("token_hash"));
@@ -26,17 +27,16 @@ async fn http_routes_return_redacted_json() {
     assert_eq!(text_field(&created, "jwt_issuer"), "https://issuer.example");
     assert_eq!(text_field(&created, "description"), "a mapping");
     assert_eq!(text_field(&created, "created_by"), "default_user_id");
-    let id = text_field(&created, "id").to_owned();
 
-    let (status, listed) = ask(
-        Some(store.clone()),
+    let (listed_status, listed) = ask(
+        Some(store),
         &context,
         "GET",
         &format!("{LIST_PATH}?page=1&size=50"),
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_status, StatusCode::OK);
     assert_eq!(int_field(&listed, "total_count"), 1);
     assert_eq!(int_field(&listed, "current_page"), 1);
     assert_eq!(int_field(&listed, "total_pages"), 1);
@@ -45,8 +45,19 @@ async fn http_routes_return_redacted_json() {
     };
     assert_eq!(mappings.len(), 1);
     assert!(!fields(&mappings[0]).contains_key("token"));
+}
 
-    let (status, info) = ask(
+#[tokio::test]
+async fn http_routes_read_and_update() {
+    let store = Arc::new(ScriptedStore::new());
+    let context = admin_context();
+    let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext"}"#;
+    let (created_status, created) =
+        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    assert_eq!(created_status, StatusCode::OK);
+    let id = text_field(&created, "id").to_owned();
+
+    let (info_status, info) = ask(
         Some(store.clone()),
         &context,
         "GET",
@@ -54,22 +65,32 @@ async fn http_routes_return_redacted_json() {
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info_status, StatusCode::OK);
     assert_eq!(text_field(&info, "id"), id);
 
-    let (status, updated) = ask(
-        Some(store.clone()),
+    let (updated_status, updated) = ask(
+        Some(store),
         &context,
         "POST",
         UPDATE_PATH,
         &format!(r#"{{"id": "{id}", "description": "changed"}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_status, StatusCode::OK);
     assert_eq!(text_field(&updated, "description"), "changed");
     assert_eq!(text_field(&updated, "updated_by"), "default_user_id");
+}
 
-    let (status, deleted) = ask(
+#[tokio::test]
+async fn http_routes_delete() {
+    let store = Arc::new(ScriptedStore::new());
+    let context = admin_context();
+    let body = r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-plaintext"}"#;
+    let (created_status, created) =
+        ask(Some(store.clone()), &context, "POST", CREATE_PATH, body).await;
+    assert_eq!(created_status, StatusCode::OK);
+    let id = text_field(&created, "id").to_owned();
+    let (deleted_status, deleted) = ask(
         Some(store),
         &context,
         "POST",
@@ -77,7 +98,7 @@ async fn http_routes_return_redacted_json() {
         &format!(r#"{{"id": "{id}"}}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted_status, StatusCode::OK);
     assert_eq!(text_field(&deleted, "status"), "success");
 }
 
@@ -102,22 +123,26 @@ async fn http_validation_and_permission_errors() {
         "m1", "sub", "u1",
     )]));
     let context = admin_context();
-    let (status, _) = ask(Some(store.clone()), &context, "GET", INFO_PATH, "").await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, body) = ask(
+    let (missing_info_status, _) = ask(Some(store.clone()), &context, "GET", INFO_PATH, "").await;
+    assert_eq!(missing_info_status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (forbidden_status, forbidden_body) = ask(
         Some(store.clone()),
-        &caller_context("ordinary", UserRole::InternalUser),
+        &caller_context("ordinary", UserRole::InternalUser).expect("the ordinary caller"),
         "POST",
         CREATE_PATH,
         r#"{"jwt_claim_name": "sub", "jwt_claim_value": "user-2", "key": "sk-ordinary"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(text_field(&body, "detail"), CREATE_FORBIDDEN);
-    let (status, body) = ask(None, &context, "POST", DELETE_PATH, r#"{"id": "m1"}"#).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(text_field(&body, "detail"), DATABASE_MISSING);
-    let (status, body) = ask(
+    assert_eq!(forbidden_status, StatusCode::FORBIDDEN);
+    assert_eq!(text_field(&forbidden_body, "detail"), CREATE_FORBIDDEN);
+    let (missing_database_status, missing_database_body) =
+        ask(None, &context, "POST", DELETE_PATH, r#"{"id": "m1"}"#).await;
+    assert_eq!(missing_database_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        text_field(&missing_database_body, "detail"),
+        DATABASE_MISSING
+    );
+    let (missing_row_status, missing_row_body) = ask(
         Some(store),
         &context,
         "POST",
@@ -125,6 +150,6 @@ async fn http_validation_and_permission_errors() {
         r#"{"id": "missing", "description": "x"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(text_field(&body, "detail"), MAPPING_NOT_FOUND);
+    assert_eq!(missing_row_status, StatusCode::NOT_FOUND);
+    assert_eq!(text_field(&missing_row_body, "detail"), MAPPING_NOT_FOUND);
 }

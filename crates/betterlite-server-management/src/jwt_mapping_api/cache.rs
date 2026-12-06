@@ -9,6 +9,7 @@ pub trait JwtMappingCache: Send + Sync {
     async fn evict(&self, cache_keys: &[String]) -> Result<(), JwtMappingCacheError>;
 }
 
+#[async_trait::async_trait]
 impl JwtMappingCache for AuthInvalidation {
     async fn evict(&self, cache_keys: &[String]) -> Result<(), JwtMappingCacheError> {
         InvalidationTransport::evict_and_broadcast(self.transport.as_ref(), cache_keys, self).await;

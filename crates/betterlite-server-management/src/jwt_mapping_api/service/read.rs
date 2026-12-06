@@ -37,7 +37,9 @@ pub async fn list_mappings(
     let total_pages = if size <= 0 {
         0
     } else {
-        total_count.div_ceil(size)
+        total_count
+            .saturating_add(size.saturating_sub(1))
+            .saturating_div(size)
     };
     Ok(JwtMappingListResponse {
         mappings,

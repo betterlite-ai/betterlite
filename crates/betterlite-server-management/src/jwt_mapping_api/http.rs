@@ -70,6 +70,7 @@ const SIZE_BOUND: IntBound = IntBound {
     maximum: Some(100),
 };
 
+#[must_use]
 pub fn mount(state: JwtMappingState) -> Router {
     Router::new()
         .route(CREATE_PATH, post(handle))
@@ -109,7 +110,7 @@ fn decode_body(bytes: &[u8]) -> Result<BTreeMap<String, JsonData>, Vec<Validatio
         Ok(TypedValue {
             json: JsonData::Object(fields),
         }) => Ok(fields),
-        Ok(TypedValue { json: _ }) => Err(vec![ValidationIssue {
+        Ok(TypedValue { .. }) | Err(DecodeError::NotAnObject) => Err(vec![ValidationIssue {
             kind: "model_attributes_type",
             loc: vec!["body".to_owned()],
             message: "Input should be a valid dictionary or object to extract fields from"
@@ -120,16 +121,10 @@ fn decode_body(bytes: &[u8]) -> Result<BTreeMap<String, JsonData>, Vec<Validatio
             loc: vec!["body".to_owned()],
             message: error.to_string(),
         }]),
-        Err(DecodeError::Document(error)) => Err(vec![ValidationIssue {
+        Err(DecodeError::Document(document)) => Err(vec![ValidationIssue {
             kind: "json_invalid",
             loc: vec!["body".to_owned()],
-            message: error.to_string(),
-        }]),
-        Err(DecodeError::NotAnObject) => Err(vec![ValidationIssue {
-            kind: "model_attributes_type",
-            loc: vec!["body".to_owned()],
-            message: "Input should be a valid dictionary or object to extract fields from"
-                .to_owned(),
+            message: document.to_string(),
         }]),
     }
 }
@@ -147,10 +142,10 @@ fn caller_auth(context: &AuthContext) -> Result<UserAPIKeyAuth, JwtMappingFailur
 
 fn query_pairs(raw: Option<&str>) -> BTreeMap<String, String> {
     let mut pairs = BTreeMap::new();
-    let Some(raw) = raw else {
+    let Some(text) = raw else {
         return pairs;
     };
-    for (key, value) in form_urlencoded::parse(raw.as_bytes()) {
+    for (key, value) in form_urlencoded::parse(text.as_bytes()) {
         pairs.entry(key.into_owned()).or_insert(value.into_owned());
     }
     pairs
@@ -196,10 +191,10 @@ fn int_param(
 
 fn pagination(pairs: &BTreeMap<String, String>) -> Result<Pagination, Vec<ValidationIssue>> {
     let mut issues = Vec::new();
-    let page = int_param(pairs, &PAGE_BOUND, &mut issues);
-    let size = int_param(pairs, &SIZE_BOUND, &mut issues);
-    match (page, size) {
+    let page_value = int_param(pairs, &PAGE_BOUND, &mut issues);
+    let size_value = int_param(pairs, &SIZE_BOUND, &mut issues);
+    match (page_value, size_value) {
         (Some(page), Some(size)) => Ok(Pagination { page, size }),
-        (Some(_), None) | (None, Some(_)) | (None, None) => Err(issues),
+        (Some(_), None) | (None, _) => Err(issues),
     }
 }

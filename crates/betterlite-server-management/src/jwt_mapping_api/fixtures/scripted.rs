@@ -19,6 +19,7 @@ pub enum Operation {
 }
 
 impl Operation {
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Create => "create",
@@ -64,12 +65,14 @@ pub struct ScriptedStore {
 }
 
 impl ScriptedStore {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(StoreState::default())),
         }
     }
 
+    #[must_use]
     pub fn with_rows(rows: Vec<JwtMappingRow>) -> Self {
         let store = Self::new();
         {
@@ -79,10 +82,12 @@ impl ScriptedStore {
         store
     }
 
+    #[must_use]
     pub fn failing(operation: Operation) -> Self {
         Self::failing_with(operation, FailureKind::Database)
     }
 
+    #[must_use]
     pub fn failing_with(operation: Operation, kind: FailureKind) -> Self {
         let store = Self::new();
         {
@@ -92,10 +97,12 @@ impl ScriptedStore {
         store
     }
 
+    #[must_use]
     pub fn rows(&self) -> Vec<JwtMappingRow> {
         lock(&self.state).rows.clone()
     }
 
+    #[must_use]
     pub fn events(&self) -> Vec<String> {
         lock(&self.state).events.clone()
     }
@@ -141,10 +148,10 @@ impl JwtMappingStore for ScriptedStore {
     async fn create(&self, new: CreateJwtMapping) -> Result<JwtMappingRow, JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::Create) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         let clock = state.clock;
-        state.clock += 1;
+        state.clock = state.clock.saturating_add(1);
         let row = JwtMappingRow {
             id: new.id,
             jwt_issuer: new.jwt_issuer,
@@ -165,7 +172,7 @@ impl JwtMappingStore for ScriptedStore {
     async fn find_unique(&self, id: &str) -> Result<Option<JwtMappingRow>, JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::FindUnique) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         Ok(state.rows.iter().find(|row| row.id == id).cloned())
     }
@@ -177,7 +184,7 @@ impl JwtMappingStore for ScriptedStore {
     ) -> Result<Option<JwtMappingRow>, JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::Update) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         let update_result_missing = state.update_result_missing;
         let Some(row) = state.rows.iter_mut().find(|row| row.id == id) else {
@@ -187,7 +194,7 @@ impl JwtMappingStore for ScriptedStore {
             return Ok(None);
         }
         if change.is_active == Some(None) {
-            return Err(ScriptedStore::failing_error(FailureKind::Database));
+            return Err(Self::failing_error(FailureKind::Database));
         }
         if let Some(issuer) = change.jwt_issuer {
             row.jwt_issuer = issuer;
@@ -209,7 +216,7 @@ impl JwtMappingStore for ScriptedStore {
     async fn delete(&self, id: &str) -> Result<(), JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::Delete) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         state.rows.retain(|row| row.id != id);
         Ok(())
@@ -222,7 +229,7 @@ impl JwtMappingStore for ScriptedStore {
     ) -> Result<Vec<JwtMappingRow>, JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::FindMany) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         let mut rows = state.rows.clone();
         rows.sort_by(|left, right| right.created_at.cmp(&left.created_at));
@@ -234,7 +241,7 @@ impl JwtMappingStore for ScriptedStore {
     async fn count(&self) -> Result<i64, JwtMappingStoreError> {
         let mut state = lock(&self.state);
         if let Some(kind) = fail(&mut state, Operation::Count) {
-            return Err(ScriptedStore::failing_error(kind));
+            return Err(Self::failing_error(kind));
         }
         Ok(i64::try_from(state.rows.len()).unwrap_or(i64::MAX))
     }
