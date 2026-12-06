@@ -1,12 +1,10 @@
 use axum::Json;
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_azure::passthrough::endpoint::{
-    body_model_inference_endpoint, foreign_azure_deployment,
-};
-use betterlite_core::api::request_body::{JsonObject, MediaTypeKind, classify_media_type};
+use betterlite_azure::passthrough::endpoint::foreign_azure_deployment;
+use betterlite_core::api::request_body::JsonObject;
 use serde::Serialize;
 
 use super::{
@@ -14,6 +12,7 @@ use super::{
     body_error_response,
 };
 
+mod body_group;
 mod fallthrough;
 mod managed;
 
@@ -142,7 +141,7 @@ async fn azure_continue(
     key: &UserAPIKeyAuth,
     deps: &AzureMilvusDeps,
 ) -> Response {
-    match relay_azure_body_group(deps, endpoint, request, key).await {
+    match body_group::relay_azure_body_group(deps, endpoint, request, key).await {
         Ok(relayed) => relayed,
         Err(handback) => {
             fallthrough::azure_fallthrough(endpoint, *handback, response, key, deps).await
@@ -269,52 +268,4 @@ fn foreign_deployment(deployment: &str, model: &str) -> Response {
         detail: ForeignDetail { error },
     };
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
-}
-
-async fn relay_azure_body_group(
-    deps: &AzureMilvusDeps,
-    endpoint: &str,
-    mut request: Request,
-    key: &UserAPIKeyAuth,
-) -> Result<Response, Box<Request>> {
-    let Some(router) = deps.router.as_deref() else {
-        return Err(Box::new(request));
-    };
-    if !body_model_inference_endpoint(endpoint) {
-        return Err(Box::new(request));
-    }
-    if classify_media_type(request_content_type(&request)) != MediaTypeKind::Json {
-        return Err(Box::new(request));
-    }
-    let body = match deps.body.request_body(&mut request).await {
-        Ok(body) => body,
-        Err(error) => return Ok(body_error_response(&error)),
-    };
-    let Some(model) = body.get("model").and_then(|value| value.as_str()) else {
-        return Err(Box::new(request));
-    };
-    if !router.uses_router_model(model) {
-        return Err(Box::new(request));
-    }
-    let streaming = router.is_streaming(&body);
-    let relayed = relay_azure_router_model(AzureRelay {
-        deps,
-        router,
-        model,
-        endpoint,
-        request,
-        body: &body,
-        streaming,
-        key,
-    })
-    .await;
-    Ok(relayed)
-}
-
-fn request_content_type(request: &Request) -> &str {
-    request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
 }
