@@ -192,7 +192,7 @@ pitfalls:
   - The case path's statements come from pinned_schema::statements alone, in manifest order; appending BASELINE or daily_usage::SCHEMA changes the template digest, so a plain case seed would stop sharing the dashboard seed's template.
   - "LiteLLM builds LiteLLM_VerificationTokenView at boot from t.tpd_limit, and only the pinned LiteLLM_TeamTable has that column, so the runner tests needed `dashboard: {logs: []}` for seeded keys until now."
   - fill_seeded_key_models in tools/oracle/src/runner/fixtures.rs still has to run, because LiteLLM_VerificationToken.models has no default in either schema.
-  - provision_pinned_sync builds its own current-thread runtime, so its tests are plain `#[test]` functions, and a `#[tokio::test]` around it panics on the nested runtime.
+  - provision_pinned_sync and fixtures::http_scenarios::apply_setup each build their own current-thread runtime, so tests that call them are plain `#[test]` functions, and a `#[tokio::test]` around either panics on the nested runtime.
   - tools/oracle/src/http/postgres/tests.rs has 994 lines against the 1000-line test file limit, so the new oracle test goes in tests/pinned_schema.rs.
   - Bind soft_budget the way max_budget is bound, from a Decimal through $n::numeric::float8, so no f64 enters the fixture.
 review_level: standard
