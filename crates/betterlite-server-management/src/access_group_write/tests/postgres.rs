@@ -11,11 +11,13 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use super::postgres_support::TestDatabase;
+use crate::access_group_read::database::AccessGroupReadDatabase as _;
 use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
 use crate::access_group_read::protocols::records::{AccessGroupRecord, AgentRecord};
 use crate::access_group_read::protocols::tables::{
     AccessGroupTable as _, AccessGroupTx as _, AgentTable as _, KeyTable as _, TeamTable as _,
+    TeamWhere,
 };
 use crate::access_group_read::types::{AccessGroupCreateRequest, AccessGroupUpdateRequest};
 use crate::access_group_write::database::{
@@ -327,6 +329,25 @@ pub(crate) async fn pinned_rows(database: &TestDatabase) {
     let tables = PgAccessGroupTables { client: &client };
     assert_created(&tables, &created).await;
 
+    let listed = write
+        .list_newest_first()
+        .await
+        .expect("the list query runs");
+    assert_eq!(listed, vec![created.clone()]);
+    let found = write
+        .find_by_id(&created.access_group_id)
+        .await
+        .expect("the id query runs");
+    assert_eq!(found, Some(created.clone()));
+    let carrying = TeamWhere::CarryingAny(vec![created.access_group_id.clone()]);
+    let teams = write
+        .find_teams(&carrying)
+        .await
+        .expect("the team query runs");
+    let mut team_ids: Vec<&str> = teams.iter().map(|team| team.team_id.as_str()).collect();
+    team_ids.sort_unstable();
+    assert_eq!(team_ids, vec!["t1", "t2"]);
+
     let update = touching_update();
     reset_timestamp(database, &created.access_group_id).await;
     apply_update(&write, &tables, &created, &update).await;
@@ -439,6 +460,19 @@ async fn apply_update<C: GenericClient + Sync>(
     assert_eq!(updated.updated_by.as_deref(), Some("editor"));
     assert_eq!(updated.created_at, created.created_at);
     assert!(updated.updated_at > seeded_at());
+    assert_eq!(
+        write.effects.calls(),
+        vec![
+            "cache_group",
+            "team_caches:add",
+            "key_caches:add",
+            "cache_group",
+            "team_caches:add",
+            "team_caches:remove",
+            "key_caches:add",
+            "key_caches:remove",
+        ]
+    );
     assert_eq!(
         stored_group(tables, &created.access_group_id).await,
         Some(updated.clone())

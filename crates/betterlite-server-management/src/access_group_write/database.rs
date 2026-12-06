@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use betterlite_db::postgres_store::session::PostgresStore;
 
-use crate::access_group_read::database::AccessGroupReadDatabase;
+use crate::access_group_read::database::{AccessGroupReadDatabase, PostgresAccessGroupRead};
 use crate::access_group_read::protocols::error::AccessGroupStoreError;
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
 use crate::access_group_read::protocols::records::{AccessGroupRecord, TeamRecord};
@@ -206,46 +206,37 @@ where
     }
 }
 
+impl<Effects> PostgresAccessGroupWrite<Effects> {
+    // B821's read implementation already owns the session-plus-query bodies; the write handle reuses it over the same store
+    fn read_store(&self) -> PostgresAccessGroupRead {
+        PostgresAccessGroupRead {
+            store: Arc::clone(&self.store),
+        }
+    }
+}
+
 impl<Effects> AccessGroupReadDatabase for PostgresAccessGroupWrite<Effects>
 where
     Effects: Send + Sync,
 {
     async fn list_newest_first(&self) -> Result<Vec<AccessGroupRecord>, AccessGroupStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(AccessGroupStoreError::Database)?;
-        PgAccessGroupTables { client: &client }
-            .list_newest_first()
-            .await
+        let read = self.read_store();
+        read.list_newest_first().await
     }
 
     async fn find_by_id(
         &self,
         access_group_id: &str,
     ) -> Result<Option<AccessGroupRecord>, AccessGroupStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(AccessGroupStoreError::Database)?;
-        PgAccessGroupTables { client: &client }
-            .find_by_id(access_group_id)
-            .await
+        let read = self.read_store();
+        read.find_by_id(access_group_id).await
     }
 
     async fn find_teams(
         &self,
         filter: &TeamWhere,
     ) -> Result<Vec<TeamRecord>, AccessGroupStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(AccessGroupStoreError::Database)?;
-        PgAccessGroupTables { client: &client }
-            .find_many(filter)
-            .await
+        let read = self.read_store();
+        read.find_teams(filter).await
     }
 }
