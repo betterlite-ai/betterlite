@@ -194,7 +194,7 @@ impl OrgUserLookup for ScenarioAccess {
         Ok(self.user.clone())
     }
 }
-fn access_failure(error: OrgAccessError) -> OrganizationAccessFailure {
+fn access_failure(error: &OrgAccessError) -> OrganizationAccessFailure {
     match error {
         OrgAccessError::Denied => OrganizationAccessFailure::Denied,
         OrgAccessError::DatabaseNotConnected
@@ -209,6 +209,6 @@ impl OrgAccessCheck for ScenarioAccess {
     async fn verify(&self, organization_id: &str) -> Result<(), OrganizationAccessFailure> {
         verify_org_access(organization_id, &self.caller, self)
             .await
-            .map_err(access_failure)
+            .map_err(|error| access_failure(&error))
     }
 }
