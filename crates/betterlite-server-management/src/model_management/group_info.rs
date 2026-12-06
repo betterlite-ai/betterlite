@@ -97,10 +97,11 @@ async fn build_rows(
         let marked = public
             .as_ref()
             .is_some_and(|groups| groups.iter().any(|group| group == &name));
-        rows.push(match metadata {
-            Some(info) => proxy_row(&info, marked),
-            None => default_row(&name, marked),
-        });
+        let Some(info) = metadata else {
+            rows.push(default_row(&name, marked));
+            continue;
+        };
+        rows.push(proxy_row(&info, marked));
     }
     Ok(rows)
 }

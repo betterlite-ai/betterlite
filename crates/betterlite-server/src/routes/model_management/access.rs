@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_server_management::access_group_read::protocols::postgres::PgAccessGroupTables;
+use betterlite_server_management::access_group_read::protocols::records::AccessGroupRecord;
 use betterlite_server_management::access_group_read::protocols::tables::AccessGroupTable as _;
 use betterlite_server_management::model_listing::access::{
     AccessLookups, NotAMember, TeamListing, TeamMissing,
@@ -12,6 +13,7 @@ use betterlite_server_management::team_fields::tables::team_table;
 use serde::Deserialize;
 
 use super::state::RouteState;
+use crate::agent_rows::listing::get_all_agents_from_db;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::model_team_scope::reads::TeamScopeReads as _;
 
@@ -147,19 +149,7 @@ impl AccessLookups for RouteAccess<'_> {
             let Ok(Some(record)) = tables.find_by_id(group_id).await else {
                 continue;
             };
-            let team_authorized = key_team.is_some_and(|key_team| {
-                record
-                    .assigned_team_ids
-                    .as_deref()
-                    .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == key_team))
-            });
-            let key_authorized = token.is_some_and(|token| {
-                record
-                    .assigned_key_ids
-                    .as_deref()
-                    .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == token))
-            });
-            if team_authorized || key_authorized {
+            if group_grants_key(&record, key_team, token) {
                 models.extend(record.access_model_names.unwrap_or_default());
             }
         }
@@ -169,9 +159,7 @@ impl AccessLookups for RouteAccess<'_> {
     // resolve_agent_access_group_ceiling: None when the agent has no groups, else their union.
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
         let store = self.state.store.as_ref()?;
-        let agents = crate::agent_rows::listing::get_all_agents_from_db(store)
-            .await
-            .ok()?;
+        let agents = get_all_agents_from_db(store).await.ok()?;
         let agent = agents
             .into_iter()
             .find(|agent| agent.agent_id == agent_id)?;
@@ -186,6 +174,27 @@ impl AccessLookups for RouteAccess<'_> {
                 .collect(),
         )
     }
+}
+
+// get_authorized_resources_from_key_access_groups: the group is assigned to the key's team or to the key itself.
+fn group_grants_key(
+    record: &AccessGroupRecord,
+    key_team: Option<&str>,
+    token: Option<&str>,
+) -> bool {
+    let team_authorized = key_team.is_some_and(|key_team| {
+        record
+            .assigned_team_ids
+            .as_deref()
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == key_team))
+    });
+    let key_authorized = token.is_some_and(|token| {
+        record
+            .assigned_key_ids
+            .as_deref()
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == token))
+    });
+    team_authorized || key_authorized
 }
 
 // The UserAPIKeyAuth fields the listing reads, taken from the key's serde form.

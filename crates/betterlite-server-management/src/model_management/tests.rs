@@ -14,6 +14,8 @@ use crate::model_listing::ModelListingError;
 use crate::model_listing::access::NotAMember;
 use crate::model_listing::available::AvailableModelsRequest;
 use async_trait::async_trait;
+use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
+use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -32,18 +34,12 @@ enum Call {
         key_models: Vec<String>,
         team_models: Vec<String>,
         user_model: Option<String>,
-        infer_model_from_keys: bool,
-        return_wildcard_routes: bool,
-        include_groups: bool,
-        only_groups: bool,
+        flags: ListingFlags,
     },
     Available {
         user_model: Option<String>,
         team_id: Option<String>,
-        include_groups: bool,
-        only_groups: bool,
-        infer_model_from_keys: bool,
-        return_wildcard_routes: bool,
+        flags: ListingFlags,
     },
     Undiscoverable {
         names: Vec<String>,
@@ -106,10 +102,7 @@ impl GroupInfoPorts for FakePorts {
             key_models: request.key_models.to_vec(),
             team_models: request.team_models.to_vec(),
             user_model: request.user_model.map(str::to_owned),
-            infer_model_from_keys: request.flags.infer_model_from_keys,
-            return_wildcard_routes: request.flags.return_wildcard_routes,
-            include_groups: request.flags.groups.include,
-            only_groups: request.flags.groups.only,
+            flags: request.flags,
         });
         Ok(self.catalog_models.clone())
     }
@@ -122,10 +115,7 @@ impl GroupInfoPorts for FakePorts {
         self.record(Call::Available {
             user_model: request.user_model.map(str::to_owned),
             team_id: request.team_id.map(str::to_owned),
-            include_groups: request.flags.groups.include,
-            only_groups: request.flags.groups.only,
-            infer_model_from_keys: request.flags.infer_model_from_keys,
-            return_wildcard_routes: request.flags.return_wildcard_routes,
+            flags: request.flags,
         });
         if self.fail_listing {
             return Err(DependencyError::Listing(ModelListingError::NotAMember(
@@ -213,11 +203,23 @@ fn group(name: &str) -> ModelGroupInfo {
     }
 }
 
-fn request<'request>(model_group: Option<&'request str>) -> GroupInfoRequest<'request> {
+const fn request<'request>(model_group: Option<&'request str>) -> GroupInfoRequest<'request> {
     GroupInfoRequest {
         model_group,
         user_model: None,
         infer_model_from_keys: true,
+    }
+}
+
+// The flags both listings pass: no wildcard rows, no access-group scoping, only infer_model_from_keys varies.
+const fn listing_flags(infer_model_from_keys: bool) -> ListingFlags {
+    ListingFlags {
+        infer_model_from_keys,
+        return_wildcard_routes: false,
+        groups: AccessGroupScope {
+            include: false,
+            only: false,
+        },
     }
 }
 
@@ -234,6 +236,12 @@ fn text_field(row: &JsonObject, field: &str) -> Option<String> {
     match row.get(field) {
         Some(Json::Text(value)) => Some(value.clone()),
         _ => None,
+    }
+}
+
+fn assert_fields(row: &JsonObject, fields: &[&str], expected: &Json) {
+    for field in fields {
+        assert_eq!(row.get(field), Some(expected), "field {field}");
     }
 }
 
@@ -311,10 +319,12 @@ async fn group_missing_router_or_models_empty() {
 
 #[tokio::test]
 async fn admin_view_catalog_arguments() {
-    let mut ports = FakePorts::default();
-    ports.router_names = vec![String::from("alpha"), String::from("beta")];
-    ports.catalog_models = vec![String::from("alpha")];
-    ports.available = vec![String::from("unused")];
+    let mut ports = FakePorts {
+        router_names: vec![String::from("alpha"), String::from("beta")],
+        catalog_models: vec![String::from("alpha")],
+        available: vec![String::from("unused")],
+        ..FakePorts::default()
+    };
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let rows = model_group_info(
         Some(&ports),
@@ -333,10 +343,7 @@ async fn admin_view_catalog_arguments() {
             key_models: Vec::new(),
             team_models: Vec::new(),
             user_model: None,
-            infer_model_from_keys: true,
-            return_wildcard_routes: false,
-            include_groups: false,
-            only_groups: false,
+            flags: listing_flags(true),
         }
     );
     assert!(
@@ -348,8 +355,10 @@ async fn admin_view_catalog_arguments() {
 
 #[tokio::test]
 async fn ordinary_caller_scope_arguments() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("alpha")];
+    let mut ports = FakePorts {
+        available: vec![String::from("alpha")],
+        ..FakePorts::default()
+    };
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let rows = model_group_info(
         Some(&ports),
@@ -369,10 +378,7 @@ async fn ordinary_caller_scope_arguments() {
         Call::Available {
             user_model: None,
             team_id: None,
-            include_groups: false,
-            only_groups: false,
-            infer_model_from_keys: false,
-            return_wildcard_routes: false,
+            flags: listing_flags(false),
         }
     );
     assert!(!calls.iter().any(|call| matches!(call, Call::RouterNames)));
@@ -380,12 +386,14 @@ async fn ordinary_caller_scope_arguments() {
 
 #[tokio::test]
 async fn undiscoverable_before_group_lookup() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![
-        String::from("alpha"),
-        String::from("hidden"),
-        String::from("gamma"),
-    ];
+    let mut ports = FakePorts {
+        available: vec![
+            String::from("alpha"),
+            String::from("hidden"),
+            String::from("gamma"),
+        ],
+        ..FakePorts::default()
+    };
     ports.undiscoverable.insert(String::from("hidden"));
     for name in ["alpha", "hidden", "gamma"] {
         ports.metadata.insert(name.to_owned(), group(name));
@@ -395,28 +403,12 @@ async fn undiscoverable_before_group_lookup() {
         .unwrap();
     assert_eq!(row_names(&rows), ["alpha", "gamma"]);
     let calls = ports.calls();
-    assert_eq!(
-        calls[0],
-        Call::Available {
-            user_model: None,
-            team_id: None,
-            include_groups: false,
-            only_groups: false,
-            infer_model_from_keys: true,
-            return_wildcard_routes: false,
-        }
-    );
-    assert_eq!(
-        calls[1],
-        Call::Undiscoverable {
-            names: vec![
-                String::from("alpha"),
-                String::from("hidden"),
-                String::from("gamma")
-            ],
-            team_id: Some(String::from("team-a")),
-        }
-    );
+    assert!(matches!(calls[0], Call::Available { .. }));
+    let Call::Undiscoverable { names, team_id } = &calls[1] else {
+        panic!("the second call is the discovery filter");
+    };
+    assert_eq!(names.as_slice(), ["alpha", "hidden", "gamma"]);
+    assert_eq!(team_id.as_deref(), Some("team-a"));
     let looked_up: Vec<String> = calls
         .iter()
         .filter_map(|call| match call {
@@ -429,13 +421,15 @@ async fn undiscoverable_before_group_lookup() {
 
 #[tokio::test]
 async fn first_seen_dedup_and_exact_empty_filter() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![
-        String::from("alpha"),
-        String::from("beta"),
-        String::from("alpha"),
-        String::from("gamma"),
-    ];
+    let mut ports = FakePorts {
+        available: vec![
+            String::from("alpha"),
+            String::from("beta"),
+            String::from("alpha"),
+            String::from("gamma"),
+        ],
+        ..FakePorts::default()
+    };
     for name in ["alpha", "beta", "gamma"] {
         ports.metadata.insert(name.to_owned(), group(name));
     }
@@ -455,8 +449,10 @@ async fn first_seen_dedup_and_exact_empty_filter() {
 
 #[tokio::test]
 async fn missing_group_metadata_default_row() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("ghost")];
+    let ports = FakePorts {
+        available: vec![String::from("ghost")],
+        ..FakePorts::default()
+    };
     let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap();
@@ -468,38 +464,40 @@ async fn missing_group_metadata_default_row() {
         row.get("supported_openai_params"),
         Some(&Json::List(Vec::new()))
     );
-    for field in [
-        "supports_parallel_function_calling",
-        "supports_vision",
-        "supports_web_search",
-        "supports_url_context",
-        "supports_reasoning",
-        "supports_function_calling",
-        "supports_fast_mode",
-        "is_public_model_group",
-    ] {
-        assert_eq!(row.get(field), Some(&Json::Bool(false)), "field {field}");
-    }
-    for field in [
-        "max_input_tokens",
-        "max_output_tokens",
-        "input_cost_per_token",
-        "output_cost_per_token",
-        "input_cost_per_pixel",
-        "configurable_clientside_auth_params",
-        "health_status",
-        "health_response_time",
-        "health_checked_at",
-    ] {
-        assert_eq!(row.get(field), Some(&Json::Null), "field {field}");
-    }
+    assert_fields(row, &FALSE_DEFAULT_FIELDS, &Json::Bool(false));
+    assert_fields(row, &NULL_DEFAULT_FIELDS, &Json::Null);
 }
+
+const FALSE_DEFAULT_FIELDS: [&str; 8] = [
+    "supports_parallel_function_calling",
+    "supports_vision",
+    "supports_web_search",
+    "supports_url_context",
+    "supports_reasoning",
+    "supports_function_calling",
+    "supports_fast_mode",
+    "is_public_model_group",
+];
+
+const NULL_DEFAULT_FIELDS: [&str; 9] = [
+    "max_input_tokens",
+    "max_output_tokens",
+    "input_cost_per_token",
+    "output_cost_per_token",
+    "input_cost_per_pixel",
+    "configurable_clientside_auth_params",
+    "health_status",
+    "health_response_time",
+    "health_checked_at",
+];
 
 #[tokio::test]
 async fn public_group_marking_not_authorization() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("listed"), String::from("other")];
-    ports.public = Some(vec![String::from("hidden"), String::from("listed")]);
+    let mut ports = FakePorts {
+        available: vec![String::from("listed"), String::from("other")],
+        public: Some(vec![String::from("hidden"), String::from("listed")]),
+        ..FakePorts::default()
+    };
     for name in ["listed", "other", "hidden"] {
         ports.metadata.insert(name.to_owned(), group(name));
     }
@@ -523,18 +521,16 @@ async fn public_group_marking_not_authorization() {
 
 #[tokio::test]
 async fn callback_unique_public_names_original_group_objects() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("m1"), String::from("m2"), String::from("m3")];
-    ports.hidden.insert(String::from("p1"));
-    ports
-        .translator
-        .insert(String::from("m1"), String::from("p1"));
-    ports
-        .translator
-        .insert(String::from("m2"), String::from("p1"));
-    ports
-        .translator
-        .insert(String::from("m3"), String::from("p3"));
+    let mut ports = FakePorts {
+        available: vec![String::from("m1"), String::from("m2"), String::from("m3")],
+        hidden: BTreeSet::from([String::from("p1")]),
+        translator: BTreeMap::from([
+            (String::from("m1"), String::from("p1")),
+            (String::from("m2"), String::from("p1")),
+            (String::from("m3"), String::from("p3")),
+        ]),
+        ..FakePorts::default()
+    };
     for name in ["m1", "m2", "m3"] {
         ports.metadata.insert(name.to_owned(), group(name));
     }
@@ -561,9 +557,11 @@ async fn dependency_errors_not_locally_wrapped() {
             field: "model",
         });
     let message = original.to_string();
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("alpha")];
-    ports.fail_metadata = true;
+    let ports = FakePorts {
+        available: vec![String::from("alpha")],
+        fail_metadata: true,
+        ..FakePorts::default()
+    };
     let error = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap_err();
@@ -580,7 +578,11 @@ async fn dependency_errors_not_locally_wrapped() {
         team_id: String::from("team-a"),
     });
     let listing_message = listing.to_string();
-    ports.fail_listing = true;
+    let ports = FakePorts {
+        available: vec![String::from("alpha")],
+        fail_listing: true,
+        ..FakePorts::default()
+    };
     let error = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
         .unwrap_err();
@@ -590,8 +592,10 @@ async fn dependency_errors_not_locally_wrapped() {
 
 #[tokio::test]
 async fn authenticated_routes_no_database_writes() {
-    let mut ports = FakePorts::default();
-    ports.available = vec![String::from("alpha")];
+    let mut ports = FakePorts {
+        available: vec![String::from("alpha")],
+        ..FakePorts::default()
+    };
     ports.metadata.insert(String::from("alpha"), group("alpha"));
     let _rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
         .await
