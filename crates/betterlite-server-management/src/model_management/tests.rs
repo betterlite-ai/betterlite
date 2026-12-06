@@ -187,8 +187,11 @@ fn empty_ports() -> FakePorts {
 
 fn key(role: Option<UserRole>, team_id: Option<&str>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
-    if let Some(role) = role {
-        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
+    if let Some(assigned) = role {
+        fields.insert(
+            "user_role".to_owned(),
+            JsonData::String(assigned.to_string()),
+        );
     }
     if let Some(team) = team_id {
         fields.insert("team_id".to_owned(), JsonData::String(team.to_owned()));
@@ -256,7 +259,7 @@ fn text_field(row: &JsonObject, field: &str) -> Option<String> {
 
 fn assert_fields(row: &JsonObject, fields: &[&str], expected: &Json) {
     for field in fields {
-        assert_eq!(row.get(field), Some(expected), "field {field}");
+        assert_eq!(row.get(*field), Some(expected), "field {field}");
     }
 }
 
@@ -573,30 +576,34 @@ async fn dependency_errors_not_locally_wrapped() {
     let mut ports = empty_ports();
     ports.available = vec![String::from("alpha")];
     ports.fail_metadata = true;
-    let error = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let lookup_error = model_group_info(Some(&ports), &key(None, None), &request(None))
         .await
         .unwrap_err();
     assert!(matches!(
-        error,
+        lookup_error,
         DependencyError::Group(GroupInfoError::Lookup(LookupError::MalformedAlias {
             ref alias,
             field: "model",
         })) if alias == "alias-a"
     ));
-    assert_eq!(error.to_string(), message);
+    assert_eq!(lookup_error.to_string(), message);
 
     let listing = ModelListingError::NotAMember(NotAMember {
         team_id: String::from("team-a"),
     });
     let listing_message = listing.to_string();
-    let mut ports = empty_ports();
-    ports.available = vec![String::from("alpha")];
-    ports.fail_listing = true;
-    let error = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
-        .await
-        .unwrap_err();
-    assert!(matches!(error, DependencyError::Listing(_)));
-    assert_eq!(error.to_string(), listing_message);
+    let mut listing_ports = empty_ports();
+    listing_ports.available = vec![String::from("alpha")];
+    listing_ports.fail_listing = true;
+    let listing_error = model_group_info(
+        Some(&listing_ports),
+        &key(None, Some("team-a")),
+        &request(None),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(listing_error, DependencyError::Listing(_)));
+    assert_eq!(listing_error.to_string(), listing_message);
 }
 
 #[tokio::test]

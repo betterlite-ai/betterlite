@@ -22,11 +22,11 @@ pub struct GroupInfoRequest<'request> {
 
 // model_group_info: the caller's listed groups, filtered by discovery, the exact name and the listing callbacks.
 pub async fn model_group_info(
-    ports: Option<&dyn GroupInfoPorts>,
+    source: Option<&dyn GroupInfoPorts>,
     auth: &UserAPIKeyAuth,
     request: &GroupInfoRequest<'_>,
 ) -> Result<Vec<JsonObject>, DependencyError> {
-    let Some(ports) = ports else {
+    let Some(ports) = source else {
         return Ok(Vec::new());
     };
     let names = listing_names(ports, auth, request).await?;

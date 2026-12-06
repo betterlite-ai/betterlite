@@ -103,7 +103,7 @@ impl AccessLookups for RouteAccess<'_> {
             .map_err(|_error| NotAMember {
                 team_id: team.team_id.clone(),
             })?;
-        let member = teams.is_some_and(|teams| teams.iter().any(|id| id.as_str() == team.team_id));
+        let member = teams.is_some_and(|found| found.iter().any(|id| id.as_str() == team.team_id));
         if member {
             Ok(())
         } else {
@@ -114,10 +114,10 @@ impl AccessLookups for RouteAccess<'_> {
     }
 
     async fn team_access_group_models(&self, team: Option<&TeamListing>) -> Vec<String> {
-        let Some(team) = team else {
+        let Some(listed) = team else {
             return Vec::new();
         };
-        self.models_for_groups(&team.access_group_ids).await
+        self.models_for_groups(&listed.access_group_ids).await
     }
 
     // get_authorized_resources_from_key_access_groups: a group counts only for its owning team or this key.
@@ -135,7 +135,7 @@ impl AccessLookups for RouteAccess<'_> {
         let key_team = fields
             .team_id
             .as_deref()
-            .or(team.map(|team| team.team_id.as_str()));
+            .or(team.map(|listed| listed.team_id.as_str()));
         let token = fields.token.as_deref();
         let Some(store) = self.state.store.as_deref() else {
             return Vec::new();
@@ -182,17 +182,17 @@ fn group_grants_key(
     key_team: Option<&str>,
     token: Option<&str>,
 ) -> bool {
-    let team_authorized = key_team.is_some_and(|key_team| {
+    let team_authorized = key_team.is_some_and(|wanted| {
         record
             .assigned_team_ids
             .as_deref()
-            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == key_team))
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == wanted))
     });
-    let key_authorized = token.is_some_and(|token| {
+    let key_authorized = token.is_some_and(|wanted| {
         record
             .assigned_key_ids
             .as_deref()
-            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == token))
+            .is_some_and(|ids| ids.iter().any(|assigned| assigned.as_str() == wanted))
     });
     team_authorized || key_authorized
 }

@@ -99,7 +99,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let access = RouteAccess { state: self.state };
         let sources = ListingSources {
             router: match &listing {
-                Some(listing) => Some(listing),
+                Some(found) => Some(found),
                 None => None,
             },
             access: &access,
