@@ -1,7 +1,6 @@
 use axum::http::StatusCode;
 use betterlite_core::duration::error::DurationError;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_server_base::management_guards::error::ManagementGuardError;
 use serde::Serialize;
 
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
@@ -63,8 +62,6 @@ pub enum BudgetRouteError {
     Data(#[from] GroupDataError),
     #[error(transparent)]
     Table(#[from] TableError),
-    #[error(transparent)]
-    Guard(#[from] ManagementGuardError),
     #[error("the budget reset time could not be computed")]
     Reset(#[source] DurationError),
     #[error("the supplied budget_id collides with the linked budget")]
@@ -86,16 +83,14 @@ impl From<HttpFailure> for BudgetFailureBody {
 }
 
 impl BudgetRouteError {
-    // a 4xx the data or guard layer raised keeps its status and detail; every other failure is the generic JSON 500
+    // a 4xx the data layer raised keeps its status and detail; every other failure is the generic JSON 500
     #[must_use]
     pub const fn status(&self) -> StatusCode {
         match self {
             Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Http(failure) | Self::Data(GroupDataError::Http(failure)) => failure.status,
-            Self::Guard(ManagementGuardError::BudgetDuration { status, .. }) => *status,
             Self::Data(_)
             | Self::Table(_)
-            | Self::Guard(_)
             | Self::Reset(_)
             | Self::DuplicateBudgetId
             | Self::Unrepresentable
@@ -110,12 +105,8 @@ impl BudgetRouteError {
             Self::Http(failure) | Self::Data(GroupDataError::Http(failure)) => {
                 BudgetFailureBody::from(failure)
             }
-            Self::Guard(ManagementGuardError::BudgetDuration { message, status }) => {
-                BudgetFailureBody::from(HttpFailure { status, message })
-            }
             Self::Data(_)
             | Self::Table(_)
-            | Self::Guard(_)
             | Self::Reset(_)
             | Self::DuplicateBudgetId
             | Self::Unrepresentable

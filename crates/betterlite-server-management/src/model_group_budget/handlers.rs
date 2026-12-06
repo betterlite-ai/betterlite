@@ -79,7 +79,7 @@ where
     if request.is_empty() {
         return Err(fields_required());
     }
-    validate_budget_duration(
+    if let Err(error) = validate_budget_duration(
         request.budget_duration.as_deref(),
         StatusCode::BAD_REQUEST,
         deps.clock.reset,
@@ -89,7 +89,16 @@ where
             calendar_timezone: None,
         },
         deps.clock.database,
-    )?;
+    ) {
+        // B2317 keeps the native wording; the wire carries LiteLLM's value in the message
+        return Err(BudgetRouteError::Http(HttpFailure {
+            status: error.status_code().unwrap_or(StatusCode::BAD_REQUEST),
+            message: format!(
+                "Invalid budget_duration '{}'. Use a format like '1h', '24h', '7d', or '30d'.",
+                request.budget_duration.as_deref().unwrap_or_default()
+            ),
+        }));
+    }
     require_group_exists(access_group, database).await?;
     let existing = database
         .budget_find_unique(access_group, INCLUDE_BUDGET_TABLE)
