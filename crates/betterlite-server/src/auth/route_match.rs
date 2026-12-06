@@ -30,6 +30,9 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
+const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
+
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2",
@@ -89,6 +92,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || MODEL_BLOCK_ROUTES.contains(&route)
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
