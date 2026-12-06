@@ -108,6 +108,9 @@ struct FloatKey {
     max_budget: Option<Decimal>,
 }
 
-fn wire<T: Serialize + ?Sized>(value: &T) -> FloatBody {
+fn wire<T>(value: &T) -> FloatBody
+where
+    T: Serialize + ?Sized,
+{
     serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
 }
