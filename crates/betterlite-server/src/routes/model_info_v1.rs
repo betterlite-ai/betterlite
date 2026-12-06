@@ -11,7 +11,9 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
-use betterlite_server_management::model_info_v1::pipeline::{Query, Settings, by_id, list};
+use betterlite_server_management::model_info_v1::pipeline::{
+    Query, Request, Settings, by_id, list,
+};
 
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
@@ -68,22 +70,25 @@ async fn answer(
     values: &BTreeMap<String, String>,
     query: &Query,
 ) -> Result<JsonObject, ModelInfoError> {
+    let request = Request {
+        caller: auth,
+        query,
+        settings: Settings {
+            infer_model_from_keys: world.infer_model_from_keys,
+        },
+    };
     let Some(model_id) = values.get("litellm_model_id") else {
         return list(
             effects::loaded(),
             world.rows.clone(),
             world.aliases.clone(),
-            auth,
-            query,
-            Settings {
-                infer_model_from_keys: world.infer_model_from_keys,
-            },
+            &request,
             world,
         )
         .await;
     };
     let row = world::row_by_id(&world.rows, model_id);
-    by_id(effects::loaded(), row, model_id, auth, query, world).await
+    by_id(effects::loaded(), row, model_id, &request, world).await
 }
 
 fn detail_body(detail: Json) -> JsonObject {

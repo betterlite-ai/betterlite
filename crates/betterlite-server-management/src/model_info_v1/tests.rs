@@ -12,10 +12,8 @@ use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
 
 use super::error::{MODEL_LIST_MISSING, ROUTER_MISSING};
-use super::pipeline::{
-    Effects, Loaded, Query, Settings, by_id, list, model_access_groups, proxy_model_names,
-    user_model,
-};
+use super::pipeline::rows::{model_access_groups, proxy_model_names};
+use super::pipeline::{Effects, Loaded, Query, Request, Settings, by_id, list, user_model};
 use super::public_name::{
     deployment_matches_allowed_model_names, translate_model_name_for_response,
 };
@@ -306,6 +304,14 @@ fn loaded() -> Loaded {
     }
 }
 
+fn request_of<'a>(caller: &'a UserAPIKeyAuth, query: &'a Query, settings: Settings) -> Request<'a> {
+    Request {
+        caller,
+        query,
+        settings,
+    }
+}
+
 async fn listing_with(
     models: Vec<JsonObject>,
     caller: &UserAPIKeyAuth,
@@ -313,17 +319,10 @@ async fn listing_with(
     settings: Settings,
     effects: &FakeEffects,
 ) -> JsonObject {
-    list(
-        loaded(),
-        models,
-        Vec::new(),
-        caller,
-        query,
-        settings,
-        effects,
-    )
-    .await
-    .unwrap()
+    let request = request_of(caller, query, settings);
+    list(loaded(), models, Vec::new(), &request, effects)
+        .await
+        .unwrap()
 }
 
 async fn listing(models: Vec<JsonObject>, caller: &UserAPIKeyAuth) -> JsonObject {
@@ -519,13 +518,14 @@ fn internal_name_first() {
 
 #[tokio::test]
 async fn model_list_missing() {
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default());
     let error = list(
         Loaded::default(),
         Vec::new(),
         Vec::new(),
-        &key(&[], &[], None),
-        &Query::default(),
-        Settings::default(),
+        &request,
         &FakeEffects::default(),
     )
     .await
@@ -539,6 +539,9 @@ async fn model_list_missing() {
 
 #[tokio::test]
 async fn router_missing() {
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default());
     let error = list(
         Loaded {
             model_list: true,
@@ -546,9 +549,7 @@ async fn router_missing() {
         },
         Vec::new(),
         Vec::new(),
-        &key(&[], &[], None),
-        &Query::default(),
-        Settings::default(),
+        &request,
         &FakeEffects::default(),
     )
     .await
@@ -560,13 +561,13 @@ async fn router_missing() {
 }
 
 async fn assert_database_required(query: Query) {
+    let caller = key(&[], &[], None);
+    let request = request_of(&caller, &query, Settings::default());
     let error = list(
         loaded(),
         vec![row("first", "a", model_params("openai/gpt-4o"), Vec::new())],
         Vec::new(),
-        &key(&[], &[], None),
-        &query,
-        Settings::default(),
+        &request,
         &FakeEffects::default(),
     )
     .await
@@ -603,12 +604,14 @@ async fn database_required_for_team_options() {
 
 #[tokio::test]
 async fn id_not_found() {
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default());
     let error = by_id(
         loaded(),
         None,
         "missing-id",
-        &key(&[], &[], None),
-        &Query::default(),
+        &request,
         &FakeEffects::default(),
     )
     .await
@@ -629,12 +632,14 @@ async fn id_hidden_by_callbacks() {
         row_hidden: true,
         ..FakeEffects::default()
     };
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default());
     let error = by_id(
         loaded(),
         Some(row("first", "a", model_params("openai/gpt-4o"), Vec::new())),
         "a",
-        &key(&[], &[], None),
-        &Query::default(),
+        &request,
         &effects,
     )
     .await
@@ -655,19 +660,15 @@ async fn id_skips_health_and_discoverability() {
         model_params("openai/gpt-4o"),
         vec![("discoverable", Json::Bool(false))],
     );
-    let response = by_id(
-        loaded(),
-        Some(hidden_row),
-        "a",
-        &key(&[], &[], None),
-        &Query {
-            healthy_only: true,
-            ..Query::default()
-        },
-        &effects,
-    )
-    .await
-    .unwrap();
+    let caller = key(&[], &[], None);
+    let query = Query {
+        healthy_only: true,
+        ..Query::default()
+    };
+    let request = request_of(&caller, &query, Settings::default());
+    let response = by_id(loaded(), Some(hidden_row), "a", &request, &effects)
+        .await
+        .unwrap();
     assert_eq!(names(&response), vec!["first"]);
 }
 
@@ -675,13 +676,14 @@ async fn id_skips_health_and_discoverability() {
 async fn aliases_keep_order() {
     let model = row("primary", "a", model_params("openai/gpt-4o"), Vec::new());
     let alias = row("alias", "a", model_params("openai/gpt-4o"), Vec::new());
+    let caller = key(&[], &[], None);
+    let query = Query::default();
+    let request = request_of(&caller, &query, Settings::default());
     let response = list(
         loaded(),
         vec![model],
         vec![alias],
-        &key(&[], &[], None),
-        &Query::default(),
-        Settings::default(),
+        &request,
         &FakeEffects::default(),
     )
     .await

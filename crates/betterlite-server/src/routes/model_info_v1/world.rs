@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use betterlite_config::types::{Config, LiteLlmParams};
+use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment};
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -82,7 +83,7 @@ fn config_rows(config: &Config) -> Vec<JsonObject> {
 }
 
 // Deployment.__init__ over one config row; the typed section keeps the fields the proxy reads.
-fn config_row(deployment: &betterlite_config::types::ModelDeployment) -> Option<JsonObject> {
+fn config_row(deployment: &ModelDeployment) -> Option<JsonObject> {
     let params = config_params(&deployment.litellm_params);
     let mut info = JsonObject::new();
     if let Some(id) = &deployment.model_info.id {
@@ -155,10 +156,7 @@ fn insert_number(fields: &mut JsonObject, key: &str, number: Option<Number>) {
 }
 
 // Router.get_model_list_from_model_alias: each visible alias repeats its target group's rows under the alias name.
-fn alias_rows(
-    rows: &[JsonObject],
-    aliases: &IndexMap<String, betterlite_config::sections::deployment_catalog::GroupAlias>,
-) -> Vec<JsonObject> {
+fn alias_rows(rows: &[JsonObject], aliases: &IndexMap<String, GroupAlias>) -> Vec<JsonObject> {
     let mut out = Vec::new();
     for (name, entry) in aliases {
         if entry.hidden {
