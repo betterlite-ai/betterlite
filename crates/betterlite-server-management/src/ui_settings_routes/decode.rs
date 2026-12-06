@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::str::from_utf8;
 
 use betterlite_config::sections::settings::settings_rules::JsonValue;
@@ -139,15 +140,43 @@ fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
         .map_or(offset, |prefix| prefix.chars().count())
 }
 
-// The HTTPException detail renders the sorted names the way Python's list repr does for identifiers.
+// The HTTPException detail renders Python's list repr of the sorted names.
 #[must_use]
 pub fn list_repr(names: &[String]) -> String {
     format!(
         "[{}]",
         names
             .iter()
-            .map(|name| format!("'{name}'"))
+            .map(|name| quoted_name(name))
             .collect::<Vec<String>>()
             .join(", ")
     )
+}
+
+fn quoted_name(name: &str) -> String {
+    let quote = if name.contains('\'') && !name.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut rendered = String::with_capacity(name.len().saturating_add(2));
+    rendered.push(quote);
+    for character in name.chars() {
+        match character {
+            '\\' => rendered.push_str("\\\\"),
+            '\n' => rendered.push_str("\\n"),
+            '\r' => rendered.push_str("\\r"),
+            '\t' => rendered.push_str("\\t"),
+            escaped if escaped == quote => {
+                rendered.push('\\');
+                rendered.push(escaped);
+            }
+            control if control.is_control() => {
+                let _ignored = write!(rendered, "\\x{:02x}", u32::from(control));
+            }
+            plain => rendered.push(plain),
+        }
+    }
+    rendered.push(quote);
+    rendered
 }

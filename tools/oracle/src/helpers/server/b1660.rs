@@ -156,12 +156,9 @@ impl World {
     }
 }
 
-async fn render<T>(
+async fn render<T: Serialize>(
     result: Result<T, UiSettingsRouteError>,
-) -> Result<(u16, Value), Box<HelperError>>
-where
-    T: Serialize,
-{
+) -> Result<(u16, Value), Box<HelperError>> {
     let response = match result {
         Ok(body) => Json(body).into_response(),
         Err(error) => error.into_response(),

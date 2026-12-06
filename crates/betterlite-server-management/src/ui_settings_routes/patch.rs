@@ -21,7 +21,7 @@ use crate::ui_settings_state::record::UiSettings;
 
 use super::decode::{allowlisted, decode_stored_row, list_repr, validation_issue};
 use super::error::UiSettingsRouteError;
-use super::ports::{FlagRef, UiSettingsStore};
+use super::ports::FlagRef;
 use super::state::UiSettingsRoutesState;
 use super::wire::{UPDATE_MESSAGE, UPDATE_STATUS, UpdateUiSettingsResponse};
 
@@ -56,7 +56,15 @@ pub async fn patch_response(
     caller: &PatchCaller,
     body: &UiSettingsDict,
 ) -> Result<UpdateUiSettingsResponse, UiSettingsRouteError> {
-    let store = authorize(state, caller)?;
+    if caller.user_role != PROXY_ADMIN_ROLE {
+        return Err(UiSettingsRouteError::Forbidden);
+    }
+    let Some(store) = state.store.as_deref() else {
+        return Err(UiSettingsRouteError::NoDatabase);
+    };
+    if !state.config.store_model_in_db() {
+        return Err(UiSettingsRouteError::StorageDisabled);
+    }
     check_derived(state, body).await?;
     let record = UiSettings::validate(body)
         .map_err(|error| UiSettingsRouteError::Validation(vec![validation_issue(&error)]))?;
@@ -82,22 +90,6 @@ pub async fn patch_response(
         status: UPDATE_STATUS,
         settings: merged,
     })
-}
-
-fn authorize<'state>(
-    state: &'state UiSettingsRoutesState,
-    caller: &PatchCaller,
-) -> Result<&'state dyn UiSettingsStore, UiSettingsRouteError> {
-    if caller.user_role != PROXY_ADMIN_ROLE {
-        return Err(UiSettingsRouteError::Forbidden);
-    }
-    let Some(store) = state.store.as_deref() else {
-        return Err(UiSettingsRouteError::NoDatabase);
-    };
-    if state.config.store_model_in_db() {
-        return Ok(store);
-    }
-    Err(UiSettingsRouteError::StorageDisabled)
 }
 
 async fn check_derived(
@@ -137,7 +129,12 @@ fn check_team_fields(record: &UiSettings) -> Result<(), UiSettingsRouteError> {
         .get(EDITABLE_FIELDS_SETTING)
         .and_then(JsonValue::as_array)
     {
-        let supported = supported_team_permissions();
+        let mut supported: Vec<String> = SUPPORTED_TEAM_FIELDS
+            .iter()
+            .chain([&PROJECTS_PERMISSION, &MEMBER_KEY_BUDGETS_PERMISSION])
+            .map(|name| (*name).to_owned())
+            .collect();
+        supported.sort_unstable();
         let unsupported: BTreeSet<String> = items
             .iter()
             .filter_map(JsonValue::as_str)
@@ -185,16 +182,6 @@ fn equals_derived_bool(value: &JsonValue, expected: bool) -> bool {
             false
         }
     }
-}
-
-fn supported_team_permissions() -> Vec<String> {
-    let mut names: Vec<String> = SUPPORTED_TEAM_FIELDS
-        .iter()
-        .chain([&PROJECTS_PERMISSION, &MEMBER_KEY_BUDGETS_PERMISSION])
-        .map(|name| (*name).to_owned())
-        .collect();
-    names.sort_unstable();
-    names
 }
 
 fn audit_identity(principal: &Principal) -> Result<CallerIdentity, serde_json::Error> {
