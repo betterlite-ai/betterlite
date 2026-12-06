@@ -351,3 +351,26 @@ async fn provider_config_location_follows_the_root_path() {
         "http://oracle.example/api/scim/v2/ServiceProviderConfig"
     );
 }
+
+#[tokio::test]
+async fn unsupported_methods_answer_an_empty_405() {
+    let request = Request::post("/scim/v2")
+        .header(header::HOST, "oracle.example")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = answer(request).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers.get(header::ALLOW).unwrap(), "GET,HEAD");
+    assert!(body.is_empty());
+}
+
+#[rstest]
+#[case::trailing_slash("/scim/v2/ResourceTypes/")]
+#[case::empty_schema_uri("/scim/v2/Schemas/")]
+#[tokio::test]
+async fn unmatched_discovery_paths_are_404(#[case] path: &str) {
+    let (status, headers, body) = send(path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get(header::CONTENT_TYPE).is_none());
+    assert!(body.is_empty());
+}
