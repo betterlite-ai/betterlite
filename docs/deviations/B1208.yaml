@@ -1,0 +1,13 @@
+task: B1208
+deviations:
+- what: >-
+    block and unblock return the stored team row re-serialized through the typed LiteLLM_TeamTable model, so a
+    roster entry stored with only one of user_id and user_email carries an explicit null for the missing one,
+    and a key the typed model does not declare is dropped from the body. LiteLLM returns Prisma's raw record
+    and echoes the stored JSON as it is.
+  why: >-
+    The response body is the typed team row the access check already reads, and returning the stored JSON
+    unchanged would need an untyped passthrough response the typed-wire rule forbids. The oracle cases seed an
+    empty roster or a complete member, so the oracle cannot show the difference.
+    team_state::tests::block_scoped_admin asserts the explicit null email.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5173-L5178
