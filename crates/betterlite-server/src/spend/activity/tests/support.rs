@@ -39,21 +39,21 @@ use crate::spend::activity::store::{
 
 pub(super) struct FakeStore {
     pub(super) activity: Option<Vec<ActivityRow>>,
-    pub(super) model_activity: Option<Vec<ModelActivityRow>>,
-    pub(super) provider_spend: Option<Vec<ProviderSpendRow>>,
+    pub(super) model_rows: Option<Vec<ModelActivityRow>>,
+    pub(super) spend_rows: Option<Vec<ProviderSpendRow>>,
     pub(super) failure: bool,
     pub(super) calls: Mutex<Vec<String>>,
 }
 
 pub(super) fn store(
     activity: Option<Vec<ActivityRow>>,
-    model_activity: Option<Vec<ModelActivityRow>>,
-    provider_spend: Option<Vec<ProviderSpendRow>>,
+    model_rows: Option<Vec<ModelActivityRow>>,
+    spend_rows: Option<Vec<ProviderSpendRow>>,
 ) -> Arc<FakeStore> {
     Arc::new(FakeStore {
         activity,
-        model_activity,
-        provider_spend,
+        model_rows,
+        spend_rows,
         failure: false,
         calls: Mutex::new(Vec::new()),
     })
@@ -62,8 +62,8 @@ pub(super) fn store(
 pub(super) fn failing_store() -> Arc<FakeStore> {
     Arc::new(FakeStore {
         activity: None,
-        model_activity: None,
-        provider_spend: None,
+        model_rows: None,
+        spend_rows: None,
         failure: true,
         calls: Mutex::new(Vec::new()),
     })
@@ -77,15 +77,21 @@ impl FakeStore {
             .clone()
     }
 
-    fn record(&self, call: String) -> Result<(), ActivityStoreError> {
+    fn answer<T: Clone>(
+        &self,
+        name: &str,
+        scope: &ActivityScope,
+        window: &ActivityWindow,
+        value: Option<&[T]>,
+    ) -> Result<Option<Vec<T>>, ActivityStoreError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+            .push(describe(name, scope, window));
         if self.failure {
             return Err(ActivityStoreError::Database(DbError::NoDbConnected));
         }
-        Ok(())
+        Ok(value.map(Vec::from))
     }
 }
 
@@ -108,8 +114,7 @@ impl ActivityStore for FakeStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ActivityRow>>, ActivityStoreError> {
-        self.record(describe("activity", scope, window))?;
-        Ok(self.activity.clone())
+        self.answer("activity", scope, window, self.activity.as_deref())
     }
 
     async fn model_activity(
@@ -117,8 +122,7 @@ impl ActivityStore for FakeStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ModelActivityRow>>, ActivityStoreError> {
-        self.record(describe("model_activity", scope, window))?;
-        Ok(self.model_activity.clone())
+        self.answer("model_activity", scope, window, self.model_rows.as_deref())
     }
 
     async fn provider_spend(
@@ -126,8 +130,7 @@ impl ActivityStore for FakeStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ProviderSpendRow>>, ActivityStoreError> {
-        self.record(describe("provider_spend", scope, window))?;
-        Ok(self.provider_spend.clone())
+        self.answer("provider_spend", scope, window, self.spend_rows.as_deref())
     }
 }
 
@@ -259,18 +262,6 @@ pub(super) fn midnight(month: u32, day_of_month: u32) -> NaiveDateTime {
         .unwrap()
         .and_hms_opt(0, 0, 0)
         .unwrap()
-}
-
-pub(super) fn activity_row(
-    date: NaiveDateTime,
-    api_requests: i64,
-    total_tokens: i64,
-) -> ActivityRow {
-    ActivityRow {
-        date,
-        api_requests,
-        total_tokens,
-    }
 }
 
 pub(super) fn model_row(

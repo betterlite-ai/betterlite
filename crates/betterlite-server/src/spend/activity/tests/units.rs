@@ -5,9 +5,9 @@ use crate::spend::activity::aggregate::{
     AggregateError, ProviderSpendError, activity_report, model_reports, provider_spending,
 };
 use crate::spend::activity::query::decode_activity_query;
-use crate::spend::activity::rows::{ModelReport, ProviderSpendRow};
+use crate::spend::activity::rows::{ActivityRow, ModelReport, ProviderSpendRow};
 
-use super::support::{activity_row, decimal, deployments, midnight, model_row, spend_row};
+use super::support::{decimal, deployments, midnight, model_row, spend_row};
 
 #[rstest]
 #[case::the_last_value_wins(b"start_date=a&start_date=b", Some("b"), None)]
@@ -33,8 +33,16 @@ fn decode_activity_query_reads_the_two_dates(
 #[test]
 fn labels_are_english_abbreviations_with_zero_padded_days() {
     let rows = vec![
-        activity_row(midnight(1, 5), 1, 1),
-        activity_row(midnight(12, 9), 1, 1),
+        ActivityRow {
+            date: midnight(1, 5),
+            api_requests: 1,
+            total_tokens: 1,
+        },
+        ActivityRow {
+            date: midnight(12, 9),
+            api_requests: 1,
+            total_tokens: 1,
+        },
     ];
     let report = activity_report(&rows).unwrap();
     let labels: Vec<&str> = report
@@ -109,8 +117,16 @@ fn provider_spending_without_a_router_answers_nothing() {
 #[test]
 fn activity_report_fails_when_a_sum_overflows() {
     let rows = vec![
-        activity_row(midnight(1, 1), i64::MAX, 1),
-        activity_row(midnight(1, 2), 1, 1),
+        ActivityRow {
+            date: midnight(1, 1),
+            api_requests: i64::MAX,
+            total_tokens: 1,
+        },
+        ActivityRow {
+            date: midnight(1, 2),
+            api_requests: 1,
+            total_tokens: 1,
+        },
     ];
     assert!(matches!(
         activity_report(&rows),

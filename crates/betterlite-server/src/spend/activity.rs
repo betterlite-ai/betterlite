@@ -14,17 +14,15 @@ use axum::routing::get;
 
 use self::store::ActivityState;
 
+pub(super) const ACTIVITY_PATH: &str = "/global/activity";
+pub(super) const MODEL_ACTIVITY_PATH: &str = "/global/activity/model";
+pub(super) const PROVIDER_PATH: &str = "/global/spend/provider";
+
 // B8662 merges these paths into B069's spend routes; the module keeps its own Router for the handler tests
 pub fn routes(state: ActivityState) -> Router {
     Router::new()
-        .route("/global/activity", get(handler::activity_respond))
-        .route(
-            "/global/activity/model",
-            get(handler::model_activity_respond),
-        )
-        .route(
-            "/global/spend/provider",
-            get(handler::provider_spend_respond),
-        )
+        .route(ACTIVITY_PATH, get(handler::respond))
+        .route(MODEL_ACTIVITY_PATH, get(handler::respond))
+        .route(PROVIDER_PATH, get(handler::respond))
         .with_state(state)
 }

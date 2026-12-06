@@ -4,12 +4,12 @@ use axum::http::StatusCode;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use crate::spend::activity::rows::{ModelReport, ProviderSpend};
+use crate::spend::activity::rows::{ActivityRow, ModelReport, ProviderSpend};
 
 use super::support::{
-    FakeStore, activity_row, admin, admin_viewer, call, decimal, deployments, failing_deployments,
-    failing_store, internal, internal_without_user, key_principal, master_key, midnight, model_row,
-    org_admin, spend_row, state, store,
+    FakeStore, admin, admin_viewer, call, decimal, deployments, failing_deployments, failing_store,
+    internal, internal_without_user, key_principal, master_key, midnight, model_row, org_admin,
+    spend_row, state, store,
 };
 
 const ACTIVITY: &str = "/global/activity";
@@ -124,6 +124,25 @@ async fn an_internal_caller_without_a_user_id_is_a_caught_error(
     assert_eq!(reply.status, expected);
     assert_eq!(reply.text(), body);
     assert!(store.calls().is_empty());
+}
+
+#[rstest]
+#[case::activity(ACTIVITY, StatusCode::BAD_REQUEST)]
+#[case::model(MODEL, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::provider(PROVIDER, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn the_database_check_precedes_the_missing_user_error(
+    #[case] path: &str,
+    #[case] expected: StatusCode,
+) {
+    let reply = call(
+        &format!("{path}{DATES}"),
+        Some(&internal_without_user()),
+        state(None, None),
+    )
+    .await;
+    assert_eq!(reply.status, expected);
+    assert_eq!(reply.text(), DATABASE_MISSING_BODY);
 }
 
 #[rstest]
@@ -259,9 +278,21 @@ async fn a_none_result_answers_an_empty_array_and_no_rows_answer_the_empty_aggre
 #[tokio::test]
 async fn activity_sorts_labels_as_text_and_sums_the_columns() {
     let rows = vec![
-        activity_row(midnight(1, 10), 2, 100),
-        activity_row(midnight(2, 1), 3, 50),
-        activity_row(midnight(1, 5), 1, 7),
+        ActivityRow {
+            date: midnight(1, 10),
+            api_requests: 2,
+            total_tokens: 100,
+        },
+        ActivityRow {
+            date: midnight(2, 1),
+            api_requests: 3,
+            total_tokens: 50,
+        },
+        ActivityRow {
+            date: midnight(1, 5),
+            api_requests: 1,
+            total_tokens: 7,
+        },
     ];
     let store = store(Some(rows), Some(Vec::new()), Some(Vec::new()));
     let reply = call(

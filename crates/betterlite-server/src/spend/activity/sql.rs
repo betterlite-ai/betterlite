@@ -1,4 +1,3 @@
-// get_global_activity's window: UTC start midnight through the day after the end midnight
 pub(super) const ACTIVITY_SQL: &str = r#"
     SELECT
         date_trunc('day', "startTime") AS date,
@@ -8,7 +7,7 @@ pub(super) const ACTIVITY_SQL: &str = r#"
     WHERE "startTime" >= ($1::timestamptz AT TIME ZONE 'UTC')
       AND "startTime" <  (($2::timestamptz + INTERVAL '1 day') AT TIME ZONE 'UTC')
     GROUP BY date_trunc('day', "startTime")
-"#;
+"#; // get_global_activity's window: UTC start midnight through the day after the end midnight
 
 pub(super) const ACTIVITY_USER_SQL: &str = r#"
     SELECT
@@ -22,7 +21,7 @@ pub(super) const ACTIVITY_USER_SQL: &str = r#"
     GROUP BY date_trunc('day', "startTime")
 "#;
 
-pub(super) const MODEL_ACTIVITY_SQL: &str = r#"
+pub(super) const MODEL_SQL: &str = r#"
     SELECT
         model_group,
         date_trunc('day', "startTime") AS date,
@@ -34,7 +33,7 @@ pub(super) const MODEL_ACTIVITY_SQL: &str = r#"
     GROUP BY model_group, date_trunc('day', "startTime")
 "#;
 
-pub(super) const MODEL_ACTIVITY_USER_SQL: &str = r#"
+pub(super) const MODEL_USER_SQL: &str = r#"
     SELECT
         model_group,
         date_trunc('day', "startTime") AS date,

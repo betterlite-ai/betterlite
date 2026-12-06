@@ -1,8 +1,10 @@
 use axum::Json;
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, OriginalUri, RawQuery, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::effective_user_role;
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::date::parse_date;
@@ -11,11 +13,11 @@ use crate::caller_identity::caller_identity;
 use crate::spend::totals::responses::detail_error;
 use crate::tracing_routes::router::unauthenticated;
 
-use super::aggregate::{activity_report, model_reports, provider_spending};
-use super::error::{CaughtError, RequestFailure, Route, caught, request_failure};
+use super::aggregate::{AggregateError, activity_report, model_reports, provider_spending};
+use super::error::{CaughtError, RequestFailure, Route, RouteFailure, request_failure};
 use super::query::decode_activity_query;
-use super::rows::{ActivityReport, ModelReport, ProviderSpend};
-use super::store::{ActivityScope, ActivityState, ActivityWindow};
+use super::store::{ActivityScope, ActivityState, ActivityStoreError, ActivityWindow};
+use super::{ACTIVITY_PATH, MODEL_ACTIVITY_PATH, PROVIDER_PATH};
 
 // start and end are required strings; both parse before the database check, and a malformed one is the proxy's internal error
 fn request_window(raw: &[u8]) -> Result<ActivityWindow, RequestFailure> {
@@ -45,90 +47,88 @@ fn caller_scope(principal: &Principal, route: Route) -> Result<ActivityScope, Ca
     Ok(ActivityScope::User(user_id))
 }
 
-pub(super) async fn activity_respond(
-    State(state): State<ActivityState>,
+// the path picks the route; a missing identity and the two date failures answer before the database check
+fn prepare(
     identity: Option<Extension<AuthContext>>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
+    raw_query: Option<String>,
+    path: &str,
+) -> Result<(Route, ActivityWindow, Principal), RouteFailure> {
+    let route = match path {
+        ACTIVITY_PATH => Route::Activity,
+        MODEL_ACTIVITY_PATH => Route::ModelActivity,
+        PROVIDER_PATH => Route::Provider,
+        _ => return Err(RouteFailure::from(StatusCode::NOT_FOUND.into_response())),
+    };
     let Some(Extension(context)) = identity else {
-        return unauthenticated();
+        return Err(RouteFailure::from(unauthenticated()));
     };
     let window = match request_window(raw_query.unwrap_or_default().as_bytes()) {
         Ok(window) => window,
-        Err(failure) => return request_failure(failure),
+        Err(failure) => return Err(request_failure(failure)),
     };
+    Ok((route, window, context.principal))
+}
+
+pub(super) async fn respond(
+    State(state): State<ActivityState>,
+    identity: Option<Extension<AuthContext>>,
+    RawQuery(raw_query): RawQuery,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, RouteFailure> {
+    let (route, window, principal) = prepare(identity, raw_query, uri.path())?;
     let Some(store) = state.store.as_deref() else {
-        return detail_error(Route::Activity.caught_status(), DATABASE_MISSING_ERROR);
+        return Err(RouteFailure::from(detail_error(
+            route.caught_status(),
+            DATABASE_MISSING_ERROR,
+        )));
     };
-    let scope = match caller_scope(&context.principal, Route::Activity) {
+    let scope = match caller_scope(&principal, route) {
         Ok(scope) => scope,
-        Err(error) => return caught(Route::Activity, error),
+        Err(error) => {
+            return Err(RouteFailure::from(detail_error(
+                route.caught_status(),
+                &error.to_string(),
+            )));
+        }
     };
-    match store.activity(&scope, &window).await {
-        Ok(None) => Json(Vec::<ActivityReport>::new()).into_response(),
-        Ok(Some(rows)) => match activity_report(&rows) {
+    match route {
+        Route::Activity => Ok(report_response(
+            store.activity(&scope, &window).await,
+            route,
+            |rows| activity_report(rows).map_err(CaughtError::from),
+        )),
+        Route::ModelActivity => Ok(report_response(
+            store.model_activity(&scope, &window).await,
+            route,
+            |rows| model_reports(rows).map_err(CaughtError::from),
+        )),
+        Route::Provider => Ok(report_response(
+            store.provider_spend(&scope, &window).await,
+            route,
+            |rows| provider_spending(rows, state.deployments.as_deref()).map_err(CaughtError::from),
+        )),
+    }
+}
+
+// the store's rows through the route's report builder; a None answer is an empty array, not the empty aggregate
+fn report_response<T, R, F>(
+    result: Result<Option<Vec<T>>, ActivityStoreError>,
+    route: Route,
+    render: F,
+) -> Response
+where
+    R: Serialize,
+    F: FnOnce(&[T]) -> Result<R, CaughtError>,
+{
+    match result {
+        Ok(None) => Json(Vec::<R>::new()).into_response(),
+        Ok(Some(rows)) => match render(&rows) {
             Ok(report) => Json(report).into_response(),
-            Err(error) => caught(Route::Activity, CaughtError::Aggregate(error)),
+            Err(error) => detail_error(route.caught_status(), &error.to_string()),
         },
-        Err(error) => caught(Route::Activity, CaughtError::Store(error)),
-    }
-}
-
-pub(super) async fn model_activity_respond(
-    State(state): State<ActivityState>,
-    identity: Option<Extension<AuthContext>>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let Some(Extension(context)) = identity else {
-        return unauthenticated();
-    };
-    let window = match request_window(raw_query.unwrap_or_default().as_bytes()) {
-        Ok(window) => window,
-        Err(failure) => return request_failure(failure),
-    };
-    let Some(store) = state.store.as_deref() else {
-        return detail_error(Route::ModelActivity.caught_status(), DATABASE_MISSING_ERROR);
-    };
-    let scope = match caller_scope(&context.principal, Route::ModelActivity) {
-        Ok(scope) => scope,
-        Err(error) => return caught(Route::ModelActivity, error),
-    };
-    match store.model_activity(&scope, &window).await {
-        Ok(None) => Json(Vec::<ModelReport>::new()).into_response(),
-        Ok(Some(rows)) => match model_reports(&rows) {
-            Ok(reports) => Json(reports).into_response(),
-            Err(error) => caught(Route::ModelActivity, CaughtError::Aggregate(error)),
-        },
-        Err(error) => caught(Route::ModelActivity, CaughtError::Store(error)),
-    }
-}
-
-pub(super) async fn provider_spend_respond(
-    State(state): State<ActivityState>,
-    identity: Option<Extension<AuthContext>>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let Some(Extension(context)) = identity else {
-        return unauthenticated();
-    };
-    let window = match request_window(raw_query.unwrap_or_default().as_bytes()) {
-        Ok(window) => window,
-        Err(failure) => return request_failure(failure),
-    };
-    let Some(store) = state.store.as_deref() else {
-        return detail_error(Route::Provider.caught_status(), DATABASE_MISSING_ERROR);
-    };
-    let scope = match caller_scope(&context.principal, Route::Provider) {
-        Ok(scope) => scope,
-        Err(error) => return caught(Route::Provider, error),
-    };
-    let rows = match store.provider_spend(&scope, &window).await {
-        Ok(None) => return Json(Vec::<ProviderSpend>::new()).into_response(),
-        Ok(Some(rows)) => rows,
-        Err(error) => return caught(Route::Provider, CaughtError::Store(error)),
-    };
-    match provider_spending(&rows, state.deployments.as_deref()) {
-        Ok(spending) => Json(spending).into_response(),
-        Err(error) => caught(Route::Provider, CaughtError::ProviderSpend(error)),
+        Err(error) => detail_error(
+            route.caught_status(),
+            &CaughtError::Store(error).to_string(),
+        ),
     }
 }

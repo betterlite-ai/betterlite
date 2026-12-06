@@ -11,8 +11,7 @@ use tokio_postgres::types::ToSql;
 use super::deployments::DeploymentProviders;
 use super::rows::{ActivityRow, ModelActivityRow, ProviderSpendRow};
 use super::sql::{
-    ACTIVITY_SQL, ACTIVITY_USER_SQL, MODEL_ACTIVITY_SQL, MODEL_ACTIVITY_USER_SQL, PROVIDER_SQL,
-    PROVIDER_USER_SQL,
+    ACTIVITY_SQL, ACTIVITY_USER_SQL, MODEL_SQL, MODEL_USER_SQL, PROVIDER_SQL, PROVIDER_USER_SQL,
 };
 
 // an internal user's own rows, or every row; the provider report's missing user is raised, not widened
@@ -72,58 +71,64 @@ pub struct PostgresActivityStore {
     pub store: PostgresStore,
 }
 
-async fn fetch_activity(
-    store: &PostgresStore,
-    sql: &'static str,
-    parameters: &[&(dyn ToSql + Sync)],
-) -> Result<Vec<ActivityRow>, ActivityStoreError> {
-    let client = store.session().await?;
-    let rows = client.query(sql, parameters).await.map_err(backend)?;
-    let mut decoded = Vec::with_capacity(rows.len());
-    for row in &rows {
-        decoded.push(ActivityRow {
+trait RowDecode: Sized {
+    fn decode(row: &tokio_postgres::Row) -> Result<Self, ActivityStoreError>;
+}
+
+impl RowDecode for ActivityRow {
+    fn decode(row: &tokio_postgres::Row) -> Result<Self, ActivityStoreError> {
+        Ok(Self {
             date: row.try_get("date").map_err(backend)?,
             api_requests: row.try_get("api_requests").map_err(backend)?,
             total_tokens: row.try_get("total_tokens").map_err(backend)?,
-        });
+        })
     }
-    Ok(decoded)
 }
 
-async fn fetch_model_activity(
-    store: &PostgresStore,
-    sql: &'static str,
-    parameters: &[&(dyn ToSql + Sync)],
-) -> Result<Vec<ModelActivityRow>, ActivityStoreError> {
-    let client = store.session().await?;
-    let rows = client.query(sql, parameters).await.map_err(backend)?;
-    let mut decoded = Vec::with_capacity(rows.len());
-    for row in &rows {
-        decoded.push(ModelActivityRow {
-            model_group: row.try_get("model_group").map_err(backend)?,
-            date: row.try_get("date").map_err(backend)?,
-            api_requests: row.try_get("api_requests").map_err(backend)?,
-            total_tokens: row.try_get("total_tokens").map_err(backend)?,
-        });
+impl RowDecode for ModelActivityRow {
+    fn decode(row: &tokio_postgres::Row) -> Result<Self, ActivityStoreError> {
+        let group = row.try_get("model_group").map_err(backend)?;
+        let ActivityRow {
+            date,
+            api_requests,
+            total_tokens,
+        } = ActivityRow::decode(row)?;
+        Ok(Self {
+            model_group: group,
+            date,
+            api_requests,
+            total_tokens,
+        })
     }
-    Ok(decoded)
 }
 
-async fn fetch_provider_spend(
-    store: &PostgresStore,
-    sql: &'static str,
-    parameters: &[&(dyn ToSql + Sync)],
-) -> Result<Vec<ProviderSpendRow>, ActivityStoreError> {
-    let client = store.session().await?;
-    let rows = client.query(sql, parameters).await.map_err(backend)?;
-    let mut decoded = Vec::with_capacity(rows.len());
-    for row in &rows {
-        decoded.push(ProviderSpendRow {
+impl RowDecode for ProviderSpendRow {
+    fn decode(row: &tokio_postgres::Row) -> Result<Self, ActivityStoreError> {
+        Ok(Self {
             model_id: row.try_get("model_id").map_err(backend)?,
             spend: spend(row)?,
-        });
+        })
     }
-    Ok(decoded)
+}
+
+async fn query<T: RowDecode>(
+    store: &PostgresStore,
+    scope: &ActivityScope,
+    window: &ActivityWindow,
+    global_sql: &'static str,
+    user_sql: &'static str,
+) -> Result<Option<Vec<T>>, ActivityStoreError> {
+    let (sql, parameters): (&'static str, Vec<&(dyn ToSql + Sync)>) = match scope {
+        ActivityScope::Global => (global_sql, vec![&window.start, &window.end]),
+        ActivityScope::User(user_id) => (user_sql, vec![&window.start, &window.end, user_id]),
+    };
+    let client = store.session().await?;
+    let rows = client.query(sql, &parameters).await.map_err(backend)?;
+    let mut decoded = Vec::with_capacity(rows.len());
+    for row in &rows {
+        decoded.push(T::decode(row)?);
+    }
+    Ok(Some(decoded))
 }
 
 // Postgres prints tiny double sums in exponent notation, which Decimal::from_str refuses
@@ -147,17 +152,7 @@ impl ActivityStore for PostgresActivityStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ActivityRow>>, ActivityStoreError> {
-        let rows = match scope {
-            ActivityScope::Global => {
-                let parameters: [&(dyn ToSql + Sync); 2] = [&window.start, &window.end];
-                fetch_activity(&self.store, ACTIVITY_SQL, &parameters).await?
-            }
-            ActivityScope::User(user_id) => {
-                let parameters: [&(dyn ToSql + Sync); 3] = [&window.start, &window.end, user_id];
-                fetch_activity(&self.store, ACTIVITY_USER_SQL, &parameters).await?
-            }
-        };
-        Ok(Some(rows))
+        query(&self.store, scope, window, ACTIVITY_SQL, ACTIVITY_USER_SQL).await
     }
 
     async fn model_activity(
@@ -165,17 +160,7 @@ impl ActivityStore for PostgresActivityStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ModelActivityRow>>, ActivityStoreError> {
-        let rows = match scope {
-            ActivityScope::Global => {
-                let parameters: [&(dyn ToSql + Sync); 2] = [&window.start, &window.end];
-                fetch_model_activity(&self.store, MODEL_ACTIVITY_SQL, &parameters).await?
-            }
-            ActivityScope::User(user_id) => {
-                let parameters: [&(dyn ToSql + Sync); 3] = [&window.start, &window.end, user_id];
-                fetch_model_activity(&self.store, MODEL_ACTIVITY_USER_SQL, &parameters).await?
-            }
-        };
-        Ok(Some(rows))
+        query(&self.store, scope, window, MODEL_SQL, MODEL_USER_SQL).await
     }
 
     async fn provider_spend(
@@ -183,16 +168,6 @@ impl ActivityStore for PostgresActivityStore {
         scope: &ActivityScope,
         window: &ActivityWindow,
     ) -> Result<Option<Vec<ProviderSpendRow>>, ActivityStoreError> {
-        let rows = match scope {
-            ActivityScope::Global => {
-                let parameters: [&(dyn ToSql + Sync); 2] = [&window.start, &window.end];
-                fetch_provider_spend(&self.store, PROVIDER_SQL, &parameters).await?
-            }
-            ActivityScope::User(user_id) => {
-                let parameters: [&(dyn ToSql + Sync); 3] = [&window.start, &window.end, user_id];
-                fetch_provider_spend(&self.store, PROVIDER_USER_SQL, &parameters).await?
-            }
-        };
-        Ok(Some(rows))
+        query(&self.store, scope, window, PROVIDER_SQL, PROVIDER_USER_SQL).await
     }
 }

@@ -1,5 +1,4 @@
 use betterlite_router::model_catalog_lookup::error::LookupError;
-use chrono::NaiveDateTime;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
@@ -27,16 +26,12 @@ pub(super) enum ProviderSpendError {
     SpendOverflow,
 }
 
-// two letter English month and zero padded day, which sorted as text puts February before January
-fn label(date: NaiveDateTime) -> String {
-    date.format("%b %d").to_string()
-}
-
+// %b %d is the two letter English month and zero padded day, and sorting those labels as text puts February before January
 pub(super) fn activity_report(rows: &[ActivityRow]) -> Result<ActivityReport, AggregateError> {
     let mut daily_data: Vec<DailyActivity> = rows
         .iter()
         .map(|row| DailyActivity {
-            date: label(row.date),
+            date: row.date.format("%b %d").to_string(),
             api_requests: row.api_requests,
             total_tokens: row.total_tokens,
         })
@@ -73,7 +68,7 @@ pub(super) fn model_reports(rows: &[ModelActivityRow]) -> Result<Vec<ModelReport
             });
         report.daily_data.push(ModelDailyActivity {
             model_group: row.model_group.clone(),
-            date: label(row.date),
+            date: row.date.format("%b %d").to_string(),
             api_requests: row.api_requests,
             total_tokens: row.total_tokens,
         });

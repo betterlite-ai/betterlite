@@ -99,16 +99,12 @@ fn daily(rows: &[ActivityRow]) -> BTreeMap<String, (i64, i64)> {
 }
 
 fn model_daily(rows: &[ModelActivityRow]) -> BTreeMap<Option<String>, (i64, i64)> {
-    let mut reports = model_reports(rows).unwrap();
-    reports
-        .drain(..)
-        .map(|report| {
-            (
-                report.model,
-                (report.sum_api_requests, report.sum_total_tokens),
-            )
-        })
-        .collect()
+    let mut days = BTreeMap::new();
+    for report in model_reports(rows).unwrap() {
+        let totals = (report.sum_api_requests, report.sum_total_tokens);
+        days.insert(report.model, totals);
+    }
+    days
 }
 
 fn spending_by_model(rows: &[ProviderSpendRow]) -> BTreeMap<String, String> {

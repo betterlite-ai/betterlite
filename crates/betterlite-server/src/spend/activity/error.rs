@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use crate::spend::totals::responses::detail_error;
@@ -83,13 +83,25 @@ fn internal_error() -> Response {
         .into_response()
 }
 
-pub(super) fn request_failure(failure: RequestFailure) -> Response {
-    match failure {
-        RequestFailure::MissingDates => detail_error(StatusCode::BAD_REQUEST, MISSING_DATES),
-        RequestFailure::Malformed => internal_error(),
+// the handlers' failure path; the box keeps their Err one pointer wide for the lint table
+pub(super) struct RouteFailure(Box<Response>);
+
+impl From<Response> for RouteFailure {
+    fn from(response: Response) -> Self {
+        Self(Box::new(response))
     }
 }
 
-pub(super) fn caught(route: Route, error: CaughtError) -> Response {
-    detail_error(route.caught_status(), &error.to_string())
+impl IntoResponse for RouteFailure {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
+pub(super) fn request_failure(failure: RequestFailure) -> RouteFailure {
+    let response = match failure {
+        RequestFailure::MissingDates => detail_error(StatusCode::BAD_REQUEST, MISSING_DATES),
+        RequestFailure::Malformed => internal_error(),
+    };
+    RouteFailure::from(response)
 }
