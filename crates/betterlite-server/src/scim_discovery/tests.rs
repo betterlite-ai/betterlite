@@ -2,7 +2,8 @@
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::extract::Request;
+use axum::http::{HeaderMap, StatusCode, header};
 use rstest::rstest;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -172,7 +173,10 @@ async fn send_at_root(path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
     answer(request).await
 }
 
-fn document<T: DeserializeOwned>(body: &[u8]) -> T {
+fn document<T>(body: &[u8]) -> T
+where
+    T: DeserializeOwned,
+{
     from_slice(body).unwrap()
 }
 
