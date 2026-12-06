@@ -9,6 +9,8 @@ use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::team_models::decode::{LocSegment, decode_request};
 use betterlite_server_management::team_models::error::TeamModelsError;
@@ -16,6 +18,7 @@ use betterlite_server_management::team_models::request::TeamModelsRequest;
 use rstest::rstest;
 
 use crate::auth::route_match::{RouteMatchError, admit};
+use crate::management_effects::wrapper::NoEffects;
 
 use super::error::RouteError;
 use super::{ADD_PATH, DELETE_PATH, Operation, TeamModelsState, run, team_model_handler};
@@ -24,6 +27,9 @@ fn state() -> Arc<TeamModelsState> {
     Arc::new(TeamModelsState {
         database: None,
         access: None,
+        body_settings: RequestBodySettings::default(),
+        limits: ApiLimits::default(),
+        effects: NoEffects,
     })
 }
 
@@ -49,6 +55,12 @@ fn paths_select_their_operation() {
         Operation::for_path(DELETE_PATH),
         Operation::Delete
     ));
+}
+
+#[test]
+fn the_wrapper_call_names_the_litellm_writes() {
+    assert_eq!(Operation::Add.function_name(), "team_model_add");
+    assert_eq!(Operation::Delete.function_name(), "team_model_delete");
 }
 
 #[test]

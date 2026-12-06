@@ -9,7 +9,6 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -44,6 +43,9 @@ pub(crate) const DELETE_PATH: &str = "/team/model/delete";
 struct TeamModelsState {
     database: Option<Arc<PostgresStore>>,
     access: Option<Arc<TeamAccess>>,
+    body_settings: RequestBodySettings,
+    limits: ApiLimits,
+    effects: NoEffects,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -55,6 +57,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let team_models = Arc::new(TeamModelsState {
         database: cli_writer_store(state),
         access: access.map(Arc::new),
+        body_settings: RequestBodySettings::default(),
+        limits: ApiLimits::default(),
+        effects: NoEffects,
     });
     Router::new()
         .route(ADD_PATH, post(team_model_handler))
@@ -99,19 +104,23 @@ async fn run(
     let source_auth = context.principal.source_key.0.clone();
     let auth = default_management_auth(source_auth.as_ref()).map_err(RouteError::DefaultAuth)?;
     let caller = TeamCaller::try_from(&auth).map_err(RouteError::Access)?;
-    let body_settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
     let deps: ManagementDeps<'_, NoEffects, NoEffects, NoEffects> =
-        no_effect_deps(&body_settings, &limits, &effects, &auth);
-    let call = management_call(operation, source_auth.as_ref());
+        no_effect_deps(&state.body_settings, &state.limits, &state.effects, &auth);
+    let call = ManagementCall {
+        function_name: operation.function_name(),
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: source_auth.as_ref(),
+        parent_otel_span: None,
+        http_request: None,
+    };
     let store = state
         .database
         .as_deref()
         .map(|database| PostgresTeamModels { store: database });
     // B734 does not install an AuthInvalidation in ServerState yet; docs/deviations/B814.yaml records it
     let cache = UnwiredTeamCache;
-    management_endpoint_wrapper(call, deps, async move {
+    let wrapped = management_endpoint_wrapper(call, deps, async move {
         let database = store.as_ref();
         let result = match operation {
             Operation::Add => team_model_add(database, access, &cache, &caller, &request).await,
@@ -126,8 +135,9 @@ async fn run(
                 error: route_error,
             }
         })
-    })
-    .await
+    });
+    // the wrapper future is past clippy's 16 KiB limit, so it lives on the heap here
+    Box::pin(wrapped).await
 }
 
 #[derive(Clone, Copy)]
@@ -145,23 +155,13 @@ impl Operation {
             Self::Delete
         }
     }
-}
 
-// The wrapper's call record: the LiteLLM function name and the auth the effects read
-fn management_call(
-    operation: Operation,
-    source_auth: Option<&UserAPIKeyAuth>,
-) -> ManagementCall<'_> {
-    ManagementCall {
-        function_name: match operation {
-            Operation::Add => "team_model_add",
-            Operation::Delete => "team_model_delete",
-        },
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: source_auth,
-        parent_otel_span: None,
-        http_request: None,
+    // The LiteLLM function name the wrapper's span and alert effects report
+    const fn function_name(self) -> &'static str {
+        match self {
+            Self::Add => "team_model_add",
+            Self::Delete => "team_model_delete",
+        }
     }
 }
 

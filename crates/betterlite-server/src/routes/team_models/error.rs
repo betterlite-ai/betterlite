@@ -82,15 +82,15 @@ impl RouteError {
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         match &self {
-            Self::Models(error) => match error.detail() {
-                Some(message) => {
+            Self::Models(error) => error.detail().map_or_else(
+                || internal(&self),
+                |message| {
                     let detail = DetailBody {
                         detail: DetailError { error: message },
                     };
                     (error.status_code(), Json(detail)).into_response()
-                }
-                None => internal(&self),
-            },
+                },
+            ),
             Self::Access(_) | Self::DefaultAuth(_) => internal(&self),
         }
     }
