@@ -318,6 +318,12 @@ fn tier_definition_description_limits() {
 }
 
 #[test]
+fn an_unknown_posted_tier_key_is_a_request_error() {
+    let body = r#"{"tier_labels": {"BOGUS": "x"}}"#;
+    assert!(serde_json::from_str::<PreviewRequest>(body).is_err());
+}
+
+#[test]
 fn a_blank_posted_tier_label_is_a_bad_request() {
     let request: PreviewRequest =
         serde_json::from_str(r#"{"tier_labels": {"SIMPLE": ""}}"#).unwrap();
