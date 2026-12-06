@@ -181,6 +181,13 @@ impl FakeSecrets {
             .expect("the secret lookups lock")
             .clone()
     }
+
+    fn fail_lookup(&self, detail: &str) {
+        self.failure
+            .lock()
+            .expect("the secret failure lock")
+            .replace(detail.to_owned());
+    }
 }
 
 impl SecretPort for FakeSecrets {
@@ -564,6 +571,52 @@ async fn route_writes_a_missing_secret_as_none() {
         expected.as_str()
     );
     assert!(record.query_params.is_empty());
+}
+
+#[tokio::test]
+async fn route_answers_500_for_a_secret_lookup_error() {
+    let harness = Harness::default();
+    harness.secrets.fail_lookup("the secret store is down");
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        "{\"error\":{\"message\":\"Internal server error\",\"type\":\"internal_server_error\"}}"
+    );
+    assert!(harness.relay.relay_calls().is_empty());
+}
+
+#[tokio::test]
+async fn route_answers_500_for_an_unusable_host_header() {
+    let harness = dynamic_harness();
+    harness
+        .guard
+        .allow("http://10.0.0.7/api/public/projects", "bad\nhost");
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        "{\"error\":{\"message\":\"Internal server error\",\"type\":\"internal_server_error\"}}"
+    );
+    assert!(harness.relay.relay_calls().is_empty());
 }
 
 #[tokio::test]

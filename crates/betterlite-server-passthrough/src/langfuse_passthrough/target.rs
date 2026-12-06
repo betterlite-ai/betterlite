@@ -115,7 +115,7 @@ fn decode_to_convergence(value: &str) -> String {
         let decoded = percent_decode_str(&current)
             .decode_utf8_lossy()
             .into_owned();
-        if decoded == current {
+        if decoded.eq(&current) {
             return decoded;
         }
         current = decoded;
