@@ -27,12 +27,15 @@ deviations:
   - what: The TypeSafe and OpenRouter bases are read from the environment variable through betterlite-config's EnvironmentLookup, not through get_secret_str and its secret manager.
     why: LiteLLM's get_secret_str would ask a configured secret manager first. No secret-manager lookup has an owner for these two names yet; the environment value is what a default deployment sees.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L615
-  - what: The Gemini missing-credential failure and the other internal errors on these routes answer betterlite's common JSON 500 envelope with the same message text and status, where LiteLLM raises a bare Exception that FastAPI's unhandled-error path renders.
-    why: betterlite has one error mapper. Status 500 and the message text are kept, and the oracle case compares what a client sees.
+  - what: The Gemini missing-credential failure answers betterlite's common JSON 500 envelope with LiteLLM's message text, where LiteLLM raises a bare Exception that FastAPI's unhandled-error path renders.
+    why: betterlite has one error mapper. The status and the message text are what a client sees.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L350-L353
   - what: A base URL that is not a URL answers betterlite's JSON 500 naming the provider base, where LiteLLM lets httpx.InvalidURL reach FastAPI as an unhandled 500.
     why: betterlite names the bad setting instead of raising an untyped error; the status is the same.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L340
+  - what: A credential that is not a valid HTTP header value, such as a key holding a newline, answers betterlite's JSON 500 naming the credential header, where LiteLLM hands the raw string to httpx and the encoding error reaches FastAPI as an unhandled 500.
+    why: betterlite validates the header before the request leaves the proxy. The status is the same and the message names the bad credential.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L420-L424
   - what: A request that reaches one of the six authenticated routes without an authenticated key answers betterlite's JSON 500 `the request was not authenticated`, where FastAPI's user_api_key_auth dependency rejects it before the handler.
     why: These routes read the key from request extensions. B8606 mounts them behind B052's auth, so this arm guards a misconfigured mount, as on B3628's OpenAI router.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3433
