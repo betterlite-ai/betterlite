@@ -20,7 +20,7 @@ from litellm.proxy.management_endpoints.model_management_endpoints import (
     block_model,
     unblock_model,
 )
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 from starlette.requests import Request
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
@@ -291,5 +291,5 @@ def row_report(row: LiteLLM_ProxyModelTable | None) -> RowReport | None:
 
 
 def run(input_value: Input) -> Report:
-    report = asyncio.run(answer(input_value))
-    return report
+    parsed = TypeAdapter(Input).validate_python(input_value)
+    return asyncio.run(answer(parsed))
