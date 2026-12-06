@@ -482,8 +482,8 @@ fn issue_order_follows_the_declared_fields() {
     );
 
     let bounded_first = query::decode(Some("page=0&page_size=abc")).unwrap_err().0;
-    let kinds: Vec<&str> = bounded_first.iter().map(|issue| issue.kind).collect();
-    assert_eq!(kinds, ["greater_than_equal", "int_parsing"]);
+    let bounded_kinds: Vec<&str> = bounded_first.iter().map(|issue| issue.kind).collect();
+    assert_eq!(bounded_kinds, ["greater_than_equal", "int_parsing"]);
 }
 
 // this corpus replay runs under the gate's replays_the_user_activity_query_corpus filter
