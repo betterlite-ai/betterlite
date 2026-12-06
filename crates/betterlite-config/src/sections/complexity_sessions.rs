@@ -184,7 +184,7 @@ impl RawRouterConfig {
 }
 
 // an os.environ/ reference resolves once here, and an empty variable counts as unset
-fn mode<L>(
+pub(crate) fn mode<L>(
     declared: Option<String>,
     path: &str,
     lookup: &L,
