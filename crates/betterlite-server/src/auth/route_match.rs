@@ -22,6 +22,16 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+// The customer writes and their hidden end_user aliases, served by routes/customer_create.
+const CUSTOMER_WRITE_ROUTES: [&str; 6] = [
+    "/customer/new",
+    "/end_user/new",
+    "/customer/block",
+    "/end_user/block",
+    "/customer/unblock",
+    "/end_user/unblock",
+];
+
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
@@ -73,6 +83,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || CUSTOMER_WRITE_ROUTES.contains(&route)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
