@@ -78,7 +78,7 @@ impl ClassifierService {
                 }
                 self.short_circuit(request, Gate::Hybrid).await
             }
-            ClassifierKind::Llm if llm_configured => self.with_llm(request, None).await,
+            ClassifierKind::Llm => self.with_llm(request, None).await,
             ClassifierKind::Heuristic
             | ClassifierKind::HeuristicV2
             | ClassifierKind::Capability
@@ -86,13 +86,13 @@ impl ClassifierService {
             | ClassifierKind::Custom
             | ClassifierKind::Jev
             | ClassifierKind::HeuristicFirst
-            | ClassifierKind::Hybrid
-            | ClassifierKind::Llm => Ok(ClassifierOutcome::Classified(
+            | ClassifierKind::Hybrid => Ok(ClassifierOutcome::Classified(
                 self.resolve_scored(request, None)?,
             )),
         }
     }
 
+    // aclassify's last check: a kind that names the classifier without its config scores locally
     // _llm_classifier_outcome: permit, bounded call, success or the configured fallback
     pub(super) async fn with_llm(
         &self,

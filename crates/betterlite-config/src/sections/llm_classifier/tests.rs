@@ -324,6 +324,7 @@ fn every_reasoning_effort_literal_parses(#[case] text: &str, #[case] expected: R
         found.classifier_llm_config.unwrap().reasoning_effort,
         Some(expected)
     );
+    assert_eq!(expected.name(), text);
 }
 
 #[rstest]

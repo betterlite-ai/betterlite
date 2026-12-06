@@ -15,8 +15,10 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::time::timeout;
 
+use crate::classifier_context::images::ClassifierGate;
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::call::RequestKwargs;
+use crate::classifier_verdict::prompt::built_in_tier_prompt;
 use crate::complexity_scoring::classify::Scorer;
 use crate::complexity_scoring::config as scoring_config;
 use crate::complexity_scoring::decision::RoutingDecisionCause;
@@ -125,6 +127,8 @@ struct Fixture {
     margin: Option<f64>,
     vision: bool,
     fallback_tier: Option<String>,
+    llm_configured: bool,
+    breaker: bool,
 }
 
 impl Fixture {
@@ -139,6 +143,8 @@ impl Fixture {
             margin: None,
             vision: false,
             fallback_tier: None,
+            llm_configured: true,
+            breaker: true,
         }
     }
 
@@ -178,6 +184,16 @@ impl Fixture {
         self.fallback_tier = Some(tier.to_owned());
         self
     }
+
+    fn with_llm_config(mut self, configured: bool) -> Self {
+        self.llm_configured = configured;
+        self
+    }
+
+    fn with_breaker(mut self, breaker: bool) -> Self {
+        self.breaker = breaker;
+        self
+    }
 }
 
 fn fixture(f: &Fixture) -> (Settings, Scorer) {
@@ -208,9 +224,8 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
     let boundaries = scoring.tier_boundaries;
     let scorer = Scorer::new(scoring).expect("the fixture scorer compiles");
     let tiers = build_tiers(f.fallback_tier.as_deref());
-    let classifier = section::Config {
-        classifier_type: f.kind,
-        classifier_llm_config: Some(section::LlmConfig {
+    let llm_config = if f.llm_configured {
+        Some(section::LlmConfig {
             model: "judge-model".to_owned(),
             vision: section::VisionConfig {
                 enabled: f.vision,
@@ -218,11 +233,17 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
             },
             reasoning_effort: None,
             timeout_ms: section::DEFAULT_TIMEOUT_MS,
-            circuit_breaker_enabled: true,
+            circuit_breaker_enabled: f.breaker,
             cooldown_seconds: section::DEFAULT_COOLDOWN_SECONDS,
             classification_rubric: None,
             system_prompt: None,
-        }),
+        })
+    } else {
+        None
+    };
+    let classifier = section::Config {
+        classifier_type: f.kind,
+        classifier_llm_config: llm_config,
         classifier_fallback: f.fallback,
     };
     let settings = Settings::resolve(&SettingsInputs {
@@ -360,8 +381,10 @@ enum Behavior {
     HeuristicFirstShortCircuit,
     HeuristicFirstNeedsSignal,
     HeuristicFirstAboveThreshold,
+    HeuristicFirstWithoutLlmScoresLocally,
     HybridShortCircuit,
     HybridNearBoundaryCallsLlm,
+    HybridWithoutLlmScoresLocally,
     InlineImageForcesLlm,
     RemoteImageDoesNotForce,
     FailedCallsFallBackToScorer,
@@ -369,6 +392,7 @@ enum Behavior {
     DefaultModelFallbackKeepsWarning,
     CustomFallbackTierWins,
     HeuristicKindSkipsClassifier,
+    BreakerDisabledStillCallsLlm,
 }
 
 #[rstest]
@@ -378,8 +402,10 @@ enum Behavior {
 #[case::heuristic_first_short_circuit(Behavior::HeuristicFirstShortCircuit)]
 #[case::heuristic_first_needs_signal(Behavior::HeuristicFirstNeedsSignal)]
 #[case::heuristic_first_above_threshold(Behavior::HeuristicFirstAboveThreshold)]
+#[case::heuristic_first_without_llm_scores_locally(Behavior::HeuristicFirstWithoutLlmScoresLocally)]
 #[case::hybrid_short_circuit(Behavior::HybridShortCircuit)]
 #[case::hybrid_near_boundary_calls_llm(Behavior::HybridNearBoundaryCallsLlm)]
+#[case::hybrid_without_llm_scores_locally(Behavior::HybridWithoutLlmScoresLocally)]
 #[case::inline_image_forces_llm(Behavior::InlineImageForcesLlm)]
 #[case::remote_image_does_not_force(Behavior::RemoteImageDoesNotForce)]
 #[case::failed_calls_fall_back_to_scorer(Behavior::FailedCallsFallBackToScorer)]
@@ -387,6 +413,7 @@ enum Behavior {
 #[case::default_model_fallback_keeps_warning(Behavior::DefaultModelFallbackKeepsWarning)]
 #[case::custom_fallback_tier_wins(Behavior::CustomFallbackTierWins)]
 #[case::heuristic_kind_skips_classifier(Behavior::HeuristicKindSkipsClassifier)]
+#[case::breaker_disabled_still_calls_llm(Behavior::BreakerDisabledStillCallsLlm)]
 #[tokio::test]
 async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
     match behavior {
@@ -459,6 +486,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
                 !call
                     .metadata
                     .contains_key("user_api_key_budget_reservation")
+            );
+            assert_eq!(
+                call.metadata.get("user_api_key"),
+                Some(&Json::Text("sk-caller-key".to_owned()))
             );
             assert_eq!(
                 call.metadata.get("internal_call_origin"),
@@ -542,6 +573,22 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert_eq!(completion.call_count(), 1);
         }
+        Behavior::HeuristicFirstWithoutLlmScoresLocally => {
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("MEDIUM")
+                .with_llm_config(false);
+            let (service, completion, _clock) = harness(&fixture, Vec::new());
+            let outcome = service
+                .classify(&request("hello", &[], None))
+                .await
+                .unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            assert_eq!(completion.call_count(), 0);
+        }
         Behavior::HybridShortCircuit => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid).with_margin(0.05);
             let (service, completion, _clock) = harness(&fixture, Vec::new());
@@ -567,6 +614,18 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
                 RoutingDecisionCause::LlmClassifier
             );
             assert_eq!(completion.call_count(), 1);
+        }
+        Behavior::HybridWithoutLlmScoresLocally => {
+            let fixture = Fixture::new(section::ClassifierType::Hybrid)
+                .with_margin(0.05)
+                .with_llm_config(false);
+            let (service, completion, _clock) = harness(&fixture, Vec::new());
+            let outcome = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            assert_eq!(completion.call_count(), 0);
         }
         Behavior::InlineImageForcesLlm => {
             let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
@@ -685,6 +744,22 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert_eq!(completion.call_count(), 0);
         }
+        Behavior::BreakerDisabledStillCallsLlm => {
+            let fixture = Fixture::new(section::ClassifierType::Llm).with_breaker(false);
+            let (service, completion, _clock) = harness(
+                &fixture,
+                vec![Reply::Verdict {
+                    content: "{\"tier\": \"COMPLEX\"}",
+                    cost: None,
+                }],
+            );
+            let outcome = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 1);
+        }
     }
 }
 
@@ -703,10 +778,13 @@ enum Boundary {
     HalfOpenSuccessCloses,
     HalfOpenFailureReopens,
     StalePermitCannotClose,
+    StalePermitCannotCloseHalfOpen,
+    HalfOpenSuccessRecloses,
     CancellationPropagates,
     CancellationKeepsClosedCircuit,
     CancelledProbeReopensHalfOpen,
     DroppedCallRecordsFailure,
+    DroppedHalfOpenProbeReopens,
 }
 
 #[rstest]
@@ -723,10 +801,13 @@ enum Boundary {
 #[case::half_open_success_closes(Boundary::HalfOpenSuccessCloses)]
 #[case::half_open_failure_reopens(Boundary::HalfOpenFailureReopens)]
 #[case::stale_permit_cannot_close(Boundary::StalePermitCannotClose)]
+#[case::stale_permit_cannot_close_half_open(Boundary::StalePermitCannotCloseHalfOpen)]
+#[case::half_open_success_recloses(Boundary::HalfOpenSuccessRecloses)]
 #[case::cancellation_propagates(Boundary::CancellationPropagates)]
 #[case::cancellation_keeps_closed_circuit(Boundary::CancellationKeepsClosedCircuit)]
 #[case::cancelled_probe_reopens_half_open(Boundary::CancelledProbeReopensHalfOpen)]
 #[case::dropped_call_records_failure(Boundary::DroppedCallRecordsFailure)]
+#[case::dropped_half_open_probe_reopens(Boundary::DroppedHalfOpenProbeReopens)]
 #[tokio::test]
 async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -900,6 +981,52 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             clock.store(30_000, Ordering::SeqCst);
             assert_eq!(circuit.acquire_permit(), Some(1));
         }
+        Boundary::StalePermitCannotCloseHalfOpen => {
+            let clock = Arc::new(AtomicU64::new(0));
+            let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
+            // two calls admitted while closed share generation 0
+            assert_eq!(circuit.acquire_permit(), Some(0));
+            assert_eq!(circuit.acquire_permit(), Some(0));
+            circuit.record_failure(0, true);
+            clock.store(30_000, Ordering::SeqCst);
+            assert_eq!(circuit.acquire_permit(), Some(1));
+            // the completion from before the open cannot close the recovery probe
+            circuit.record_success(0);
+            assert_eq!(circuit.acquire_permit(), None);
+        }
+        Boundary::HalfOpenSuccessRecloses => {
+            let (service, completion, clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![
+                    Reply::Timeout,
+                    Reply::Verdict {
+                        content: "{\"tier\": \"COMPLEX\"}",
+                        cost: None,
+                    },
+                    Reply::Verdict {
+                        content: "{\"tier\": \"SIMPLE\"}",
+                        cost: None,
+                    },
+                ],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&first).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            clock.store(30_000, Ordering::SeqCst);
+            let probe = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&probe).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            let after = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&after).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 3);
+        }
         Boundary::CancellationPropagates => {
             let (service, _completion, _clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
@@ -979,5 +1106,56 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 2);
         }
+        Boundary::DroppedHalfOpenProbeReopens => {
+            let (service, completion, clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![
+                    Reply::Timeout,
+                    Reply::Slow,
+                    Reply::Verdict {
+                        content: "{\"tier\": \"COMPLEX\"}",
+                        cost: None,
+                    },
+                ],
+            );
+            let first = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&first).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
+            clock.store(30_000, Ordering::SeqCst);
+            let probe = request("api", &[], None);
+            let dropped = timeout(Duration::from_millis(5), service.classify(&probe)).await;
+            assert!(dropped.is_err());
+            clock.store(60_000, Ordering::SeqCst);
+            let after = service.classify(&request("api", &[], None)).await.unwrap();
+            assert_eq!(
+                classified(&after).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 3);
+        }
     }
+}
+
+#[test]
+fn llm_classifier_settings() {
+    let (settings, _llm_scorer) = fixture(&Fixture::new(section::ClassifierType::Llm));
+    let tiers = build_tiers(None);
+    let window = u64::try_from(ContextSettings::default().window_size).unwrap_or(u64::MAX);
+    let expected = built_in_tier_prompt(None, window, &tiers.labeled_tiers(), None, None)
+        .expect("the built-in classifier prompt builds");
+    let llm = settings.llm.as_ref().expect("the llm settings resolve");
+    assert_eq!(llm.system_prompt, expected);
+    assert_eq!(settings.gate, ClassifierGate::CallsLlm);
+    assert_eq!(
+        settings.circuit_cooldown_seconds,
+        Some(section::DEFAULT_COOLDOWN_SECONDS)
+    );
+    let (heuristic, _heuristic_scorer) = fixture(&Fixture::new(section::ClassifierType::Heuristic));
+    assert_eq!(heuristic.gate, ClassifierGate::DoesNotCallLlm);
+    assert_eq!(heuristic.circuit_cooldown_seconds, None);
+    let disabled = Fixture::new(section::ClassifierType::Llm).with_breaker(false);
+    let (open, _breaker_scorer) = fixture(&disabled);
+    assert_eq!(open.circuit_cooldown_seconds, None);
 }
