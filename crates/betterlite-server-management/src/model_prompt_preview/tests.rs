@@ -17,7 +17,7 @@ use super::decode_prompt_preview;
 use crate::model_prompt_preview::labels::LabelError;
 use crate::model_prompt_preview::preview::{
     CONTEXT_WINDOW_SIZE_PARAM, DefaultPromptQuery, PreviewError, PreviewErrorResponse,
-    TIER_LABELS_PARAM, default_prompt, preview,
+    TIER_LABELS_PARAM, default_prompt as prompt_for_window, preview,
 };
 use crate::model_prompt_preview::request::{
     DEFAULT_CONTEXT_WINDOW_SIZE, PreviewRequest, WindowSize,
@@ -31,7 +31,7 @@ const WITH_CONVERSATION: &str = "Classify the current message, using the earlier
     approves rather than the reply itself.";
 
 fn window_query(window: i64, labels: Option<&str>) -> Result<String, PreviewError> {
-    default_prompt(&DefaultPromptQuery {
+    prompt_for_window(&DefaultPromptQuery {
         context_window_size: window,
         tier_labels: labels,
         classification_rubric: None,
@@ -94,7 +94,7 @@ fn empty_tier_labels_keep_the_default_names() {
 
 #[test]
 fn the_business_rubric_uses_business_criteria() {
-    let prompt = default_prompt(&DefaultPromptQuery {
+    let prompt = prompt_for_window(&DefaultPromptQuery {
         context_window_size: DEFAULT_CONTEXT_WINDOW_SIZE,
         tier_labels: None,
         classification_rubric: Some(ClassificationRubric::Business),

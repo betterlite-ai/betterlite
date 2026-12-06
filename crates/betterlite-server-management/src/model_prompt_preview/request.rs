@@ -22,7 +22,7 @@ pub enum RequestError {
     UnknownTier { tier: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct PreviewRequest {
     pub tier_definitions: Option<Vec<NormalizedDefinition>>,
