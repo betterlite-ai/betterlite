@@ -152,6 +152,11 @@ impl AdaptiveStore for FakeStore {
     ) -> Result<(), Refused> {
         let mut db = self.db();
         db.session_calls.push((key.clone(), values.clone()));
+        if let Some(notify) = self.blocking.as_ref() {
+            drop(db);
+            notify.notified().await;
+            return Err(Refused);
+        }
         db.sessions.insert(key.clone(), values.clone());
         Ok(())
     }
@@ -308,6 +313,7 @@ fn adaptive_persistence_behaviors(#[case] scenario: fn()) {
 #[case::cancelled_flush(cancelling_the_sync_task_stops_the_flusher)]
 #[case::failed_load_not_retried(an_unsuccessful_query_is_never_repeated)]
 #[case::session_cap(the_session_cap_coalesces_then_flushes_once)]
+#[case::overflow_deadline(the_overflow_flush_respects_the_write_deadline)]
 fn adaptive_persistence_boundaries(#[case] scenario: fn()) {
     scenario();
 }
@@ -824,7 +830,9 @@ fn an_unsuccessful_query_is_never_repeated() {
             }
         );
         service.start();
+        yield_now().await;
         advance(FLUSH_INTERVAL).await;
+        yield_now().await;
         yield_now().await;
         service.cancel_sync_task();
         assert_eq!(store.db().finds, 1);
@@ -890,5 +898,38 @@ fn the_session_cap_coalesces_then_flushes_once() {
             .map(|(_key, values)| values);
         assert_eq!(last_s0.unwrap().turn_count, 9);
         assert_eq!(service.queue_size().await.session_pending, 0);
+    });
+}
+
+fn the_overflow_flush_respects_the_write_deadline() {
+    run(async {
+        let store = FakeStore::blocking();
+        let service = service(&store, &["fast"]);
+        fill_state_cells(&service, MAX_AGGREGATED_KEYS).await;
+        let state_started = Instant::now();
+        service
+            .add_state_delta(RequestType::General, "overflow", 1.0, 0.0)
+            .await
+            .unwrap();
+        let state_waited = state_started.elapsed();
+        let state_queue = service.queue_size().await;
+        assert_eq!(state_queue.state_pending, 0);
+        assert_eq!(state_waited, CACHE_WRITE_FLUSH_TIMEOUT);
+        assert!(store.db().states.is_empty());
+        for index in 0..MAX_AGGREGATED_KEYS {
+            let session = format!("s{index}");
+            service
+                .add_session_state(snapshot(&session, "fast", 1))
+                .await;
+        }
+        let session_started = Instant::now();
+        service
+            .add_session_state(snapshot("overflow", "fast", 1))
+            .await;
+        let session_waited = session_started.elapsed();
+        let session_queue = service.queue_size().await;
+        assert_eq!(session_queue.session_pending, 0);
+        assert_eq!(session_waited, CACHE_WRITE_FLUSH_TIMEOUT);
+        assert_eq!(store.db().session_calls.len(), 1);
     });
 }

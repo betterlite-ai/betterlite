@@ -1,10 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::adaptive_classification::config::{AdaptiveRouterConfig, AdaptiveRouterPreferences};
 use crate::adaptive_classification::request_type::RequestType;
@@ -85,7 +87,7 @@ where
         })
     }
 
-    // add_state_delta: a seen cell sums in, and a new one at the cap flushes once and is dropped
+    // add_state_delta: a seen cell sums in; a new one at the cap flushes within the deadline, then drops
     pub async fn add_state_delta(
         &self,
         request_type: RequestType,
@@ -97,11 +99,14 @@ where
         let mut aggregator = self.state.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            self.flush_state().await;
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, self.flush_state())
+                .await
+                .is_ok();
             tracing::warn!(
                 router = %self.router_name,
                 request_type = %request_type,
                 model = %model_name,
+                flushed,
                 "the adaptive state aggregator is full; the new cell is dropped"
             );
             return Ok(());
@@ -130,11 +135,14 @@ where
         let mut aggregator = self.sessions.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            self.flush_sessions().await;
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, self.flush_sessions())
+                .await
+                .is_ok();
             tracing::warn!(
                 router = %self.router_name,
                 session_id = %snapshot.session_id,
                 model = %snapshot.model_name,
+                flushed,
                 "the adaptive session aggregator is full; the new snapshot is dropped"
             );
             return;

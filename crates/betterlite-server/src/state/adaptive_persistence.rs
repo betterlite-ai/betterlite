@@ -34,7 +34,7 @@ pub enum AdaptivePersistenceSetupError {
     #[error(transparent)]
     Persistence(#[from] AdaptivePersistenceError),
     #[error("the adaptive router sampler cannot be seeded from the OS: {0}")]
-    Seeding(SysError),
+    Seeding(#[from] SysError),
 }
 
 // One installed service per adaptive router's model name, called from the composition root
@@ -103,10 +103,10 @@ impl Slot {
         else {
             return Ok(None);
         };
-        let Some(config) = deployment.config.as_ref() else {
+        let Some(raw_config) = deployment.config.as_ref() else {
             return Ok(None);
         };
-        let config = AdaptiveRouterConfig::resolve(config)?;
+        let config = AdaptiveRouterConfig::resolve(raw_config)?;
         let mut preferences = IndexMap::with_capacity(config.available_models.len());
         for model in &config.available_models {
             let raw = self
@@ -125,10 +125,7 @@ impl Slot {
             config,
             preferences,
             costs,
-            sampler: QualitySampler::Beta(Box::new(
-                StdRng::try_from_rng(&mut SysRng)
-                    .map_err(AdaptivePersistenceSetupError::Seeding)?,
-            )),
+            sampler: QualitySampler::Beta(Box::new(StdRng::try_from_rng(&mut SysRng)?)),
         }))
     }
 }
