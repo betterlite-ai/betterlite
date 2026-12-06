@@ -189,7 +189,7 @@ async fn openai_route_upgrade_serves_the_socket() {
     let harness = harness(
         &[("OPENAI_API_KEY", "sk-test")],
         Settings {
-            enable_openai_websocket_passthrough: true,
+            enable_websocket_passthrough: true,
         },
         Arc::clone(&socket),
     );

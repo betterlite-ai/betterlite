@@ -58,7 +58,7 @@ fn load(yaml: &str) -> Settings {
 )]
 fn ws_switch_reads_the_setting(#[case] yaml: &str, #[case] expected: bool) {
     assert_eq!(
-        load(yaml).enable_openai_websocket_passthrough,
+        load(yaml).enable_websocket_passthrough,
         expected,
         "enable_openai_websocket_passthrough for {yaml:?}"
     );
@@ -66,5 +66,5 @@ fn ws_switch_reads_the_setting(#[case] yaml: &str, #[case] expected: bool) {
 
 #[test]
 fn ws_switch_defaults_off() {
-    assert!(!Settings::default().enable_openai_websocket_passthrough);
+    assert!(!Settings::default().enable_websocket_passthrough);
 }

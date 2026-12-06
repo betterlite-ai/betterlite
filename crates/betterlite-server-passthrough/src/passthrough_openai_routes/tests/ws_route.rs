@@ -28,7 +28,7 @@ struct FrameError {
 
 fn settings(enabled: bool) -> Settings {
     Settings {
-        enable_openai_websocket_passthrough: enabled,
+        enable_websocket_passthrough: enabled,
     }
 }
 

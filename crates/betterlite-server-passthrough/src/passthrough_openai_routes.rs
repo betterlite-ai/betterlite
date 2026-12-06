@@ -18,7 +18,6 @@ pub mod router;
 pub mod socket;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-#[cfg(test)]
 pub(crate) mod tests;
 pub mod websocket;
 
@@ -178,7 +177,7 @@ pub async fn openai_ws_refusal(
     key: &UserAPIKeyAuth,
     allowlists: &dyn ModelAllowlistPort,
 ) -> Option<OpenAiWsRefusal> {
-    if !settings.enable_openai_websocket_passthrough {
+    if !settings.enable_websocket_passthrough {
         return Some(DISABLED_REFUSAL);
     }
     let lists = allowlists.model_allowlists(key).await;
