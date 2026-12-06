@@ -1,0 +1,114 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use betterlite_config::sections::database_urls::Settings as DatabaseUrlSettings;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use chrono::{TimeZone as _, Utc};
+use rstest::rstest;
+
+use crate::spend::diagnostics::query::{
+    ChartQuery, DecodedSpendDiagnostics, EndUserSpendBody, decode_chart_query,
+    decode_end_users_body, decode_spend_diagnostics,
+};
+use crate::spend::diagnostics::refresh::{PostgresViewRefresh, REFRESH_TIMEOUT};
+
+#[test]
+fn the_refresh_timeout_is_lite_llms_six_thousand_seconds() {
+    assert_eq!(REFRESH_TIMEOUT.as_secs(), 6000);
+}
+
+#[test]
+fn a_repeated_query_parameter_keeps_its_last_value() {
+    let query = decode_chart_query(b"model_group=first&model_group=last&start_date=2024-01-01");
+    assert_eq!(query.model_group.as_deref(), Some("last"));
+    assert_eq!(query.start_date.as_deref(), Some("2024-01-01"));
+    assert_eq!(query.end_date, None);
+}
+
+#[rstest]
+#[case::empty(b"")]
+#[case::null(b"null")]
+#[case::padded_null(b"  null\n")]
+fn an_absent_end_user_body_takes_the_defaults(#[case] body: &[u8]) {
+    let decoded = decode_end_users_body(body).unwrap();
+    assert_eq!(decoded, EndUserSpendBody::default());
+}
+
+#[test]
+fn the_end_user_body_parses_an_offset_and_a_date_only() {
+    let decoded = decode_end_users_body(
+        br#"{"startTime":"2024-01-02T03:04:05+02:00","endTime":"2024-01-03","api_key":"sk-kept"}"#,
+    )
+    .unwrap();
+    assert_eq!(decoded.api_key.as_deref(), Some("sk-kept"));
+    assert_eq!(
+        decoded.start_time,
+        Some(Utc.with_ymd_and_hms(2024, 1, 2, 1, 4, 5).unwrap())
+    );
+    assert_eq!(
+        decoded.end_time,
+        Some(Utc.with_ymd_and_hms(2024, 1, 3, 0, 0, 0).unwrap())
+    );
+}
+
+#[test]
+fn a_numeric_epoch_counts_as_seconds() {
+    let decoded = decode_end_users_body(br#"{"startTime":1704164645}"#).unwrap();
+    assert_eq!(
+        decoded.start_time,
+        Some(Utc.with_ymd_and_hms(2024, 1, 2, 3, 4, 5).unwrap())
+    );
+}
+
+#[test]
+fn an_invalid_end_user_time_is_a_body_error() {
+    assert!(decode_end_users_body(br#"{"endTime":"not a time"}"#).is_err());
+    assert!(decode_end_users_body(br#"{"startTime":true}"#).is_err());
+}
+
+#[test]
+fn the_tagged_decoder_reads_both_payloads() {
+    let chart = decode_spend_diagnostics(b"chart\nmodel_group=gpt-4").expect("a chart tag");
+    assert_eq!(
+        chart,
+        DecodedSpendDiagnostics::ChartQuery(ChartQuery {
+            model_group: Some("gpt-4".to_owned()),
+            start_date: None,
+            end_date: None,
+        })
+    );
+    let body = decode_spend_diagnostics(b"body\n{}").expect("a body tag");
+    assert_eq!(
+        body,
+        DecodedSpendDiagnostics::EndUsersBody(Ok(EndUserSpendBody::default()))
+    );
+    assert_eq!(decode_spend_diagnostics(b"other\n{}"), None);
+}
+
+#[test]
+fn the_refresh_connection_resolves_the_cli_database_url() {
+    let settings = DatabaseUrlSettings::default();
+    let environment = BTreeMap::from([(
+        "DATABASE_URL".to_owned(),
+        "postgresql://user:pass@localhost:5432/db".to_owned(),
+    )]);
+    let configured = PostgresViewRefresh::from_settings(
+        &settings,
+        &environment,
+        &SecretLookup::environment_only(),
+    );
+    assert!(configured.is_some());
+    let empty = BTreeMap::new();
+    let absent =
+        PostgresViewRefresh::from_settings(&settings, &empty, &SecretLookup::environment_only());
+    assert!(absent.is_none());
+}
+
+#[rstest]
+fn replays_the_spend_diagnostics_corpus(#[files("fuzz/corpus/spend_diagnostics/*")] path: PathBuf) {
+    let bytes = fs::read(path).expect("the corpus seed is readable");
+    let decoded = decode_spend_diagnostics(&bytes).expect("the seed names a decoder");
+    let again = decode_spend_diagnostics(&bytes).expect("the seed names a decoder");
+    assert_eq!(decoded, again);
+}
