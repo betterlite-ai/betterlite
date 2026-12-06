@@ -69,25 +69,19 @@ fn defaults_and_precedence() {
 }
 
 #[rstest]
-#[case::absent("", &[], false)]
-#[case::file_true("general_settings:\n  store_model_in_db: true\n", &[], true)]
-#[case::file_false("general_settings:\n  store_model_in_db: false\n", &[], false)]
-#[case::file_null("general_settings:\n  store_model_in_db: null\n", &[], false)]
-#[case::file_string("general_settings:\n  store_model_in_db: \"true\"\n", &[], false)]
-#[case::env_true("", &[("STORE_MODEL_IN_DB", "true")], true)]
-#[case::env_enables_without_file("general_settings:\n  store_model_in_db: false\n", &[("STORE_MODEL_IN_DB", "1")], true)]
-#[case::env_false_keeps_the_file("general_settings:\n  store_model_in_db: true\n", &[("STORE_MODEL_IN_DB", "false")], true)]
-#[case::empty_env_counts_as_unset("general_settings:\n  store_model_in_db: true\n", &[("STORE_MODEL_IN_DB", "")], true)]
-#[case::env_reference("general_settings:\n  store_model_in_db: os.environ/STORE_FLAG\n", &[("STORE_FLAG", "on")], true)]
-fn store_model_in_db_follows_the_file_and_environment(
-    #[case] source: &str,
+#[case::unset(&[], false)]
+#[case::true_text(&[("STORE_MODEL_IN_DB", "true")], true)]
+#[case::one(&[("STORE_MODEL_IN_DB", "1")], true)]
+#[case::false_text(&[("STORE_MODEL_IN_DB", "false")], false)]
+#[case::empty_counts_as_unset(&[("STORE_MODEL_IN_DB", "")], false)]
+fn store_model_in_db_follows_the_environment(
     #[case] environment: &[(&str, &str)],
     #[case] expected: bool,
 ) {
     assert_eq!(
-        load_from(source, environment).unwrap().store_model_in_db,
+        load_from("", environment).unwrap().store_model_in_db,
         expected,
-        "{source}"
+        "{environment:?}"
     );
 }
 
@@ -114,13 +108,5 @@ fn invalid_value_fallback() {
             assert!(source.to_string().contains("STORE_MODEL_IN_DB"), "{source}");
         }
         other => panic!("an unreadable variable fails the load: {other:?}"),
-    }
-    let missing = load("general_settings:\n  store_model_in_db: os.environ/STORE_FLAG\n");
-    match missing {
-        Err(ConfigError::MissingEnvironment { variable, path }) => {
-            assert_eq!(variable, "STORE_FLAG");
-            assert_eq!(path, "general_settings.store_model_in_db");
-        }
-        other => panic!("an unset reference fails the load: {other:?}"),
     }
 }

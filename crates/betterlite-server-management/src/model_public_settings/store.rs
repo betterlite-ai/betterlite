@@ -12,6 +12,8 @@ pub const LITELLM_SETTINGS: &str = "litellm_settings";
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("no database is connected")]
+    Disconnected,
     #[error(transparent)]
     Config(#[from] ConfigError),
 }
@@ -37,6 +39,20 @@ impl DatabaseSettingsStore {
             availability: &self.availability,
         };
         ConfigRepository::new(Some(client), true)
+    }
+}
+
+// LiteLLM's save_config writes the YAML file when no database is connected; this route has no file store
+pub struct DisconnectedStore;
+
+#[async_trait]
+impl SettingsStore for DisconnectedStore {
+    async fn litellm_settings(&self) -> Result<Option<JsonData>, StoreError> {
+        Err(StoreError::Disconnected)
+    }
+
+    async fn save_litellm_settings(&self, _value: JsonData) -> Result<(), StoreError> {
+        Err(StoreError::Disconnected)
     }
 }
 

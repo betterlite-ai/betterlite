@@ -1,5 +1,3 @@
-general_settings:
-  store_model_in_db: true
 litellm_settings:
   public_model_groups:
     - gpt-4o

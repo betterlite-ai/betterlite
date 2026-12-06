@@ -15,6 +15,6 @@ pub enum UpdateError {
     StoreModelInDbDisabled,
     #[error("the stored litellm_settings are not an object")]
     SectionNotObject,
-    #[error("the configuration could not be read or saved")]
+    #[error(transparent)]
     Store(#[from] StoreError),
 }
