@@ -291,19 +291,16 @@ impl FakeRelay {
 
 #[async_trait]
 impl LangfuseRelay for FakeRelay {
-    async fn relay(
-        &self,
-        invocation: LangfuseRelayCall<'_>,
-    ) -> Result<Response, Box<ProxyException>> {
+    async fn relay(&self, call: LangfuseRelayCall<'_>) -> Result<Response, Box<ProxyException>> {
         self.calls
             .lock()
             .expect("the relay calls lock")
             .push(RelayRecord {
-                endpoint: invocation.endpoint.to_owned(),
-                target: invocation.target.to_owned(),
-                headers: invocation.custom_headers,
-                query_params: invocation.query_params,
-                auth: serde_json::to_string(invocation.auth).expect("the caller auth serializes"),
+                endpoint: call.endpoint.to_owned(),
+                target: call.target.to_owned(),
+                headers: call.custom_headers,
+                query_params: call.query_params,
+                auth: serde_json::to_string(call.auth).expect("the caller auth serializes"),
             });
         let failure = self.failure.lock().expect("the relay failure lock").clone();
         if let Some(exception) = failure {
@@ -348,9 +345,18 @@ impl Harness {
     }
 }
 
+fn environment_harness(environment: BTreeMap<String, String>) -> Harness {
+    Harness {
+        environment,
+        ..Harness::default()
+    }
+}
+
 fn dynamic_harness() -> Harness {
-    let mut harness = Harness::default();
-    harness.user_url_validation = true;
+    let harness = Harness {
+        user_url_validation: true,
+        ..Harness::default()
+    };
     harness
         .guard
         .allow("http://10.0.0.7/api/public/projects", "langfuse.internal");
@@ -513,18 +519,11 @@ async fn route_sets_the_dynamic_credentials_and_the_host_header() {
 }
 
 #[tokio::test]
-async fn route_uses_the_environment_host_and_secret_credentials() {
-    let mut harness = Harness::default();
-    harness.environment = BTreeMap::from([(
+async fn route_uses_the_environment_host() {
+    let harness = environment_harness(BTreeMap::from([(
         "LANGFUSE_HOST".to_owned(),
         "https://cloud.langfuse.com".to_owned(),
-    )]);
-    harness
-        .secrets
-        .set("LANGFUSE_PUBLIC_KEY", Some("pk-lf-oracle"));
-    harness
-        .secrets
-        .set("LANGFUSE_SECRET_KEY", Some("sk-lf-oracle"));
+    )]));
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, _) = call(
         harness.router(),
@@ -542,21 +541,44 @@ async fn route_uses_the_environment_host_and_secret_credentials() {
         record.target,
         "https://cloud.langfuse.com/api/public/projects"
     );
+    assert!(record.headers.get(HOST).is_none());
+    assert_eq!(
+        record.query_params,
+        IndexMap::from([("page".to_owned(), "2".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn route_uses_the_secret_credentials() {
+    let harness = Harness::default();
+    harness
+        .secrets
+        .set("LANGFUSE_PUBLIC_KEY", Some("pk-lf-oracle"));
+    harness
+        .secrets
+        .set("LANGFUSE_SECRET_KEY", Some("sk-lf-oracle"));
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, _) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let record = only_record(&harness);
     assert_eq!(
         header_text(&record.headers, "authorization"),
         "Basic cGstbGYtb3JhY2xlOnNrLWxmLW9yYWNsZQ=="
     );
-    assert!(record.headers.get(HOST).is_none());
     assert_eq!(
         harness.secrets.lookup_calls(),
         vec![
             "LANGFUSE_PUBLIC_KEY".to_owned(),
             "LANGFUSE_SECRET_KEY".to_owned()
         ]
-    );
-    assert_eq!(
-        record.query_params,
-        IndexMap::from([("page".to_owned(), "2".to_owned())])
     );
 }
 
@@ -637,7 +659,7 @@ async fn route_answers_500_for_an_unusable_host_header() {
 
 #[tokio::test]
 async fn route_answers_400_for_a_dynamic_host_without_credentials() {
-    let mut harness = Harness::default();
+    let harness = Harness::default();
     harness.logging.set(HashMap::from([(
         "langfuse_host".to_owned(),
         "http://langfuse.internal".to_owned(),
@@ -662,7 +684,7 @@ async fn route_answers_400_for_a_dynamic_host_without_credentials() {
 
 #[tokio::test]
 async fn route_treats_an_empty_dynamic_host_as_supplied() {
-    let mut harness = Harness::default();
+    let harness = Harness::default();
     harness
         .logging
         .set(HashMap::from([("langfuse_host".to_owned(), String::new())]));
@@ -742,11 +764,10 @@ async fn route_answers_400_for_a_guard_refusal() {
 
 #[tokio::test]
 async fn route_answers_400_for_an_invalid_host() {
-    let mut harness = Harness::default();
-    harness.environment = BTreeMap::from([(
+    let harness = environment_harness(BTreeMap::from([(
         "LANGFUSE_HOST".to_owned(),
         "https://user:pass@langfuse.internal".to_owned(),
-    )]);
+    )]));
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, body) = call(
         harness.router(),
@@ -766,8 +787,10 @@ async fn route_answers_400_for_an_invalid_host() {
 
 #[tokio::test]
 async fn route_answers_400_for_a_host_that_does_not_parse() {
-    let mut harness = Harness::default();
-    harness.environment = BTreeMap::from([("LANGFUSE_HOST".to_owned(), "http://[".to_owned())]);
+    let harness = environment_harness(BTreeMap::from([(
+        "LANGFUSE_HOST".to_owned(),
+        "http://[".to_owned(),
+    )]));
     let authorization = basic("pk-lf:sk-lf");
     let (status, _, body) = call(
         harness.router(),

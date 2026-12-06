@@ -39,7 +39,7 @@ pub enum CredentialsError {
 }
 
 #[must_use]
-pub fn dynamic_settings(callback_vars: Option<&HashMap<String, String>>) -> DynamicSettings {
+pub(crate) fn dynamic_settings(callback_vars: Option<&HashMap<String, String>>) -> DynamicSettings {
     let Some(vars) = callback_vars else {
         return DynamicSettings::default();
     };
