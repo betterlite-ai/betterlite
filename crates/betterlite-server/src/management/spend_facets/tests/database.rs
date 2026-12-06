@@ -89,17 +89,17 @@ async fn the_store_reads_distinct_visible_values_from_the_bounded_scan() {
         user_id: Some("alice".to_owned()),
         team_ids: vec!["team-c".to_owned()],
     };
-    let values = store
+    let scoped_values = store
         .facet_values(&facet(Column::User, scoped))
         .await
         .expect("the scoped facet rows");
-    assert_eq!(values, vec!["alice".to_owned(), "carol".to_owned()]);
-    let values = store
+    assert_eq!(scoped_values, vec!["alice".to_owned(), "carol".to_owned()]);
+    let end_user_values = store
         .facet_values(&facet(Column::EndUser, Visibility::Unrestricted))
         .await
         .expect("the end-user facet rows");
     assert_eq!(
-        values,
+        end_user_values,
         vec!["eu-1".to_owned(), "eu-2".to_owned(), "eu-3".to_owned()]
     );
     pool.close();

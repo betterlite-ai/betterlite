@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
@@ -18,6 +18,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match::admit;
 use crate::routes::tests::{empty_config, state_for};
 use crate::team_access::caller::TeamCaller;
 
@@ -59,7 +60,7 @@ struct RecordingScope {
 
 #[async_trait]
 impl TeamScope for RecordingScope {
-    async fn permitted_team_ids(&self, caller: &TeamCaller) -> Vec<String> {
+    async fn visible_team_ids(&self, caller: &TeamCaller) -> Vec<String> {
         self.seen
             .lock()
             .expect("the scope lock")
@@ -107,9 +108,7 @@ fn caller(user_id: Option<&str>, role: Option<&str>) -> AuthContext {
     let user = user_id
         .map(|id| format!(",\"user\":{{\"id\":\"{id}\"}}"))
         .unwrap_or_default();
-    let roles = role
-        .map(|role| format!("[\"{role}\"]"))
-        .unwrap_or_else(|| "[]".to_owned());
+    let roles = role.map_or_else(|| "[]".to_owned(), |stored| format!("[\"{stored}\"]"));
     let raw = format!(
         "{{\"principal_type\":\"human\",\"subject\":\"subject\",\"roles\":{roles},\"auth_method\":\"api_key\"{user}}}"
     );
@@ -152,8 +151,8 @@ async fn call(
         .uri(uri)
         .body(Body::empty())
         .expect("the request builds");
-    if let Some(identity) = identity {
-        request.extensions_mut().insert(identity);
+    if let Some(context) = identity {
+        request.extensions_mut().insert(context);
     }
     let response = router(state)
         .oneshot(request)
@@ -161,7 +160,7 @@ async fn call(
         .expect("the router answers");
     let status = response.status();
     let headers = response.headers().clone();
-    let body = axum::body::to_bytes(response.into_body(), 1_048_576)
+    let body = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the response reads")
         .to_vec();
@@ -181,9 +180,8 @@ fn users_uri(extra: &str) -> String {
 }
 
 fn content_type(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+    let value = headers.get(CONTENT_TYPE)?;
+    value.to_str().ok()
 }
 
 fn page_occurrences(link: &str) -> usize {
@@ -203,9 +201,7 @@ fn defaults_apply_when_q_page_and_page_size_are_absent() {
 
 #[test]
 fn repeated_parameters_keep_the_last_value() {
-    let raw = format!(
-        "filter[startTime][gte]=not-a-date&filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&q=first&q=second&page=9&page=2&page_size=7"
-    );
+    let raw = "filter[startTime][gte]=not-a-date&filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&q=first&q=second&page=9&page=2&page_size=7";
     let decoded = query::decode_spend_facet_query_bytes(raw.as_bytes())
         .expect("the last values are valid")
         .query;
@@ -224,10 +220,7 @@ fn naive_timestamps_are_read_as_utc_and_offsets_are_converted() {
     .query;
     assert_eq!(naive.window, window());
     let offset = query::decode_spend_facet_query_bytes(
-        format!(
-            "filter[startTime][gte]=2026-07-23T02%3A00%3A00%2B02%3A00&filter[startTime][lte]=2026-07-24T02%3A00%3A00%2B02%3A00"
-        )
-        .as_bytes(),
+        b"filter[startTime][gte]=2026-07-23T02%3A00%3A00%2B02%3A00&filter[startTime][lte]=2026-07-24T02%3A00%3A00%2B02%3A00",
     )
     .expect("offset timestamps parse")
     .query;
@@ -561,8 +554,8 @@ async fn handler_scopes_a_non_admin_to_own_user_and_permitted_teams() {
                 user_id: Some("u1".to_owned()),
                 team_ids: vec!["team-a".to_owned()],
             }
-        );
-    }
+        )
+    };
     let seen = scope.seen.lock().expect("the scope lock");
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].as_deref(), Some("u1"));
@@ -698,12 +691,12 @@ async fn routes_composes_the_facet_router_from_the_server_state() {
 #[case::end_users(END_USERS_PATH)]
 #[case::users(USERS_PATH)]
 fn the_route_gate_admits_each_facet_path(#[case] path: &str) {
-    crate::auth::route_match::admit(path, "GET").unwrap();
+    admit(path, "GET").unwrap();
 }
 
 #[test]
 fn the_route_gate_still_refuses_an_unlisted_facet_path() {
-    crate::auth::route_match::admit("/management/v1/spend_logs/unknown", "GET")
+    admit("/management/v1/spend_logs/unknown", "GET")
         .expect_err("only the two facet paths are admitted");
 }
 
