@@ -17,7 +17,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
 use betterlite_server_base::team_access::access::TeamAccess;
@@ -96,7 +96,7 @@ async fn delete_member(
 }
 
 fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Response> {
-    let request = match serde_json::from_slice::<Json>(body)
+    let request = match serde_json::from_slice::<JsonValue>(body)
         .map_err(MemberContractError::from)
         .and_then(|value| TeamMemberDeleteRequest::from_value(&value))
     {

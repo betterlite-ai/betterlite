@@ -135,7 +135,8 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     let auth: Arc<dyn AuthInvalidationCache> = Arc::new(cache);
     let counter_memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
     let counters = Arc::new(DualCache::new(Arc::new(counter_memory), None, dual));
-    let usage: Arc<dyn UsageInvalidationCache> = Arc::clone(&counters);
+    let cloned_counters = Arc::clone(&counters);
+    let usage: Arc<dyn UsageInvalidationCache> = cloned_counters;
     let spend: Arc<dyn SpendCounterCache> = counters;
     Some(AuthInvalidation {
         auth,

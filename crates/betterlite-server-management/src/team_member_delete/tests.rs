@@ -22,11 +22,11 @@ async fn delete(
     fixture.delete(input, auth).await
 }
 
-fn rejection(error: MemberDeleteError) -> MemberDeleteRejection {
+fn rejection(error: &MemberDeleteError) -> MemberDeleteRejection {
     let MemberDeleteError::Rejection(rejection) = error else {
         panic!("expected a rejection, got {error:?}");
     };
-    rejection
+    rejection.clone()
 }
 
 #[tokio::test]
@@ -40,7 +40,7 @@ async fn no_database_500() {
         )
         .await
         .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::Internal);
     assert_eq!(rejection.to_string(), "No db connected");
 }
@@ -55,7 +55,7 @@ async fn missing_team_id_400() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::BadRequest);
     assert_eq!(rejection.to_string(), "No team id passed in");
 }
@@ -70,7 +70,7 @@ async fn missing_member_identity_400() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::BadRequest);
     assert_eq!(
         rejection.to_string(),
@@ -88,7 +88,7 @@ async fn unknown_team_400() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::BadRequest);
     assert_eq!(
         rejection.to_string(),
@@ -128,7 +128,7 @@ async fn unrelated_user_403() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::Forbidden);
     assert_eq!(
         rejection.to_string(),
@@ -292,7 +292,7 @@ async fn user_absent_400() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.status(), FailureStatus::BadRequest);
     assert_eq!(rejection.to_string(), "User not found in team");
     assert!(
@@ -406,7 +406,7 @@ async fn team_disappears_under_lock() {
     )
     .await
     .unwrap_err();
-    let rejection = rejection(error);
+    let rejection = rejection(&error);
     assert_eq!(rejection.to_string(), "Team id=team-1 does not exist in db");
     assert_eq!(
         fixture.roster("team-1"),
