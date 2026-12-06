@@ -7,5 +7,4 @@ pub mod spend;
 pub mod usage;
 pub mod v2;
 
-#[cfg(test)]
 mod tests;

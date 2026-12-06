@@ -1,19 +1,18 @@
 use std::collections::BTreeMap;
 
-use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
-use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::key_fields::shared::hash_token_if_needed;
-use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
 use crate::proxy_request_contracts::key::KeyRequest;
 
 use super::access::can_user_query_key_info;
-use super::info::{KeyInfoError, KeyInfoResponse, decode_live, resolved_model_max_budget};
+use super::info::{
+    KeyInfoContext, KeyInfoError, KeyInfoResponse, decode_live, resolved_model_max_budget,
+};
 use super::source::KeyInfoSource;
 use super::spend::KeySpend;
 use super::usage::build_budget_limits_usage;
@@ -28,7 +27,9 @@ pub fn malformed_request_exception() -> ProxyException {
         error_type: String::from("internal_server_error"),
         param: None,
         code: ExceptionCode::Status(422),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     })
 }
 
@@ -38,9 +39,7 @@ pub async fn info_v2<S, W>(
     spend: &W,
     caller: &UserAPIKeyAuth,
     request: &KeyRequest,
-    teams: &TeamLookup,
-    now: DateTime<Utc>,
-    durations: &(dyn DurationParser + Sync),
+    context: &KeyInfoContext<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError>
 where
     S: KeyInfoSource,
@@ -64,17 +63,17 @@ where
         JsonData::Array(keys.into_iter().map(JsonData::String).collect())
     });
     // get_data's find_all hashes the sk- tokens in its list and leaves stored hashes alone
-    let tokens: Vec<String> = tokens
+    let hashed_tokens: Vec<String> = tokens
         .iter()
         .map(|token| hash_token_if_needed(token))
         .collect();
-    if tokens.is_empty() {
+    if hashed_tokens.is_empty() {
         return Ok(KeyInfoResponse {
             key,
             info: JsonData::Array(Vec::new()),
         });
     }
-    let rows = source.find_by_tokens(&tokens).await?;
+    let rows = source.find_by_tokens(&hashed_tokens).await?;
     if rows.is_empty() {
         return Ok(KeyInfoResponse {
             key,
@@ -88,7 +87,7 @@ where
             .token
             .as_ref()
             .map(|secret| secret.expose_secret().to_owned());
-        let access = can_user_query_key_info(caller, access_key.as_deref(), &token, teams)
+        let access = can_user_query_key_info(caller, access_key.as_deref(), &token, context.teams)
             .await
             .map_err(KeyInfoError::Teams)?;
         if !access {
@@ -109,7 +108,8 @@ where
         if let Some(hash) = stored_hash.as_deref() {
             let limits = value.get("budget_limits");
             if let Some(usage) =
-                build_budget_limits_usage(spend, limits, hash, now, durations).await?
+                build_budget_limits_usage(spend, limits, hash, context.now, context.durations)
+                    .await?
             {
                 value.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
             }

@@ -16,7 +16,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
 use serde::Deserialize;
@@ -27,8 +26,11 @@ use crate::api::proxy_endpoint_support::{
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_resource_grants::denial_response;
+use crate::error_handlers::request::failure_facts;
 use crate::key_info::access_support::team_lookup;
-use crate::key_info::info::{KeyInfoError, KeyInfoResponse, info, not_found_exception};
+use crate::key_info::info::{
+    KeyInfoContext, KeyInfoError, KeyInfoResponse, info, not_found_exception,
+};
 use crate::key_info::spend::DatabaseSpend;
 use crate::key_info::v2::{info_v2, malformed_request_exception};
 use crate::management_effects::wrapper::{
@@ -139,7 +141,7 @@ async fn get_outcome(
     auth: &UserAPIKeyAuth,
     key: Option<&str>,
 ) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (Some(store), Some(teams), Some(spend)) =
+    let (Some(store), Some(team_lookup), Some(spend_reads)) =
         (database.as_ref(), teams.as_ref(), spend.as_ref())
     else {
         return Err(KeyInfoError::Unavailable {
@@ -152,16 +154,12 @@ async fn get_outcome(
         reader: store.as_ref(),
         availability: &availability,
     };
-    info(
-        &client,
-        spend.as_ref(),
-        auth,
-        key,
-        teams.as_ref(),
-        Utc::now(),
-        spend.durations(),
-    )
-    .await
+    let context = KeyInfoContext {
+        teams: team_lookup.as_ref(),
+        now: Utc::now(),
+        durations: spend_reads.durations.as_ref(),
+    };
+    info(&client, spend_reads.as_ref(), auth, key, &context).await
 }
 
 fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Response> {
@@ -192,11 +190,7 @@ fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Respo
     };
     let exception =
         handle_exception_on_proxy(caught, None, &*server.proxy_diagnostics.notices, None);
-    let facts = ExceptionFacts {
-        class_name: String::from("Exception"),
-        message: Some(message),
-        ..ExceptionFacts::default()
-    };
+    let facts = failure_facts("Exception", message, None);
     ManagementFailure {
         exception: facts,
         error: denial_response(&exception),
@@ -265,28 +259,27 @@ async fn v2_outcome(
         reader: store.as_ref(),
         availability: &availability,
     };
-    info_v2(
-        &client,
-        spend.as_ref(),
-        auth,
-        request,
-        teams.as_ref(),
-        Utc::now(),
-        spend.durations(),
-    )
-    .await
+    let context = KeyInfoContext {
+        teams: teams.as_ref(),
+        now: Utc::now(),
+        durations: spend.durations.as_ref(),
+    };
+    info_v2(&client, spend.as_ref(), auth, request, &context).await
 }
 
 // FastAPI's RequestValidationError carries a list under detail; betterlite reports the one message.
 fn validation_error(detail: &str) -> Response {
-    let body: JsonData = serde_json::json!({ "detail": detail });
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({ "detail": detail })),
+    )
+        .into_response()
 }
 
 // info_key_fn_v2's explicit 422 is caught by the route's except block and becomes the 500-shaped error.
 fn malformed_body() -> Response {
     let exception = malformed_request_exception();
-    let body: JsonData = serde_json::json!({
+    let body = serde_json::json!({
         "error": {
             "message": exception.message,
             "type": exception.error_type,

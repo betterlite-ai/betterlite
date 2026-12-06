@@ -32,15 +32,17 @@ pub enum UsageError {
 pub fn window_max_budget(window: &BTreeMap<String, JsonData>) -> Option<Decimal> {
     match window.get("max_budget")? {
         JsonData::Bool(flag) => Some(Decimal::from(u8::from(*flag))),
-        JsonData::Number(number) => parse_amount(&number.to_string()),
-        JsonData::String(text) => parse_amount(text.trim()),
+        JsonData::Number(number) => {
+            let text = number.to_string();
+            amount_from_text(&text).or_else(|| text.parse::<f64>().ok().and_then(Decimal::from_f64))
+        }
+        JsonData::String(text) => {
+            let trimmed = text.trim();
+            amount_from_text(trimmed)
+                .or_else(|| trimmed.parse::<f64>().ok().and_then(Decimal::from_f64))
+        }
         JsonData::Null | JsonData::Array(_) | JsonData::Object(_) => None,
     }
-}
-
-// float() reads the plain decimal form first, then every exponent spelling Rust's parser accepts
-fn parse_amount(text: &str) -> Option<Decimal> {
-    amount_from_text(text).or_else(|| text.parse::<f64>().ok().and_then(Decimal::from_f64))
 }
 
 // _budget_window_usage: one window's counter read, keyed by the duration the response uses
@@ -82,27 +84,26 @@ where
 
 // _build_budget_limits_usage: absent windows omit the field, present windows run one read each
 pub async fn build_budget_limits_usage<W>(
-    spend: &W,
-    budget_limits: Option<&JsonData>,
-    api_key_hash: &str,
-    now: DateTime<Utc>,
-    durations: &(dyn DurationParser + Sync),
+    counter: &W,
+    limits: Option<&JsonData>,
+    key_hash: &str,
+    at: DateTime<Utc>,
+    clock: &(dyn DurationParser + Sync),
 ) -> Result<Option<BTreeMap<String, JsonData>>, UsageError>
 where
     W: KeySpend,
 {
-    let windows = stored_budget_limit_windows(budget_limits).map_err(UsageError::Windows)?;
+    let windows = stored_budget_limit_windows(limits).map_err(UsageError::Windows)?;
     if windows.is_empty() {
         return Ok(None);
     }
     // asyncio.gather keeps the input order; a duplicate duration takes the last result
     let reads = windows
         .iter()
-        .map(|window| budget_window_usage(spend, window, api_key_hash, now, durations))
+        .map(|window| budget_window_usage(counter, window, key_hash, at, clock))
         .collect::<Vec<_>>();
-    let results = join_all(reads).await;
     let mut usage = BTreeMap::new();
-    for result in results {
+    for result in join_all(reads).await {
         let Some((duration, entry)) = result? else {
             continue;
         };

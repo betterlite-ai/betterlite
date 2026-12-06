@@ -5,7 +5,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::key_info::access_support::empty_team_lookup;
-use betterlite_server_management::key_info::info::info;
+use betterlite_server_management::key_info::info::{KeyInfoContext, info};
 use betterlite_server_management::key_info::v2::info_v2;
 use betterlite_server_management::proxy_request_contracts::key::KeyRequest;
 use chrono::Utc;
@@ -71,31 +71,16 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     let spend = support::ScriptedSpend::new(input);
     let teams = empty_team_lookup();
     let durations = support::OracleDurations;
+    let context = KeyInfoContext {
+        teams: &teams,
+        now: Utc::now(),
+        durations: &durations,
+    };
     let result = match input.route {
-        Route::Get => {
-            info(
-                &source,
-                &spend,
-                &caller,
-                input.key.as_deref(),
-                &teams,
-                Utc::now(),
-                &durations,
-            )
-            .await
-        }
+        Route::Get => info(&source, &spend, &caller, input.key.as_deref(), &context).await,
         Route::V2 => {
             let request = request(input)?;
-            info_v2(
-                &source,
-                &spend,
-                &caller,
-                &request,
-                &teams,
-                Utc::now(),
-                &durations,
-            )
-            .await
+            info_v2(&source, &spend, &caller, &request, &context).await
         }
     };
     match result {

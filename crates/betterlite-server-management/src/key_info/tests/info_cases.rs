@@ -5,27 +5,33 @@ use rstest::rstest;
 
 use super::super::info::{KeyInfoError, info, not_found_exception};
 use super::support::{
-    Hours, caller, fake_source, fake_spend, info_fields, json, key_team, no_teams, now, row,
+    FakeSource, FakeSpend, Hours, caller, context, info_fields, json, key_team, no_teams, now, row,
     sha256, text,
 };
 
 #[tokio::test]
 async fn info_default_key() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-caller");
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-caller"),
         Some("owner-1"),
     );
     let durations = Hours;
-    let response = info(&source, &spend, &auth, None, &no_teams(), now(), &durations)
-        .await
-        .unwrap();
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        None,
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
     assert_eq!(*source.live_reads.lock().unwrap(), [hashed.clone()]);
     assert_eq!(response.key, text(&hashed));
     let info = info_fields(&response);
@@ -37,12 +43,12 @@ async fn info_default_key() {
 
 #[tokio::test]
 async fn info_empty_key() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-caller");
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-caller"),
@@ -54,9 +60,7 @@ async fn info_empty_key() {
         &spend,
         &auth,
         Some(""),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -70,11 +74,11 @@ async fn info_empty_key() {
 #[case::opaque("opaque-token", String::from("opaque-token"))]
 #[tokio::test]
 async fn info_prefix_normalization(#[case] query: &str, #[case] expected_hash: String) {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{expected_hash}","user_id":"owner-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let response = info(
@@ -82,9 +86,7 @@ async fn info_prefix_normalization(#[case] query: &str, #[case] expected_hash: S
         &spend,
         &auth,
         Some(query),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -94,21 +96,27 @@ async fn info_prefix_normalization(#[case] query: &str, #[case] expected_hash: S
 
 #[tokio::test]
 async fn info_latest_archive() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-gone");
     *source.deleted.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1","deleted_at":"2026-01-01T00:00:00Z","deleted_by":"admin-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-gone"),
         Some("owner-1"),
     );
     let durations = Hours;
-    let response = info(&source, &spend, &auth, None, &no_teams(), now(), &durations)
-        .await
-        .unwrap();
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        None,
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         *source.deleted_reads.lock().unwrap(),
         [Some(hashed.clone())]
@@ -121,7 +129,7 @@ async fn info_latest_archive() {
 
 #[tokio::test]
 async fn info_live_precedes_archive() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-live");
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1"}}"#
@@ -129,16 +137,22 @@ async fn info_live_precedes_archive() {
     *source.deleted.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1","deleted_at":"2026-01-01T00:00:00Z"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-live"),
         Some("owner-1"),
     );
     let durations = Hours;
-    let response = info(&source, &spend, &auth, None, &no_teams(), now(), &durations)
-        .await
-        .unwrap();
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        None,
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
     assert!(source.deleted_reads.lock().unwrap().is_empty());
     assert_eq!(info_fields(&response).get("status"), Some(&text("active")));
 }
@@ -153,24 +167,30 @@ async fn info_status_and_permission(
     #[case] expires: Option<&str>,
     #[case] expected: &str,
 ) {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.permission.lock().unwrap() = Some(json(r#"{"id":"perm-1"}"#));
     let hashed = sha256("sk-live");
-    let blocked = blocked.map_or(String::from("null"), |value| value.to_string());
-    let expires = expires.map_or(String::from("null"), |value| format!("\"{value}\""));
+    let blocked_text = blocked.map_or(String::from("null"), |value| value.to_string());
+    let expires_text = expires.map_or(String::from("null"), |value| format!("\"{value}\""));
     *source.live.lock().unwrap() = Some(row(&format!(
-        r#"{{"token":"{hashed}","user_id":"owner-1","blocked":{blocked},"expires":{expires}}}"#
+        r#"{{"token":"{hashed}","user_id":"owner-1","blocked":{blocked_text},"expires":{expires_text}}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-live"),
         Some("owner-1"),
     );
     let durations = Hours;
-    let response = info(&source, &spend, &auth, None, &no_teams(), now(), &durations)
-        .await
-        .unwrap();
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        None,
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
     let info = info_fields(&response);
     assert_eq!(info.get("status"), Some(&text(expected)));
     assert_eq!(
@@ -182,12 +202,12 @@ async fn info_status_and_permission(
 
 #[tokio::test]
 async fn info_request_key_echo() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-target");
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let response = info(
@@ -195,9 +215,7 @@ async fn info_request_key_echo() {
         &spend,
         &auth,
         Some("sk-target"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -210,11 +228,11 @@ async fn info_request_key_echo() {
 #[case::viewer(UserRole::ProxyAdminViewer)]
 #[tokio::test]
 async fn info_admin_viewer(#[case] role: UserRole) {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(
         r#"{"token":"hash-other","user_id":"owner-1","team_id":"team-1"}"#,
     ));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(role), Some("sk-admin"), Some("admin-user"));
     let durations = Hours;
     let response = info(
@@ -222,9 +240,7 @@ async fn info_admin_viewer(#[case] role: UserRole) {
         &spend,
         &auth,
         Some("hash-other"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -233,28 +249,34 @@ async fn info_admin_viewer(#[case] role: UserRole) {
 
 #[tokio::test]
 async fn info_exact_key() {
-    let source = fake_source();
+    let source = FakeSource::default();
     let hashed = sha256("sk-caller");
     *source.live.lock().unwrap() = Some(row(&format!(
         r#"{{"token":"{hashed}","user_id":"owner-1"}}"#
     )));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-caller"),
         Some("outsider"),
     );
     let durations = Hours;
-    info(&source, &spend, &auth, None, &no_teams(), now(), &durations)
-        .await
-        .unwrap();
+    info(
+        &source,
+        &spend,
+        &auth,
+        None,
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn info_same_owner() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(r#"{"token":"hash-owned","user_id":"owner-1"}"#));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-outsider"),
@@ -266,9 +288,7 @@ async fn info_same_owner() {
         &spend,
         &auth,
         Some("hash-owned"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -276,9 +296,9 @@ async fn info_same_owner() {
 
 #[tokio::test]
 async fn info_null_owner_equality() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(r#"{"token":"hash-keyless","user_id":null}"#));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::InternalUser), Some("sk-outsider"), None);
     let durations = Hours;
     info(
@@ -286,9 +306,7 @@ async fn info_null_owner_equality() {
         &spend,
         &auth,
         Some("hash-keyless"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -296,11 +314,11 @@ async fn info_null_owner_equality() {
 
 #[tokio::test]
 async fn info_team_member() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(
         r#"{"token":"hash-team","user_id":"owner-1","team_id":"team-1"}"#,
     ));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-member"),
@@ -312,9 +330,7 @@ async fn info_team_member() {
         &spend,
         &auth,
         Some("hash-team"),
-        &key_team(),
-        now(),
-        &durations,
+        &context(&key_team(), now(), &durations),
     )
     .await
     .unwrap();
@@ -322,9 +338,9 @@ async fn info_team_member() {
 
 #[tokio::test]
 async fn info_unrelated_denied() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(r#"{"token":"hash-personal","user_id":"owner-1"}"#));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-outsider"),
@@ -336,9 +352,7 @@ async fn info_unrelated_denied() {
         &spend,
         &auth,
         Some("hash-personal"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap_err();
@@ -351,8 +365,8 @@ async fn info_unrelated_denied() {
 
 #[tokio::test]
 async fn info_missing_error_shape() {
-    let source = fake_source();
-    let spend = fake_spend();
+    let source = FakeSource::default();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let error = info(
@@ -360,9 +374,7 @@ async fn info_missing_error_shape() {
         &spend,
         &auth,
         Some("hash-missing"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap_err();
@@ -377,9 +389,9 @@ async fn info_missing_error_shape() {
 
 #[tokio::test]
 async fn info_database_error_shape() {
-    let source = fake_source();
+    let source = FakeSource::default();
     source.fail.store(true, Ordering::SeqCst);
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let error = info(
@@ -387,9 +399,7 @@ async fn info_database_error_shape() {
         &spend,
         &auth,
         Some("hash-broken"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap_err();

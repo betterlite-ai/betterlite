@@ -1,11 +1,11 @@
 import asyncio
 import json
 from collections.abc import Mapping
-from typing import Literal
+from typing import Final, Literal, Protocol, cast
 
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.models.verification_token import (
-    LiteLLM_DeletedVerificationToken,
+    LiteLLM_DeletedVerificationToken as DeletedToken,
     LiteLLM_VerificationToken,
 )
 from litellm.proxy import proxy_server
@@ -24,8 +24,11 @@ from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 
-OBJECT = TypeAdapter(dict[str, JsonValue])
-ARRAY = TypeAdapter(list[JsonValue])
+OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+INFO: Final[TypeAdapter[dict[str, JsonValue] | list[JsonValue]]] = TypeAdapter(
+    dict[str, JsonValue] | list[JsonValue]
+)
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
 class Caller(TypedDict):
@@ -53,7 +56,7 @@ class ScriptedTable:
         self,
         live: LiteLLM_VerificationToken | None,
         rows: list[LiteLLM_VerificationToken],
-        deleted: LiteLLM_DeletedVerificationToken | None,
+        deleted: DeletedToken | None,
         aliases: list[LiteLLM_VerificationToken],
     ) -> None:
         self.live = live
@@ -86,17 +89,17 @@ class ScriptedTable:
         self,
         where: Mapping[str, JsonValue] | None = None,
         order: Mapping[str, str] | None = None,
-    ) -> LiteLLM_DeletedVerificationToken | None:
+    ) -> DeletedToken | None:
         del where, order
         return self.deleted
 
 
 class EmptyTable:
-    async def find_unique(self, **kwargs: JsonValue) -> None:
-        del kwargs
+    async def find_unique(self, **_: JsonValue) -> None:
+        ...
 
-    async def find_first(self, **kwargs: JsonValue) -> None:
-        del kwargs
+    async def find_first(self, **_: JsonValue) -> None:
+        ...
 
     async def find_many(self, **kwargs: JsonValue) -> list[JsonValue]:
         del kwargs
@@ -124,47 +127,29 @@ class FakeClient(PrismaClient):
         self.db = db
 
 
-def mapping_value(value: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    return dict(value)
-
-
-def plain_json(value: JsonValue) -> JsonValue:
-    text = json.dumps(value, default=mapping_value)
-    loaded: JsonValue = json.loads(text)
-    return loaded
-
-
-def entry_view(entry: JsonValue) -> JsonValue:
-    fields = OBJECT.validate_python(entry)
+def entry_view(entry: dict[str, JsonValue]) -> JsonValue:
     view: dict[str, JsonValue] = {
-        "has_token": "token" in fields,
-        "status": fields.get("status"),
-        "user_id": fields.get("user_id"),
-        "key_alias": fields.get("key_alias"),
-        "deleted_by": fields.get("deleted_by"),
-        "model_max_budget_usage": fields.get("model_max_budget_usage"),
-        "budget_limits_usage": fields.get("budget_limits_usage"),
+        "has_token": "token" in entry,
+        "status": entry.get("status"),
+        "user_id": entry.get("user_id"),
+        "key_alias": entry.get("key_alias"),
+        "deleted_by": entry.get("deleted_by"),
+        "model_max_budget_usage": entry.get("model_max_budget_usage"),
+        "budget_limits_usage": entry.get("budget_limits_usage"),
     }
     return view
 
 
-def get_view(raw: JsonValue) -> JsonValue:
+def response_view(raw: JsonValue) -> JsonValue:
     payload = OBJECT.validate_python(raw)
-    info = payload.get("info")
+    raw_info = payload.get("info")
+    info = INFO.validate_python([] if raw_info is None else raw_info)
     entries: list[JsonValue] = []
-    if info is not None:
-        entries.append(entry_view(info))
-    view: dict[str, JsonValue] = {"key": payload.get("key"), "entries": entries}
-    return view
-
-
-def v2_view(raw: JsonValue) -> JsonValue:
-    payload = OBJECT.validate_python(raw)
-    info = payload.get("info")
-    entries: list[JsonValue] = []
-    if info is not None:
-        for item in ARRAY.validate_python(info):
-            entries.append(entry_view(item))
+    match info:
+        case list() as items:
+            entries.extend(entry_view(item) for item in items)
+        case dict() as fields:
+            entries.append(entry_view(fields))
     view: dict[str, JsonValue] = {"key": payload.get("key"), "entries": entries}
     return view
 
@@ -191,37 +176,42 @@ def build_auth(caller: Caller) -> UserAPIKeyAuth:
 def live_row(row: dict[str, JsonValue] | None) -> LiteLLM_VerificationToken | None:
     if row is None:
         return None
-    return LiteLLM_VerificationToken.model_validate(row)
+    return LiteLLM_VerificationToken.model_validate(row)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/verification_token.py#L16
 
 
 def deleted_row(
     row: dict[str, JsonValue] | None,
-) -> LiteLLM_DeletedVerificationToken | None:
+) -> DeletedToken | None:
     if row is None:
         return None
-    return LiteLLM_DeletedVerificationToken.model_validate(row)
-
-
-def token_rows(rows: list[dict[str, JsonValue]]) -> list[LiteLLM_VerificationToken]:
-    return [LiteLLM_VerificationToken.model_validate(row) for row in rows]
+    return DeletedToken.model_validate(row)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/verification_token.py#L69
 
 
 def build_table(data: Input) -> ScriptedTable:
+    rows = [
+        LiteLLM_VerificationToken.model_validate(row)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/verification_token.py#L16
+        for row in data["rows"]
+    ]
+    alias_rows = [
+        LiteLLM_VerificationToken.model_validate(row)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/verification_token.py#L16
+        for row in data["alias_rows"]
+    ]
     return ScriptedTable(
         live_row(data["live"]),
-        token_rows(data["rows"]),
+        rows,
         deleted_row(data["deleted"]),
-        token_rows(data["alias_rows"]),
+        alias_rows,
     )
 
 
 def seed_spend(data: Input) -> None:
     memory = InMemoryCache()
+    writer = cast(CacheWriter, memory)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L158
     for counter_key, amount in data["windows"].items():
-        memory.set_cache(counter_key, amount)
-        memory.set_cache(f"spend_db_floor:{counter_key}", amount)
+        writer.set_cache(counter_key, amount)
+        writer.set_cache(f"spend_db_floor:{counter_key}", amount)
     for counter_key, amount in data["model_spend"].items():
-        memory.set_cache(counter_key, amount)
+        writer.set_cache(counter_key, amount)
     proxy_server.spend_counter_cache.in_memory_cache = memory
     proxy_server.spend_counter_cache.redis_cache = None
 
@@ -232,21 +222,26 @@ def install(data: Input) -> UserAPIKeyAuth:
     return build_auth(data["caller"])
 
 
+class CacheWriter(Protocol):
+    def set_cache(self, key: str, value: JsonValue) -> None: ...
+
+
 async def scenario(data: Input) -> JsonValue:
     auth = install(data)
     if data["route"] == "get":
         try:
-            result = await info_key_fn(key=data["key"], user_api_key_dict=auth)
-        except ProxyException as failure:
+            result = JSON.validate_json(json.dumps(await info_key_fn(key=data["key"], user_api_key_dict=auth), default=dict))  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4348
+        except ProxyException as failure:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
             return error_view(failure)
-        return get_view(plain_json(result))
+        return response_view(result)
     request = KeyRequest(keys=data["keys"], key_aliases=data["key_aliases"])
     try:
-        result = await info_key_fn_v2(data=request, user_api_key_dict=auth)
-    except ProxyException as failure:
+        result = JSON.validate_json(json.dumps(await info_key_fn_v2(data=request, user_api_key_dict=auth), default=dict))  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4254
+    except ProxyException as failure:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return error_view(failure)
-    return v2_view(plain_json(result))
+    return response_view(result)
 
 
 def run(input_value: Input) -> JsonValue:
-    return asyncio.run(scenario(input_value))
+    outcome: JsonValue = asyncio.run(scenario(input_value))
+    return outcome

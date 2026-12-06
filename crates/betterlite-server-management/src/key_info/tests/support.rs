@@ -21,7 +21,7 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use rust_decimal::Decimal;
 use sha2::{Digest as _, Sha256};
 
-use super::super::info::KeyInfoResponse;
+use super::super::info::{KeyInfoContext, KeyInfoResponse};
 use super::super::source::{KeyInfoRow, KeyInfoSource, KeyInfoSourceError};
 use super::super::spend::{KeySpend, KeySpendError, WindowSpendRequest};
 
@@ -53,6 +53,18 @@ pub(super) fn sha256(value: &str) -> String {
 
 pub(super) fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap()
+}
+
+pub(super) fn context<'a>(
+    teams: &'a TeamLookup,
+    now: DateTime<Utc>,
+    durations: &'a (dyn DurationParser + Sync),
+) -> KeyInfoContext<'a> {
+    KeyInfoContext {
+        teams,
+        now,
+        durations,
+    }
 }
 
 pub(super) fn caller(
@@ -92,6 +104,7 @@ pub(super) struct RecordedWindow {
     pub(super) started: bool,
 }
 
+#[derive(Default)]
 pub(super) struct FakeSpend {
     pub(super) windows: Mutex<BTreeMap<String, Decimal>>,
     pub(super) sequence: Mutex<VecDeque<Decimal>>,
@@ -99,17 +112,6 @@ pub(super) struct FakeSpend {
     pub(super) model: Mutex<BTreeMap<String, ModelBudgetUsage>>,
     pub(super) model_budgets: Mutex<Vec<BTreeMap<String, JsonData>>>,
     pub(super) model_hashes: Mutex<Vec<String>>,
-}
-
-pub(super) fn fake_spend() -> FakeSpend {
-    FakeSpend {
-        windows: Mutex::new(BTreeMap::new()),
-        sequence: Mutex::new(VecDeque::new()),
-        requests: Mutex::new(Vec::new()),
-        model: Mutex::new(BTreeMap::new()),
-        model_budgets: Mutex::new(Vec::new()),
-        model_hashes: Mutex::new(Vec::new()),
-    }
 }
 
 impl FakeSpend {
@@ -163,6 +165,7 @@ impl KeySpend for FakeSpend {
     }
 }
 
+#[derive(Default)]
 pub(super) struct FakeSource {
     pub(super) live: Mutex<Option<KeyInfoRow>>,
     pub(super) deleted: Mutex<Option<KeyInfoRow>>,
@@ -177,29 +180,23 @@ pub(super) struct FakeSource {
     pub(super) fail: AtomicBool,
 }
 
-pub(super) fn fake_source() -> FakeSource {
-    FakeSource {
-        live: Mutex::new(None),
-        deleted: Mutex::new(None),
-        aliases: Mutex::new(Vec::new()),
-        tokens: Mutex::new(Vec::new()),
-        live_reads: Mutex::new(Vec::new()),
-        deleted_reads: Mutex::new(Vec::new()),
-        token_reads: Mutex::new(Vec::new()),
-        alias_reads: Mutex::new(Vec::new()),
-        permission: Mutex::new(None),
-        attach_count: AtomicUsize::new(0),
-        fail: AtomicBool::new(false),
-    }
+fn record_read<R>(
+    cell: &Mutex<Option<KeyInfoRow>>,
+    log: &Mutex<Vec<R>>,
+    entry: R,
+) -> Option<KeyInfoRow> {
+    let row = cell.lock().unwrap().clone();
+    log.lock().unwrap().push(entry);
+    row
 }
 
 impl KeyInfoSource for FakeSource {
     async fn find_live(&self, hashed_key: &str) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
-        self.live_reads.lock().unwrap().push(hashed_key.to_owned());
         if self.fail.load(Ordering::SeqCst) {
             let error = serde_json::from_str::<JsonData>("{").unwrap_err();
             return Err(KeyInfoSourceError::Row(error));
         }
+        self.live_reads.lock().unwrap().push(hashed_key.to_owned());
         Ok(self.live.lock().unwrap().clone())
     }
 
@@ -207,11 +204,8 @@ impl KeyInfoSource for FakeSource {
         &self,
         hashed_key: Option<&str>,
     ) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
-        self.deleted_reads
-            .lock()
-            .unwrap()
-            .push(hashed_key.map(str::to_owned));
-        Ok(self.deleted.lock().unwrap().clone())
+        let logged = hashed_key.map(str::to_owned);
+        Ok(record_read(&self.deleted, &self.deleted_reads, logged))
     }
 
     async fn find_by_aliases(

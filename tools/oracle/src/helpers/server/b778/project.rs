@@ -19,21 +19,23 @@ fn entry_view(entry: &Value) -> Value {
     match entry {
         Value::Object(fields) => json!({
             "has_token": fields.contains_key("token"),
-            "status": field(fields, "status"),
-            "user_id": field(fields, "user_id"),
-            "key_alias": field(fields, "key_alias"),
-            "deleted_by": field(fields, "deleted_by"),
-            "model_max_budget_usage": field(fields, "model_max_budget_usage"),
-            "budget_limits_usage": field(fields, "budget_limits_usage"),
+            "status": fields.get("status").cloned().unwrap_or(Value::Null),
+            "user_id": fields.get("user_id").cloned().unwrap_or(Value::Null),
+            "key_alias": fields.get("key_alias").cloned().unwrap_or(Value::Null),
+            "deleted_by": fields.get("deleted_by").cloned().unwrap_or(Value::Null),
+            "model_max_budget_usage": fields
+                .get("model_max_budget_usage")
+                .cloned()
+                .unwrap_or(Value::Null),
+            "budget_limits_usage": fields
+                .get("budget_limits_usage")
+                .cloned()
+                .unwrap_or(Value::Null),
         }),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
             Value::Null
         }
     }
-}
-
-fn field(fields: &serde_json::Map<String, Value>, name: &str) -> Value {
-    fields.get(name).cloned().unwrap_or(Value::Null)
 }
 
 pub(super) fn failure(error: &KeyInfoError) -> Value {

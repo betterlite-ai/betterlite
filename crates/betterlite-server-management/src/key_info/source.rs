@@ -11,6 +11,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 
+// ast-grep-ignore: no-long-names - the shared B816 attach keeps its name
 use crate::object_permissions::attach::attach_object_permission_to_dict;
 use crate::object_permissions::error::ObjectPermissionError;
 
@@ -83,28 +84,28 @@ impl KeyInfoSource for PrismaClient<'_> {
         &self,
         hashed_key: &str,
     ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
-        find_one(*self, LIVE_KEY_SQL, hashed_key)
+        find_one(*self, LIVE_KEY_SQL, Some(hashed_key))
     }
 
     fn find_deleted(
         &self,
         hashed_key: Option<&str>,
     ) -> impl Future<Output = Result<Option<KeyInfoRow>, KeyInfoSourceError>> + Send {
-        find_deleted(*self, hashed_key)
+        find_one(*self, DELETED_KEY_SQL, hashed_key)
     }
 
     fn find_by_aliases(
         &self,
         aliases: &[String],
     ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
-        find_with_keys(*self, ALIAS_KEYS_SQL, aliases.to_vec())
+        find_with_keys(*self, ALIAS_KEYS_SQL, aliases)
     }
 
     fn find_by_tokens(
         &self,
         tokens: &[String],
     ) -> impl Future<Output = Result<Vec<KeyInfoRow>, KeyInfoSourceError>> + Send {
-        find_with_keys(*self, TOKEN_KEYS_SQL, tokens.to_vec())
+        find_with_keys(*self, TOKEN_KEYS_SQL, tokens)
     }
 
     fn attach_object_permission(
@@ -128,33 +129,28 @@ async fn attach_permission(
 async fn find_one(
     client: PrismaClient<'_>,
     sql: &str,
-    key: &str,
+    key: Option<&str>,
 ) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
     let params: &[&(dyn ToSql + Sync)] = &[&key];
     let rows = run(client, sql, params).await?;
-    rows.first().map(decode_with_budget).transpose()
-}
-
-async fn find_deleted(
-    client: PrismaClient<'_>,
-    hashed_key: Option<&str>,
-) -> Result<Option<KeyInfoRow>, KeyInfoSourceError> {
-    let params: &[&(dyn ToSql + Sync)] = &[&hashed_key];
-    let rows = run(client, DELETED_KEY_SQL, params).await?;
-    rows.first().map(decode_plain).transpose()
+    rows.first().map(decode_row).transpose()
 }
 
 async fn find_with_keys(
     client: PrismaClient<'_>,
     sql: &str,
-    keys: Vec<String>,
+    keys: &[String],
 ) -> Result<Vec<KeyInfoRow>, KeyInfoSourceError> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
     let params: &[&(dyn ToSql + Sync)] = &[&keys];
     let rows = run(client, sql, params).await?;
-    rows.iter().map(decode_with_budget).collect()
+    let mut decoded = Vec::with_capacity(rows.len());
+    for row in &rows {
+        decoded.push(decode_row(row)?);
+    }
+    Ok(decoded)
 }
 
 async fn run(
@@ -183,21 +179,21 @@ fn read_store(client: PrismaClient<'_>) -> &PostgresStore {
     }
 }
 
-fn decode_with_budget(row: &Row) -> Result<KeyInfoRow, KeyInfoSourceError> {
+fn decode_row(row: &Row) -> Result<KeyInfoRow, KeyInfoSourceError> {
     let document: String = row.try_get(0).map_err(backend::<Infallible>)?;
     let mut fields = decode_mapping(&document)?;
-    let budget: Option<String> = row.try_get(1).map_err(backend::<Infallible>)?;
-    let value = match budget {
-        Some(text) => serde_json::from_str::<JsonData>(&text).map_err(KeyInfoSourceError::Row)?,
-        None => JsonData::Null,
-    };
-    fields.insert("litellm_budget_table".to_owned(), value);
+    // the key read joins the budget relation; the archive read has no budget column
+    if row.columns().len() > 1 {
+        let budget: Option<String> = row.try_get(1).map_err(backend::<Infallible>)?;
+        let value = match budget {
+            Some(text) => {
+                serde_json::from_str::<JsonData>(&text).map_err(KeyInfoSourceError::Row)?
+            }
+            None => JsonData::Null,
+        };
+        fields.insert(String::from("litellm_budget_table"), value);
+    }
     Ok(fields)
-}
-
-fn decode_plain(row: &Row) -> Result<KeyInfoRow, KeyInfoSourceError> {
-    let document: String = row.try_get(0).map_err(backend::<Infallible>)?;
-    decode_mapping(&document)
 }
 
 fn decode_mapping(document: &str) -> Result<KeyInfoRow, KeyInfoSourceError> {

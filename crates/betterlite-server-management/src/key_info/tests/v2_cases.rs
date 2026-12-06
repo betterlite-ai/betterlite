@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 
 use super::super::info::info;
 use super::super::v2::{dump_or_row, info_v2, malformed_request_exception};
 use super::support::{
-    Hours, caller, fake_source, fake_spend, info_fields, json, no_teams, now, row, sha256, text,
-    v2_fields,
+    FakeSource, FakeSpend, Hours, caller, context, info_fields, json, no_teams, now, row, sha256,
+    text, v2_fields,
 };
 use crate::proxy_request_contracts::key::KeyRequest;
 
@@ -18,14 +21,14 @@ fn key_request(keys: Option<&[&str]>, aliases: Option<&[&str]>) -> KeyRequest {
 
 #[tokio::test]
 async fn v2_aliases_only() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.aliases.lock().unwrap() = vec![row(
         r#"{"token":"hash-alias","user_id":"owner-1","key_alias":"alias-a"}"#,
     )];
     *source.tokens.lock().unwrap() = vec![row(
         r#"{"token":"hash-alias","user_id":"owner-1","key_alias":"alias-a"}"#,
     )];
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(None, Some(&["alias-a"]));
@@ -34,9 +37,7 @@ async fn v2_aliases_only() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -57,7 +58,7 @@ async fn v2_aliases_only() {
 
 #[tokio::test]
 async fn v2_keys_plus_aliases() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.aliases.lock().unwrap() = vec![row(
         r#"{"token":"hash-two","user_id":"owner-1","key_alias":"alias-b"}"#,
     )];
@@ -65,7 +66,7 @@ async fn v2_keys_plus_aliases() {
     *source.tokens.lock().unwrap() = vec![row(&format!(
         r#"{{"token":"{hashed_one}","user_id":"owner-1"}}"#
     ))];
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(Some(&["sk-one"]), Some(&["alias-b"]));
@@ -74,9 +75,7 @@ async fn v2_keys_plus_aliases() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -89,8 +88,8 @@ async fn v2_keys_plus_aliases() {
 
 #[tokio::test]
 async fn v2_unknown_alias_no_unbounded_query() {
-    let source = fake_source();
-    let spend = fake_spend();
+    let source = FakeSource::default();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(None, Some(&["unknown"]));
@@ -99,9 +98,7 @@ async fn v2_unknown_alias_no_unbounded_query() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -116,8 +113,8 @@ async fn v2_unknown_alias_no_unbounded_query() {
 
 #[tokio::test]
 async fn v2_missing_rows_empty() {
-    let source = fake_source();
-    let spend = fake_spend();
+    let source = FakeSource::default();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(Some(&["sk-a"]), None);
@@ -126,9 +123,7 @@ async fn v2_missing_rows_empty() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -139,12 +134,12 @@ async fn v2_missing_rows_empty() {
 
 #[tokio::test]
 async fn v2_foreign_rows_filtered() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.tokens.lock().unwrap() = vec![
         row(r#"{"token":"hash-mine","user_id":"owner-1"}"#),
         row(r#"{"token":"hash-other","user_id":"owner-2"}"#),
     ];
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(
         Some(UserRole::InternalUser),
         Some("sk-caller"),
@@ -157,26 +152,13 @@ async fn v2_foreign_rows_filtered() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
     let entries = v2_fields(&response);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].get("user_id"), Some(&text("owner-1")));
-}
-
-struct Unwritable;
-
-impl serde::Serialize for Unwritable {
-    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        Err(<S::Error as serde::ser::Error>::custom("unwritable"))
-    }
 }
 
 #[test]
@@ -191,18 +173,20 @@ fn v2_null_body_422() {
 #[test]
 fn v2_dump_fallback() {
     let raw = row(r#"{"token":"hash-1","legacy_field":true}"#);
-    let dumped = dump_or_row(&Unwritable, raw.clone());
+    // serde_json refuses a map whose keys are not strings, which is the dump failure under test
+    let unwritable = BTreeMap::from([((1_u8, 2_u8), 3_u8)]);
+    let dumped = dump_or_row(&unwritable, raw.clone());
     assert_eq!(dumped, raw);
     assert_eq!(dumped.get("legacy_field"), Some(&JsonData::Bool(true)));
 }
 
 #[tokio::test]
 async fn v2_projection_difference() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.permission.lock().unwrap() = Some(json(r#"{"id":"perm-1"}"#));
     *source.live.lock().unwrap() = Some(row(r#"{"token":"hash-live","user_id":"owner-1"}"#));
     *source.tokens.lock().unwrap() = vec![row(r#"{"token":"hash-live","user_id":"owner-1"}"#)];
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(Some(&["hash-live"]), None);
@@ -211,9 +195,7 @@ async fn v2_projection_difference() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -221,41 +203,29 @@ async fn v2_projection_difference() {
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].contains_key("status"));
     assert!(!entries[0].contains_key("object_permission"));
-    assert_eq!(
-        source
-            .attach_count
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
+    assert_eq!(source.attach_count.load(Ordering::SeqCst), 0);
     let get = info(
         &source,
         &spend,
         &auth,
         Some("hash-live"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
     let fields = info_fields(&get);
     assert_eq!(fields.get("status"), Some(&text("active")));
     assert!(fields.contains_key("object_permission"));
-    assert_eq!(
-        source
-            .attach_count
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
+    assert_eq!(source.attach_count.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn v2_missing_token_omits_usage() {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.tokens.lock().unwrap() = vec![row(
         r#"{"token":null,"user_id":"owner-1","model_max_budget":{"gpt-4":{"max_budget":10,"budget_duration":"1h"}},"budget_limits":[{"budget_duration":"1h","max_budget":10}]}"#,
     )];
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
     let durations = Hours;
     let request = key_request(Some(&["hash-null"]), None);
@@ -264,9 +234,7 @@ async fn v2_missing_token_omits_usage() {
         &spend,
         &auth,
         &request,
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();

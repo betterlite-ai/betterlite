@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use super::super::info::info;
 use super::super::usage::{budget_window_usage, build_budget_limits_usage, window_max_budget};
 use super::support::{
-    FakeSpend, Hours, RecordedWindow, caller, fake_source, fake_spend, info_fields, json, no_teams,
+    FakeSource, FakeSpend, Hours, RecordedWindow, caller, context, info_fields, json, no_teams,
     now, row, window,
 };
 
@@ -22,9 +22,9 @@ use super::support::{
 )]
 #[tokio::test]
 async fn model_budget_relation_fallback(#[case] live: &str, #[case] model: &str) {
-    let source = fake_source();
+    let source = FakeSource::default();
     *source.live.lock().unwrap() = Some(row(live));
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     spend.model.lock().unwrap().insert(
         String::from("gpt-4"),
         FakeSpend::model_usage(Decimal::new(5, 1)),
@@ -36,9 +36,7 @@ async fn model_budget_relation_fallback(#[case] live: &str, #[case] model: &str)
         &spend,
         &auth,
         Some("hash-model"),
-        &no_teams(),
-        now(),
-        &durations,
+        &context(&no_teams(), now(), &durations),
     )
     .await
     .unwrap();
@@ -73,7 +71,7 @@ fn window_budget_coercion(#[case] window_text: &str, #[case] expected: Option<De
 
 #[tokio::test]
 async fn window_counter_arguments() {
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     spend.windows.lock().unwrap().insert(
         String::from("spend:key:hash-1:window:1h"),
         Decimal::new(15, 1),
@@ -107,7 +105,7 @@ async fn window_counter_arguments() {
 
 #[tokio::test]
 async fn window_usage_rounding() {
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     spend.windows.lock().unwrap().insert(
         String::from("spend:key:hash-1:window:1h"),
         Decimal::new(12_345_678, 7),
@@ -128,7 +126,7 @@ async fn window_usage_rounding() {
 
 #[tokio::test]
 async fn window_empty_vs_invalid_duration() {
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     let durations = Hours;
     let empty = build_budget_limits_usage(
         &spend,
@@ -161,7 +159,7 @@ async fn window_empty_vs_invalid_duration() {
 
 #[tokio::test]
 async fn window_duplicate_duration_last() {
-    let spend = fake_spend();
+    let spend = FakeSpend::default();
     spend
         .sequence
         .lock()

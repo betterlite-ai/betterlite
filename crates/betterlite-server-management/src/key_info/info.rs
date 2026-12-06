@@ -64,6 +64,13 @@ pub struct KeyInfoResponse {
     pub info: JsonData,
 }
 
+// the team lookup, request time and duration parser both projections read
+pub struct KeyInfoContext<'a> {
+    pub teams: &'a TeamLookup,
+    pub now: DateTime<Utc>,
+    pub durations: &'a (dyn DurationParser + Sync),
+}
+
 enum StoredKey {
     Live(LiteLLMVerificationToken),
     Archived(Box<DeletedVerificationToken>),
@@ -95,7 +102,9 @@ pub fn not_found_exception() -> ProxyException {
         error_type: String::from("not_found_error"),
         param: Some(String::from("key")),
         code: ExceptionCode::Status(404),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     })
 }
 
@@ -105,9 +114,7 @@ pub async fn info<S, W>(
     spend: &W,
     caller: &UserAPIKeyAuth,
     query_key: Option<&str>,
-    teams: &TeamLookup,
-    now: DateTime<Utc>,
-    durations: &(dyn DurationParser + Sync),
+    context: &KeyInfoContext<'_>,
 ) -> Result<KeyInfoResponse, KeyInfoError>
 where
     S: KeyInfoSource,
@@ -139,9 +146,10 @@ where
         }
     };
     let archived = matches!(stored, StoredKey::Archived(_));
-    let access = can_user_query_key_info(caller, selected.as_deref(), stored.token(), teams)
-        .await
-        .map_err(KeyInfoError::Teams)?;
+    let access =
+        can_user_query_key_info(caller, selected.as_deref(), stored.token(), context.teams)
+            .await
+            .map_err(KeyInfoError::Teams)?;
     if !access {
         return Err(KeyInfoError::Forbidden {
             role: fields.user_role.unwrap_or_else(|| String::from("None")),
@@ -164,7 +172,7 @@ where
                 blocked: stored.token().blocked.as_ref().map(|flag| flag.0),
                 expires: stored.token().expires.clone(),
             },
-            now,
+            context.now,
         )
         .map_err(KeyInfoError::Status)?;
         String::from(status_text(key_status))
@@ -183,7 +191,8 @@ where
     let window_hash = token_hash.as_deref().unwrap_or("None");
     let limits = info.get("budget_limits");
     if let Some(usage) =
-        build_budget_limits_usage(spend, limits, window_hash, now, durations).await?
+        build_budget_limits_usage(spend, limits, window_hash, context.now, context.durations)
+            .await?
     {
         info.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
     }
@@ -195,8 +204,8 @@ where
 }
 
 pub(super) fn decode_live(row: KeyInfoRow) -> Result<LiteLLMVerificationToken, KeyInfoError> {
-    let text = serde_json::to_string(&JsonData::Object(row)).map_err(KeyInfoError::Row)?;
-    serde_json::from_str(&text).map_err(KeyInfoError::Row)
+    serde_json::from_str(&serde_json::to_string(&JsonData::Object(row)).map_err(KeyInfoError::Row)?)
+        .map_err(KeyInfoError::Row)
 }
 
 // a truthy row model_max_budget wins; otherwise the included budget relation's value counts

@@ -99,7 +99,7 @@ impl DurationParser for OwnedDurations {
 pub struct DatabaseSpend {
     store: PostgresStore,
     cache: Arc<DualCache<LocalMemoryOps>>,
-    durations: Arc<OwnedDurations>,
+    pub durations: Arc<dyn DurationParser + Send + Sync>,
 }
 
 impl DatabaseSpend {
@@ -130,10 +130,6 @@ impl DatabaseSpend {
             }),
         })
     }
-
-    pub fn durations(&self) -> &(dyn DurationParser + Sync) {
-        self.durations.as_ref()
-    }
 }
 
 impl KeySpend for DatabaseSpend {
@@ -150,7 +146,7 @@ impl KeySpend for DatabaseSpend {
         model_max_budget: &BTreeMap<String, JsonData>,
     ) -> impl Future<Output = Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError>> + Send
     {
-        model_spend(self, api_key_hash, model_max_budget)
+        read_model_usage(self, api_key_hash, model_max_budget)
     }
 }
 
@@ -203,20 +199,20 @@ async fn window_spend(
         .map_err(KeySpendError::Current)
 }
 
-async fn model_spend(
-    spend: &DatabaseSpend,
-    api_key_hash: &str,
-    model_max_budget: &BTreeMap<String, JsonData>,
+async fn read_model_usage(
+    database: &DatabaseSpend,
+    key_hash: &str,
+    budgets: &BTreeMap<String, JsonData>,
 ) -> Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError> {
     let runtime = BudgetRuntime {
-        durations: spend.durations.as_ref(),
+        durations: database.durations.as_ref(),
         now: Utc::now(),
     };
     build_model_max_budget_usage(
         BudgetScope::Key,
-        Some(api_key_hash),
-        Some(model_max_budget),
-        Some(spend),
+        Some(key_hash),
+        Some(budgets),
+        Some(database),
         runtime,
     )
     .await
