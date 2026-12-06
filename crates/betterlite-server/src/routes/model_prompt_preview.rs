@@ -54,6 +54,7 @@ enum QueryError {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
+    // both transports serve the one path LiteLLM mounts, with the method picking the handler
     Router::new().route(PATH, get(get_prompt).post(post_preview))
 }
 

@@ -29,9 +29,8 @@ pub enum LabelError {
     },
 }
 
-// The router's labeled ladder after B374's rules: unknown tiers, blank labels, shadowed names and duplicates
-// are rejected where the router would reject them, and unlabeled tiers keep their canonical names.
-pub struct TierLabels(TierSet);
+// The router's labeled ladder after B374's rules, where unlabeled tiers keep their canonical names
+pub struct TierLabels(pub TierSet);
 
 impl TierLabels {
     // the GET transport: the caller sends the JSON text of a tier name to display name object
@@ -67,10 +66,5 @@ impl TierLabels {
             tier_models: None,
         };
         Ok(Self(TierSet::resolve(&input, &TierChecks::default())?))
-    }
-
-    #[must_use]
-    pub fn pairs(&self) -> Vec<(ComplexityTier, &str)> {
-        self.0.labeled_tiers()
     }
 }

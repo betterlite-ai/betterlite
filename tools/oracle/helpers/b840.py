@@ -4,13 +4,15 @@ from typing import NotRequired
 from litellm.proxy._types import ProxyException
 from litellm.proxy.management_endpoints.model_management_endpoints import (
     AutoRouterClassifierPromptPreviewRequest as PreviewPromptRequest,
+)
+from litellm.proxy.management_endpoints.model_management_endpoints import (
     get_auto_router_classifier_default_prompt,
     preview_auto_router_classifier_prompt,
 )
 from litellm.router_strategy.complexity_router.config import (
     DEFAULT_CLASSIFIER_CONTEXT_WINDOW_SIZE as DEFAULT_WINDOW_SIZE,
-    ClassificationRubric,
 )
+from litellm.router_strategy.complexity_router.config import ClassificationRubric
 from pydantic import ValidationError
 from typing_extensions import TypedDict
 
@@ -64,7 +66,7 @@ def _get_prompt(input_value: Input) -> str:
 
 def _post_prompt(input_value: Input) -> str:
     body = input_value.get("body")
-    request = PreviewPromptRequest.model_validate({} if body is None else body)
+    request = PreviewPromptRequest.model_validate(PostBody() if body is None else body)
     response = asyncio.run(preview_auto_router_classifier_prompt(request))
     return response.system_prompt
 
@@ -75,7 +77,7 @@ def run(input_value: Input) -> Output:
             prompt = _get_prompt(input_value)
         else:
             prompt = _post_prompt(input_value)
-    except ProxyException as error:
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return {
             "prompt": None,
             "failure": {"type": error.type, "param": error.param, "code": error.code},

@@ -18,9 +18,7 @@ pub enum DefinitionError {
     Unresolved,
 }
 
-// LiteLLM normalizes every TierDefinition as the request body parses (TierDefinition._normalize), before the
-// endpoint and outside every config-only rule. B374 owns that normalization inside TierSet::resolve, so one
-// entry is resolved beside a synthetic companion that satisfies the ladder rules a preview body is exempt from.
+// LiteLLM normalizes every TierDefinition as the request body parses, so one entry resolves beside a synthetic companion that satisfies the config-only ladder rules.
 pub fn normalize_definition(
     raw: &section::TierDefinition,
 ) -> Result<TierDefinition, DefinitionError> {
@@ -56,8 +54,7 @@ pub fn normalize_definition(
     Ok(definition)
 }
 
-// a second name satisfies the two-tier minimum the config parser enforces; it never collides with the caller's.
-// One trailing underscore is enough: the caller's name can only equal the companion's own name here.
+// a second name satisfies the config parser's two-tier minimum; one trailing underscore covers the only collision
 fn companion_name(name: &str) -> String {
     let mut companion = COMPANION_NAME.to_owned();
     if companion.to_lowercase() == name.to_lowercase() {

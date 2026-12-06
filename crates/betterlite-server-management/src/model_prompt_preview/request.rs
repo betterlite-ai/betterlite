@@ -1,18 +1,26 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::tier_definitions as section;
+use betterlite_router::classifier_verdict::error::ClassifierVerdictError;
 use betterlite_router::classifier_verdict::normalize::{OperatorSection, normalize_section};
 use betterlite_router::classifier_verdict::rubric::ClassificationRubric;
 use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::tier_definitions::model::TierDefinition;
 use serde::Deserialize;
-use serde::Deserializer;
-use serde::de::Error as _;
 
-use crate::model_prompt_preview::definitions::normalize_definition;
+use crate::model_prompt_preview::definitions::{DefinitionError, normalize_definition};
 
 // LiteLLM's DEFAULT_CLASSIFIER_CONTEXT_WINDOW_SIZE, which the config section keeps as a usize
 pub const DEFAULT_CONTEXT_WINDOW_SIZE: i64 = 3;
+
+// pydantic's request model binding: a field the model refuses is a 422 before the endpoint body runs
+#[derive(Debug, thiserror::Error)]
+pub enum RequestError {
+    #[error("context_window_size must be greater than or equal to 0")]
+    NegativeWindow,
+    #[error("tier_labels names {tier}, which is not a built-in tier")]
+    UnknownTier { tier: String },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -20,61 +28,62 @@ pub struct PreviewRequest {
     pub tier_definitions: Option<Vec<NormalizedDefinition>>,
     pub tier_labels: Option<RequestTierLabels>,
     pub classification_rubric: Option<ClassificationRubric>,
-    #[serde(deserialize_with = "deserialize_context_window_size")]
-    pub context_window_size: i64,
-    #[serde(deserialize_with = "deserialize_classification_prompt")]
-    pub classification_prompt: Option<String>,
-    #[serde(deserialize_with = "deserialize_classification_examples")]
-    pub classification_examples: Option<String>,
+    pub context_window_size: WindowSize,
+    pub classification_prompt: Option<PromptText>,
+    pub classification_examples: Option<ExampleText>,
 }
 
-impl Default for PreviewRequest {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct WindowSize(pub i64);
+
+impl Default for WindowSize {
     fn default() -> Self {
-        Self {
-            tier_definitions: None,
-            tier_labels: None,
-            classification_rubric: None,
-            context_window_size: DEFAULT_CONTEXT_WINDOW_SIZE,
-            classification_prompt: None,
-            classification_examples: None,
-        }
+        Self(DEFAULT_CONTEXT_WINDOW_SIZE)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl TryFrom<i64> for WindowSize {
+    type Error = RequestError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        if value < 0 {
+            return Err(RequestError::NegativeWindow);
+        }
+        Ok(Self(value))
+    }
+}
+
+// LiteLLM's request model parses each entry through TierDefinition._normalize, so a bad entry is a 422
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "section::TierDefinition")]
 pub struct NormalizedDefinition {
     pub definition: TierDefinition,
 }
 
-// LiteLLM's request model parses each entry through TierDefinition._normalize, so a bad entry is a 422
-impl<'de> Deserialize<'de> for NormalizedDefinition {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = section::TierDefinition::deserialize(deserializer)?;
+impl TryFrom<section::TierDefinition> for NormalizedDefinition {
+    type Error = DefinitionError;
+
+    fn try_from(raw: section::TierDefinition) -> Result<Self, Self::Error> {
         Ok(Self {
-            definition: normalize_definition(&raw).map_err(D::Error::custom)?,
+            definition: normalize_definition(&raw)?,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// pydantic's dict[ComplexityTier, str] binding rejects an unknown key or a non-string value at parse
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BTreeMap<String, String>")]
 pub struct RequestTierLabels(pub BTreeMap<ComplexityTier, String>);
 
-// pydantic's dict[ComplexityTier, str] binding: an unknown key or a non-string value is a 422 at request parse
-impl<'de> Deserialize<'de> for RequestTierLabels {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = BTreeMap::<String, String>::deserialize(deserializer)?;
+impl TryFrom<BTreeMap<String, String>> for RequestTierLabels {
+    type Error = RequestError;
+
+    fn try_from(raw: BTreeMap<String, String>) -> Result<Self, Self::Error> {
         let mut labels = BTreeMap::new();
         for (tier, label) in raw {
             let Some(known) = ComplexityTier::built_in(&tier) else {
-                return Err(D::Error::custom(format!(
-                    "tier_labels names {tier}, which is not a built-in tier"
-                )));
+                return Err(RequestError::UnknownTier { tier });
             };
             labels.insert(known, label);
         }
@@ -82,31 +91,37 @@ impl<'de> Deserialize<'de> for RequestTierLabels {
     }
 }
 
-fn deserialize_context_window_size<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = i64::deserialize(deserializer)?;
-    if value < 0 {
-        return Err(D::Error::custom(
-            "context_window_size must be greater than or equal to 0",
-        ));
+// pydantic trims and length-checks the operator sections as the request model binds them
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PromptText(pub String);
+
+impl TryFrom<String> for PromptText {
+    type Error = ClassifierVerdictError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Ok(Self(normalized_section(OperatorSection::Prompt, &text)?))
     }
-    Ok(value)
 }
 
-fn deserialize_classification_prompt<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<String>::deserialize(deserializer)?;
-    normalize_section(OperatorSection::Prompt, value.as_deref()).map_err(D::Error::custom)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ExampleText(pub String);
+
+impl TryFrom<String> for ExampleText {
+    type Error = ClassifierVerdictError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Ok(Self(normalized_section(OperatorSection::Examples, &text)?))
+    }
 }
 
-fn deserialize_classification_examples<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<String>::deserialize(deserializer)?;
-    normalize_section(OperatorSection::Examples, value.as_deref()).map_err(D::Error::custom)
+fn normalized_section(
+    section: OperatorSection,
+    text: &str,
+) -> Result<String, ClassifierVerdictError> {
+    match normalize_section(section, Some(text))? {
+        Some(normalized) => Ok(normalized),
+        None => Ok(text.to_owned()),
+    }
 }

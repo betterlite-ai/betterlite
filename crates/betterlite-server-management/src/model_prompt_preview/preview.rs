@@ -75,10 +75,10 @@ pub struct DefaultPromptQuery<'query> {
     pub classification_rubric: Option<ClassificationRubric>,
 }
 
-// get_auto_router_classifier_default_prompt: the window's sign is judged before the labels parse, and an absent,
-// empty or "{}" tier_labels query keeps the router's built-in ladder.
+// get_auto_router_classifier_default_prompt: the window's sign is judged before the labels parse, and an empty query keeps the built-in ladder
 pub fn default_prompt(query: &DefaultPromptQuery<'_>) -> Result<String, PreviewError> {
-    let window = context_window(query.context_window_size)?;
+    let window = u64::try_from(query.context_window_size)
+        .map_err(|_negative| PreviewError::NegativeContextWindow)?;
     let labels = match query.tier_labels {
         Some(text) if !text.is_empty() => TierLabels::from_query_json(text.as_bytes())?,
         Some(_) | None => TierLabels::from_map(BTreeMap::new())?,
@@ -86,40 +86,39 @@ pub fn default_prompt(query: &DefaultPromptQuery<'_>) -> Result<String, PreviewE
     Ok(classification_system_prompt(
         window,
         None,
-        &labels.pairs(),
+        &labels.0.labeled_tiers(),
         query.classification_rubric,
     )?)
 }
 
-// preview_auto_router_classifier_prompt: labels are validated for either tier set, and a present tier_definitions
-// (even an empty list) replaces the built-in rubric with the operator's definitions.
+// preview_auto_router_classifier_prompt: labels are validated for either tier set, and a present tier_definitions list replaces the built-in rubric
 pub fn preview(request: &PreviewRequest) -> Result<String, PreviewError> {
-    let window = context_window(request.context_window_size)?;
+    let window = u64::try_from(request.context_window_size.0)
+        .map_err(|_negative| PreviewError::NegativeContextWindow)?;
     let labels = match &request.tier_labels {
         Some(requested) => TierLabels::from_known(requested.0.clone())?,
         None => TierLabels::from_map(BTreeMap::new())?,
     };
+    let prompt = request
+        .classification_prompt
+        .as_ref()
+        .map(|text| text.0.as_str());
+    let examples = request
+        .classification_examples
+        .as_ref()
+        .map(|text| text.0.as_str());
     let Some(definitions) = request.tier_definitions.as_ref() else {
         return Ok(built_in_tier_prompt(
-            request.classification_prompt.as_deref(),
+            prompt,
             window,
-            &labels.pairs(),
+            &labels.0.labeled_tiers(),
             request.classification_rubric,
-            request.classification_examples.as_deref(),
+            examples,
         )?);
     };
     let rendered: Vec<TierDefinition> = definitions
         .iter()
         .map(|normalized| normalized.definition.clone())
         .collect();
-    Ok(custom_tier_prompt(
-        &rendered,
-        request.classification_prompt.as_deref(),
-        window,
-        request.classification_examples.as_deref(),
-    )?)
-}
-
-fn context_window(value: i64) -> Result<u64, PreviewError> {
-    u64::try_from(value).map_err(|_negative| PreviewError::NegativeContextWindow)
+    Ok(custom_tier_prompt(&rendered, prompt, window, examples)?)
 }

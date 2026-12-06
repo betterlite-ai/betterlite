@@ -30,16 +30,23 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        match input.transport.as_str() {
-            "get" => run_get(input),
-            "post" => run_post(input),
-            other => Err(input_error(format!("unknown transport {other}"))),
+        let outcome = match input.transport.as_str() {
+            "get" => default_prompt(&query(input)?),
+            "post" => match posted_request(input) {
+                Ok(request) => preview(&request),
+                Err(binding_failure) => return Ok(binding_failure),
+            },
+            other => return Err(input_error(format!("unknown transport {other}"))),
+        };
+        match outcome {
+            Ok(prompt) => Ok(json!({"prompt": prompt, "failure": null})),
+            Err(error) => Ok(failure_value(&error)),
         }
     }
 }
 
 // the GET transport: bind the query the route binds, then run the endpoint body
-fn run_get(input: &Input) -> HelperResult {
+fn query(input: &Input) -> Result<DefaultPromptQuery<'_>, Box<HelperError>> {
     let rubric = match input.classification_rubric.as_deref() {
         Some(text) => {
             let Ok(rubric) =
@@ -51,40 +58,25 @@ fn run_get(input: &Input) -> HelperResult {
         }
         None => None,
     };
-    let query = DefaultPromptQuery {
+    Ok(DefaultPromptQuery {
         context_window_size: input
             .context_window_size
             .unwrap_or(DEFAULT_CONTEXT_WINDOW_SIZE),
         tier_labels: input.tier_labels.as_deref(),
         classification_rubric: rubric,
-    };
-    match default_prompt(&query) {
-        Ok(prompt) => Ok(prompt_value(prompt)),
-        Err(error) => Ok(failure_value(&error)),
-    }
+    })
 }
 
-// the POST transport: deserialize the body as the route does, then run the endpoint body
-fn run_post(input: &Input) -> HelperResult {
+// FastAPI answers a body the request model cannot bind with 422, before the endpoint body runs
+fn posted_request(input: &Input) -> Result<PreviewRequest, Value> {
     let body = input.body.clone().unwrap_or(Value::Null);
-    let request: PreviewRequest = match serde_json::from_value(body) {
-        Ok(request) => request,
-        // FastAPI answers a body the request model cannot bind with 422, before the endpoint body runs
-        Err(_) => {
-            return Ok(json!({
-                "prompt": null,
-                "failure": {"type": "validation_error", "param": null, "code": "422"},
-            }));
-        }
-    };
-    match preview(&request) {
-        Ok(prompt) => Ok(prompt_value(prompt)),
-        Err(error) => Ok(failure_value(&error)),
+    match serde_json::from_value(body) {
+        Ok(request) => Ok(request),
+        Err(_) => Err(json!({
+            "prompt": null,
+            "failure": {"type": "validation_error", "param": null, "code": "422"},
+        })),
     }
-}
-
-fn prompt_value(prompt: String) -> Value {
-    json!({"prompt": prompt, "failure": null})
 }
 
 fn failure_value(error: &PreviewError) -> Value {

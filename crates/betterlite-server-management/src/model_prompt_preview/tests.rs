@@ -19,7 +19,9 @@ use crate::model_prompt_preview::preview::{
     CONTEXT_WINDOW_SIZE_PARAM, DefaultPromptQuery, PreviewError, PreviewErrorResponse,
     TIER_LABELS_PARAM, default_prompt, preview,
 };
-use crate::model_prompt_preview::request::{DEFAULT_CONTEXT_WINDOW_SIZE, PreviewRequest};
+use crate::model_prompt_preview::request::{
+    DEFAULT_CONTEXT_WINDOW_SIZE, PreviewRequest, WindowSize,
+};
 
 const CURRENT_MESSAGE_ONLY: &str = "Classify only the current message; use the other sections to \
     disambiguate its difficulty.";
@@ -128,16 +130,17 @@ fn custom_tier_labels() {
     assert!(!relay.contains("Relay"));
 }
 
-#[test]
-fn invalid_label_json() {
-    for malformed in ["{", " ", "not json"] {
-        let error = window_query(DEFAULT_CONTEXT_WINDOW_SIZE, Some(malformed)).unwrap_err();
-        assert!(matches!(
-            &error,
-            PreviewError::Labels(LabelError::Decode { .. })
-        ));
-        assert_eq!(error.response(), labels_failure(), "{malformed}");
-    }
+#[rstest]
+#[case("{")]
+#[case(" ")]
+#[case("not json")]
+fn invalid_label_json(#[case] malformed: &str) {
+    let error = window_query(DEFAULT_CONTEXT_WINDOW_SIZE, Some(malformed)).unwrap_err();
+    assert!(matches!(
+        &error,
+        PreviewError::Labels(LabelError::Decode { .. })
+    ));
+    assert_eq!(error.response(), labels_failure(), "{malformed}");
 }
 
 #[test]
@@ -164,21 +167,18 @@ fn tier_labels_query_must_be_an_object_of_text() {
     assert_eq!(null_value.response(), labels_failure());
 }
 
-#[test]
-fn tier_labels_are_validated_as_a_labeled_ladder() {
-    for invalid in [
-        r#"{"BOGUS": "label"}"#,
-        r#"{"SIMPLE": "  "}"#,
-        r#"{"SIMPLE": "Medium"}"#,
-        r#"{"SIMPLE": "cheap", "MEDIUM": "Cheap"}"#,
-    ] {
-        let error = window_query(DEFAULT_CONTEXT_WINDOW_SIZE, Some(invalid)).unwrap_err();
-        assert!(matches!(
-            &error,
-            PreviewError::Labels(LabelError::Labels { .. })
-        ));
-        assert_eq!(error.response(), labels_failure(), "{invalid}");
-    }
+#[rstest]
+#[case(r#"{"BOGUS": "label"}"#)]
+#[case(r#"{"SIMPLE": "  "}"#)]
+#[case(r#"{"SIMPLE": "Medium"}"#)]
+#[case(r#"{"SIMPLE": "cheap", "MEDIUM": "Cheap"}"#)]
+fn tier_labels_are_validated_as_a_labeled_ladder(#[case] invalid: &str) {
+    let error = window_query(DEFAULT_CONTEXT_WINDOW_SIZE, Some(invalid)).unwrap_err();
+    assert!(matches!(
+        &error,
+        PreviewError::Labels(LabelError::Labels { .. })
+    ));
+    assert_eq!(error.response(), labels_failure(), "{invalid}");
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn preview_rejects_a_negative_window_first() {
         serde_json::from_str(r#"{"context_window_size": 0, "tier_labels": {"SIMPLE": ""}}"#)
             .unwrap();
     let request = PreviewRequest {
-        context_window_size: -1,
+        context_window_size: WindowSize(-1),
         ..parsed
     };
     let error = preview(&request).unwrap_err();
@@ -264,21 +264,18 @@ fn an_arbitrary_definition_name_resolves_beside_the_synthetic_companion() {
     assert!(serde_json::from_str::<PreviewRequest>(body).is_ok());
 }
 
-#[test]
-fn invalid_tier_definitions_are_rejected() {
-    for invalid in [
-        r#"{"tier_definitions": [{"name": "  "}]}"#,
-        r#"{"tier_definitions": [{"name": "custom"}]}"#,
-        r#"{"tier_definitions": [{"name": "custom", "description": "   "}]}"#,
-        r#"{"tier_definitions": [{"name": "line\nbreak", "description": "x"}]}"#,
-        r#"{"tier_definitions": [{"name": "broken", "description": "x\ny"}]}"#,
-        r#"{"tier_definitions": "compact"}"#,
-    ] {
-        assert!(
-            serde_json::from_str::<PreviewRequest>(invalid).is_err(),
-            "{invalid}"
-        );
-    }
+#[rstest]
+#[case(r#"{"tier_definitions": [{"name": "  "}]}"#)]
+#[case(r#"{"tier_definitions": [{"name": "custom"}]}"#)]
+#[case(r#"{"tier_definitions": [{"name": "custom", "description": "   "}]}"#)]
+#[case(r#"{"tier_definitions": [{"name": "line\nbreak", "description": "x"}]}"#)]
+#[case(r#"{"tier_definitions": [{"name": "broken", "description": "x\ny"}]}"#)]
+#[case(r#"{"tier_definitions": "compact"}"#)]
+fn invalid_tier_definitions_are_rejected(#[case] invalid: &str) {
+    assert!(
+        serde_json::from_str::<PreviewRequest>(invalid).is_err(),
+        "{invalid}"
+    );
 }
 
 #[test]
