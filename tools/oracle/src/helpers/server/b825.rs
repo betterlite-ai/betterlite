@@ -1,3 +1,4 @@
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -20,6 +21,7 @@ use betterlite_server_management::model_group_budget::testing::effects::{
 use betterlite_server_management::model_group_data::errors::HttpFailure;
 use betterlite_server_management::model_group_data::types::{BudgetRow, DeploymentRow};
 use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -132,6 +134,7 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let effects = serde_json::to_value(&tables.effects).or_value_error()?;
     let state = serde_json::to_value(ScriptedState::from_tables(&tables.budgets, &tables.links))
         .or_value_error()?;
+    drop(tables);
     Ok(json!({
         "status": status.as_u16(),
         "body": body,
@@ -144,7 +147,7 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
 async fn unauthenticated_answer() -> (StatusCode, Value) {
     let response = unauthenticated();
     let status = response.status();
-    let Ok(bytes) = axum::body::to_bytes(response.into_body(), usize::MAX).await else {
+    let Ok(bytes) = to_bytes(response.into_body(), usize::MAX).await else {
         return (status, Value::Null);
     };
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -204,7 +207,7 @@ async fn run_put(
         admin_name: LITELLM_PROXY_ADMIN_NAME,
     };
     let settings = BudgetResetSettings::default();
-    let timezones = jiff::tz::TimeZoneDatabase::from_env();
+    let timezones = TimeZoneDatabase::from_env();
     let clock = BudgetClock {
         now: DateTime::<Utc>::from_timestamp(FROZEN_NOW_SECONDS, 0)
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),

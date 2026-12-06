@@ -191,13 +191,12 @@ INSERT INTO "LiteLLM_ModelAccessGroupBudgetTable"
 #[tokio::test]
 async fn read_and_delete_reach_their_own_queries() {
     let (fixture, pool, state) = postgres_state().await;
-    {
-        let client = pool.get().await.expect("the database connection");
-        client
-            .batch_execute(&format!("{GROUP_DEPLOYMENT}{SEEDED_BUDGET}{SEEDED_LINK}"))
-            .await
-            .expect("the seeded rows")
-    };
+    let client = pool.get().await.expect("the database connection");
+    client
+        .batch_execute(&format!("{GROUP_DEPLOYMENT}{SEEDED_BUDGET}{SEEDED_LINK}"))
+        .await
+        .expect("the seeded rows");
+    drop(client);
     let read = read_or_delete(
         State(Arc::clone(&state)),
         Some(caller()),
