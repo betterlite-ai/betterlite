@@ -6,9 +6,6 @@ deviations:
   - what: A malformed password body answers the FastAPI-shaped 422 with one body issue whose message names the failing contract field, instead of Pydantic's per-field loc/input entries.
     why: B8411's typed request contract carries the field name; docs/compatibility.md makes a wrong-typed field an error naming the field, not Python's runtime validation schema.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L2021-L2023
-  - what: The logout cookie clears with Expires=Thu, 01 Jan 1970 00:00:00 GMT, where Starlette renders the current response time for a zero expiry.
-    why: The header stays deterministic; Max-Age=0 and the past date clear the cookie the same way, and the oracle compares the parsed attributes.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/session_endpoints.py#L170-L172
 kept_bugs:
   - what: revoke_ui_session_keys catches every failure from the read, archive, delete and cache stages, logs it and returns zero, so a failed revocation leaves the user's other sessions valid.
     why: The password write has already committed, and a working setup relies on the password change succeeding; LiteLLM documents this best-effort contract at the catch.
