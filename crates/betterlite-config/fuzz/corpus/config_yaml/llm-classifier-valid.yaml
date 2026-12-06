@@ -1,16 +1,22 @@
 model_list:
-  - model_name: llm-classifier-router
+  - model_name: auto-router
     litellm_params:
-      model: openai/gpt-4o
+      model: openai/gpt-4o-mini
       complexity_router_config:
-        classifier_type: hybrid
-        classifier_fallback: default_model
+        classifier_type: llm
+        classifier_fallback: heuristic
         classifier_llm_config:
-          model: judge-model
-          timeout_ms: 2500
-          circuit_breaker_enabled: true
-          circuit_breaker_cooldown_seconds: 12.5
-          reasoning_effort: medium
+          model: gpt-4o
           vision:
             enabled: true
             max_images: 2
+          reasoning_effort: medium
+          timeout_ms: 2500
+          circuit_breaker_enabled: true
+          circuit_breaker_cooldown_seconds: 12.5
+          classification_rubric: agentic
+  - model_name: heuristic-router
+    litellm_params:
+      model: openai/gpt-4o-mini
+      complexity_router_config:
+        classifier_type: heuristic
