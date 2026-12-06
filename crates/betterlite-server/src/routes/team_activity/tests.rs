@@ -48,6 +48,38 @@ async fn spend_by_user_refuses_a_request_without_a_caller() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn daily_activity_checks_the_database_before_the_scope() {
+    let state = State(Arc::new(TeamActivityState {
+        database: None,
+        users: None,
+    }));
+    let error = team_daily_activity(
+        state,
+        Some(Extension(master_caller())),
+        Query(DailyActivityQuery::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, TeamActivityError::database_not_connected());
+}
+
+#[tokio::test]
+async fn spend_by_user_checks_the_database_before_the_dates() {
+    let state = State(Arc::new(TeamActivityState {
+        database: None,
+        users: None,
+    }));
+    let error = team_spend_by_user(
+        state,
+        Some(Extension(master_caller())),
+        Query(SpendByUserParams::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, TeamActivityError::database_not_connected());
+}
+
 #[test]
 fn daily_page_request_defaults_and_forwards_the_filters() {
     let scope = TeamDailyActivityScope {
@@ -58,8 +90,8 @@ fn daily_page_request_defaults_and_forwards_the_filters() {
     };
     let query = DailyActivityQuery {
         team_ids: Some("team-red".to_owned()),
-        start_date: Some("2024-01-01".to_owned()),
-        end_date: Some("2024-01-31".to_owned()),
+        start_date: Some("2023-01-01".to_owned()),
+        end_date: Some("2025-02-04".to_owned()),
         model: Some("gpt-4".to_owned()),
         api_key: Some("k".to_owned()),
         page: Some(2),
@@ -75,8 +107,8 @@ fn daily_page_request_defaults_and_forwards_the_filters() {
     );
     assert_eq!(request.exclude_entity_ids, vec!["team-blue".to_owned()]);
     assert_eq!(request.api_key, Some(ScopeIds::Many(Vec::new())));
-    assert_eq!(request.start_date, Some("2024-01-01"));
-    assert_eq!(request.end_date, Some("2024-01-31"));
+    assert_eq!(request.start_date, Some("2023-01-01"));
+    assert_eq!(request.end_date, Some("2025-02-04"));
     assert_eq!(request.model, Some("gpt-4"));
     assert_eq!(request.page, 2);
     assert_eq!(request.page_size, 25);
