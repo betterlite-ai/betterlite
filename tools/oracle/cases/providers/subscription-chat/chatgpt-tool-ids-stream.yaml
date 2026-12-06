@@ -1,0 +1,55 @@
+name: chatgpt-tool-ids-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: g
+      litellm_params:
+        model: chatgpt/gpt-5
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  CHATGPT_TOKEN_DIR: "{{files}}/chatgpt"
+  CHATGPT_API_BASE: "{{upstream}}"
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER: "true"
+files:
+  chatgpt/auth.json: |
+    {"access_token": "chatgpt-access", "refresh_token": "chatgpt-refresh", "expires_at": 4102444800, "account_id": "account-b045"}
+upstream:
+  - status: 200
+    headers:
+      content-type: text/event-stream
+    events:
+      - '{"id":"chatcmpl-chatgpt-tools","object":"chat.completion.chunk","created":1700000005,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-chatgpt-tools","object":"chat.completion.chunk","created":1700000005,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}},{"index":1,"id":"call_2","type":"function","function":{"name":"lookup","arguments":""}}]},"finish_reason":"tool_calls"}]}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-b045-chatgpt-tools
+  body:
+    model: g
+    messages:
+      - role: user
+        content: Use the lookup tool twice.
+    stream: true
+    stream_options:
+      include_usage: false
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, originator, chatgpt-account-id]
+  ignore:
+    - pointer: /0/id
+      why: LiteLLM generates a stream id for each gateway process.
+    - pointer: /0/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /1/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /1/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /1/choices/0/delta/tool_calls
+      why: betterlite drops a tool call whose id it already sent in the same stream, and LiteLLM repeats call_1; the provider tests prove both streams keep one call_1.
