@@ -1,15 +1,16 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
-use betterlite_auth::central_auth_checks::input::{EndUserFetch, PreAuthMetadata, UserFetch};
+use betterlite_auth::central_auth_checks::input::{EndUserFetch, PreAuthMetadata as _, UserFetch};
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use http::{HeaderMap, HeaderValue};
@@ -17,6 +18,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
+use super::CentralPorts;
 use super::fetches::failure;
 use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::routes::tests::{empty_config, state_for};
@@ -39,7 +41,7 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
             upsert: false,
         })
         .await;
-    assert!(matches!(user, Ok(None)));
+    assert!(matches!(user, Err(SlotFailure::Swallowed(_))));
     let project = ports.fetches.project("project-1").await;
     assert!(matches!(project, Ok(None)));
     let end_user = ports
@@ -54,6 +56,7 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
     let spend = ports.fetches.global_spend("sk-token").await;
     assert!(matches!(spend, Ok(None)));
     assert!(ports.team_lookup.database.is_none());
+    assert!(ports.memberships.is_none());
 }
 
 // the production end-user port reads the request's id and, without a database, passes it through
@@ -93,7 +96,7 @@ fn header_tags_decode_latin1_values() {
     );
     metadata.apply_header_tags(&mut body, &headers);
     let expected: JsonObject =
-        serde_json::from_str(r#"{"metadata": {"tags": ["jalapeño", "plain"]}, "model": "m"}"#)
+        serde_json::from_str(r#"{"metadata": {"tags": ["jalape\u00f1o", "plain"]}, "model": "m"}"#)
             .expect("the merged body");
     assert_eq!(body, expected);
 }
@@ -130,15 +133,15 @@ async fn fetch_failure_keeps_each_slot_variant() {
         error_type: "budget_exceeded".to_owned(),
         param: Some("None".to_owned()),
         code: ExceptionCode::Status(429_i64),
-        headers: Default::default(),
+        headers: BTreeMap::default(),
         openai_code: None,
-        provider_specific_fields: Default::default(),
+        provider_specific_fields: BTreeMap::default(),
     });
     let answer = failure("ignored".to_owned(), Some(raised), Some(404));
-    let SlotFailure::Raised(exception) = &answer else {
+    let SlotFailure::Raised(raised_exception) = &answer else {
         panic!("a raised exception wins over the HTTP status");
     };
-    assert_eq!(exception.message, "budget exceeded");
+    assert_eq!(raised_exception.message, "budget exceeded");
 
     let lookup = TeamSlotFailure::Lookup(Box::new(TeamLookupError::NoDatabase));
     assert!(matches!(lookup, TeamSlotFailure::Lookup(_)));
@@ -154,11 +157,12 @@ async fn database() -> (PostgresFixture, Pool) {
     let url = Environment::parse_from(["central-auth-checks-tests"])
         .url
         .map(SecretString::from);
-    let fixture =
-        PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()])
-            .resolve()
-            .await
-            .expect("a Postgres database fixture");
+    let statements =
+        catalog_statements(&PACKAGED_CATALOGS).expect("the packaged catalogs provide statements");
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("a Postgres database fixture");
     let manager = Manager::new(
         fixture
             .options
@@ -178,6 +182,24 @@ async fn database() -> (PostgresFixture, Pool) {
 #[tokio::test]
 async fn fetches_read_seeded_rows() {
     let (fixture, pool) = database().await;
+    seed_rows(&pool).await;
+    let store = Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    });
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(&state, || Some(Arc::clone(&store)), &tasks)
+        .expect("the shared ports build over the fixture store");
+    assert_seeded_rows(&ports).await;
+    assert!(ports.memberships.is_some());
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+async fn seed_rows(pool: &Pool) {
     let client = pool.get().await.expect("a fixture connection");
     client
         .batch_execute(
@@ -189,18 +211,9 @@ async fn fetches_read_seeded_rows() {
         )
         .await
         .expect("the seeded rows insert");
-    drop(client);
-    let store = Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    });
-    let state = state_for(&empty_config());
-    let tasks = TaskTracker::new();
-    let ports = state
-        .virtual_key_auth
-        .central_ports
-        .install(&state, || Some(Arc::clone(&store)), &tasks)
-        .expect("the shared ports build over the fixture store");
+}
 
+async fn assert_seeded_rows(ports: &CentralPorts) {
     let team = ports
         .fetches
         .team("team-1")
@@ -231,7 +244,4 @@ async fn fetches_read_seeded_rows() {
         .expect("the end user reads")
         .expect("the seeded end user exists");
     assert_eq!(end_user.user_id, "end-user-1");
-
-    pool.close();
-    fixture.close_async().await.expect("the fixture closes");
 }

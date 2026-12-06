@@ -5,12 +5,13 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -19,6 +20,7 @@ use tower::ServiceExt as _;
 
 use crate::routes;
 use crate::state::ServerState;
+use crate::virtual_key_auth::ports::CustomAuth;
 use crate::virtual_key_auth::tests::support::*;
 
 async fn echo_token(Extension(token): Extension<UserAPIKeyAuth>) -> String {
@@ -65,7 +67,7 @@ fn completion(model: &str) -> Request<Body> {
         .expect("the request builds")
 }
 
-async fn body_text(response: axum::response::Response) -> String {
+async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the body is readable");
@@ -85,9 +87,10 @@ async fn key_model_grant_denies_an_unlisted_model() {
         .oneshot(completion("gpt-denied"))
         .await
         .expect("the request reaches the router");
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     let text = body_text(denied).await;
     assert!(text.contains("gpt-denied"), "{text}");
+    assert!(text.contains("key_model_access_denied"), "{text}");
 
     let allowed = application
         .oneshot(completion("gpt-allowed"))
@@ -142,11 +145,12 @@ async fn database() -> (PostgresFixture, Pool, String) {
     let url = Environment::parse_from(["virtual-key-admission-tests"])
         .url
         .map(SecretString::from);
-    let fixture =
-        PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()])
-            .resolve()
-            .await
-            .expect("a Postgres database fixture");
+    let statements =
+        catalog_statements(&PACKAGED_CATALOGS).expect("the packaged catalogs provide statements");
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("a Postgres database fixture");
     let database_url = fixture.options.url.expose_secret().to_owned();
     let manager = Manager::new(
         fixture
@@ -164,9 +168,7 @@ async fn database() -> (PostgresFixture, Pool, String) {
     (fixture, pool, database_url)
 }
 
-#[tokio::test]
-async fn team_models_deny_a_member_key() {
-    let (fixture, pool, database_url) = database().await;
+async fn seed_team(pool: &Pool) {
     let client = pool.get().await.expect("a fixture connection");
     client
         .batch_execute(
@@ -177,31 +179,35 @@ async fn team_models_deny_a_member_key() {
         )
         .await
         .expect("the seeded team inserts");
-    drop(client);
-    let yaml =
-        format!("general_settings:\n  master_key: sk-master\n  database_url: {database_url}\n");
+}
+
+#[tokio::test]
+async fn team_models_deny_a_member_key() {
+    let (fixture, pool, database_url) = database().await;
+    seed_team(&pool).await;
+    // the custom hook resolves the caller the way B052's key validation cannot yet: its teams port is still None
+    let yaml = format!(
+        "general_settings:\n  master_key: sk-master\n  database_url: {database_url}\n  \
+         custom_auth_run_common_checks: true\n"
+    );
     let mut state = state_yaml(&yaml);
-    let resolver = Arc::new(FakeResolver::token(token(&[
-        ("token", JsonData::String("sk-test-hash".to_owned())),
+    let port: Arc<dyn CustomAuth> = Arc::new(CustomAnswer::fields(vec![
         ("user_id", JsonData::String("user-1".to_owned())),
         ("team_id", JsonData::String("team-1".to_owned())),
-        ("models", listed_models(&["gpt-allowed"])),
-    ])));
-    let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
-    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-    slot.auth_key_validation.has_database = true;
-    *slot
-        .master_database_auth
-        .resolver
-        .lock()
-        .expect("the resolver slot locks") = Some(port);
+        ("models", listed_models(&["gpt-denied"])),
+    ]));
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .virtual_key_auth
+        .custom = Some(port);
     let response = application(state)
         .oneshot(completion("gpt-denied"))
         .await
         .expect("the request reaches the router");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let text = body_text(response).await;
     assert!(text.contains("gpt-denied"), "{text}");
+    assert!(text.contains("team_model_access_denied"), "{text}");
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
 }
