@@ -95,8 +95,8 @@ CREATE TRIGGER test_fail_session_delete BEFORE DELETE ON "LiteLLM_VerificationTo
 pub(super) const INJECTED_FAILURE: &str = "injected failure";
 
 pub(super) const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password", "password_reset_required", "last_breach_check_at") VALUES ($1, $2, true, NOW())"#;
-// tokio-postgres binds &str only as text, so the metadata parameter is typed text and Postgres parses it into jsonb.
-pub(super) const INSERT_SESSION: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "metadata") VALUES ($1, $2, $3, $4::text::jsonb)"#;
+// tokio-postgres binds &str only as text, so the metadata parameter is typed text and Postgres parses it into jsonb; LiteLLM's Prisma writes models as a list, never null.
+pub(super) const INSERT_SESSION: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "metadata", "models") VALUES ($1, $2, $3, $4::text::jsonb, ARRAY[]::TEXT[])"#;
 pub(super) const INSERT_FAILURE: &str =
     r#"INSERT INTO test_failures ("stage", "message", "connection_failure") VALUES ($1, $2, $3)"#;
 pub(super) const CLEAR_FAILURES: &str = "DELETE FROM test_failures";
