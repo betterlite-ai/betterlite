@@ -312,3 +312,47 @@ async fn access_lookup_without_a_lookup_is_internal() {
     .unwrap_err();
     assert!(matches!(error, TeamModelsError::AccessLookup));
 }
+
+#[test]
+fn declared_failures_keep_their_status() {
+    assert_eq!(
+        TeamModelsError::NoDatabase.status_code(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        TeamModelsError::TeamNotFound {
+            team_id: String::from("team-1"),
+        }
+        .status_code(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        TeamModelsError::Forbidden.status_code(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        TeamModelsError::AccessLookup.status_code(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[test]
+fn detail_names_only_the_declared_failures() {
+    assert_eq!(
+        TeamModelsError::NoDatabase.detail().as_deref(),
+        Some("No db connected")
+    );
+    assert_eq!(
+        TeamModelsError::Forbidden.detail().as_deref(),
+        Some("Only proxy admin or team admin can modify team models")
+    );
+    assert_eq!(
+        TeamModelsError::TeamNotFound {
+            team_id: String::from("team-1"),
+        }
+        .detail()
+        .as_deref(),
+        Some("Team not found, passed team_id=team-1")
+    );
+    assert!(TeamModelsError::AccessLookup.detail().is_none());
+}

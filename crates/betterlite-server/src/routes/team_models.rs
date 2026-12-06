@@ -37,13 +37,12 @@ use crate::management_effects::wrapper::{
 use crate::state::ServerState;
 
 mod error;
+mod tests;
 
 use self::error::{Issue, IssuesBody, RouteError};
 
 pub(crate) const ADD_PATH: &str = "/team/model/add";
 pub(crate) const DELETE_PATH: &str = "/team/model/delete";
-const ADD_FUNCTION: &str = "team_model_add";
-const DELETE_FUNCTION: &str = "team_model_delete";
 
 // the writer store and B800 access the two routes share, resolved once when the router is built
 struct TeamModelsState {
@@ -72,7 +71,7 @@ async fn team_model_add_handler(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    serve(state, caller, body, ADD_FUNCTION).await
+    serve(state, caller, body, Operation::Add).await
 }
 
 async fn team_model_delete_handler(
@@ -80,14 +79,14 @@ async fn team_model_delete_handler(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    serve(state, caller, body, DELETE_FUNCTION).await
+    serve(state, caller, body, Operation::Delete).await
 }
 
 async fn serve(
     state: Arc<TeamModelsState>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
-    function: &'static str,
+    operation: Operation,
 ) -> Response {
     // FastAPI authenticates before it validates the body
     let Some(Extension(context)) = caller else {
@@ -103,7 +102,7 @@ async fn serve(
                 .into_response();
         }
     };
-    match run(&state, &context, request, function).await {
+    match run(&state, &context, request, operation).await {
         Ok(team) => Json(team).into_response(),
         Err(error) => error.into_response(),
     }
@@ -113,7 +112,7 @@ async fn run(
     state: &TeamModelsState,
     context: &AuthContext,
     request: TeamModelsRequest,
-    function: &'static str,
+    operation: Operation,
 ) -> Result<LiteLLMTeamTable, RouteError> {
     let access = state.access.as_deref();
     let source_auth = context.principal.source_key.0.clone();
@@ -125,7 +124,10 @@ async fn run(
     let deps: ManagementDeps<'_, NoEffects, NoEffects, NoEffects> =
         no_effect_deps(&body_settings, &limits, &effects, &auth);
     let call = ManagementCall {
-        function_name: function,
+        function_name: match operation {
+            Operation::Add => "team_model_add",
+            Operation::Delete => "team_model_delete",
+        },
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: source_auth.as_ref(),
@@ -142,10 +144,13 @@ async fn run(
         let caller = TeamCaller::try_from(&body_auth).map_err(RouteError::Access)?;
         let now = Utc::now();
         let database = store.as_ref().map(|found| found as &dyn TeamModelStore);
-        let result = if function == ADD_FUNCTION {
-            team_model_add(database, access, &cache, &caller, &request, now).await
-        } else {
-            team_model_delete(database, access, &cache, &caller, &request, now).await
+        let result = match operation {
+            Operation::Add => {
+                team_model_add(database, access, &cache, &caller, &request, now).await
+            }
+            Operation::Delete => {
+                team_model_delete(database, access, &cache, &caller, &request, now).await
+            }
         };
         result.map_err(|error| management_failure(RouteError::Models(error)))
     })
@@ -155,6 +160,12 @@ async fn run(
 fn management_failure(error: RouteError) -> ManagementFailure<RouteError> {
     let exception = error.facts();
     ManagementFailure { exception, error }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Add,
+    Delete,
 }
 
 // The auth cache object the refresh writes; until B734 wires the shared cache this write is a no-op.
