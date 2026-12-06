@@ -119,14 +119,14 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         Some(database) => database.last_write(),
         None => Value::Null,
     };
-    let audit = world.audit.entries.lock();
-    let entries = audit.unwrap_or_else(PoisonError::into_inner);
+    let audit = world.audit.records.lock();
+    let records = audit.unwrap_or_else(PoisonError::into_inner);
     Ok(json!({
         "status": status.as_u16(),
         "body": body,
         "stored": stored,
         "invalidated": world.invalidation.calls.load(Ordering::Relaxed),
-        "audit": audit_rows(&entries),
+        "audit": audit_rows(&records),
         "probe": {
             "built": world.probe.counters.built.load(Ordering::Relaxed),
             "pinged": world.probe.counters.pinged.load(Ordering::Relaxed),

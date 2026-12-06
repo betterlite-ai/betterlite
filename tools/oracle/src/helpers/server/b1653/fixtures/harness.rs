@@ -58,8 +58,12 @@ impl World {
         config
             .general_settings
             .load_yaml(call.file_general_settings.clone());
+        let environment = Arc::new(call.environment.clone());
         Self {
-            settings: Arc::new(CaseSettings { current }),
+            settings: Arc::new(CaseSettings {
+                current,
+                environment: Arc::clone(&environment),
+            }),
             database: if db {
                 Some(Arc::new(CaseDatabase::new(persisted)))
             } else {
@@ -75,10 +79,10 @@ impl World {
             }),
             audit: Arc::new(RecordingAudit {
                 enabled: call.audit.unwrap_or(true),
-                entries: Mutex::new(Vec::new()),
+                records: Mutex::new(Vec::new()),
             }),
             config: Arc::new(config),
-            environment: Arc::new(call.environment.clone()),
+            environment,
         }
     }
 

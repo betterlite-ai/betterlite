@@ -1,17 +1,18 @@
 use std::sync::{Mutex, PoisonError};
 
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::audit_events::enums::AuditTable;
+use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_ops::coordination_redis_routes::audit::{
-    AuditAdmission, COORDINATION_REDIS_OBJECT_ID, CoordinationRedisAudit,
-    CoordinationRedisAuditEntry,
+    AuditAdmission, CoordinationRedisAudit, CoordinationRedisAuditEntry, pending_record,
 };
+use chrono::DateTime;
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 
+const AUDIT_ID: &str = "oracle-audit";
+
 pub(crate) struct RecordingAudit {
     pub(crate) enabled: bool,
-    pub(crate) entries: Mutex<Vec<CoordinationRedisAuditEntry>>,
+    pub(crate) records: Mutex<Vec<AuditLogRecord>>,
 }
 
 impl CoordinationRedisAudit for RecordingAudit {
@@ -20,47 +21,38 @@ impl CoordinationRedisAudit for RecordingAudit {
     }
 
     fn submit(&self, entry: CoordinationRedisAuditEntry) -> AuditAdmission {
-        self.entries
+        let record = pending_record(&entry, DateTime::default(), AUDIT_ID.to_owned());
+        self.records
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(entry);
+            .push(record);
         AuditAdmission::Accepted
     }
 }
 
-pub(crate) fn audit_rows(entries: &[CoordinationRedisAuditEntry]) -> Value {
-    let mut rows = Vec::with_capacity(entries.len());
-    for entry in entries {
-        rows.push(audit_row(entry));
-    }
-    Value::Array(rows)
+pub(crate) fn audit_rows(records: &[AuditLogRecord]) -> Value {
+    Value::Array(records.iter().map(audit_row).collect())
 }
 
-fn audit_row(entry: &CoordinationRedisAuditEntry) -> Value {
-    let header = entry
-        .litellm_changed_by
-        .as_ref()
-        .filter(|value| !value.is_empty());
-    let user = entry.user_id.as_ref().filter(|value| !value.is_empty());
-    let changed_by = match header.or(user) {
-        Some(value) => value.clone(),
-        None => LITELLM_PROXY_ADMIN_NAME.to_owned(),
-    };
-    let api_key = entry
-        .api_key
+fn audit_row(record: &AuditLogRecord) -> Value {
+    let api_key = record
+        .changed_by_api_key
         .as_ref()
         .map(|key| key.expose_secret().to_owned());
     json!({
-        "action": entry.action.as_str(),
-        "changed_by": changed_by,
+        "action": record.action.as_str(),
+        "changed_by": record.changed_by,
         "changed_by_api_key": api_key,
-        "table_name": AuditTable::Config.as_str(),
-        "object_id": COORDINATION_REDIS_OBJECT_ID,
-        "updated_values": parsed_text(&entry.updated_values),
-        "before_value": parsed_text(&entry.before_value),
+        "table_name": record.table_name.as_str(),
+        "object_id": record.object_id,
+        "updated_values": parsed_text(record.updated_values.as_ref()),
+        "before_value": parsed_text(record.before_value.as_ref()),
     })
 }
 
-fn parsed_text(text: &str) -> Value {
-    serde_json::from_str::<Value>(text).unwrap_or(Value::Null)
+fn parsed_text(text: Option<&Value>) -> Value {
+    let Some(Value::String(json_text)) = text else {
+        return Value::Null;
+    };
+    serde_json::from_str::<Value>(json_text).unwrap_or(Value::Null)
 }
