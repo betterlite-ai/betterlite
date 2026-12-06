@@ -1,0 +1,6 @@
+task: B1207
+deviations:
+  - what: A body FastAPI rejects before the handler (a missing or non-string team_id) answers 422 with a one-line detail string, where FastAPI answers 422 with a list of issue objects.
+    why: The route decodes the typed request with serde and reports the decoder message; the rejection status and the handler's own 400/403 detail.error bodies are identical.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3533-L3543
+kept_bugs: []
