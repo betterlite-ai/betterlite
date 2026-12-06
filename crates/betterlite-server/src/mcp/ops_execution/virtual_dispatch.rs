@@ -188,7 +188,7 @@ where
             if let Some(handle) = &log {
                 let failure = CallFailure::new("HTTPException", &error.detail(), "");
                 fire_mcp_tool_call_failure_logging(
-                    handle.as_ref(),
+                    &**handle,
                     &failure,
                     start,
                     Utc::now().fixed_offset(),
@@ -204,7 +204,7 @@ where
         return Ok(Some(result));
     };
     let result = fire_mcp_tool_call_logging(
-        handle.as_ref(),
+        &**handle,
         result,
         start,
         Utc::now().fixed_offset(),
@@ -263,7 +263,7 @@ where
     let request = VirtualToolCall {
         tool_name,
         arguments: &tool_arguments,
-        logging: Some(log.as_ref()),
+        logging: Some(&*log),
     };
     Ok(Some(tools.tool_call(request).await?))
 }
