@@ -22,6 +22,10 @@ scope:
     - tools/oracle/helpers/b3076/**
     - tools/oracle/src/helpers/server/b3076.rs
     - tools/oracle/src/helpers/server/b3076/**
+    - crates/betterlite-server-base/src/json_body.rs
+    - crates/betterlite-server-base/src/lib.rs
+    - crates/betterlite-server/src/search_tool_routes/body.rs
+    - crates/betterlite-server/src/search_tool_routes/tests/corpus.rs
   lint_tables: false
 references:
   - url: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L133-L189"
