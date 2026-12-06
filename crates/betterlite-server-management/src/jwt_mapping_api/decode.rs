@@ -21,7 +21,11 @@ pub struct TypedValue {
 }
 
 pub fn decode_jwt_mapping_request(bytes: &[u8]) -> Result<TypedValue, DecodeError> {
-    let loaded = safe_json_loads(bytes)?;
+    let loaded = match safe_json_loads(bytes) {
+        Ok(value) => value,
+        Err(PrivateJsonError::Decode(document)) => return Err(DecodeError::Document(document)),
+        Err(error) => return Err(DecodeError::Bounded(error)),
+    };
     let value = serde_json::from_value::<JsonData>(loaded).map_err(DecodeError::Document)?;
     let JsonData::Object(_) = value else {
         return Err(DecodeError::NotAnObject);
