@@ -14,6 +14,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::Role;
 use chrono::NaiveDate;
 use chrono::NaiveDateTime;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -49,7 +50,11 @@ impl FakeStore {
     fn with_rows(rows: Vec<BudgetListItem>) -> Self {
         Self {
             rows,
-            ..Self::default()
+            total: None,
+            fail: false,
+            calls: Mutex::new(Vec::new()),
+            counted: Mutex::new(None),
+            paged: Mutex::new(None),
         }
     }
 
@@ -214,7 +219,10 @@ async fn admin_receives_the_scoped_page_with_links_and_numeric_limits() {
     let store = Arc::new(FakeStore {
         rows: vec![row],
         total: Some(120),
-        ..FakeStore::default()
+        fail: false,
+        calls: Mutex::new(Vec::new()),
+        counted: Mutex::new(None),
+        paged: Mutex::new(None),
     });
     let reply = get(app(Some(Arc::clone(&store))), BUDGETS_URI, Some(&admin())).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -311,8 +319,12 @@ async fn missing_caller_is_unauthenticated() {
 #[tokio::test]
 async fn query_failure_maps_to_internal_server_error() {
     let store = Arc::new(FakeStore {
+        rows: Vec::new(),
+        total: None,
         fail: true,
-        ..FakeStore::default()
+        calls: Mutex::new(Vec::new()),
+        counted: Mutex::new(None),
+        paged: Mutex::new(None),
     });
     let reply = get(app(Some(Arc::clone(&store))), BUDGETS_URI, Some(&admin())).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -473,27 +485,28 @@ async fn duration_sort_is_rejected_with_the_sortable_fields() {
     );
 }
 
+#[rstest]
+#[case::created_at("created_at", vec!["gte", "lte"])]
+#[case::max_budget("max_budget", vec!["gte", "is_null", "lte"])]
+#[case::budget_duration("budget_duration", vec!["in", "is_null"])]
 #[tokio::test]
-async fn bare_equality_is_rejected_on_every_declared_filter() {
-    for (field, allowed) in [
-        ("created_at", vec!["gte", "lte"]),
-        ("max_budget", vec!["gte", "is_null", "lte"]),
-        ("budget_duration", vec!["in", "is_null"]),
-    ] {
-        let reply = get(
-            app(Some(Arc::new(FakeStore::default()))),
-            &format!("{BUDGETS_URI}?filter%5B{field}%5D=1"),
-            Some(&admin()),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        let problem = problem_body(&reply);
-        assert_eq!(
-            problem.r#type,
-            "urn:litellm:error:unsupported-filter-operator"
-        );
-        assert_eq!(problem.allowed.expect("an allowed list"), allowed);
-    }
+async fn bare_equality_is_rejected_on_every_declared_filter(
+    #[case] field: &str,
+    #[case] allowed: Vec<&str>,
+) {
+    let reply = get(
+        app(Some(Arc::new(FakeStore::default()))),
+        &format!("{BUDGETS_URI}?filter%5B{field}%5D=1"),
+        Some(&admin()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let problem = problem_body(&reply);
+    assert_eq!(
+        problem.r#type,
+        "urn:litellm:error:unsupported-filter-operator"
+    );
+    assert_eq!(problem.allowed.expect("an allowed list"), allowed);
 }
 
 #[tokio::test]

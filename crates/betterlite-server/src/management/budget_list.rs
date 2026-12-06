@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use axum::Json;
 use axum::Router;
@@ -89,7 +91,10 @@ async fn list_budgets(
 
 async fn execute_list(store: &dyn BudgetListStore, scope: &Scope, raw_query: &[u8]) -> Response {
     let requested = decode_list_query(raw_query);
-    let executor = StoreExecutor::new(store);
+    let executor = StoreExecutor {
+        store,
+        failed: AtomicBool::new(false),
+    };
     let listed = handle_list(
         &budgets_list_spec(),
         &executor,
@@ -106,7 +111,7 @@ async fn execute_list(store: &dyn BudgetListStore, scope: &Scope, raw_query: &[u
         Ok(response) => response,
         Err(problem) => return problem.into_response(),
     };
-    if executor.failed() {
+    if executor.failed.load(Ordering::SeqCst) {
         return problem_response(&internal_server_error());
     }
     Json(response).into_response()

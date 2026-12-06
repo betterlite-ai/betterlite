@@ -35,6 +35,12 @@ pub enum BudgetListError {
     Unrepresentable,
 }
 
+impl From<tokio_postgres::Error> for BudgetListError {
+    fn from(source: tokio_postgres::Error) -> Self {
+        Self::Query(backend(source))
+    }
+}
+
 #[async_trait]
 pub trait BudgetListStore: Send + Sync {
     async fn count(&self, where_: &[Predicate]) -> Result<u64, BudgetListError>;
@@ -75,10 +81,6 @@ impl BudgetBind {
     }
 }
 
-fn binds(values: Vec<FilterValue>) -> Result<Vec<BudgetBind>, BudgetListError> {
-    values.into_iter().map(BudgetBind::from_value).collect()
-}
-
 fn count_statement(where_: &[Predicate]) -> Result<(String, Vec<BudgetBind>), BudgetListError> {
     let (clauses, values) = where_sql(where_, 1)?;
     let sql = if clauses.is_empty() {
@@ -86,12 +88,19 @@ fn count_statement(where_: &[Predicate]) -> Result<(String, Vec<BudgetBind>), Bu
     } else {
         format!("{COUNT_SQL} WHERE {clauses}")
     };
-    Ok((sql, binds(values)?))
+    let rendered = values
+        .into_iter()
+        .map(BudgetBind::from_value)
+        .collect::<Result<Vec<BudgetBind>, BudgetListError>>()?;
+    Ok((sql, rendered))
 }
 
 fn page_statement(plan: &QueryPlan) -> Result<(String, Vec<BudgetBind>), BudgetListError> {
     let (clauses, values) = where_sql(&plan.where_, 1)?;
-    let mut rendered = binds(values)?;
+    let mut rendered = values
+        .into_iter()
+        .map(BudgetBind::from_value)
+        .collect::<Result<Vec<BudgetBind>, BudgetListError>>()?;
     let limit = i64::try_from(plan.take).map_err(|_| BudgetListError::Unrepresentable)?;
     let offset = i64::try_from(plan.skip).map_err(|_| BudgetListError::Unrepresentable)?;
     let limit_index = rendered
@@ -118,10 +127,6 @@ fn page_statement(plan: &QueryPlan) -> Result<(String, Vec<BudgetBind>), BudgetL
     Ok((sql, rendered))
 }
 
-fn query_error(error: tokio_postgres::Error) -> BudgetListError {
-    BudgetListError::Query(backend(error))
-}
-
 async fn query_rows(
     store: &PostgresStore,
     sql: &str,
@@ -129,7 +134,10 @@ async fn query_rows(
 ) -> Result<Vec<Row>, BudgetListError> {
     let client = store.session().await.map_err(BudgetListError::Query)?;
     let params: Vec<&(dyn ToSql + Sync)> = binds.iter().map(BudgetBind::as_sql).collect();
-    client.query(sql, &params).await.map_err(query_error)
+    client
+        .query(sql, &params)
+        .await
+        .map_err(BudgetListError::from)
 }
 
 #[async_trait]
@@ -140,7 +148,7 @@ impl BudgetListStore for PostgresBudgetListStore {
         let Some(row) = rows.first() else {
             return Ok(0);
         };
-        let count: i64 = row.try_get("count").map_err(query_error)?;
+        let count: i64 = row.try_get("count")?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
@@ -159,15 +167,15 @@ fn money(value: Option<f64>) -> Result<Option<Decimal>, BudgetListError> {
 
 fn decode_row(row: &Row) -> Result<BudgetListItem, BudgetListError> {
     Ok(BudgetListItem {
-        budget_id: row.try_get("budget_id").map_err(query_error)?,
-        max_budget: money(row.try_get("max_budget").map_err(query_error)?)?,
-        soft_budget: money(row.try_get("soft_budget").map_err(query_error)?)?,
-        tpm_limit: row.try_get("tpm_limit").map_err(query_error)?,
-        rpm_limit: row.try_get("rpm_limit").map_err(query_error)?,
-        tpd_limit: row.try_get("tpd_limit").map_err(query_error)?,
-        budget_duration: row.try_get("budget_duration").map_err(query_error)?,
-        budget_reset_at: row.try_get("budget_reset_at").map_err(query_error)?,
-        created_at: row.try_get("created_at").map_err(query_error)?,
-        updated_at: row.try_get("updated_at").map_err(query_error)?,
+        budget_id: row.try_get("budget_id")?,
+        max_budget: money(row.try_get("max_budget")?)?,
+        soft_budget: money(row.try_get("soft_budget")?)?,
+        tpm_limit: row.try_get("tpm_limit")?,
+        rpm_limit: row.try_get("rpm_limit")?,
+        tpd_limit: row.try_get("tpd_limit")?,
+        budget_duration: row.try_get("budget_duration")?,
+        budget_reset_at: row.try_get("budget_reset_at")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
     })
 }
