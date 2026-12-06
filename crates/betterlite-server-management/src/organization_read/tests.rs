@@ -694,12 +694,8 @@ async fn missing_bearer() {
     assert!(access.calls.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn post_validation_422_shapes() {
-    let store = ScriptedStore::default();
-    let access = ScriptedAccess::default();
-    let caller = caller(Some("u1"), true);
-    let cases = [
+fn post_validation_cases() -> [(Json, &'static str); 5] {
+    [
         (
             Json::Null,
             r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":null}]}"#,
@@ -720,8 +716,15 @@ async fn post_validation_422_shapes() {
             json_object("{}"),
             r#"{"detail":[{"type":"missing","loc":["body","organizations"],"msg":"Field required","input":{}}]}"#,
         ),
-    ];
-    for (body, expected) in cases {
+    ]
+}
+
+#[tokio::test]
+async fn post_validation_422_shapes() {
+    let store = ScriptedStore::default();
+    let access = ScriptedAccess::default();
+    let caller = caller(Some("u1"), true);
+    for (body, expected) in post_validation_cases() {
         let (status, answer_body) =
             answer(info_post_response(Some(&store), &access, Some(&caller), &body).await).await;
         assert_eq!(status, 422);

@@ -205,22 +205,18 @@ def _client(scenario: Scenario) -> TestClient:
     return TestClient(app)
 
 
-def _path(path: str, query: str | None) -> str:
-    return path if query is None else f"{path}?{query}"
-
-
 def _request(client: TestClient, scenario: Scenario) -> Answer:
     route = scenario["route"]
-    if route == "list":
-        response = client.get(_path("/organization/list", scenario["query"]))
-    elif route == "info_get":
-        response = client.get(_path("/organization/info", scenario["query"]))
-    else:
+    if route == "info_post":
         response = client.post(
             "/organization/info",
             content=JSON.dump_json(scenario["body"]),
             headers={"content-type": "application/json"},
         )
+    else:
+        path = "/organization/list" if route == "list" else "/organization/info"
+        target = path if scenario["query"] is None else f"{path}?{scenario['query']}"
+        response = client.get(target)
     return Answer(status=response.status_code, body=JSON.validate_json(response.content))
 
 

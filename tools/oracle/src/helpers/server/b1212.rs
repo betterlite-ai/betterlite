@@ -17,13 +17,10 @@ use betterlite_server_management::organization_read::{
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::runtime::Builder;
-
-// one organization route call: the row seeds, the caller, and the request the route reads
 #[derive(Deserialize)]
 pub(crate) struct Input {
     scenarios: Vec<Scenario>,
 }
-
 #[derive(Deserialize)]
 pub(crate) struct Scenario {
     route: Route,
@@ -42,7 +39,6 @@ pub(crate) struct Scenario {
     #[serde(default)]
     caller_user: Option<Value>,
 }
-
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Route {
@@ -50,12 +46,9 @@ enum Route {
     InfoGet,
     InfoPost,
 }
-
 pub(crate) struct Op;
-
 impl Helper for Op {
     type Input = Input;
-
     fn run(input: &Input) -> HelperResult {
         let runtime = Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async {
@@ -67,12 +60,28 @@ impl Helper for Op {
         })
     }
 }
-
 async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let store = build_store(scenario)?;
     let read = store.as_deref();
-    let caller = organization_caller(scenario);
-    let access = build_access(scenario)?;
+    let admin_view = matches!(scenario.role.as_str(), "proxy_admin" | "proxy_admin_viewer");
+    let user = scenario
+        .caller_user
+        .as_ref()
+        .map(|value| serde_json::from_value::<LiteLLMUserTable>(value.clone()))
+        .transpose()?;
+    let access = ScenarioAccess {
+        caller: OrgCaller {
+            user_id: scenario.user_id.clone(),
+            user_role: None,
+            models: Vec::new(),
+            admin_view,
+        },
+        user,
+    };
+    let caller = OrganizationCaller {
+        user_id: scenario.user_id.clone(),
+        admin_view,
+    };
     let response = match scenario.route {
         Route::List => list_response(read, Some(&caller), scenario.query.as_deref()).await,
         Route::InfoGet => {
@@ -90,7 +99,6 @@ async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let body = serde_json::from_slice::<Value>(&bytes)?;
     Ok(serde_json::json!({ "status": status, "body": body }))
 }
-
 fn build_store(
     scenario: &Scenario,
 ) -> Result<Option<Box<dyn OrganizationReadStore>>, Box<HelperError>> {
@@ -126,47 +134,12 @@ fn build_store(
         raw_organizations,
     })))
 }
-
-fn build_access(scenario: &Scenario) -> Result<ScenarioAccess, Box<HelperError>> {
-    let user = scenario
-        .caller_user
-        .as_ref()
-        .map(|value| serde_json::from_value::<LiteLLMUserTable>(value.clone()))
-        .transpose()?;
-    Ok(ScenarioAccess {
-        caller: org_caller(scenario),
-        user,
-    })
-}
-
-fn organization_caller(scenario: &Scenario) -> OrganizationCaller {
-    OrganizationCaller {
-        user_id: scenario.user_id.clone(),
-        admin_view: is_admin_view(&scenario.role),
-    }
-}
-
-fn org_caller(scenario: &Scenario) -> OrgCaller {
-    OrgCaller {
-        user_id: scenario.user_id.clone(),
-        user_role: None,
-        models: Vec::new(),
-        admin_view: is_admin_view(&scenario.role),
-    }
-}
-
-// B2314's user_api_key_has_admin_view
-fn is_admin_view(role: &str) -> bool {
-    matches!(role, "proxy_admin" | "proxy_admin_viewer")
-}
-
 struct ScenarioStore {
     memberships: Vec<String>,
     organizations: Vec<OrganizationTableWithMembers>,
     organization: Option<OrganizationTableWithMembers>,
     raw_organizations: Vec<RawOrganization>,
 }
-
 #[async_trait]
 impl OrganizationReadStore for ScenarioStore {
     async fn membership_organization_ids(
@@ -175,7 +148,6 @@ impl OrganizationReadStore for ScenarioStore {
     ) -> Result<Vec<String>, OrganizationReadError> {
         Ok(self.memberships.clone())
     }
-
     async fn find_organizations(
         &self,
         query: &OrganizationQuery,
@@ -187,7 +159,6 @@ impl OrganizationReadStore for ScenarioStore {
             .cloned()
             .collect())
     }
-
     async fn find_organization(
         &self,
         organization_id: &str,
@@ -198,7 +169,6 @@ impl OrganizationReadStore for ScenarioStore {
             .filter(|row| row.table.organization_id.as_deref() == Some(organization_id))
             .cloned())
     }
-
     async fn find_organizations_by_ids(
         &self,
         organization_ids: &[String],
@@ -215,8 +185,6 @@ impl OrganizationReadStore for ScenarioStore {
             .collect())
     }
 }
-
-// the where clause the fake table applies: the id scope and the insensitive alias contains
 fn matches_query(query: &OrganizationQuery, row: &OrganizationTableWithMembers) -> bool {
     let organization_id = row.table.organization_id.as_deref().unwrap_or_default();
     let scope = match &query.scope {
@@ -232,19 +200,16 @@ fn matches_query(query: &OrganizationQuery, row: &OrganizationTableWithMembers) 
     });
     scope && alias
 }
-
 struct ScenarioAccess {
     caller: OrgCaller,
     user: Option<LiteLLMUserTable>,
 }
-
 #[async_trait]
 impl OrgUserLookup for ScenarioAccess {
     async fn find_user(&self, _user_id: &str) -> Result<Option<LiteLLMUserTable>, OrgAccessError> {
         Ok(self.user.clone())
     }
 }
-
 #[async_trait]
 impl OrgAccessCheck for ScenarioAccess {
     async fn verify(&self, organization_id: &str) -> Result<(), OrganizationAccessFailure> {

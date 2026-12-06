@@ -62,6 +62,16 @@ struct InternalBody {
     error: InternalMessage,
 }
 
+fn detail(status: StatusCode, error: &'static str) -> Response {
+    (
+        status,
+        AxumJson(ErrorDetailBody {
+            detail: DetailError { error },
+        }),
+    )
+        .into_response()
+}
+
 fn internal() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -78,15 +88,9 @@ fn internal() -> Response {
 impl IntoResponse for OrganizationReadError {
     fn into_response(self) -> Response {
         match self {
-            Self::DatabaseNotConnected => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                AxumJson(ErrorDetailBody {
-                    detail: DetailError {
-                        error: NO_DATABASE_DETAIL,
-                    },
-                }),
-            )
-                .into_response(),
+            Self::DatabaseNotConnected => {
+                detail(StatusCode::INTERNAL_SERVER_ERROR, NO_DATABASE_DETAIL)
+            }
             Self::AccessDenied => (
                 StatusCode::FORBIDDEN,
                 AxumJson(DetailTextBody {
@@ -94,24 +98,8 @@ impl IntoResponse for OrganizationReadError {
                 }),
             )
                 .into_response(),
-            Self::NotFound => (
-                StatusCode::NOT_FOUND,
-                AxumJson(ErrorDetailBody {
-                    detail: DetailError {
-                        error: NOT_FOUND_DETAIL,
-                    },
-                }),
-            )
-                .into_response(),
-            Self::EmptyOrganizations => (
-                StatusCode::BAD_REQUEST,
-                AxumJson(ErrorDetailBody {
-                    detail: DetailError {
-                        error: EMPTY_ORGANIZATIONS_DETAIL,
-                    },
-                }),
-            )
-                .into_response(),
+            Self::NotFound => detail(StatusCode::NOT_FOUND, NOT_FOUND_DETAIL),
+            Self::EmptyOrganizations => detail(StatusCode::BAD_REQUEST, EMPTY_ORGANIZATIONS_DETAIL),
             error @ (Self::Storage(_)
             | Self::Contract(_)
             | Self::Row(_)

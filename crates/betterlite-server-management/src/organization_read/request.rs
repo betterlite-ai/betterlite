@@ -54,17 +54,10 @@ pub struct OrganizationRequest {
 impl OrganizationRequest {
     // OrganizationRequest's pydantic validation, in FastAPI's 422 shapes
     pub fn decode(value: &Json) -> Result<Self, RequestValidationError> {
-        let fields = match value {
-            Json::Object(fields) => fields,
-            non_object @ (Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_)) => {
-                return Err(RequestValidationError::ModelAttributes {
-                    input: non_object.clone(),
-                });
-            }
+        let Json::Object(fields) = value else {
+            return Err(RequestValidationError::ModelAttributes {
+                input: value.clone(),
+            });
         };
         let Some(raw) = fields.get("organizations") else {
             return Err(RequestValidationError::MissingOrganizations {
@@ -115,25 +108,45 @@ struct ValidationIssue {
     input: Json,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum Location {
     Field(&'static str),
     Index(usize),
 }
 
-fn issue(
-    kind: &'static str,
-    loc: Vec<Location>,
-    msg: &'static str,
-    input: Json,
-) -> ValidationIssue {
+const BODY: &[Location] = &[Location::Field("body")];
+const BODY_ORGANIZATIONS: &[Location] =
+    &[Location::Field("body"), Location::Field("organizations")];
+
+fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -> ValidationIssue {
     ValidationIssue {
         kind,
-        loc,
+        loc: loc.to_vec(),
         msg,
         input,
     }
+}
+
+fn invalid_json(message: String) -> ValidationIssue {
+    let mut context = IndexMap::new();
+    context.insert("error".to_owned(), Json::Text(message));
+    issue(
+        "json_invalid",
+        &[Location::Field("body"), Location::Index(0)],
+        "JSON decode error",
+        Json::Object(context),
+    )
+}
+
+fn unprocessable(problem: ValidationIssue) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        AxumJson(ValidationBody {
+            detail: vec![problem],
+        }),
+    )
+        .into_response()
 }
 
 impl IntoResponse for RequestValidationError {
@@ -141,47 +154,30 @@ impl IntoResponse for RequestValidationError {
         let problem = match self {
             Self::MissingQuery { parameter } => issue(
                 "missing",
-                vec![Location::Field("query"), Location::Field(parameter)],
+                &[Location::Field("query"), Location::Field(parameter)],
                 "Field required",
                 Json::Null,
             ),
-            Self::MissingBody => issue(
-                "missing",
-                vec![Location::Field("body")],
-                "Field required",
-                Json::Null,
-            ),
-            Self::InvalidJson { message } => {
-                let mut context = IndexMap::new();
-                context.insert("error".to_owned(), Json::Text(message));
-                issue(
-                    "json_invalid",
-                    vec![Location::Field("body"), Location::Index(0)],
-                    "JSON decode error",
-                    Json::Object(context),
-                )
-            }
+            Self::MissingBody => issue("missing", BODY, "Field required", Json::Null),
+            Self::InvalidJson { message } => invalid_json(message),
             Self::ModelAttributes { input } => issue(
                 "model_attributes_type",
-                vec![Location::Field("body")],
+                BODY,
                 "Input should be a valid dictionary or object to extract fields from",
                 input,
             ),
-            Self::MissingOrganizations { input } => issue(
-                "missing",
-                vec![Location::Field("body"), Location::Field("organizations")],
-                "Field required",
-                input,
-            ),
+            Self::MissingOrganizations { input } => {
+                issue("missing", BODY_ORGANIZATIONS, "Field required", input)
+            }
             Self::NotList { input } => issue(
                 "list_type",
-                vec![Location::Field("body"), Location::Field("organizations")],
+                BODY_ORGANIZATIONS,
                 "Input should be a valid list",
                 input,
             ),
             Self::NotString { index, input } => issue(
                 "string_type",
-                vec![
+                &[
                     Location::Field("body"),
                     Location::Field("organizations"),
                     Location::Index(index),
@@ -190,12 +186,6 @@ impl IntoResponse for RequestValidationError {
                 input,
             ),
         };
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            AxumJson(ValidationBody {
-                detail: vec![problem],
-            }),
-        )
-            .into_response()
+        unprocessable(problem)
     }
 }
