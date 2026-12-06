@@ -20,7 +20,7 @@ pub fn team_object(
 ) -> Result<LiteLLMTeamTableCachedObj, serde_json::Error> {
     let wire = TeamWire { team_id, metadata };
     let text = serde_json::to_string(&wire)?;
-    Ok(serde_json::from_str(&text)?)
+    serde_json::from_str(&text)
 }
 
 // the membership row as the spend include and the plain budget read hand it over

@@ -75,6 +75,7 @@ impl ResetAccess for FakeAccess {
     ) -> Result<bool, TeamAccessError> {
         let mut calls = lock(&self.calls);
         *calls = calls.saturating_add(1);
+        drop(calls);
         Ok(self.allowed)
     }
 }
@@ -135,8 +136,9 @@ impl FakeDb {
     #[must_use]
     pub fn spend(&self) -> Option<Decimal> {
         let membership = lock(&self.membership);
-        let row = membership.as_ref()?;
-        row.spend.0
+        let spend = membership.as_ref()?.spend.0;
+        drop(membership);
+        spend
     }
 
     fn record(&self, write: MemberWrite<'_>) -> Result<(), ResetDatabaseError> {
