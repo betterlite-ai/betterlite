@@ -6,6 +6,7 @@ import httpx
 import litellm
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.pass_through_endpoints import llm_passthrough_endpoints as endpoint_module
+from litellm.types.utils import LlmProviders
 from pydantic import JsonValue, TypeAdapter
 from starlette.requests import Request
 from starlette.types import Message, Scope
@@ -63,19 +64,24 @@ class Allowlists:
 
 def join_url(base: str, path: str, provider: str) -> str:
     return endpoint_module._join_url_paths(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2977-L2992
-        httpx.URL(base), path, litellm.LlmProviders(provider)
+        httpx.URL(base), path, LlmProviders(provider)
     )
 
 
 def assemble_headers(
     api_key: str | None, path: str, extra_headers: dict[str, str] | None
-) -> dict[str, str]:
-    scope: Scope = {"type": "http", "path": path, "headers": []}
+) -> dict[str, JsonValue]:
+    empty_headers: list[tuple[bytes, bytes]] = []
+    scope: Scope = {"type": "http", "path": path, "headers": empty_headers}
     request = Request(scope)
-    headers = endpoint_module.BaseOpenAIPassThroughHandler._assemble_headers(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3298-L3310
+    headers = endpoint_module.BaseOpenAIPassThroughHandler._assemble_headers(  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3298-L3310
         api_key=api_key, request=request, extra_headers=extra_headers
     )
-    return HEADERS.validate_python(headers)
+    typed: dict[str, str] = HEADERS.validate_python(headers)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3298-L3310
+    decoded: dict[str, JsonValue] = {}
+    for name, value in typed.items():
+        decoded[name] = value
+    return decoded
 
 
 async def refusal(value: JsonValue, allowlists: list[list[str]]) -> dict[str, JsonValue] | None:
@@ -115,7 +121,7 @@ def ws_target(base: str, endpoint: str, query: str) -> str:
     updated_url = endpoint_module._join_url_paths(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3141-L3157
         base_url=httpx.URL(base),
         path=encoded_endpoint,
-        custom_llm_provider=litellm.LlmProviders.OPENAI,
+        custom_llm_provider=LlmProviders.OPENAI,
     )
     wss_base = (
         "wss://" + updated_url[len("https://") :]
