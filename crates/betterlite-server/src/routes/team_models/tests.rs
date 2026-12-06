@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_server_base::auth_context::AuthContext;
@@ -13,8 +13,8 @@ use betterlite_server_management::team_models::request::TeamModelsRequest;
 
 use super::error::RouteError;
 use super::{
-    LocSegment, Operation, TeamModelsState, decode_request, run, team_model_add_handler,
-    team_model_delete_handler,
+    ADD_PATH, DELETE_PATH, LocSegment, Operation, TeamModelsState, decode_request, run,
+    team_model_handler,
 };
 
 fn state() -> Arc<TeamModelsState> {
@@ -41,12 +41,21 @@ fn request(models: &[&str]) -> TeamModelsRequest {
 
 #[tokio::test]
 async fn handlers_require_auth() {
-    let add =
-        team_model_add_handler(State(Arc::clone(&state())), None, Bytes::from_static(b"{}")).await;
+    let add = team_model_handler(
+        State(Arc::clone(&state())),
+        None,
+        Uri::from_static(ADD_PATH),
+        Bytes::from_static(b"{}"),
+    )
+    .await;
     assert_eq!(add.status(), StatusCode::UNAUTHORIZED);
-    let delete =
-        team_model_delete_handler(State(Arc::clone(&state())), None, Bytes::from_static(b"{}"))
-            .await;
+    let delete = team_model_handler(
+        State(Arc::clone(&state())),
+        None,
+        Uri::from_static(DELETE_PATH),
+        Bytes::from_static(b"{}"),
+    )
+    .await;
     assert_eq!(delete.status(), StatusCode::UNAUTHORIZED);
 }
 

@@ -6,7 +6,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -61,25 +61,22 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         access: access.map(Arc::new),
     });
     Router::new()
-        .route(ADD_PATH, post(team_model_add_handler))
-        .route(DELETE_PATH, post(team_model_delete_handler))
+        .route(ADD_PATH, post(team_model_handler))
+        .route(DELETE_PATH, post(team_model_handler))
         .with_state(team_models)
 }
 
-async fn team_model_add_handler(
+async fn team_model_handler(
     State(state): State<Arc<TeamModelsState>>,
     caller: Option<Extension<AuthContext>>,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
-    serve(state, caller, body, Operation::Add).await
-}
-
-async fn team_model_delete_handler(
-    State(state): State<Arc<TeamModelsState>>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    serve(state, caller, body, Operation::Delete).await
+    if uri.path() == ADD_PATH {
+        serve(state, caller, body, Operation::Add).await
+    } else {
+        serve(state, caller, body, Operation::Delete).await
+    }
 }
 
 async fn serve(
@@ -151,14 +148,15 @@ async fn run(
                 team_model_delete(database, access, &cache, &caller, &request, now).await
             }
         };
-        result.map_err(|error| management_failure(RouteError::Models(error)))
+        result.map_err(|error| {
+            let route_error = RouteError::Models(error);
+            ManagementFailure {
+                exception: route_error.facts(),
+                error: route_error,
+            }
+        })
     })
     .await
-}
-
-fn management_failure(error: RouteError) -> ManagementFailure<RouteError> {
-    let exception = error.facts();
-    ManagementFailure { exception, error }
 }
 
 #[derive(Clone, Copy)]
