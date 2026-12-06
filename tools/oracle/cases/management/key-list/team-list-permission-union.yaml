@@ -1,0 +1,40 @@
+# include_team_keys and include_created_by_keys on the master caller. An admin skips the user
+# row read, so the fetched team set is empty here; the union over member, admin and
+# /key/list-permission teams is proven by B781's helper cases and the list_permission_team_union
+# domain test. The UI session key stays out of every list.
+name: key-list-team-list-permission-union
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}]
+    teams: [{team_id: team-a}, {team_id: team-b}, {team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-team-a, user_id: alice, team_id: team-a}
+      - {token: sk-team-b, user_id: bob, team_id: team-b}
+      - {token: sk-ui, user_id: alice, team_id: litellm-dashboard}
+steps:
+  - request:
+      method: GET
+      path: /key/list?include_team_keys=true
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?include_created_by_keys=true
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?include_team_keys=true&include_created_by_keys=true
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
