@@ -29,13 +29,13 @@ use chrono::{DateTime, FixedOffset};
 use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
+use super::super::UPDATE_SSO_SETTINGS_PATH;
 use super::super::routes;
 use super::super::state::{
     ConfigOverlayPort, ConfigOverlayPortError, EnvironmentInvalidationError,
     EnvironmentVariablesStore, SharedRuntimeEnvironment, SsoEnvironment, SsoSettingsDatabase,
     SsoSettingsState, SsoSettingsWriter, StoreModelInDb,
 };
-use super::super::{GET_SSO_SETTINGS_PATH, UPDATE_SSO_SETTINGS_PATH};
 use crate::audit::service::AuditSubmission;
 use crate::config_override_support::audit::ConfigOverrideAudit;
 
@@ -80,6 +80,7 @@ fn table_error(failure: Failure) -> TableError {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct FakeSso {
     row: Mutex<Option<String>>,
     read_failure: Option<Failure>,
@@ -88,26 +89,17 @@ pub(crate) struct FakeSso {
 }
 
 impl FakeSso {
-    pub(crate) fn empty() -> Self {
-        Self {
-            row: Mutex::new(None),
-            read_failure: None,
-            write_failure: None,
-            written: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(crate) fn failing_read(failure: Failure) -> Self {
         Self {
             read_failure: Some(failure),
-            ..Self::empty()
+            ..Self::default()
         }
     }
 
     pub(crate) fn failing_write(failure: Failure) -> Self {
         Self {
             write_failure: Some(failure),
-            ..Self::empty()
+            ..Self::default()
         }
     }
 }
@@ -141,6 +133,7 @@ impl SsoSettingsWriter for FakeSso {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct FakeEnvironmentVariables {
     row: Mutex<Option<JsonData>>,
     update_failure: Option<Failure>,
@@ -150,27 +143,17 @@ pub(crate) struct FakeEnvironmentVariables {
 }
 
 impl FakeEnvironmentVariables {
-    pub(crate) fn empty() -> Self {
-        Self {
-            row: Mutex::new(None),
-            update_failure: None,
-            invalidation_failure: None,
-            updated: Mutex::new(Vec::new()),
-            invalidations: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(crate) fn failing_update(failure: Failure) -> Self {
         Self {
             update_failure: Some(failure),
-            ..Self::empty()
+            ..Self::default()
         }
     }
 
     pub(crate) fn failing_invalidation(message: &str) -> Self {
         Self {
             invalidation_failure: Some(message.to_owned()),
-            ..Self::empty()
+            ..Self::default()
         }
     }
 }
@@ -199,7 +182,7 @@ impl EnvironmentVariablesStore for FakeEnvironmentVariables {
         Ok(())
     }
 
-    async fn invalidate_environment_variables(&self) -> Result<(), EnvironmentInvalidationError> {
+    async fn invalidate_environment(&self) -> Result<(), EnvironmentInvalidationError> {
         if let Some(message) = &self.invalidation_failure {
             return Err(EnvironmentInvalidationError {
                 message: message.clone(),
@@ -304,17 +287,17 @@ pub(crate) struct Harness {
 
 impl Harness {
     pub(crate) fn new() -> Self {
-        Self::build(FakeSso::empty(), FakeEnvironmentVariables::empty())
+        Self::build(FakeSso::default(), FakeEnvironmentVariables::default())
     }
 
     pub(crate) fn with_sso(sso: FakeSso) -> Self {
-        Self::build(sso, FakeEnvironmentVariables::empty())
+        Self::build(sso, FakeEnvironmentVariables::default())
     }
 
     pub(crate) fn with_environment_variables(
         environment_variables: FakeEnvironmentVariables,
     ) -> Self {
-        Self::build(FakeSso::empty(), environment_variables)
+        Self::build(FakeSso::default(), environment_variables)
     }
 
     fn build(sso: FakeSso, environment_variables: FakeEnvironmentVariables) -> Self {
@@ -486,17 +469,6 @@ pub(crate) async fn send(
         serde_json::from_slice(&bytes).unwrap()
     };
     (status, value)
-}
-
-pub(crate) async fn get(harness: &Harness) -> (StatusCode, JsonValue) {
-    send(
-        harness.router(),
-        Method::GET,
-        GET_SSO_SETTINGS_PATH,
-        None,
-        None,
-    )
-    .await
 }
 
 pub(crate) async fn update(harness: &Harness, body: JsonValue) -> (StatusCode, JsonValue) {

@@ -176,7 +176,7 @@ async fn database_environment_variables_reads_writes_and_invalidates_the_config_
         Some(JsonData::Object(cleared))
     );
 
-    variables.invalidate_environment_variables().await.unwrap();
+    variables.invalidate_environment().await.unwrap();
     let names = invalidator
         .names
         .lock()

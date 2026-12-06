@@ -9,12 +9,12 @@ use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::auth_context::AuthContext;
 use serde_json::json;
 
-use super::super::UPDATE_SSO_SETTINGS_PATH;
 use super::super::error::{DATABASE_NOT_CONNECTED, STORAGE_DISABLED};
 use super::super::state::ConfigOverlayPortError;
+use super::super::{GET_SSO_SETTINGS_PATH, UPDATE_SSO_SETTINGS_PATH};
 use super::fakes::{
     Failure, FakeEnvironmentVariables, FakeOverlay, FakeSso, Harness, StoreDisabled, at, cipher,
-    get, json_text, keyed_principal, principal, sealed, send, update, written_settings,
+    json_text, keyed_principal, principal, sealed, send, update, written_settings,
 };
 use crate::env_value_codec::decrypt_env;
 
@@ -30,7 +30,14 @@ async fn get_masks_secrets_and_reports_env_and_default_provenance() {
     harness.boot("GENERIC_CLIENT_ID", "env-id");
     harness.boot("GENERIC_SCOPE", "");
 
-    let (status, body) = get(&harness).await;
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(at(&body, "/values/google_client_id"), json!("db-id"));
@@ -85,7 +92,14 @@ async fn get_refuses_a_legacy_text_row_instead_of_parsing_it() {
         json!({"google_client_id": "legacy-id"}).to_string(),
     ));
 
-    let (status, body) = get(&harness).await;
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(at(&body, "/error/message"), json!("Internal server error"));
@@ -97,7 +111,14 @@ async fn get_requires_a_database() {
     let mut harness = Harness::new();
     harness.state.database = None;
 
-    let (status, body) = get(&harness).await;
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(at(&body, "/detail/error"), json!(DATABASE_NOT_CONNECTED));
@@ -107,7 +128,14 @@ async fn get_requires_a_database() {
 async fn get_answers_a_transport_failure_as_503() {
     let harness = Harness::with_sso(FakeSso::failing_read(Failure::Unavailable));
 
-    let (status, body) = get(&harness).await;
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(at(&body, "/error/type"), json!("no_db_connection"));
@@ -119,7 +147,14 @@ async fn get_answers_a_transport_failure_as_503() {
 async fn get_answers_a_database_record_error_as_the_internal_error() {
     let harness = Harness::with_sso(FakeSso::failing_read(Failure::DatabaseRecord));
 
-    let (status, body) = get(&harness).await;
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(at(&body, "/error/message"), json!("Internal server error"));

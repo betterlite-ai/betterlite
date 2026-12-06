@@ -196,11 +196,8 @@ async fn cleanup_environment_variables(
         .map_err(|error| {
             SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
         })?;
-    store
-        .invalidate_environment_variables()
-        .await
-        .map_err(|error| {
-            SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
-        })?;
+    store.invalidate_environment().await.map_err(|error| {
+        SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
+    })?;
     Ok(())
 }

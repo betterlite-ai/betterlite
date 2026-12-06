@@ -2,7 +2,7 @@ import json
 import sys
 import types
 from collections.abc import Awaitable, Callable
-from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
+from typing import Final, Literal, Required, TypeAlias, TypedDict, TypeVar, overload
 
 import httpx
 from fastapi import FastAPI, Request
@@ -49,7 +49,7 @@ _Default = TypeVar("_Default")
 
 
 class Call(TypedDict, total=False):
-    request: Literal["get", "patch"]
+    request: Required[Literal["get", "patch"]]
     body: JsonValue
     database: bool
     store_model_in_db: bool

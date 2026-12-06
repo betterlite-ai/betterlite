@@ -1,4 +1,3 @@
-import json
 import os
 from typing import Final
 
@@ -26,45 +25,42 @@ from .fixtures import (
 )
 
 
+def decoded_settings(stored: JsonValue) -> JsonValue:
+    match stored:
+        case str() as text:
+            return BODY.validate_json(text)
+        case bool() | int() | float() | None | dict() | list():
+            return stored
+
+
+def decrypted_settings(entries: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    decrypted: dict[str, JsonValue] = {}
+    for key, item in entries.items():
+        match item:
+            case str() as text:
+                decrypted[key] = decrypt_value_helper(
+                    value=text, key=key, return_original_value=True
+                )
+            case bool() | int() | float() | None | dict() | list():
+                decrypted[key] = item
+    return decrypted
+
+
 def stored_settings(sso: SsoTable) -> JsonValue:
     if sso.row is None:
         return None
-    match sso.row.sso_settings:
-        case str() as stored:
-            value: JsonValue = json.loads(stored)
-        case (None | bool() | int() | float() | list() | dict()) as stored:
-            value = stored
-    result: JsonValue = value
-    match value:
+    settings = decoded_settings(sso.row.sso_settings)
+    match settings:
         case dict() as entries:
-            decrypted: dict[str, JsonValue] = {}
-            for key, item in entries.items():
-                match item:
-                    case str() as stored:
-                        decrypted[key] = decrypt_value_helper(
-                            value=stored, key=key, return_original_value=True
-                        )
-                    case (None | bool() | int() | float() | list() | dict()) as kept:
-                        decrypted[key] = kept
-            result = decrypted
-        case (None | bool() | int() | float() | str() | list()) as stored:
-            result = stored
-    return result
+            return decrypted_settings(entries)
+        case None | bool() | int() | float() | str() | list():
+            return settings
 
 
 def stored_environment_variables(config: ConfigTable) -> JsonValue:
     if config.row is None:
         return None
-    match config.row.param_value:
-        case str() as stored:
-            result: JsonValue = json.loads(stored)
-        case (None | bool() | int() | float() | list() | dict()) as kept:
-            result = kept
-    return result
-
-
-def environment_after() -> dict[str, str]:
-    return {name: os.environ[name] for name in SSO_ENV_VARS if name in os.environ}
+    return decoded_settings(config.row.param_value)
 
 
 CALLER: Final = UserAPIKeyAuth(user_id="b1661-oracle", user_role=LitellmUserRoles.INTERNAL_USER)
@@ -77,8 +73,8 @@ def answer_for(call: Call) -> Answer:
             os.environ.pop(name, None)
         environment = call.get("environment")
         if environment is not None:
-            for name, value in environment.items():
-                os.environ[name] = value
+            for name, text in environment.items():
+                os.environ[name] = text
         sso = SsoTable(call.get("sso_settings"))
         config = ConfigTable(call.get("environment_variables"))
         connected = call.get("database")
@@ -100,14 +96,16 @@ def answer_for(call: Call) -> Answer:
             "body": BODY.validate_json(response.content),
             "sso_settings": stored_settings(sso) if connected else None,
             "environment_variables": stored_environment_variables(config) if connected else None,
-            "environment": environment_after(),
+            "environment": {
+                name: os.environ[name] for name in SSO_ENV_VARS if name in os.environ
+            },
         }
     finally:
-        for name, value in saved.items():
-            if value is None:
+        for name, saved_value in saved.items():
+            if saved_value is None:
                 os.environ.pop(name, None)
             else:
-                os.environ[name] = value
+                os.environ[name] = saved_value
 
 
 def run(input_value: Input) -> list[Answer]:

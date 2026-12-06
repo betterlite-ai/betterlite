@@ -102,7 +102,7 @@ pub trait EnvironmentVariablesStore: Send + Sync {
         entries: &BTreeMap<String, JsonData>,
     ) -> Result<(), ConfigError>;
 
-    async fn invalidate_environment_variables(&self) -> Result<(), EnvironmentInvalidationError>;
+    async fn invalidate_environment(&self) -> Result<(), EnvironmentInvalidationError>;
 }
 
 #[derive(Clone)]

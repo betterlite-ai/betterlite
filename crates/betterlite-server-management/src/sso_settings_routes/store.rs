@@ -75,7 +75,7 @@ impl EnvironmentVariablesStore for DatabaseEnvironmentVariables {
         Ok(())
     }
 
-    async fn invalidate_environment_variables(&self) -> Result<(), EnvironmentInvalidationError> {
+    async fn invalidate_environment(&self) -> Result<(), EnvironmentInvalidationError> {
         self.invalidator.invalidate(ENVIRONMENT_VARIABLES).await
     }
 }

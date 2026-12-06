@@ -100,7 +100,7 @@ impl EnvironmentVariablesStore for FakeEnvironmentVariables {
         Ok(())
     }
 
-    async fn invalidate_environment_variables(&self) -> Result<(), EnvironmentInvalidationError> {
+    async fn invalidate_environment(&self) -> Result<(), EnvironmentInvalidationError> {
         Ok(())
     }
 }
