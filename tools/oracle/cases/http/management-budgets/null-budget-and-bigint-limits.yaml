@@ -1,0 +1,40 @@
+kind: helper
+name: management-budgets-null-budget-and-bigint-limits
+call:
+  b1703:
+    caller_role: proxy_admin
+    database: true
+    fail: false
+    total: 1
+    rows:
+      - budget_id: team-null
+        max_budget: null
+        soft_budget: 2.75
+        tpm_limit: "60000"
+        rpm_limit: "6000"
+        tpd_limit: "90000"
+        budget_duration: 7d
+        budget_reset_at: null
+        created_at: "2026-01-03T10:00:00"
+        updated_at: "2026-01-03T10:00:00"
+    query: "sort=-created_at"
+calls:
+  - b1703:
+      caller_role: proxy_admin
+      database: true
+      fail: false
+      total: 1
+      rows:
+        - budget_id: team-reset
+          max_budget: 0.25
+          soft_budget: null
+          tpm_limit: null
+          rpm_limit: null
+          tpd_limit: null
+          budget_duration: 30d
+          budget_reset_at: "2026-02-01T00:00:00"
+          created_at: "2026-01-01T09:30:00.125000"
+          updated_at: "2026-01-01T09:30:00.125000"
+      query: "page_size=1"
+env: {}
+compare: {ignore: []}
