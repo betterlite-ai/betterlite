@@ -80,9 +80,9 @@ impl KeyAccessEnforcer for Access {
         &self,
         _key: &UserAPIKeyAuth,
         _body: &mut JsonObject,
-        path: &str,
+        route: &str,
     ) -> Result<(), AuthFailure> {
-        self.0.push(format!("access:{path}"));
+        self.0.push(format!("access:{route}"));
         if !self.0.script.access_denied.0 {
             return Ok(());
         }
@@ -125,13 +125,13 @@ impl KeyBudgetFallback for KeyBudget {
     async fn check(
         &self,
         _auth: &UserAPIKeyAuth,
-        name: &str,
+        model: &str,
         _data: &mut JsonObject,
         _path: &str,
     ) -> Result<(), AuthFailure> {
         // LiteLLM reaches the fallback only for a key that carries a model budget map of its own
         if self.0.script.key_model_max_budget.0 {
-            self.0.push(format!("key_budget:{name}"));
+            self.0.push(format!("key_budget:{model}"));
         }
         Ok(())
     }
@@ -169,12 +169,12 @@ impl EndUserModelBudgetLimiter for EndUserModelLimiter {
     // ast-grep-ignore: no-long-names
     async fn is_end_user_within_model_budget(
         &self,
-        who: &str,
-        limits: &BTreeMap<String, JsonData>,
-        choice: &str,
+        end_user_id: &str,
+        end_user_model_max_budget: &BTreeMap<String, JsonData>,
+        model: &str,
     ) -> Result<bool, ErrorClass> {
-        self.0.push(format!("end_user_model:{who}"));
-        let listed = limits.contains_key(choice);
+        self.0.push(format!("end_user_model:{end_user_id}"));
+        let listed = end_user_model_max_budget.contains_key(model);
         if !listed {
             return Ok(false);
         }

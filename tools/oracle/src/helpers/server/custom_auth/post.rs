@@ -77,9 +77,9 @@ struct RaisedView {
 }
 
 pub(super) fn answer(script: Option<&PostScript>) -> HelperResult {
-    let script = script.cloned().unwrap_or_default();
-    let token = build_token(&script)?;
-    if !script.post_enabled.0 {
+    let owned = script.cloned().unwrap_or_default();
+    let token = build_token(&owned)?;
+    if !owned.post_enabled.0 {
         return Ok(serde_json::to_value(PostAnswer {
             calls: Vec::new(),
             token: token_view(&token)?,
@@ -90,7 +90,7 @@ pub(super) fn answer(script: Option<&PostScript>) -> HelperResult {
         .enable_all()
         .build()
         .or_value_error()?;
-    let answer = runtime.block_on(run(&script, &token))?;
+    let answer = runtime.block_on(run(&owned, &token))?;
     Ok(serde_json::to_value(answer)?)
 }
 
@@ -120,8 +120,14 @@ async fn run(script: &PostScript, token: &UserAPIKeyAuth) -> Result<PostAnswer, 
     };
     let checks = post_checks(script);
     let mut request_data = JsonObject::new();
-    let outcome =
-        run_post_custom_checks(token.clone(), &mut request_data, ROUTE, &checks, &ports).await;
+    let outcome = Box::pin(run_post_custom_checks(
+        token.clone(),
+        &mut request_data,
+        ROUTE,
+        &checks,
+        &ports,
+    ))
+    .await;
     settle(&episode, token, outcome)
 }
 
@@ -158,6 +164,13 @@ fn settle(
 
 fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
+    principal_fields(script, &mut fields);
+    budget_fields(script, &mut fields);
+    project_fields(script, &mut fields);
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
+}
+
+fn principal_fields(script: &PostScript, fields: &mut BTreeMap<String, JsonData>) {
     if let Some(token) = &script.token {
         fields.insert("token".to_owned(), JsonData::String(token.clone()));
     }
@@ -173,44 +186,45 @@ fn build_token(script: &PostScript) -> Result<UserAPIKeyAuth, Box<HelperError>> 
     if let Some(expiry) = &script.expiry {
         fields.insert("expires".to_owned(), JsonData::String(expiry.clone()));
     }
+}
+
+fn budget_fields(script: &PostScript, fields: &mut BTreeMap<String, JsonData>) {
     if script.key_model_max_budget.0 {
-        fields.insert(
-            "model_max_budget".to_owned(),
-            JsonData::Object(BTreeMap::from([(
-                "gpt-4".to_owned(),
-                serde_json::Number::from_f64(5.0).map_or(JsonData::Null, JsonData::Number),
-            )])),
-        );
+        fields.insert("model_max_budget".to_owned(), model_budget(5.0));
     }
     if script.end_user_model_max_budget.0 {
+        fields.insert("end_user_model_max_budget".to_owned(), model_budget(3.0));
+    }
+}
+
+fn model_budget(limit: f64) -> JsonData {
+    JsonData::Object(BTreeMap::from([(
+        "gpt-4".to_owned(),
+        serde_json::Number::from_f64(limit).map_or(JsonData::Null, JsonData::Number),
+    )]))
+}
+
+fn project_fields(script: &PostScript, fields: &mut BTreeMap<String, JsonData>) {
+    let Some(project_id) = &script.project_id else {
+        return;
+    };
+    fields.insert(
+        "project_id".to_owned(),
+        JsonData::String(project_id.clone()),
+    );
+    if script.start_metadata.0 {
         fields.insert(
-            "end_user_model_max_budget".to_owned(),
+            "project_metadata".to_owned(),
             JsonData::Object(BTreeMap::from([(
-                "gpt-4".to_owned(),
-                serde_json::Number::from_f64(3.0).map_or(JsonData::Null, JsonData::Number),
+                "who".to_owned(),
+                JsonData::String("keep".to_owned()),
             )])),
         );
-    }
-    if let Some(project_id) = &script.project_id {
         fields.insert(
-            "project_id".to_owned(),
-            JsonData::String(project_id.clone()),
+            "project_alias".to_owned(),
+            JsonData::String("old".to_owned()),
         );
-        if script.start_metadata.0 {
-            fields.insert(
-                "project_metadata".to_owned(),
-                JsonData::Object(BTreeMap::from([(
-                    "who".to_owned(),
-                    JsonData::String("keep".to_owned()),
-                )])),
-            );
-            fields.insert(
-                "project_alias".to_owned(),
-                JsonData::String("old".to_owned()),
-            );
-        }
     }
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
 
 fn token_view(token: &UserAPIKeyAuth) -> Result<TokenView, Box<HelperError>> {
