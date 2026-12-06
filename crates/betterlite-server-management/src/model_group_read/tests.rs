@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::Timestamp;
@@ -88,14 +88,23 @@ impl ScriptedDatabase {
         state.budget_unique_reads.clone()
     }
 
+    // A poisoned fake reads as a database failure rather than panicking inside a read.
+    fn lock(&self) -> Result<MutexGuard<'_, ScriptedState>, GroupDataError> {
+        self.state
+            .lock()
+            .map_err(|poisoned| GroupDataError::Runtime {
+                message: format!("scripted database poisoned: {poisoned}"),
+            })
+    }
+
     fn deployments_read(&self) -> Result<Vec<DeploymentRow>, GroupDataError> {
-        let mut state = self.state.lock().expect("scripted database");
+        let mut state = self.lock()?;
         state.reads.push(Read::Deployments);
         outcome(state.deployment_failure.as_ref(), state.deployments.clone())
     }
 
     fn budgets_read(&self, include: BudgetInclude) -> Result<Vec<GroupBudgetRow>, GroupDataError> {
-        let mut state = self.state.lock().expect("scripted database");
+        let mut state = self.lock()?;
         state.reads.push(Read::Budgets);
         outcome(
             state.budget_failure.as_ref(),
@@ -108,7 +117,7 @@ impl ScriptedDatabase {
         access_group: &str,
         include: BudgetInclude,
     ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
-        let mut state = self.state.lock().expect("scripted database");
+        let mut state = self.lock()?;
         state.reads.push(Read::Budgets);
         state.budget_unique_reads.push(access_group.to_owned());
         let found = with_include_all(&state.budgets, include)
@@ -131,10 +140,7 @@ fn with_include_all(rows: &[GroupBudgetRow], include: BudgetInclude) -> Vec<Grou
 }
 
 fn outcome<T>(failure: Option<&Failure>, rows: T) -> Result<T, GroupDataError> {
-    match failure {
-        Some(failure) => Err(failure.error()),
-        None => Ok(rows),
-    }
+    failure.map_or_else(|| Ok(rows), |recorded| Err(recorded.error()))
 }
 
 fn not_a_writer() -> GroupDataError {
