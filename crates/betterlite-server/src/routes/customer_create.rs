@@ -7,26 +7,47 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_config::types::Config;
+use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_server_management::customer_create::cache::NoopEndUserCache;
 use betterlite_server_management::customer_create::store::{CustomerStore, PostgresCustomerStore};
 use jiff::tz::TimeZoneDatabase;
 
 use crate::app::spend::cli_writer_store;
+use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
 
 use self::state::CustomerRouteState;
+
+// Router.get_model_names(None): every model_list group, model_group_alias and callable routing group.
+fn router_model_names(config: &Config) -> Vec<String> {
+    let indexed = DeploymentSet::from_config(config)
+        .inspect_err(|error| {
+            tracing::warn!(
+                %error,
+                "customer create: the configured deployments could not be indexed"
+            );
+        })
+        .ok();
+    let Some(deployments) = indexed else {
+        return Vec::new();
+    };
+    let inferred = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &deployments.catalog,
+        model_group_alias: &deployments.aliases,
+        routing_groups: &deployments.groups,
+        inferred_provider: &inferred,
+    };
+    lookup.get_model_names(None).unwrap_or_default()
+}
 
 // the write routes over the booted server's database, router names and budget reset settings
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state)
         .map(|store| Arc::new(PostgresCustomerStore::new(store)) as Arc<dyn CustomerStore>);
-    let model_names = state
-        .executor
-        .deployments
-        .iter()
-        .map(|deployment| deployment.model_group.clone())
-        .collect::<Vec<_>>();
+    let model_names = router_model_names(&state.config);
     http::mount(Arc::new(CustomerRouteState {
         store,
         cache: Arc::new(NoopEndUserCache),

@@ -1,8 +1,4 @@
 #![cfg(test)]
-#![expect(
-    clippy::disallowed_types,
-    reason = "the route tests read response bodies as untyped JSON to assert the wire contract"
-)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,7 +10,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::duration::error::DurationError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::PydanticBool;
@@ -36,7 +34,7 @@ use betterlite_server_management::object_permissions::error::ObjectPermissionErr
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::json;
 use tower::ServiceExt as _;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
@@ -44,6 +42,7 @@ use crate::auth::auth_identity::AuthContext;
 
 use super::error::create_error;
 use super::http;
+use super::router_model_names;
 use super::state::CustomerRouteState;
 
 fn caller() -> AuthContext {
@@ -105,7 +104,7 @@ async fn post(
     path: &str,
     body: &str,
     context: Option<AuthContext>,
-) -> (StatusCode, Value) {
+) -> (StatusCode, JsonValue) {
     let mut request = Request::builder()
         .method("POST")
         .uri(path)
@@ -122,12 +121,12 @@ async fn post(
     body_of(response).await
 }
 
-async fn body_of(response: Response) -> (StatusCode, Value) {
+async fn body_of(response: Response) -> (StatusCode, JsonValue) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body");
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let value = serde_json::from_slice(&bytes).unwrap_or(JsonValue::Null);
     (status, value)
 }
 
@@ -441,7 +440,7 @@ async fn create_default_model_without_a_router_is_422() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["code"], "422");
-    assert_eq!(body["error"]["param"], Value::Null);
+    assert_eq!(body["error"]["param"], JsonValue::Null);
     assert_eq!(
         body["error"]["message"],
         CommonProxyErrors::NoLlmRouter.as_str()
@@ -513,7 +512,7 @@ async fn assert_failure_mapping(error: CustomerCreateError, expected: StatusCode
     let (status, body) = body_of(response).await;
     assert_eq!(status, expected, "{error:?}");
     assert_eq!(body["error"]["type"], "internal_server_error", "{error:?}");
-    assert_eq!(body["error"]["param"], Value::Null, "{error:?}");
+    assert_eq!(body["error"]["param"], JsonValue::Null, "{error:?}");
     assert_eq!(body["error"]["code"], code, "{error:?}");
     assert!(!body["error"]["message"].as_str().unwrap().is_empty());
 }
@@ -626,4 +625,58 @@ async fn create_error_maps_every_failure_to_its_status() {
         "500",
     )
     .await;
+}
+
+const ALIAS_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  model_group_alias:
+    chat-alias: chat
+  routing_groups:
+    - group_name: cheap
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// get_model_names(None) carries the model_list groups, the aliases and the routing groups, so all three pass as default_model.
+#[tokio::test]
+async fn default_model_accepts_an_alias_and_a_routing_group() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(ALIAS_CONFIG)
+    .expect("the alias config loads");
+    let names = router_model_names(&config);
+    assert!(names.iter().any(|name| name == "chat"));
+    assert!(names.iter().any(|name| name == "chat-alias"));
+    assert!(names.iter().any(|name| name == "cheap"));
+    let store: Arc<dyn CustomerStore> = Arc::new(StoredCustomer {
+        response: customer("alias-user"),
+    });
+    let application = http::mount(Arc::new(CustomerRouteState {
+        store: Some(store),
+        cache: Arc::new(NoopEndUserCache),
+        router_configured: true,
+        model_names: names,
+        budget_reset: BudgetResetSettings::default(),
+        timezone: TimeZoneDatabase::from_env(),
+        diagnostics: Arc::new(BugReportNotices {
+            enabled: false,
+            snapshot: ProxyConfigSnapshot::default(),
+            dockerenv: PathBuf::from("/nonexistent/.dockerenv"),
+        }),
+    }));
+    let (status, body) = post(
+        application,
+        "/customer/new",
+        r#"{"user_id": "alias-user", "default_model": "chat-alias"}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["user_id"], "alias-user");
 }
