@@ -82,6 +82,29 @@ async fn v2_budget_null_and_reset() {
     app.close().await;
 }
 
+#[tokio::test]
+async fn v2_budget_fields_written() {
+    let app = TestApp::start().await;
+    let db = app.db();
+    db.seed_budget("budget-1", 5.0).await;
+    db.seed_organization("org-1", "existing", None).await;
+    let body = r#"{"soft_budget":2.5,"max_parallel_requests":4,"rpm_limit":7,"tpm_limit":3,"model_max_budget":{"gpt-4":{"budget_limit":10}}}"#;
+    let reply = app.patch(Some(caller("editor")), "org-1", body).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let budget = db.budget_row("budget-1").await.unwrap();
+    assert_number(&budget["soft_budget"], 2.5);
+    assert_number(&budget["max_parallel_requests"], 4.0);
+    assert_number(&budget["rpm_limit"], 7.0);
+    assert_number(&budget["tpm_limit"], 3.0);
+    assert_number(&budget["max_budget"], 5.0);
+    let included = budget_table(&reply);
+    assert_eq!(
+        included["model_max_budget"],
+        json(r#"{"gpt-4":{"budget_limit":10}}"#)
+    );
+    app.close().await;
+}
+
 fn budget_table(reply: &Reply) -> BTreeMap<String, JsonData> {
     let JsonData::Object(table) = reply.field("litellm_budget_table") else {
         panic!("litellm_budget_table is an object");
