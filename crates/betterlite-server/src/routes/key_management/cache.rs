@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, ready};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::AuthCacheError;
@@ -107,6 +107,6 @@ impl AccessGroupCache for NoCache {
         &self,
         _access_group_id: &str,
     ) -> impl Future<Output = Result<(), InvalidationError>> + Send {
-        std::future::ready(Ok(()))
+        ready(Ok(()))
     }
 }
