@@ -274,7 +274,7 @@ async def execute(router_name: str, available_models: list[str], steps: list[Ste
             case BulkStep():
                 with mock.patch("time.time", return_value=step.at_millis / 1000):
                     for index in range(step.count):
-                        router.get_or_create_session_state(
+                        _ = router.get_or_create_session_state(
                             f"{step.prefix}{index}", step.model_name, RequestType(step.request_type)
                         )
                 outputs.append(BulkOutput(kind="bulk"))
