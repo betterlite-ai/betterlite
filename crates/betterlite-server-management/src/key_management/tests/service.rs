@@ -32,17 +32,21 @@ async fn service_team_validation_before_stamp() {
     assert!(data.base.base.metadata.is_none());
     assert!(fake.steps().is_empty());
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let failure = fake
-        .service(None, &mut data, &route(&admin(), &principal(true), None))
+    let missing_team_fake = Fake::default();
+    let mut missing_team_data = request(r#"{"team_id":"team-1"}"#);
+    let missing_team_failure = missing_team_fake
+        .service(
+            None,
+            &mut missing_team_data,
+            &route(&admin(), &principal(true), None),
+        )
         .await
         .err()
         .unwrap();
-    let (status, _detail) = http(&failure);
-    assert_eq!(status, 400);
-    assert!(data.base.base.metadata.is_none());
-    assert!(fake.steps().is_empty());
+    let (missing_team_status, _detail) = http(&missing_team_failure);
+    assert_eq!(missing_team_status, 400);
+    assert!(missing_team_data.base.base.metadata.is_none());
+    assert!(missing_team_fake.steps().is_empty());
 }
 
 async fn service_metadata(text: &str) -> Payload {
@@ -74,63 +78,65 @@ async fn service_id_alias_uuid_null_and_existing_falsey() {
         Some(&JsonData::String("svc".to_owned()))
     );
 
-    let metadata = service_metadata(r#"{"team_id":"team-1"}"#).await;
-    let Some(JsonData::String(random)) = metadata.0.get("service_account_id") else {
+    let uuid_metadata = service_metadata(r#"{"team_id":"team-1"}"#).await;
+    let Some(JsonData::String(uuid_random)) = uuid_metadata.0.get("service_account_id") else {
         panic!("the stamp is a uuid string");
     };
-    assert_eq!(random.len(), 36);
-    assert_ne!(random.as_str(), "svc");
+    assert_eq!(uuid_random.len(), 36);
+    assert_ne!(uuid_random.as_str(), "svc");
 
-    let metadata = service_metadata(r#"{"team_id":"team-1","key_alias":""}"#).await;
-    let Some(JsonData::String(random)) = metadata.0.get("service_account_id") else {
+    let empty_alias_metadata = service_metadata(r#"{"team_id":"team-1","key_alias":""}"#).await;
+    let Some(JsonData::String(empty_alias_random)) =
+        empty_alias_metadata.0.get("service_account_id")
+    else {
         panic!("an empty alias stamps a uuid string");
     };
-    assert_eq!(random.len(), 36);
+    assert_eq!(empty_alias_random.len(), 36);
 
-    let metadata = service_metadata(
+    let null_metadata = service_metadata(
         r#"{"team_id":"team-1","key_alias":"svc","metadata":{"service_account_id":null}}"#,
     )
     .await;
     assert_eq!(
-        metadata.0.get("service_account_id"),
+        null_metadata.0.get("service_account_id"),
         Some(&JsonData::String("svc".to_owned()))
     );
 
-    let metadata = service_metadata(
+    let falsey_metadata = service_metadata(
         r#"{"team_id":"team-1","key_alias":"svc","metadata":{"service_account_id":""}}"#,
     )
     .await;
     assert_eq!(
-        metadata.0.get("service_account_id"),
+        falsey_metadata.0.get("service_account_id"),
         Some(&JsonData::String(String::new()))
     );
 
-    let metadata = service_metadata(
+    let number_metadata = service_metadata(
         r#"{"team_id":"team-1","key_alias":"svc","metadata":{"service_account_id":0}}"#,
     )
     .await;
     assert_eq!(
-        metadata.0.get("service_account_id"),
-        Some(&JsonData::Number(serde_json::Number::from(0)))
+        number_metadata.0.get("service_account_id"),
+        Some(&JsonData::Number(serde_json::Number::from(0_i32)))
     );
 
-    let metadata = service_metadata(
+    let existing_metadata = service_metadata(
         r#"{"team_id":"team-1","metadata":{"service_account_id":"existing","other":1}}"#,
     )
     .await;
     assert_eq!(
-        metadata.0.get("service_account_id"),
+        existing_metadata.0.get("service_account_id"),
         Some(&JsonData::String("existing".to_owned()))
     );
     assert_eq!(
-        metadata.0.get("other"),
-        Some(&JsonData::Number(serde_json::Number::from(1)))
+        existing_metadata.0.get("other"),
+        Some(&JsonData::Number(serde_json::Number::from(1_i32)))
     );
 }
 
 #[tokio::test]
 async fn service_hook_sees_stamp_and_original_owner() {
-    let workspace = hook_workspace().await;
+    let workspace = hook_workspace();
     let hook = load(&workspace, "sees_service").await;
     let fake = Fake::default();
     let mut data = request(r#"{"team_id":"team-1","key_alias":"svc","user_id":"owner"}"#);
@@ -171,26 +177,29 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
             .contains("Error getting team object in `/key/generate`")
     );
 
-    let fake = Fake::default()
+    let limits_fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .failing_team_limits(CaughtFailure::Http {
             status: 429,
             detail: DetailValue::Text("team limit".to_owned()),
         });
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let failure = fake
+    let mut limits_data = request(r#"{"team_id":"team-1"}"#);
+    let limits_failure = limits_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut limits_data,
             &route(&member("member-1"), &principal(false), None),
         )
         .await
         .err()
         .unwrap();
-    let (status, detail) = http(&failure);
-    assert_eq!(status, 429);
-    assert_eq!(detail, &DetailValue::Text("team limit".to_owned()));
-    assert_eq!(fake.steps(), vec!["team_lookup:team-1", "team_limits"]);
+    let (limits_status, limits_detail) = http(&limits_failure);
+    assert_eq!(limits_status, 429);
+    assert_eq!(limits_detail, &DetailValue::Text("team limit".to_owned()));
+    assert_eq!(
+        limits_fake.steps(),
+        vec!["team_lookup:team-1", "team_limits"]
+    );
 }
 
 #[tokio::test]
@@ -217,20 +226,21 @@ async fn service_owner_cleared_only_after_policy() {
     assert_eq!(data.base.base.user_id, Some(Some("other".to_owned())));
     assert_eq!(fake.steps(), vec!["team_lookup:team-1", "team_limits"]);
 
-    let fake = Fake::default()
+    let grant_fake = Fake::default()
         .with_team(team(roster))
         .with_generation(generated("sk-service"));
-    let mut data = request(r#"{"team_id":"team-1","user_id":"svc-user"}"#);
-    fake.service(
-        Some(&Teams { exists: true }),
-        &mut data,
-        &route(&member("svc-user"), &principal(false), None),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fake.calls()[0].user_id, Some(None));
+    let mut grant_data = request(r#"{"team_id":"team-1","user_id":"svc-user"}"#);
+    grant_fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut grant_data,
+            &route(&member("svc-user"), &principal(false), None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grant_fake.calls()[0].user_id, Supplied::Null);
     assert_eq!(
-        fake.steps(),
+        grant_fake.steps(),
         vec!["team_lookup:team-1", "team_limits", "generate"]
     );
 }
@@ -258,12 +268,18 @@ async fn service_no_added_project_or_budget_route_check() {
         Some(Some(KeyAmount(Decimal::from(-5_i64))))
     );
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"project_id":"proj-1","max_budget":-5}"#);
-    let error = normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .err()
-        .unwrap();
+    let normal_fake = Fake::default();
+    let mut normal_data = request(r#"{"project_id":"proj-1","max_budget":-5}"#);
+    let error = normal(
+        &normal_fake,
+        &mut normal_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .err()
+    .unwrap();
     assert!(
         error
             .message

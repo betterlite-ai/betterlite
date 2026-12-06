@@ -27,26 +27,29 @@ async fn no_database500_both_routes() {
     assert_eq!(detail, &DetailValue::Error(DATABASE_MESSAGE.to_owned()));
     assert!(fake.steps().is_empty());
 
-    let fake = Fake::default().without_database();
-    let mut data = request("{}");
-    let failure = fake
+    let service_fake = Fake::default().without_database();
+    let mut service_data = request("{}");
+    let failure = service_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut service_data,
             &route(&admin(), &principal(true), None),
         )
         .await
         .err()
         .unwrap();
-    let (status, detail) = http(&failure);
-    assert_eq!(status, 500);
-    assert_eq!(detail, &DetailValue::Error(DATABASE_MESSAGE.to_owned()));
-    assert!(fake.steps().is_empty());
+    let (service_status, service_detail) = http(&failure);
+    assert_eq!(service_status, 500);
+    assert_eq!(
+        service_detail,
+        &DetailValue::Error(DATABASE_MESSAGE.to_owned())
+    );
+    assert!(service_fake.steps().is_empty());
 }
 
 #[tokio::test]
 async fn org_scope_before_hook() {
-    let workspace = hook_workspace().await;
+    let workspace = hook_workspace();
     let hook = load(&workspace, "sync_hook").await;
     let settings = KeyManagementSettings {
         org_admin: OrgAdminKeySettings {
@@ -76,20 +79,20 @@ async fn org_scope_before_hook() {
     );
     assert!(fake.steps().is_empty());
 
-    let mut data = request("{}");
+    let mut service_data = request("{}");
     let failure = generate_service_account_key(
         &fake,
         Some(&Teams { exists: true }),
-        &mut data,
+        &mut service_data,
         &route_with(&org_admin, &principal(true), settings, None),
     )
     .await
     .err()
     .unwrap();
-    let (status, detail) = http(&failure);
-    assert_eq!(status, 403);
+    let (service_status, service_detail) = http(&failure);
+    assert_eq!(service_status, 403);
     assert_eq!(
-        detail,
+        service_detail,
         &DetailValue::Error(KEY_GENERATION_DISABLED.to_owned())
     );
     workspace.service.shutdown().await;
@@ -114,23 +117,29 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
         "sk-null"
     );
 
-    let fake = Fake::default().with_generation(generated("sk-zero"));
-    let mut data = request(r#"{"max_budget": 0}"#);
-    normal(&fake, &mut data, &admin(), &principal(true), None)
+    let zero_fake = Fake::default().with_generation(generated("sk-zero"));
+    let mut zero_data = request(r#"{"max_budget": 0}"#);
+    normal(&zero_fake, &mut zero_data, &admin(), &principal(true), None)
         .await
         .unwrap();
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"max_budget": -1}"#);
-    let error = normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .err()
-        .unwrap();
+    let negative_fake = Fake::default();
+    let mut negative_data = request(r#"{"max_budget": -1}"#);
+    let error = normal(
+        &negative_fake,
+        &mut negative_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(
         error.message,
         "max_budget must be a non-negative finite number. Received: -1"
     );
-    let mapped = fake.mapped();
+    let mapped = negative_fake.mapped();
     let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 400);
     assert_eq!(
@@ -139,7 +148,7 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
             "max_budget must be a non-negative finite number. Received: -1".to_owned()
         )
     );
-    assert!(fake.steps().is_empty());
+    assert!(negative_fake.steps().is_empty());
 
     let nan = validate_budget(MAX_BUDGET, Some(GuardAmount::Nan)).unwrap_err();
     assert_eq!(
@@ -167,7 +176,7 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
 
 #[tokio::test]
 async fn soft_budget_before_custom_hook() {
-    let workspace = hook_workspace().await;
+    let workspace = hook_workspace();
     let hook = load(&workspace, "sync_hook").await;
     let fake = Fake::default();
     let mut data = request(r#"{"soft_budget": -5}"#);
@@ -190,12 +199,12 @@ async fn soft_budget_before_custom_hook() {
     );
     assert!(fake.steps().is_empty());
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"team_id":"team-1","soft_budget": -5}"#);
-    let failure = fake
+    let soft_fake = Fake::default();
+    let mut soft_data = request(r#"{"team_id":"team-1","soft_budget": -5}"#);
+    let failure = soft_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut soft_data,
             &route(&admin(), &principal(true), Some(&hook)),
         )
         .await
@@ -208,30 +217,42 @@ async fn soft_budget_before_custom_hook() {
             message: GENERATE_NOT_COROUTINE.to_owned(),
         }
     );
-    assert!(fake.mapped().is_empty());
+    assert!(soft_fake.mapped().is_empty());
     workspace.service.shutdown().await;
 }
 
 #[tokio::test]
 async fn hook_absent_async_sync_and_malformed_result() {
-    let workspace = hook_workspace().await;
+    let workspace = hook_workspace();
 
-    let fake = Fake::default().with_generation(generated("sk-absent"));
-    let mut data = request("{}");
-    normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .unwrap();
+    let absent_fake = Fake::default().with_generation(generated("sk-absent"));
+    let mut absent_data = request("{}");
+    normal(
+        &absent_fake,
+        &mut absent_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .unwrap();
 
     let sync = load(&workspace, "sync_hook").await;
-    let fake = Fake::default();
-    let mut data = request("{}");
-    let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&sync))
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.message, GENERATE_NOT_COROUTINE);
+    let sync_fake = Fake::default();
+    let mut sync_data = request("{}");
+    let sync_error = normal(
+        &sync_fake,
+        &mut sync_data,
+        &admin(),
+        &principal(true),
+        Some(&sync),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(sync_error.message, GENERATE_NOT_COROUTINE);
     assert_eq!(
-        fake.mapped()[0],
+        sync_fake.mapped()[0],
         CaughtFailure::Failure {
             class: "ValueError",
             message: GENERATE_NOT_COROUTINE.to_owned(),
@@ -239,19 +260,25 @@ async fn hook_absent_async_sync_and_malformed_result() {
     );
 
     let allow = load(&workspace, "allow_hook").await;
-    let fake = Fake::default().with_generation(generated("sk-allow"));
-    let mut data = request("{}");
-    normal(&fake, &mut data, &admin(), &principal(true), Some(&allow))
-        .await
-        .unwrap();
-    assert_eq!(fake.calls().len(), 1);
+    let allow_fake = Fake::default().with_generation(generated("sk-allow"));
+    let mut allow_data = request("{}");
+    normal(
+        &allow_fake,
+        &mut allow_data,
+        &admin(),
+        &principal(true),
+        Some(&allow),
+    )
+    .await
+    .unwrap();
+    assert_eq!(allow_fake.calls().len(), 1);
 
     let malformed = load(&workspace, "not_mapping").await;
-    let fake = Fake::default();
-    let mut data = request("{}");
-    let error = normal(
-        &fake,
-        &mut data,
+    let malformed_fake = Fake::default();
+    let mut malformed_data = request("{}");
+    let malformed_error = normal(
+        &malformed_fake,
+        &mut malformed_data,
         &admin(),
         &principal(true),
         Some(&malformed),
@@ -260,11 +287,11 @@ async fn hook_absent_async_sync_and_malformed_result() {
     .err()
     .unwrap();
     assert_eq!(
-        error.message,
+        malformed_error.message,
         "the custom key hook returned a value that is not a mapping"
     );
     assert_eq!(
-        fake.mapped()[0],
+        malformed_fake.mapped()[0],
         CaughtFailure::Failure {
             class: "Exception",
             message: "the custom key hook returned a value that is not a mapping".to_owned(),
@@ -272,11 +299,11 @@ async fn hook_absent_async_sync_and_malformed_result() {
     );
 
     let bad_message = load(&workspace, "bad_message").await;
-    let fake = Fake::default();
-    let mut data = request("{}");
-    let error = normal(
-        &fake,
-        &mut data,
+    let bad_message_fake = Fake::default();
+    let mut bad_message_data = request("{}");
+    let bad_message_error = normal(
+        &bad_message_fake,
+        &mut bad_message_data,
         &admin(),
         &principal(true),
         Some(&bad_message),
@@ -284,53 +311,65 @@ async fn hook_absent_async_sync_and_malformed_result() {
     .await
     .err()
     .unwrap();
-    assert_eq!(error.message, "message must be a string");
+    assert_eq!(bad_message_error.message, "message must be a string");
     workspace.service.shutdown().await;
 }
 
 #[tokio::test]
 async fn hook_decision_falsey_and_default_message() {
-    let workspace = hook_workspace().await;
+    let workspace = hook_workspace();
 
     let deny = load(&workspace, "deny_hook").await;
-    let fake = Fake::default();
-    let mut data = request("{}");
-    let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&deny))
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.message, DEFAULT_DENIAL);
-    let mapped = fake.mapped();
+    let deny_fake = Fake::default();
+    let mut deny_data = request("{}");
+    let deny_error = normal(
+        &deny_fake,
+        &mut deny_data,
+        &admin(),
+        &principal(true),
+        Some(&deny),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(deny_error.message, DEFAULT_DENIAL);
+    let mapped = deny_fake.mapped();
     let (status, detail) = http(&mapped[0]);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text(DEFAULT_DENIAL.to_owned()));
 
     let deny_custom = load(&workspace, "deny_custom").await;
-    let fake = Fake::default();
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let failure = fake
+    let custom_fake = Fake::default();
+    let mut custom_data = request(r#"{"team_id":"team-1"}"#);
+    let failure = custom_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut custom_data,
             &route(&admin(), &principal(true), Some(&deny_custom)),
         )
         .await
         .err()
         .unwrap();
-    let (status, detail) = http(&failure);
-    assert_eq!(status, 403);
-    assert_eq!(detail, &DetailValue::Text("no keys".to_owned()));
+    let (custom_status, custom_detail) = http(&failure);
+    assert_eq!(custom_status, 403);
+    assert_eq!(custom_detail, &DetailValue::Text("no keys".to_owned()));
 
     let bad = load(&workspace, "bad_decision").await;
-    let fake = Fake::default();
-    let mut data = request("{}");
-    let error = normal(&fake, &mut data, &admin(), &principal(true), Some(&bad))
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.message, "decision must be a boolean");
+    let bad_fake = Fake::default();
+    let mut bad_data = request("{}");
+    let bad_error = normal(
+        &bad_fake,
+        &mut bad_data,
+        &admin(),
+        &principal(true),
+        Some(&bad),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(bad_error.message, "decision must be a boolean");
     assert_eq!(
-        fake.mapped()[0],
+        bad_fake.mapped()[0],
         CaughtFailure::Failure {
             class: "Exception",
             message: "decision must be a boolean".to_owned(),
@@ -361,11 +400,11 @@ async fn allowed_routes_presence_before_passthrough() {
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Error(ALLOWED_ROUTES.to_owned()));
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"allowed_routes": null}"#);
-    let error = normal(
-        &fake,
-        &mut data,
+    let null_fake = Fake::default();
+    let mut null_data = request(r#"{"allowed_routes": null}"#);
+    let null_error = normal(
+        &null_fake,
+        &mut null_data,
         &caller(None, Some("caller")),
         &principal(false),
         None,
@@ -373,19 +412,25 @@ async fn allowed_routes_presence_before_passthrough() {
     .await
     .err()
     .unwrap();
-    assert_eq!(error.message, ALLOWED_ROUTES);
+    assert_eq!(null_error.message, ALLOWED_ROUTES);
 
-    let fake = Fake::default().with_generation(generated("sk-admin"));
-    let mut data = request(r#"{"allowed_routes":["/chat/completions"]}"#);
-    normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .unwrap();
+    let admin_fake = Fake::default().with_generation(generated("sk-admin"));
+    let mut admin_data = request(r#"{"allowed_routes":["/chat/completions"]}"#);
+    normal(
+        &admin_fake,
+        &mut admin_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .unwrap();
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"metadata":{"allowed_passthrough_routes":true}}"#);
-    let error = normal(
-        &fake,
-        &mut data,
+    let metadata_fake = Fake::default();
+    let mut metadata_data = request(r#"{"metadata":{"allowed_passthrough_routes":true}}"#);
+    let metadata_error = normal(
+        &metadata_fake,
+        &mut metadata_data,
         &caller(None, Some("caller")),
         &principal(false),
         None,
@@ -394,24 +439,24 @@ async fn allowed_routes_presence_before_passthrough() {
     .err()
     .unwrap();
     assert_eq!(
-        error.message,
+        metadata_error.message,
         "Only proxy admins can set `metadata.allowed_passthrough_routes` on a key."
     );
-    let passthrough = fake.mapped();
-    let (status, detail) = http(&passthrough[0]);
-    assert_eq!(status, 403);
+    let passthrough = metadata_fake.mapped();
+    let (passthrough_status, passthrough_detail) = http(&passthrough[0]);
+    assert_eq!(passthrough_status, 403);
     assert_eq!(
-        detail,
+        passthrough_detail,
         &DetailValue::Error(
             "Only proxy admins can set `metadata.allowed_passthrough_routes` on a key.".to_owned()
         )
     );
 
-    let fake = Fake::default();
-    let mut data = request(r#"{"allowed_passthrough_routes":["/v1/messages"]}"#);
-    let error = normal(
-        &fake,
-        &mut data,
+    let top_fake = Fake::default();
+    let mut top_data = request(r#"{"allowed_passthrough_routes":["/v1/messages"]}"#);
+    let top_error = normal(
+        &top_fake,
+        &mut top_data,
         &caller(None, Some("caller")),
         &principal(false),
         None,
@@ -420,10 +465,10 @@ async fn allowed_routes_presence_before_passthrough() {
     .err()
     .unwrap();
     assert_eq!(
-        error.message,
+        top_error.message,
         "Only proxy admins can set `allowed_passthrough_routes` on a key."
     );
-    assert!(fake.steps().is_empty());
+    assert!(top_fake.steps().is_empty());
 }
 
 #[tokio::test]
@@ -443,27 +488,33 @@ async fn nonadmin_owner_autoassign_warning() {
     assert_eq!(data.base.base.user_id, Some(Some("caller".to_owned())));
     assert!(logs.contents().contains("auto-assigning user_id"));
 
-    let logs = capture(Level::WARN);
-    let fake = Fake::default().with_generation(generated("sk-admin"));
-    let mut data = request(r#"{"models":["gpt-4"]}"#);
-    normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .unwrap();
-    assert_eq!(data.base.base.user_id, None);
-    assert!(!logs.0.contents().contains("auto-assigning user_id"));
-
-    let fake = Fake::default().with_generation(generated("sk-null"));
-    let mut data = request("{}");
+    let admin_logs = capture(Level::WARN);
+    let admin_fake = Fake::default().with_generation(generated("sk-admin"));
+    let mut admin_data = request(r#"{"models":["gpt-4"]}"#);
     normal(
-        &fake,
-        &mut data,
+        &admin_fake,
+        &mut admin_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(admin_data.base.base.user_id, None);
+    assert!(!admin_logs.0.contents().contains("auto-assigning user_id"));
+
+    let null_fake = Fake::default().with_generation(generated("sk-null"));
+    let mut null_data = request("{}");
+    normal(
+        &null_fake,
+        &mut null_data,
         &caller(None, None),
         &principal(false),
         None,
     )
     .await
     .unwrap();
-    assert_eq!(data.base.base.user_id, Some(None));
+    assert_eq!(null_data.base.base.user_id, Some(None));
 }
 
 #[tokio::test]
@@ -486,8 +537,8 @@ async fn writer_team_lookup_parent_span_and_debug_failure() {
     assert_eq!(lookups.len(), 1);
     assert_eq!(lookups[0].0, "team-1");
     assert!(matches!(
-        lookups[0].1,
-        Some(ParentOtelSpan::Json(JsonData::String(ref text))) if text == "span-1"
+        &lookups[0].1,
+        Some(ParentOtelSpan::Json(JsonData::String(text))) if text.as_str() == "span-1"
     ));
     assert!(
         logs.contents()
@@ -495,15 +546,21 @@ async fn writer_team_lookup_parent_span_and_debug_failure() {
     );
     assert!(logs.contents().contains("entered /key/generate"));
 
-    let fake = Fake::default()
+    let admin_fake = Fake::default()
         .failing_lookup()
         .with_generation(generated("sk-admin"));
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .unwrap();
-    assert_eq!(fake.steps(), vec!["team_lookup:team-1", "generate"]);
-    let calls = fake.calls();
+    let mut admin_data = request(r#"{"team_id":"team-1"}"#);
+    normal(
+        &admin_fake,
+        &mut admin_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(admin_fake.steps(), vec!["team_lookup:team-1", "generate"]);
+    let calls = admin_fake.calls();
     assert!(calls[0].team.is_none());
 }
 
@@ -518,26 +575,26 @@ async fn admin_missing_team_continues_nonadmin400() {
         .unwrap();
     assert_eq!(fake.steps(), vec!["team_lookup:team-1", "generate"]);
 
-    let fake = Fake::default()
+    let service_fake = Fake::default()
         .failing_lookup()
         .with_generation(generated("sk-service"));
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let response = fake
+    let mut service_data = request(r#"{"team_id":"team-1"}"#);
+    let response = service_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut service_data,
             &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap();
-    assert_eq!(fake.steps(), vec!["team_lookup:team-1", "generate"]);
+    assert_eq!(service_fake.steps(), vec!["team_lookup:team-1", "generate"]);
     assert!(response.response.key.is_some());
 
-    let fake = Fake::default().failing_lookup();
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let error = normal(
-        &fake,
-        &mut data,
+    let nonadmin_fake = Fake::default().failing_lookup();
+    let mut nonadmin_data = request(r#"{"team_id":"team-1"}"#);
+    let nonadmin_error = normal(
+        &nonadmin_fake,
+        &mut nonadmin_data,
         &caller(Some(UserRole::InternalUser), Some("member-1")),
         &principal(false),
         None,
@@ -546,7 +603,7 @@ async fn admin_missing_team_continues_nonadmin400() {
     .err()
     .unwrap();
     assert_eq!(
-        error.message,
+        nonadmin_error.message,
         "Team not found for team_id=team-1. Non-admin users cannot create keys for non-existent teams."
     );
 }
@@ -571,11 +628,11 @@ async fn normal_policy_then_team_then_project_limits() {
     );
     assert!(fake.calls()[0].team.is_some());
 
-    let fake = Fake::default().with_team(team(r#"{"team_id":"team-1"}"#));
-    let mut data = request(r#"{"team_id":"team-1","project_id":"proj-1"}"#);
-    let error = normal(
-        &fake,
-        &mut data,
+    let member_fake = Fake::default().with_team(team(r#"{"team_id":"team-1"}"#));
+    let mut member_data = request(r#"{"team_id":"team-1","project_id":"proj-1"}"#);
+    let member_error = normal(
+        &member_fake,
+        &mut member_data,
         &caller(Some(UserRole::InternalUser), Some("member-1")),
         &principal(false),
         None,
@@ -584,47 +641,58 @@ async fn normal_policy_then_team_then_project_limits() {
     .err()
     .unwrap();
     assert_eq!(
-        error.message,
+        member_error.message,
         "user member-1 is not a member of team team-1"
     );
-    assert_eq!(fake.steps(), vec!["team_lookup:team-1"]);
+    assert_eq!(member_fake.steps(), vec!["team_lookup:team-1"]);
 }
 
 #[tokio::test]
 async fn changed_by_forwarded_to_common_generation() {
-    let fake = Fake::default().with_generation(generated("sk-normal"));
-    let mut data = request("{}");
-    let settings = management_settings(None);
+    let normal_fake = Fake::default().with_generation(generated("sk-normal"));
+    let mut normal_data = request("{}");
+    let normal_settings = management_settings(None);
     generate_key(
-        &fake,
-        &mut data,
-        &route_with(&admin(), &principal(true), settings, Some("actor-1")),
+        &normal_fake,
+        &mut normal_data,
+        &route_with(&admin(), &principal(true), normal_settings, Some("actor-1")),
     )
     .await
     .unwrap();
-    assert_eq!(fake.calls()[0].changed_by.as_deref(), Some("actor-1"));
+    assert_eq!(
+        normal_fake.calls()[0].changed_by.as_deref(),
+        Some("actor-1")
+    );
 
-    let fake = Fake::default()
+    let service_fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service"));
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let settings = management_settings(None);
+    let mut service_data = request(r#"{"team_id":"team-1"}"#);
+    let service_settings = management_settings(None);
     generate_service_account_key(
-        &fake,
+        &service_fake,
         Some(&Teams { exists: true }),
-        &mut data,
-        &route_with(&admin(), &principal(true), settings, Some("actor-2")),
+        &mut service_data,
+        &route_with(
+            &admin(),
+            &principal(true),
+            service_settings,
+            Some("actor-2"),
+        ),
     )
     .await
     .unwrap();
-    assert_eq!(fake.calls()[0].changed_by.as_deref(), Some("actor-2"));
+    assert_eq!(
+        service_fake.calls()[0].changed_by.as_deref(),
+        Some("actor-2")
+    );
 
-    let fake = Fake::default().with_generation(generated("sk-none"));
-    let mut data = request("{}");
-    normal(&fake, &mut data, &admin(), &principal(true), None)
+    let none_fake = Fake::default().with_generation(generated("sk-none"));
+    let mut none_data = request("{}");
+    normal(&none_fake, &mut none_data, &admin(), &principal(true), None)
         .await
         .unwrap();
-    assert_eq!(fake.calls()[0].changed_by, None);
+    assert_eq!(none_fake.calls()[0].changed_by, None);
 }
 
 #[tokio::test]
@@ -643,34 +711,34 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
     assert_eq!(error.error_type, "internal_server_error");
     assert_eq!(fake.mapped(), vec![failure.clone()]);
 
-    let fake = Fake::default()
+    let service_fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .failing_generation(failure.clone());
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let caught = fake
+    let mut service_data = request(r#"{"team_id":"team-1"}"#);
+    let caught = service_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut service_data,
             &route(&admin(), &principal(true), None),
         )
         .await
         .err()
         .unwrap();
     assert_eq!(caught, failure);
-    assert!(fake.mapped().is_empty());
+    assert!(service_fake.mapped().is_empty());
 
     let http_failure = CaughtFailure::Http {
         status: 409,
         detail: DetailValue::Text("stored row conflict".to_owned()),
     };
-    let fake = Fake::default().failing_generation(http_failure.clone());
-    let mut data = request("{}");
-    let error = normal(&fake, &mut data, &admin(), &principal(true), None)
+    let http_fake = Fake::default().failing_generation(http_failure.clone());
+    let mut http_data = request("{}");
+    let http_error = normal(&http_fake, &mut http_data, &admin(), &principal(true), None)
         .await
         .err()
         .unwrap();
-    assert_eq!(error.message, "stored row conflict");
-    assert_eq!(fake.mapped(), vec![http_failure]);
+    assert_eq!(http_error.message, "stored row conflict");
+    assert_eq!(http_fake.mapped(), vec![http_failure]);
 }
 
 #[tokio::test]
@@ -722,20 +790,20 @@ async fn generated_raw_key_authenticates_stored_hash_only() {
         "sk-raw-secret"
     );
 
-    let fake = Fake::default()
+    let service_fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service-secret"));
-    let mut data = request(r#"{"team_id":"team-1"}"#);
-    let response = fake
+    let mut service_data = request(r#"{"team_id":"team-1"}"#);
+    let service_response = service_fake
         .service(
             Some(&Teams { exists: true }),
-            &mut data,
+            &mut service_data,
             &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap();
     assert_eq!(
-        response
+        service_response
             .response
             .key
             .as_ref()
@@ -757,15 +825,21 @@ async fn source_management_effects_once() {
     assert_eq!(fake.calls().len(), 1);
     assert!(fake.mapped().is_empty());
 
-    let fake = Fake::default().failing_generation(CaughtFailure::Failure {
+    let failing_fake = Fake::default().failing_generation(CaughtFailure::Failure {
         class: "RuntimeError",
         message: "generation failed".to_owned(),
     });
-    let mut data = request("{}");
-    normal(&fake, &mut data, &admin(), &principal(true), None)
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(fake.calls().len(), 1);
-    assert_eq!(fake.mapped().len(), 1);
+    let mut failing_data = request("{}");
+    normal(
+        &failing_fake,
+        &mut failing_data,
+        &admin(),
+        &principal(true),
+        None,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(failing_fake.calls().len(), 1);
+    assert_eq!(failing_fake.mapped().len(), 1);
 }

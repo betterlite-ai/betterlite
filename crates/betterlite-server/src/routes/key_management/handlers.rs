@@ -67,7 +67,7 @@ pub(super) async fn generate(
     };
     let data = match decode(&body) {
         Ok(data) => data,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
     let settings = route_settings(&state);
@@ -82,7 +82,7 @@ pub(super) async fn generate(
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let outcome = wrap(
+    let outcome = Box::pin(wrap(
         &call,
         if service {
             SERVICE_FUNCTION
@@ -90,11 +90,11 @@ pub(super) async fn generate(
             NORMAL_FUNCTION
         },
         run_flow(&call, data, changed_by.as_deref(), service),
-    )
+    ))
     .await;
     match outcome {
         Ok(json) => Json(json).into_response(),
-        Err(error) => render(error),
+        Err(error) => render(*error),
     }
 }
 
@@ -103,9 +103,9 @@ async fn wrap<'call, Handler>(
     call: &'call Call<'call>,
     function_name: &'call str,
     handler: Handler,
-) -> Result<JsonData, RouteError>
+) -> Result<JsonData, Box<RouteError>>
 where
-    Handler: Future<Output = Result<JsonData, ManagementFailure<RouteError>>> + Send + 'call,
+    Handler: Future<Output = Result<JsonData, Box<ManagementFailure<RouteError>>>> + Send + 'call,
 {
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
@@ -122,9 +122,10 @@ where
     management_endpoint_wrapper::<JsonData, RouteError, _, NoEffects, NoEffects, NoEffects>(
         management_call,
         deps,
-        handler,
+        async move { handler.await.map_err(|failure| *failure) },
     )
     .await
+    .map_err(Box::new)
 }
 
 async fn run_flow(
@@ -132,10 +133,10 @@ async fn run_flow(
     mut data: GenerateKeyRequest,
     changed_by: Option<&str>,
     service: bool,
-) -> Result<JsonData, ManagementFailure<RouteError>> {
+) -> Result<JsonData, Box<ManagementFailure<RouteError>>> {
     let effects = ProductionEffects::new(call.state, call.auth, call.principal, call.tasks);
-    let caller =
-        key_caller(call.auth).map_err(|error| failure(call, service, error.to_string()))?;
+    let caller = key_caller(call.auth)
+        .map_err(|error| Box::new(failure(call, service, error.to_string())))?;
     let route = RouteCall {
         caller: &caller,
         principal: call.principal,
@@ -149,16 +150,16 @@ async fn run_flow(
             .map(|repository| -> &dyn TeamDirectory { repository });
         generate_service_account_key(&effects, teams, &mut data, &route)
             .await
-            .map_err(|error| management_failure(RouteError::Service(error)))?
+            .map_err(|error| Box::new(management_failure(RouteError::Service(error))))?
     } else {
         generate_key(&effects, &mut data, &route)
             .await
-            .map_err(|proxy| management_failure(RouteError::Normal(*proxy)))?
+            .map_err(|proxy| Box::new(management_failure(RouteError::Normal(*proxy))))?
     };
     response
         .project()
         .map(|projection| JsonData::Object(projection.resolved))
-        .map_err(|error| failure(call, service, error.to_string()))
+        .map_err(|error| Box::new(failure(call, service, error.to_string())))
 }
 
 fn route_settings(state: &KeyManagementState) -> KeyManagementSettings<'_> {
@@ -185,18 +186,21 @@ fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure
         RouteError::Service(exception_failure(message))
     } else {
         RouteError::Normal(caught_proxy(
-            &*call.state.server,
-            exception_failure(message),
+            &call.state.server,
+            &exception_failure(message),
         ))
     };
     management_failure(error)
 }
 
-fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Response> {
+fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Box<Response>> {
     decode_key_request(body)
         .and_then(|value| GenerateKeyRequest::read(&value))
         .map_err(|error| {
-            ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response()
+            Box::new(
+                ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+                    .into_response(),
+            )
         })
 }
 

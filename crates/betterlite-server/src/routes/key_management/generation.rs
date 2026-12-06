@@ -137,10 +137,10 @@ fn stored_cipher(effects: &ProductionEffects<'_>) -> StoredCipher<OsNonces, Trac
     }
 }
 
-fn model_repository<'graph>(
-    prisma: PrismaClient<'graph>,
+fn model_repository(
+    prisma: PrismaClient<'_>,
     cipher: StoredCipher<OsNonces, TracingDiagnostics>,
-) -> ModelRepository<'graph> {
+) -> ModelRepository<'_> {
     ModelRepository::new(
         Some(prisma),
         redis_config_change_publisher(None),

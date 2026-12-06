@@ -33,7 +33,7 @@ pub(super) fn management_failure(error: RouteError) -> ManagementFailure<RouteEr
     }
 }
 
-pub(super) fn exception_failure(message: String) -> CaughtFailure {
+pub(super) const fn exception_failure(message: String) -> CaughtFailure {
     CaughtFailure::Failure {
         class: "Exception",
         message,
@@ -106,8 +106,8 @@ pub(super) fn internal_response() -> Response {
 }
 
 // B2400's handle_exception_on_proxy, which the normal route calls for every failure it catches.
-pub(super) fn caught_proxy(state: &ServerState, failure: CaughtFailure) -> ProxyException {
-    let exception = match &failure {
+pub(super) fn caught_proxy(state: &ServerState, failure: &CaughtFailure) -> ProxyException {
+    let exception = match failure {
         CaughtFailure::Http { status, detail } => CaughtException::Http(HttpFailure {
             status_code: *status,
             detail: detail.text().to_owned(),
@@ -115,7 +115,7 @@ pub(super) fn caught_proxy(state: &ServerState, failure: CaughtFailure) -> Proxy
         CaughtFailure::Proxy(proxy) => CaughtException::Proxy(proxy.as_ref().clone()),
         CaughtFailure::Failure { class, message } => CaughtException::Failure(FailureFacts {
             message,
-            exception_type: *class,
+            exception_type: class,
             status_code: None,
             param: None,
             database_error: None,

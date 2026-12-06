@@ -124,7 +124,7 @@ struct HookWorkspace {
     service: PythonHooks,
 }
 
-async fn hook_workspace() -> HookWorkspace {
+fn hook_workspace() -> HookWorkspace {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("b055_hooks.py"), HOOKS).unwrap();
     let config = directory.path().join("config.yaml");
@@ -144,11 +144,19 @@ async fn load(workspace: &HookWorkspace, name: &str) -> LoadedHook {
         .unwrap()
 }
 
+// pydantic's fields_set tells an absent user_id from an explicit null, which Option<Option<T>> cannot name
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Supplied<T> {
+    Absent,
+    Null,
+    Value(T),
+}
+
 #[derive(Clone, Debug)]
 struct GeneratedCall {
     team: Option<LiteLLMTeamTableCachedObj>,
     changed_by: Option<String>,
-    user_id: Option<Option<String>>,
+    user_id: Supplied<String>,
 }
 
 struct Fake {
@@ -197,10 +205,11 @@ impl Fake {
 
     fn limit_result(&self, step: String) -> Result<(), CaughtFailure> {
         self.record(step);
-        match self.limit_failure.lock().unwrap().take() {
-            Some(failure) => Err(failure),
-            None => Ok(()),
-        }
+        self.limit_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map_or(Ok(()), Err)
     }
 
     fn failing_team_limits(self, failure: CaughtFailure) -> Self {
@@ -232,6 +241,15 @@ impl Fake {
 
     fn calls(&self) -> Vec<GeneratedCall> {
         self.generated_with.lock().unwrap().clone()
+    }
+
+    async fn service(
+        &self,
+        teams: Option<&dyn TeamDirectory>,
+        data: &mut GenerateKeyRequest,
+        route: &RouteCall<'_, '_>,
+    ) -> Result<GenerateKeyResponse, CaughtFailure> {
+        generate_service_account_key(self, teams, data, route).await
     }
 }
 
@@ -267,8 +285,8 @@ impl KeyManagementEffects for Fake {
         if team.is_some() {
             self.limit_result("team_limits".to_owned())?;
         }
-        if let Some(project_id) = project_id {
-            self.limit_result(format!("project_limits:{project_id}"))?;
+        if let Some(requested_project) = project_id {
+            self.limit_result(format!("project_limits:{requested_project}"))?;
         }
         Ok(())
     }
@@ -283,7 +301,11 @@ impl KeyManagementEffects for Fake {
         self.generated_with.lock().unwrap().push(GeneratedCall {
             team: team.cloned(),
             changed_by: changed_by.map(str::to_owned),
-            user_id: data.base.base.user_id.clone(),
+            user_id: match data.base.base.user_id.clone() {
+                None => Supplied::Absent,
+                Some(None) => Supplied::Null,
+                Some(Some(owner)) => Supplied::Value(owner),
+            },
         });
         self.generation
             .lock()
@@ -395,21 +417,15 @@ async fn normal(
     generate_key(fake, data, &route(caller, principal, hook)).await
 }
 
-impl Fake {
-    async fn service(
-        &self,
-        teams: Option<&dyn TeamDirectory>,
-        data: &mut GenerateKeyRequest,
-        route: &RouteCall<'_, '_>,
-    ) -> Result<GenerateKeyResponse, CaughtFailure> {
-        generate_service_account_key(self, teams, data, route).await
-    }
-}
-
 fn http(failure: &CaughtFailure) -> (u16, &DetailValue) {
     match failure {
         CaughtFailure::Http { status, detail } => (*status, detail),
-        other => panic!("expected an HTTPException, got {other:?}"),
+        CaughtFailure::Proxy(proxy) => {
+            panic!("expected an HTTPException, got a proxy exception: {proxy:?}")
+        }
+        CaughtFailure::Failure { class, message } => {
+            panic!("expected an HTTPException, got {class}: {message}")
+        }
     }
 }
 

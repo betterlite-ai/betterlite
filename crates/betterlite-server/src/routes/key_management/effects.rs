@@ -193,13 +193,13 @@ impl KeyManagementEffects for ProductionEffects<'_> {
     ) -> Result<(), CaughtFailure> {
         let reads = self.limit_reads()?;
         let request = KeyLimitRequest::from(data);
-        if let Some(team) = team {
-            check_team_key_limits(team, &request, &reads)
+        if let Some(found_team) = team {
+            check_team_key_limits(found_team, &request, &reads)
                 .await
                 .map_err(|error| CaughtFailure::from(KeyCreateError::from(error)))?;
         }
-        if let Some(project_id) = project_id {
-            check_project_key_limits(project_id, &request, &reads)
+        if let Some(requested_project) = project_id {
+            check_project_key_limits(requested_project, &request, &reads)
                 .await
                 .map_err(|error| CaughtFailure::from(KeyCreateError::from(error)))?;
         }
@@ -216,7 +216,7 @@ impl KeyManagementEffects for ProductionEffects<'_> {
     }
 
     fn handle_exception(&self, failure: CaughtFailure) -> ProxyException {
-        caught_proxy(self.state, failure)
+        caught_proxy(self.state, &failure)
     }
 }
 
