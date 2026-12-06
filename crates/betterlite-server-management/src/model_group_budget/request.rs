@@ -31,7 +31,7 @@ pub struct AccessGroupBudgetRequest {
 impl AccessGroupBudgetRequest {
     // model_dump(exclude_none=True) is empty exactly when every field is absent or null
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         let no_id = self.budget_id.is_none();
         let no_money = self.max_budget.is_none() && self.soft_budget.is_none();
         no_id && no_money && self.budget_duration.is_none()

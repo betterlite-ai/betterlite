@@ -33,7 +33,7 @@ pub struct BudgetActor<'context> {
 
 impl BudgetActor<'_> {
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &str {
         match self.user_id {
             Some(user_id) => user_id,
             None => self.admin_name,
