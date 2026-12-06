@@ -68,17 +68,14 @@ fn config_with_database() -> Config {
     .expect("the test config loads")
 }
 
-async fn database() -> (PostgresFixture, Pool) {
+async fn database_with(statements: Vec<String>) -> (PostgresFixture, Pool) {
     let url = Environment::parse_from(["master-database-auth-tests"])
         .url
         .map(SecretString::from);
-    let fixture = PostgresFixture::provision_with_statements(
-        url.as_ref(),
-        vec![BASELINE.to_owned(), SCHEMA.to_owned()],
-    )
-    .resolve()
-    .await
-    .expect("the fixture provisions");
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("the fixture provisions");
     let config = fixture
         .options
         .url
@@ -90,6 +87,10 @@ async fn database() -> (PostgresFixture, Pool) {
         .build()
         .expect("the test pool builds");
     (fixture, pool)
+}
+
+async fn database() -> (PostgresFixture, Pool) {
+    database_with(vec![BASELINE.to_owned(), SCHEMA.to_owned()]).await
 }
 
 #[test]
@@ -143,6 +144,26 @@ async fn missing_pool_surfaces_a_connect_failure() {
         failure,
         AuthFailure::Database(fault) if fault.error_type == ErrorType::Connect
     ));
+}
+
+#[tokio::test]
+async fn a_failed_query_is_a_driver_failure() {
+    let (fixture, pool) = database_with(vec![BASELINE.to_owned()]).await;
+    let resolver = DatabaseResolver {
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+    };
+    let failure = resolver
+        .resolve(&hash_token("sk-alice-token"))
+        .await
+        .expect_err("the combined query fails without its columns");
+    assert!(matches!(
+        failure,
+        AuthFailure::Database(fault) if fault.error_type == ErrorType::RawQuery
+    ));
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
 }
 
 #[tokio::test]
