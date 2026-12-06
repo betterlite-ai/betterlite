@@ -1,0 +1,35 @@
+kind: http_scenario
+name: normal-and-service-success
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+env: {}
+setup:
+  teams:
+    - team_id: team-a
+      team_alias: Team A
+steps:
+  - name: normal-generate-for-a-team
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+        key_alias: normal-key
+    compare: {ignore: []}
+  - name: service-account-generate-for-a-team
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+        key_alias: service-key
+    compare: {ignore: []}

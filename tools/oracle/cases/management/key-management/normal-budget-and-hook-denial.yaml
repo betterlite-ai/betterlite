@@ -1,0 +1,50 @@
+kind: http_scenario
+name: normal-budget-and-hook-denial
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+env: {}
+steps:
+  - name: negative-max-budget
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        max_budget: -1
+    compare: {ignore: []}
+  - name: negative-soft-budget
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        soft_budget: -0.5
+    compare: {ignore: []}
+  - name: zero-max-budget-is-valid
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        max_budget: 0
+        key_alias: zero-budget-key
+    compare: {ignore: []}
+  - name: no-hook-configured-allows-generation
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        key_alias: no-hook-key
+    compare: {ignore: []}
