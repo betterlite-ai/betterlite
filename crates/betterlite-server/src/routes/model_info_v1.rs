@@ -8,7 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Extension, Json};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
 use betterlite_server_management::model_info_v1::pipeline::{
@@ -101,7 +101,7 @@ async fn answer(
     by_id(effects::loaded(), row, model_id, &request, world).await
 }
 
-fn detail_body(detail: Json) -> JsonObject {
+fn detail_body(detail: JsonValue) -> JsonObject {
     let mut body = JsonObject::new();
     body.insert("detail".to_owned(), detail);
     body
