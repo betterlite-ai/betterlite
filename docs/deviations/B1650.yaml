@@ -1,0 +1,6 @@
+task: B1650
+deviations:
+  - what: Nonfinite or Decimal-unrepresentable adjustment amounts return HTTP 400 with a {"detail": "<message>"} body before persistence, rather than accepting a float that can later fail serialization or store invalid money.
+    why: Costs and margins must remain finite checked Decimal values under the repository money rule.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L419-L460
+kept_bugs: []
