@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{FunctionCall, ToolCall};
 use indexmap::IndexMap;
