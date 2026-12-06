@@ -7,5 +7,4 @@ pub mod postgres;
 pub mod revoke;
 pub mod session_kind;
 
-#[cfg(test)]
 mod tests;

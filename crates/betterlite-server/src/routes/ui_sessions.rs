@@ -12,7 +12,6 @@ mod error;
 mod flow;
 mod state;
 
-#[cfg(test)]
 mod tests;
 
 pub(crate) const PASSWORD_CHANGE_PATH: &str = "/user/password/change";

@@ -63,11 +63,11 @@ class Runner(Protocol):
 
 
 def caller_auth(caller: Caller) -> UserAPIKeyAuth:
-    return UserAPIKeyAuth.model_construct(
+    return UserAPIKeyAuth.model_construct(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
         user_id=caller["user_id"],
         team_id=caller["team_id"],
         token=caller["token"],
-        metadata=caller["metadata"],
+        metadata=caller["metadata"],  # type: ignore[arg-type]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
     )
 
 

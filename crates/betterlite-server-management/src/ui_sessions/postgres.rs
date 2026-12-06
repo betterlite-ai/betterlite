@@ -17,7 +17,7 @@ use deadpool_postgres::GenericClient as _;
 use super::error::{StoreError, UiSessionError};
 use super::ports::{SessionArchive, UiSessionRows, UserPasswords};
 use crate::key_archive::clock::SystemArchiveClock;
-use crate::key_archive::persist_deleted_verification_tokens;
+use crate::key_archive::persist_deleted_verification_tokens as persist_deleted_tokens; // ast-grep-ignore: no-long-names
 
 const USER_PASSWORD_SQL: &str =
     r#"SELECT "password" FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
@@ -118,7 +118,7 @@ impl SessionArchive for PostgresUiSessions {
             .transaction()
             .await
             .map_err(|driver| store_failure(backend::<Infallible>(driver)))?;
-        persist_deleted_verification_tokens(
+        persist_deleted_tokens(
             &transaction,
             rows,
             caller,

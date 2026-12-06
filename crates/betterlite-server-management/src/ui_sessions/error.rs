@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::fmt;
 
 use betterlite_db::database_availability::projection::ServiceUnavailable;
 use betterlite_logging::private_json::error::PrivateJsonError;
@@ -8,16 +7,21 @@ use crate::password_policy::error::PasswordError;
 use crate::proxy_request_contracts::ContractError;
 
 // A store failure keeps the classification B731 answers with, without tying the caller to the driver type.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct StoreError {
     outage: bool,
     unavailable: Option<ServiceUnavailable>,
     message: String,
+    #[source]
     source: Option<Box<dyn Error + Send + Sync>>,
 }
 
 impl StoreError {
-    pub fn new(error: impl Error + Send + Sync + 'static, outage: bool) -> Self {
+    pub fn new<E>(error: E, outage: bool) -> Self
+    where
+        E: Error + Send + Sync + 'static,
+    {
         Self {
             outage,
             unavailable: None,
@@ -39,20 +43,6 @@ impl StoreError {
     pub fn with_unavailable(mut self, unavailable: ServiceUnavailable) -> Self {
         self.unavailable = Some(unavailable);
         self
-    }
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl Error for StoreError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source
-            .as_ref()
-            .map(|source| source.as_ref() as &(dyn Error + 'static))
     }
 }
 
@@ -124,40 +114,25 @@ impl UiSessionError {
     // B731's 503 projection travels with the outage classification, so the route need not re-derive it.
     #[must_use]
     pub fn unavailable(&self) -> Option<&ServiceUnavailable> {
-        match self {
-            Self::Store(error) => error.unavailable.as_ref(),
-            Self::DatabaseNotConnected
-            | Self::NotPasswordSession
-            | Self::NotUiSession
-            | Self::MissingIdentity
-            | Self::MissingPassword
-            | Self::WrongCurrentPassword
-            | Self::SamePassword
-            | Self::InvalidMetadata
-            | Self::Password(_)
-            | Self::Body(_)
-            | Self::Fields(_)
-            | Self::Caller(_) => None,
+        if let Self::Store(error) = self {
+            return error.unavailable.as_ref();
         }
+        None
     }
 
     // The HTTPException(detail={"error": message}) branch: every explicit condition names itself.
     #[must_use]
     pub fn detail_error(&self) -> Option<String> {
-        match self {
+        let named = matches!(
+            self,
             Self::DatabaseNotConnected
-            | Self::NotPasswordSession
-            | Self::NotUiSession
-            | Self::MissingIdentity
-            | Self::MissingPassword
-            | Self::WrongCurrentPassword
-            | Self::SamePassword => Some(self.to_string()),
-            Self::InvalidMetadata
-            | Self::Password(_)
-            | Self::Body(_)
-            | Self::Fields(_)
-            | Self::Store(_)
-            | Self::Caller(_) => None,
-        }
+                | Self::NotPasswordSession
+                | Self::NotUiSession
+                | Self::MissingIdentity
+                | Self::MissingPassword
+                | Self::WrongCurrentPassword
+                | Self::SamePassword
+        );
+        named.then(|| self.to_string())
     }
 }
