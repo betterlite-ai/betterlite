@@ -120,7 +120,8 @@ def proxy_answer(error: ProxyException, metadata: JsonValue) -> Answer:
         "param": str(error.param),
         "code": str(error.code),
     }
-    body: JsonValue = JSON.validate_python({"error": fields})
+    encoded: JsonValue = JSON.validate_python(fields)
+    body: JsonValue = {"error": encoded}
     return {"status": int(error.code), "body": body, "metadata": metadata}
 
 
