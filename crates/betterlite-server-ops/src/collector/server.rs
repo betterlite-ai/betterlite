@@ -131,9 +131,10 @@ impl SpendEventConsumer {
     {
         let mut shutdown = pin!(stop);
         loop {
-            let outcome = select(pin!(listener.accept()), shutdown.as_mut()).await;
-            let Either::Left((accepted, _shutdown)) = outcome else {
-                break;
+            let Either::Left((accepted, _shutdown)) =
+                select(pin!(listener.accept()), shutdown.as_mut()).await
+            else {
+                return;
             };
             match accepted {
                 Ok(connection) => self.spawn_accepted(connection, connections),
