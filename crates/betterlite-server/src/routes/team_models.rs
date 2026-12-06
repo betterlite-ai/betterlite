@@ -23,7 +23,6 @@ use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
 use betterlite_server_management::team_models::service::{team_model_add, team_model_delete};
 use betterlite_server_management::team_models::store::{PostgresTeamModels, TeamModelStore};
-use chrono::Utc;
 use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
@@ -124,14 +123,11 @@ async fn run(
     // B734 does not install an AuthInvalidation in ServerState yet; docs/deviations/B814.yaml records it
     let cache = UnwiredTeamCache;
     management_endpoint_wrapper(call, deps, async move {
-        let now = Utc::now();
         let database = store.as_ref().map(|found| found as &dyn TeamModelStore);
         let result = match operation {
-            Operation::Add => {
-                team_model_add(database, access, &cache, &caller, &request, now).await
-            }
+            Operation::Add => team_model_add(database, access, &cache, &caller, &request).await,
             Operation::Delete => {
-                team_model_delete(database, access, &cache, &caller, &request, now).await
+                team_model_delete(database, access, &cache, &caller, &request).await
             }
         };
         result.map_err(|error| {

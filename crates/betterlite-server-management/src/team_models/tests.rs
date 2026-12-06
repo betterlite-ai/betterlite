@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_db::team_repository::decoder::TeamRecord;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 
 use crate::team_models::error::TeamModelsError;
 use crate::team_models::request::TeamModelsRequest;
@@ -15,10 +15,6 @@ use self::support::{FakeCache, FakeRow, FakeStore, access, caller, plain_user, p
 
 mod postgres;
 mod support;
-
-fn now() -> DateTime<Utc> {
-    Utc::now()
-}
 
 fn request(models: &[&str]) -> TeamModelsRequest {
     TeamModelsRequest {
@@ -43,7 +39,6 @@ async fn append(
         cache,
         caller,
         &request(extra),
-        now(),
     )
     .await
     .unwrap();
@@ -61,7 +56,6 @@ async fn database_then_target_then_scope() {
         &cache,
         &denied,
         &request(&["gpt-4"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -76,7 +70,6 @@ async fn database_then_target_then_scope() {
         &cache,
         &denied,
         &request(&["gpt-4"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -94,7 +87,6 @@ async fn database_then_target_then_scope() {
         &cache,
         &denied,
         &request(&["gpt-4"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -197,7 +189,6 @@ async fn admin_roles_can_modify() {
         &cache,
         &org_admin,
         &request(&["gpt-4"]),
-        now(),
     )
     .await
     .unwrap();
@@ -214,7 +205,6 @@ async fn cache_failure_after_write() {
         &cache,
         &proxy_admin(),
         &request(&["b"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -231,7 +221,6 @@ async fn cache_failure_after_write() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -249,7 +238,6 @@ async fn delete_all_occurrences() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap();
@@ -270,7 +258,6 @@ async fn delete_last_grant() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap();
@@ -293,7 +280,6 @@ async fn delete_preserves_remaining_order_and_duplicates() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap();
@@ -309,7 +295,6 @@ async fn missing_team_on_delete_is_not_found() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap_err();
@@ -320,16 +305,9 @@ async fn missing_team_on_delete_is_not_found() {
 async fn access_lookup_without_a_lookup_is_internal() {
     let store = FakeStore::with_models("team-1", Some(strings(&["a"])));
     let cache = FakeCache::working();
-    let error = team_model_add(
-        Some(&store),
-        None,
-        &cache,
-        &proxy_admin(),
-        &request(&["b"]),
-        now(),
-    )
-    .await
-    .unwrap_err();
+    let error = team_model_add(Some(&store), None, &cache, &proxy_admin(), &request(&["b"]))
+        .await
+        .unwrap_err();
     assert!(matches!(error, TeamModelsError::AccessLookup));
 }
 
@@ -377,8 +355,8 @@ fn detail_names_only_the_declared_failures() {
     assert!(TeamModelsError::AccessLookup.detail().is_none());
 }
 
-struct NoWrite<'a> {
-    inner: &'a FakeStore,
+struct NoWrite<'store> {
+    inner: &'store FakeStore,
 }
 
 #[async_trait]
@@ -415,7 +393,6 @@ async fn a_missing_delete_write_is_not_found() {
         &cache,
         &proxy_admin(),
         &request(&["a"]),
-        now(),
     )
     .await
     .unwrap_err();

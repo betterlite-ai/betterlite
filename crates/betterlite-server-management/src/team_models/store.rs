@@ -95,21 +95,18 @@ impl TeamModelStore for PostgresTeamModels<'_> {
     ) -> Result<Option<TeamRecord>, TeamModelStoreError> {
         let client = self.store.session().await?;
         let stamp = now.naive_utc().format("%Y-%m-%dT%H:%M:%S%.f").to_string();
-        let written = match models {
-            Some(models) => {
-                let parameters: [&(dyn ToSql + Sync); 3] = [&team_id, &models, &stamp];
-                client
-                    .execute(WRITE_MODELS_SQL, &parameters)
-                    .await
-                    .map_err(backend)?
-            }
-            None => {
-                let parameters: [&(dyn ToSql + Sync); 2] = [&team_id, &stamp];
-                client
-                    .execute(TOUCH_SQL, &parameters)
-                    .await
-                    .map_err(backend)?
-            }
+        let written = if let Some(list) = models {
+            let parameters: [&(dyn ToSql + Sync); 3] = [&team_id, &list, &stamp];
+            client
+                .execute(WRITE_MODELS_SQL, &parameters)
+                .await
+                .map_err(backend)?
+        } else {
+            let parameters: [&(dyn ToSql + Sync); 2] = [&team_id, &stamp];
+            client
+                .execute(TOUCH_SQL, &parameters)
+                .await
+                .map_err(backend)?
         };
         if written == 0_u64 {
             return Ok(None);

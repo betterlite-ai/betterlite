@@ -9,7 +9,6 @@ use betterlite_server_management::team_models::error::TeamModelsError;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
 use betterlite_server_management::team_models::service::{team_model_add, team_model_delete};
 use betterlite_server_management::team_models::store::TeamModelStore;
-use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::support::{FakeCache, FakeStore, access};
@@ -39,25 +38,9 @@ async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
         models: call.request.models.clone(),
     };
     let result = if delete {
-        team_model_delete(
-            database,
-            Some(&access),
-            &cache,
-            &team_caller,
-            &request,
-            Utc::now(),
-        )
-        .await
+        team_model_delete(database, Some(&access), &cache, &team_caller, &request).await
     } else {
-        team_model_add(
-            database,
-            Some(&access),
-            &cache,
-            &team_caller,
-            &request,
-            Utc::now(),
-        )
-        .await
+        team_model_add(database, Some(&access), &cache, &team_caller, &request).await
     };
     let (ok, status, error) = outcome(result);
     Ok(json!({

@@ -123,7 +123,7 @@ async fn concurrent_appends() {
     left.unwrap();
     right.unwrap();
     let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").unwrap();
+    let found = stored_models(&client, "team-1").await.unwrap();
     assert_eq!(sorted(found), strings(&["alpha", "beta", "existing"]));
     drop(client);
     close(fixture, pool).await;
@@ -159,7 +159,6 @@ async fn writer_refresh_relations() {
         &cache,
         &proxy_admin(),
         &super::request(&["b"]),
-        super::now(),
     )
     .await
     .unwrap();
@@ -195,8 +194,8 @@ enum Script {
     RaceAppend,
 }
 
-struct ScriptedStore<'a> {
-    inner: &'a PostgresTeamModels<'a>,
+struct ScriptedStore<'store> {
+    inner: &'store PostgresTeamModels<'store>,
     script: Script,
     raced: Mutex<bool>,
 }
@@ -262,13 +261,12 @@ async fn append_partial_write() {
         &cache,
         &proxy_admin(),
         &super::request(&["new"]),
-        super::now(),
     )
     .await
     .unwrap_err();
     assert!(matches!(error, TeamModelsError::TeamNotFound { .. }));
     let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").unwrap();
+    let found = stored_models(&client, "team-1").await.unwrap();
     assert_eq!(sorted(found), strings(&["existing", "new"]));
     drop(client);
     assert!(cache.seen().is_none());
@@ -295,13 +293,12 @@ async fn delete_snapshot_race() {
         &cache,
         &proxy_admin(),
         &super::request(&["a"]),
-        super::now(),
     )
     .await
     .unwrap();
     assert!(team.fields.base.models.is_empty());
     let client = pool.get().await.unwrap();
-    let found = stored_models(&client, "team-1").unwrap();
+    let found = stored_models(&client, "team-1").await.unwrap();
     assert!(found.is_empty());
     assert!(!found.contains(&String::from("late")));
     drop(client);
@@ -323,14 +320,13 @@ async fn delete_all_occurrences() {
         &cache,
         &proxy_admin(),
         &super::request(&["a"]),
-        super::now(),
     )
     .await
     .unwrap();
     assert_eq!(team.fields.base.models, strings(&["b", "c"]));
     let client = pool.get().await.unwrap();
     assert_eq!(
-        stored_models(&client, "team-1").unwrap(),
+        stored_models(&client, "team-1").await.unwrap(),
         strings(&["b", "c"])
     );
     drop(client);
@@ -352,14 +348,13 @@ async fn delete_last_grant() {
         &cache,
         &proxy_admin(),
         &super::request(&["a"]),
-        super::now(),
     )
     .await
     .unwrap();
     assert!(team.fields.base.models.is_empty());
     let client = pool.get().await.unwrap();
     assert_eq!(
-        stored_models(&client, "team-1").unwrap(),
+        stored_models(&client, "team-1").await.unwrap(),
         Vec::<String>::new()
     );
     drop(client);

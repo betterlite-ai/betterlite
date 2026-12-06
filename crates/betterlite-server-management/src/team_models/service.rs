@@ -16,14 +16,20 @@ pub async fn team_model_add(
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
     request: &TeamModelsRequest,
-    now: DateTime<Utc>,
 ) -> Result<LiteLLMTeamTable, TeamModelsError> {
     let Some(database) = store else {
         return Err(TeamModelsError::NoDatabase);
     };
     let team = load_team(database, &request.team_id).await?;
     authorize(access, caller, &team).await?;
-    append_team_models(database, cache, &request.team_id, &request.models, now).await
+    append_team_models(
+        database,
+        cache,
+        &request.team_id,
+        &request.models,
+        Utc::now(),
+    )
+    .await
 }
 
 // The service BYOK writers call once the caller is already allowed to write the team.
@@ -48,7 +54,6 @@ pub async fn team_model_delete(
     cache: &dyn TeamObjectCache,
     caller: &TeamCaller,
     request: &TeamModelsRequest,
-    now: DateTime<Utc>,
 ) -> Result<LiteLLMTeamTable, TeamModelsError> {
     let Some(database) = store else {
         return Err(TeamModelsError::NoDatabase);
@@ -63,7 +68,7 @@ pub async fn team_model_delete(
     }
     let row = reread_written(
         database
-            .write(&request.team_id, Some(remaining.as_slice()), now)
+            .write(&request.team_id, Some(remaining.as_slice()), Utc::now())
             .await?,
         &request.team_id,
     )?;
