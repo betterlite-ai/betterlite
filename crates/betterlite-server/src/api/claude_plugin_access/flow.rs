@@ -22,10 +22,7 @@ pub(super) async fn marketplace(
     State(state): State<Arc<ClaudePluginAccessState>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let query = match wire::decode(raw_query.as_deref()) {
-        Ok(query) => query,
-        Err(error) => return error.into_response(),
-    };
+    let query = wire::decode(raw_query.as_deref());
     match market(state.as_ref(), &query).await {
         Ok(result) => {
             for skipped in &result.skipped {
