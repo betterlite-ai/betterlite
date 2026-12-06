@@ -277,12 +277,12 @@ async fn logout_stage_failures(world: &World) {
         eviction: Some(&world.eviction),
     };
     world.harness.exec(INSERT_FAILURE, &[&"archive"]).await;
-    assert!(logout(&closing, &caller).await.is_err());
+    logout(&closing, &caller).await.unwrap_err();
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
     world.harness.exec(INSERT_FAILURE, &[&"delete"]).await;
-    assert!(logout(&closing, &caller).await.is_err());
+    logout(&closing, &caller).await.unwrap_err();
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
@@ -313,7 +313,7 @@ async fn logout_cache_failure(world: &World) {
         archive: Some(&world.sessions),
         eviction: Some(&failing_cache),
     };
-    assert!(logout(&failing, &caller).await.is_err());
+    logout(&failing, &caller).await.unwrap_err();
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 6);
     assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout3"));
 }

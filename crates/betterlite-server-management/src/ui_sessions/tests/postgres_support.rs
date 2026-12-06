@@ -1,5 +1,6 @@
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
+use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::types::ToSql;
@@ -98,6 +99,12 @@ pub(super) const RENAME_SESSIONS_AWAY: &str =
 pub(super) const RENAME_SESSIONS_BACK: &str =
     r#"ALTER TABLE "LiteLLM_VerificationToken_away" RENAME TO "LiteLLM_VerificationToken""#;
 
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
 pub(super) struct PostgresHarness {
     pub fixture: PostgresFixture,
     pub pool: Pool,
@@ -105,8 +112,8 @@ pub(super) struct PostgresHarness {
 
 impl PostgresHarness {
     pub(super) async fn open() -> Self {
-        let url = std::env::var("POSTGRES_TEST_URL")
-            .ok()
+        let url = Environment::parse_from(["b789-ui-sessions-tests"])
+            .url
             .filter(|url| !url.is_empty())
             .map(SecretString::from);
         let mut task = PostgresFixture::provision_with_statements(
