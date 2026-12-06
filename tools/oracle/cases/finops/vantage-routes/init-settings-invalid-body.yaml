@@ -1,0 +1,17 @@
+kind: helper
+name: vantage-routes-init-settings-invalid-body
+call:
+  b3077:
+    calls:
+      - route: init
+        caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+        database: true
+        settings: null
+        body: '{"integration_token":"new-token-123456789"}'
+        registered: false
+env:
+  LITELLM_SALT_KEY: b3077-oracle-salt-key
+compare:
+  ignore:
+    - pointer: /value/0/body/detail
+      why: FastAPI's validation issues carry pydantic's input, ctx and url fields; betterlite returns type, loc and msg
