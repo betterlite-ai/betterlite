@@ -68,7 +68,7 @@ async fn user_activity(
     let auth = match caller_key(&context.principal) {
         Ok(auth) => auth,
         Err(error) => {
-            return render(UserActivityError::Internal {
+            return render(&UserActivityError::Internal {
                 message: error.to_string(),
             });
         }
@@ -89,7 +89,7 @@ async fn wrapped(
     let default_auth = match default_management_auth(Some(auth)) {
         Ok(default_auth) => default_auth,
         Err(error) => {
-            return render(UserActivityError::Internal {
+            return render(&UserActivityError::Internal {
                 message: error.to_string(),
             });
         }
@@ -98,15 +98,14 @@ async fn wrapped(
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, &default_auth);
-    let call = ManagementCall {
-        function_name: FUNCTION,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: Some(auth),
-        parent_otel_span: None,
-        http_request: None,
+    let call = management_call(auth);
+    // an async block, not an async fn: ManagementFailure is past result_large_err's cap
+    let handler = async move {
+        let database = cli_writer_store(state);
+        get_user_daily_activity(database.as_deref(), query, auth, pages)
+            .await
+            .map_err(management_failure)
     };
-    let handler = page_handler(state, auth, query, pages);
     let result = management_endpoint_wrapper::<
         DailySpendPage,
         UserActivityError,
@@ -119,30 +118,34 @@ async fn wrapped(
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn page_handler(
-    state: &Arc<ServerState>,
-    source_key: &UserAPIKeyAuth,
-    query: &UserActivityQuery,
-    pages: &SpendPages,
-) -> Result<DailySpendPage, ManagementFailure<UserActivityError>> {
-    let database = cli_writer_store(state);
-    get_user_daily_activity(database.as_deref(), query, source_key, pages)
-        .await
-        .map_err(|error| ManagementFailure {
-            exception: failure_facts(
-                "HTTPException",
-                error.to_string(),
-                Some(error.status_code()),
-            ),
-            error,
-        })
+fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
+    ManagementCall {
+        function_name: FUNCTION,
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: Some(auth),
+        parent_otel_span: None,
+        http_request: None,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn management_failure(error: UserActivityError) -> ManagementFailure<UserActivityError> {
+    ManagementFailure {
+        exception: failure_facts(
+            "HTTPException",
+            error.to_string(),
+            Some(error.status_code()),
+        ),
+        error,
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
 fn finish(result: Result<DailySpendPage, UserActivityError>) -> Response {
     match result {
         Ok(page) => Json(page).into_response(),
-        Err(error) => render(error),
+        Err(error) => render(&error),
     }
 }
 
@@ -232,7 +235,7 @@ fn page_failure(error: PagesError) -> PageFailure {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn render(error: UserActivityError) -> Response {
+fn render(error: &UserActivityError) -> Response {
     let status =
         StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
