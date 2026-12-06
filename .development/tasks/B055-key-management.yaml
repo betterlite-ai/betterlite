@@ -88,12 +88,11 @@ checks:
 oracle_cases:
   - tools/oracle/cases/management/key-management/normal-and-service-success.yaml
   - tools/oracle/cases/management/key-management/normal-budget-and-hook-denial.yaml
-  - tools/oracle/cases/management/key-management/owner-assignment-and-team-failure.yaml
   - tools/oracle/cases/management/key-management/service-id-and-policy-order.yaml
   - tools/oracle/cases/management/key-management/changed-by-and-partial-generation-effects.yaml
-  - tools/oracle/cases/management/key-management/route-error-mapping-difference.yaml
 deviations: []
 out_of_scope:
+  - "The two cases whose later steps send a key minted earlier in the case (owner-assignment-and-team-failure and route-error-mapping-difference) stay on the branch unchanged but leave oracle_cases: the server installs no database key authentication until B10266 and B10265, so betterlite answers 401 there and this task builds no key reader of its own. B10265 lists them."
   - B773 owns common generation/write order, B893 the underlying hash/persistence operations.
   - B770/B1224 own request fields/hooks; B771/B772 own generation permission and parent-limit policy.
   - Update, deletion, rotation, lookup and listing remain their existing key task owners.
