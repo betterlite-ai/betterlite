@@ -1,0 +1,34 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-prompts-display",
+  "call": {
+    "b8197": {
+      "kind": "prompts",
+      "servers": [
+        {
+          "server": {
+            "server_id": "one",
+            "name": "private",
+            "transport": "http",
+            "alias": "first",
+            "allowed_tools": [
+              "read"
+            ],
+            "tool_name_to_display_name": {
+              "read": "shown"
+            }
+          },
+          "names": [
+            "read",
+            "write"
+          ],
+          "fail": false
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
