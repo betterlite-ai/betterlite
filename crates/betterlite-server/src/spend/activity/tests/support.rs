@@ -90,12 +90,12 @@ impl FakeStore {
 }
 
 fn describe(name: &str, scope: &ActivityScope, window: &ActivityWindow) -> String {
-    let scope = match scope {
+    let scope_text = match scope {
         ActivityScope::Global => String::from("global"),
         ActivityScope::User(user_id) => format!("user({user_id})"),
     };
     format!(
-        "{name}({scope}@{},@{})",
+        "{name}({scope_text}@{},@{})",
         window.start.to_rfc3339(),
         window.end.to_rfc3339()
     )
@@ -182,15 +182,18 @@ pub(super) fn state(
     store: Option<&Arc<FakeStore>>,
     deployments: Option<&Arc<FakeDeployments>>,
 ) -> ActivityState {
-    let store: Option<Arc<dyn ActivityStore>> = store.map(|fake| {
+    let store_port: Option<Arc<dyn ActivityStore>> = store.map(|fake| {
         let shared: Arc<dyn ActivityStore> = Arc::<FakeStore>::clone(fake);
         shared
     });
-    let deployments: Option<Arc<dyn DeploymentProviders>> = deployments.map(|fake| {
+    let deployments_port: Option<Arc<dyn DeploymentProviders>> = deployments.map(|fake| {
         let shared: Arc<dyn DeploymentProviders> = Arc::<FakeDeployments>::clone(fake);
         shared
     });
-    ActivityState { store, deployments }
+    ActivityState {
+        store: store_port,
+        deployments: deployments_port,
+    }
 }
 
 fn principal(subject: &str, roles: Vec<Role>, user_id: Option<&str>) -> Principal {

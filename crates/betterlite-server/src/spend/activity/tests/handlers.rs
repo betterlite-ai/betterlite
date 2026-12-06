@@ -278,7 +278,7 @@ async fn activity_sorts_labels_as_text_and_sums_the_columns() {
 }
 
 #[tokio::test]
-async fn model_activity_ranks_ten_groups_and_sorts_each_groups_days() {
+async fn model_activity_ranks_ten_groups_by_descending_request_count() {
     let mut rows = vec![
         model_row(Some("gpt"), midnight(2, 1), 3, 30),
         model_row(Some("gpt"), midnight(1, 10), 2, 20),
@@ -316,6 +316,23 @@ async fn model_activity_ranks_ten_groups_and_sorts_each_groups_days() {
             Some("m7"),
         ]
     );
+}
+
+#[tokio::test]
+async fn model_activity_sorts_each_groups_days_and_sums_them() {
+    let rows = vec![
+        model_row(Some("gpt"), midnight(2, 1), 3, 30),
+        model_row(Some("gpt"), midnight(1, 10), 2, 20),
+    ];
+    let store = store(Some(Vec::new()), Some(rows), Some(Vec::new()));
+    let reply = call(
+        &format!("{MODEL}{DATES}"),
+        Some(&master_key()),
+        state(Some(&store), None),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let reports: Vec<ModelReport> = reply.decode();
     let days: Vec<&str> = reports[0]
         .daily_data
         .iter()
