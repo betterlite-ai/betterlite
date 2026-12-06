@@ -566,6 +566,35 @@ async fn dangling_default_disconnect() {
 }
 
 #[tokio::test]
+async fn empty_default_budget_id_queries_the_table() {
+    let harness = Harness {
+        defaults: FakeDefaults::new(Some("")),
+        db: FakeDb::new(Some(membership_object(
+            "u",
+            "t",
+            Some(amount("5")),
+            Some("own-2"),
+            None,
+        )))
+        .with_budgets(&[""]),
+        ..Harness::new(
+            Some(team_object("t", None).expect("the test team row")),
+            None,
+        )
+    };
+    let response = harness
+        .budget(&admin(), "t", "u")
+        .await
+        .expect("an empty string is still an id");
+    assert_eq!(response.budget_id.as_deref(), Some(""));
+    assert_eq!(response.budget_source, "team_default");
+    assert_eq!(
+        harness.db.budget_reads.lock().unwrap().clone(),
+        vec!["".to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn null_budget_source() {
     let harness = Harness {
         defaults: FakeDefaults::new(None),
