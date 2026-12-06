@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use rust_decimal::Decimal;
+use tokio::time::timeout;
 
 use crate::classifier_context::payload::{ContextRequest, build_context};
 use crate::classifier_message_text::markers::MarkerPair;
@@ -20,7 +21,7 @@ use super::circuit::ClassifierCircuit;
 use super::error::ClassifierError;
 use super::outcome::{CIRCUIT_OPEN_SIGNAL, Classification, ClassifierOutcome};
 use super::settings::{LlmSettings, Settings};
-use super::short_circuit::Gate;
+use super::short_circuit::{Gate, failure_outcome, resolve_scored, short_circuit};
 
 // everything one classification reads from the request, after B384's extraction and the config's bounds
 pub struct ClassifierRequest<'request> {
@@ -71,13 +72,13 @@ impl ClassifierService {
                 if request.encrypted_task.is_some() {
                     return self.with_llm(request, None).await;
                 }
-                self.short_circuit(request, Gate::HeuristicFirst).await
+                short_circuit(self, request, Gate::HeuristicFirst).await
             }
             ClassifierKind::Hybrid if llm_configured => {
                 if request.encrypted_task.is_some() {
                     return self.with_llm(request, None).await;
                 }
-                self.short_circuit(request, Gate::Hybrid).await
+                short_circuit(self, request, Gate::Hybrid).await
             }
             ClassifierKind::Llm => self.with_llm(request, None).await,
             ClassifierKind::Heuristic
@@ -87,9 +88,9 @@ impl ClassifierService {
             | ClassifierKind::Custom
             | ClassifierKind::Jev
             | ClassifierKind::HeuristicFirst
-            | ClassifierKind::Hybrid => Ok(ClassifierOutcome::Classified(
-                self.resolve_scored(request, None)?,
-            )),
+            | ClassifierKind::Hybrid => Ok(ClassifierOutcome::Classified(resolve_scored(
+                self, request, None,
+            )?)),
         }
     }
 
@@ -100,16 +101,16 @@ impl ClassifierService {
         scored: Option<Classification>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
         let Some(llm) = self.settings.llm.as_ref() else {
-            return Ok(ClassifierOutcome::Classified(
-                self.resolve_scored(request, scored)?,
-            ));
+            return Ok(ClassifierOutcome::Classified(resolve_scored(
+                self, request, scored,
+            )?));
         };
         let Some(circuit) = self.circuit.as_ref() else {
             let attempt = self.attempt(request, llm).await;
             return self.attempted(attempt, request, scored);
         };
         let Some(permit) = circuit.acquire_permit() else {
-            return self.failure_outcome(request, scored, Some(CIRCUIT_OPEN_SIGNAL));
+            return failure_outcome(self, request, scored, Some(CIRCUIT_OPEN_SIGNAL));
         };
         let mut guard = PermitGuard::new(circuit, permit);
         match self.attempt(request, llm).await {
@@ -125,7 +126,7 @@ impl ClassifierService {
             }
             Attempt::Failed { is_timeout } => {
                 guard.record_failure(is_timeout);
-                self.failure_outcome(request, scored, None)
+                failure_outcome(self, request, scored, None)
             }
         }
     }
@@ -142,7 +143,7 @@ impl ClassifierService {
                 tier, cost,
             ))),
             Attempt::Cancelled => Err(ClassifierError::Cancelled),
-            Attempt::Failed { .. } => self.failure_outcome(request, scored, None),
+            Attempt::Failed { .. } => failure_outcome(self, request, scored, None),
         }
     }
 
@@ -156,7 +157,7 @@ impl ClassifierService {
             Ok(call) => call,
             Err(_error) => return Attempt::Failed { is_timeout: false },
         };
-        let deadline = tokio::time::timeout(llm.timeout, self.completion.complete(&call)).await;
+        let deadline = timeout(llm.timeout, self.completion.complete(&call)).await;
         let reply = match deadline {
             Err(_elapsed) => return Attempt::Failed { is_timeout: true },
             Ok(Err(ClassifierCallError::Cancelled)) => return Attempt::Cancelled,
@@ -216,7 +217,7 @@ struct PermitGuard<'circuit> {
 }
 
 impl<'circuit> PermitGuard<'circuit> {
-    fn new(circuit: &'circuit ClassifierCircuit, permit: u64) -> Self {
+    const fn new(circuit: &'circuit ClassifierCircuit, permit: u64) -> Self {
         Self {
             circuit,
             permit,

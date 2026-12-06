@@ -47,7 +47,7 @@ pub trait ClassifierCompletion: Send + Sync {
 }
 
 // the one structured classifier call the service dispatches, with everything its safeguards read
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierCall {
     pub model: String,
     pub messages: Vec<ChatMessage>,

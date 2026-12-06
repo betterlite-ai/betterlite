@@ -18,7 +18,7 @@ use crate::llm_classifier::service::ClassifierRequest;
 use super::{Fixture, NEUTRAL, Reply, classified, clock_fn, harness, request};
 
 #[derive(Clone, Copy)]
-enum Boundary {
+enum BoundaryCase {
     ThresholdEqualShortCircuits,
     ThresholdAboveCallsLlm,
     HybridExactlyOnBoundary,
@@ -45,35 +45,35 @@ enum Boundary {
 }
 
 #[rstest]
-#[case::threshold_equal_short_circuits(Boundary::ThresholdEqualShortCircuits)]
-#[case::threshold_above_calls_llm(Boundary::ThresholdAboveCallsLlm)]
-#[case::hybrid_exactly_on_boundary(Boundary::HybridExactlyOnBoundary)]
-#[case::hybrid_exactly_at_margin(Boundary::HybridExactlyAtMargin)]
-#[case::hybrid_just_outside_margin(Boundary::HybridJustOutsideMargin)]
-#[case::no_signal_never_short_circuits(Boundary::NoSignalNeverShortCircuits)]
-#[case::circuit_allows_non_timeout_while_closed(Boundary::CircuitAllowsNonTimeoutWhileClosed)]
-#[case::circuit_opens_on_timeout(Boundary::CircuitOpensOnTimeout)]
-#[case::cooldown_boundary(Boundary::CooldownBoundary)]
-#[case::half_open_single_call(Boundary::HalfOpenSingleCall)]
-#[case::half_open_success_closes(Boundary::HalfOpenSuccessCloses)]
-#[case::half_open_failure_reopens(Boundary::HalfOpenFailureReopens)]
-#[case::stale_permit_cannot_close(Boundary::StalePermitCannotClose)]
-#[case::stale_permit_cannot_close_half_open(Boundary::StalePermitCannotCloseHalfOpen)]
-#[case::half_open_success_recloses(Boundary::HalfOpenSuccessRecloses)]
-#[case::cancellation_propagates(Boundary::CancellationPropagates)]
-#[case::cancellation_keeps_closed_circuit(Boundary::CancellationKeepsClosedCircuit)]
-#[case::cancelled_probe_reopens_half_open(Boundary::CancelledProbeReopensHalfOpen)]
-#[case::dropped_call_records_failure(Boundary::DroppedCallRecordsFailure)]
-#[case::dropped_half_open_probe_reopens(Boundary::DroppedHalfOpenProbeReopens)]
-#[case::configured_timeout_expires(Boundary::ConfiguredTimeoutExpires)]
+#[case::threshold_equal_short_circuits(BoundaryCase::ThresholdEqualShortCircuits)]
+#[case::threshold_above_calls_llm(BoundaryCase::ThresholdAboveCallsLlm)]
+#[case::hybrid_exactly_on_boundary(BoundaryCase::HybridExactlyOnBoundary)]
+#[case::hybrid_exactly_at_margin(BoundaryCase::HybridExactlyAtMargin)]
+#[case::hybrid_just_outside_margin(BoundaryCase::HybridJustOutsideMargin)]
+#[case::no_signal_never_short_circuits(BoundaryCase::NoSignalNeverShortCircuits)]
+#[case::circuit_allows_non_timeout_while_closed(BoundaryCase::CircuitAllowsNonTimeoutWhileClosed)]
+#[case::circuit_opens_on_timeout(BoundaryCase::CircuitOpensOnTimeout)]
+#[case::cooldown_boundary(BoundaryCase::CooldownBoundary)]
+#[case::half_open_single_call(BoundaryCase::HalfOpenSingleCall)]
+#[case::half_open_success_closes(BoundaryCase::HalfOpenSuccessCloses)]
+#[case::half_open_failure_reopens(BoundaryCase::HalfOpenFailureReopens)]
+#[case::stale_permit_cannot_close(BoundaryCase::StalePermitCannotClose)]
+#[case::stale_permit_cannot_close_half_open(BoundaryCase::StalePermitCannotCloseHalfOpen)]
+#[case::half_open_success_recloses(BoundaryCase::HalfOpenSuccessRecloses)]
+#[case::cancellation_propagates(BoundaryCase::CancellationPropagates)]
+#[case::cancellation_keeps_closed_circuit(BoundaryCase::CancellationKeepsClosedCircuit)]
+#[case::cancelled_probe_reopens_half_open(BoundaryCase::CancelledProbeReopensHalfOpen)]
+#[case::dropped_call_records_failure(BoundaryCase::DroppedCallRecordsFailure)]
+#[case::dropped_half_open_probe_reopens(BoundaryCase::DroppedHalfOpenProbeReopens)]
+#[case::configured_timeout_expires(BoundaryCase::ConfiguredTimeoutExpires)]
 #[case::non_positive_timeout_falls_back_before_the_call(
-    Boundary::NonPositiveTimeoutFallsBackBeforeTheCall
+    BoundaryCase::NonPositiveTimeoutFallsBackBeforeTheCall
 )]
-#[case::encrypted_task_skips_short_circuit(Boundary::EncryptedTaskSkipsShortCircuit)]
+#[case::encrypted_task_skips_short_circuit(BoundaryCase::EncryptedTaskSkipsShortCircuit)]
 #[tokio::test]
-async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
+async fn llm_classifier_boundaries(#[case] boundary: BoundaryCase) {
     match boundary {
-        Boundary::ThresholdEqualShortCircuits => {
+        BoundaryCase::ThresholdEqualShortCircuits => {
             let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
                 .with_weights(0.0, 1.0)
                 .with_threshold("SIMPLE");
@@ -88,7 +88,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 0);
         }
-        Boundary::ThresholdAboveCallsLlm => {
+        BoundaryCase::ThresholdAboveCallsLlm => {
             let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
                 .with_weights(0.3, 0.0)
                 .with_threshold("SIMPLE");
@@ -106,10 +106,10 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 1);
         }
-        Boundary::HybridExactlyOnBoundary => {
+        BoundaryCase::HybridExactlyOnBoundary => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
                 .with_weights(0.5, 0.0)
-                .with_boundaries([0.25, 0.9, 1.5], 0.1);
+                .with_boundaries([0.25_f64, 0.9_f64, 1.5_f64], 0.1);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -125,10 +125,10 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 1);
         }
-        Boundary::HybridExactlyAtMargin => {
+        BoundaryCase::HybridExactlyAtMargin => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
                 .with_weights(1.0, 0.0)
-                .with_boundaries([0.25, 0.9, 1.5], 0.25);
+                .with_boundaries([0.25_f64, 0.9_f64, 1.5_f64], 0.25);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -143,21 +143,21 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 1);
         }
-        Boundary::HybridJustOutsideMargin => {
+        BoundaryCase::HybridJustOutsideMargin => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
                 .with_weights(0.8, 0.0)
-                .with_boundaries([0.25, 0.9, 1.5], 0.1);
+                .with_boundaries([0.25_f64, 0.9_f64, 1.5_f64], 0.1);
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             let classification = classified(&outcome);
-            assert_eq!(classification.score, Some(0.4));
+            assert_eq!(classification.score, Some(0.4_f64));
             assert_eq!(
                 classification.cause,
                 RoutingDecisionCause::HybridShortCircuit
             );
             assert_eq!(completion.call_count(), 0);
         }
-        Boundary::NoSignalNeverShortCircuits => {
+        BoundaryCase::NoSignalNeverShortCircuits => {
             let fixture = Fixture::new(section::ClassifierType::Hybrid)
                 .with_weights(0.0, 0.0)
                 .with_margin(0.05);
@@ -178,21 +178,21 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 1);
         }
-        Boundary::CircuitAllowsNonTimeoutWhileClosed => {
+        BoundaryCase::CircuitAllowsNonTimeoutWhileClosed => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
             circuit.record_failure(0, false);
             assert_eq!(circuit.acquire_permit(), Some(0));
         }
-        Boundary::CircuitOpensOnTimeout => {
+        BoundaryCase::CircuitOpensOnTimeout => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
             circuit.record_failure(0, true);
             assert_eq!(circuit.acquire_permit(), None);
         }
-        Boundary::CooldownBoundary => {
+        BoundaryCase::CooldownBoundary => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
@@ -202,7 +202,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             clock.store(30_000, Ordering::SeqCst);
             assert_eq!(circuit.acquire_permit(), Some(1));
         }
-        Boundary::HalfOpenSingleCall => {
+        BoundaryCase::HalfOpenSingleCall => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
@@ -211,7 +211,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(circuit.acquire_permit(), Some(1));
             assert_eq!(circuit.acquire_permit(), None);
         }
-        Boundary::HalfOpenSuccessCloses => {
+        BoundaryCase::HalfOpenSuccessCloses => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
@@ -221,7 +221,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             circuit.record_success(1);
             assert_eq!(circuit.acquire_permit(), Some(1));
         }
-        Boundary::HalfOpenFailureReopens => {
+        BoundaryCase::HalfOpenFailureReopens => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
@@ -233,7 +233,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             clock.store(60_000, Ordering::SeqCst);
             assert_eq!(circuit.acquire_permit(), Some(2));
         }
-        Boundary::StalePermitCannotClose => {
+        BoundaryCase::StalePermitCannotClose => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             assert_eq!(circuit.acquire_permit(), Some(0));
@@ -243,7 +243,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             clock.store(30_000, Ordering::SeqCst);
             assert_eq!(circuit.acquire_permit(), Some(1));
         }
-        Boundary::StalePermitCannotCloseHalfOpen => {
+        BoundaryCase::StalePermitCannotCloseHalfOpen => {
             let clock = Arc::new(AtomicU64::new(0));
             let circuit = ClassifierCircuit::new(30.0, clock_fn(Arc::clone(&clock)));
             // two calls admitted while closed share generation 0
@@ -256,7 +256,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             circuit.record_success(0);
             assert_eq!(circuit.acquire_permit(), None);
         }
-        Boundary::HalfOpenSuccessRecloses => {
+        BoundaryCase::HalfOpenSuccessRecloses => {
             let (service, completion, clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![
@@ -289,7 +289,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 3);
         }
-        Boundary::CancellationPropagates => {
+        BoundaryCase::CancellationPropagates => {
             let (service, _completion, _clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![Reply::Cancelled],
@@ -300,7 +300,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
                 .unwrap_err();
             assert!(matches!(error, ClassifierError::Cancelled));
         }
-        Boundary::CancellationKeepsClosedCircuit => {
+        BoundaryCase::CancellationKeepsClosedCircuit => {
             let (service, completion, _clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![
@@ -323,7 +323,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 2);
         }
-        Boundary::CancelledProbeReopensHalfOpen => {
+        BoundaryCase::CancelledProbeReopensHalfOpen => {
             let (service, completion, clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![Reply::Timeout, Reply::Cancelled],
@@ -347,7 +347,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 2);
         }
-        Boundary::DroppedCallRecordsFailure => {
+        BoundaryCase::DroppedCallRecordsFailure => {
             let (service, completion, _clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![
@@ -360,7 +360,8 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             let request_value = request("api", &[], None);
             let dropped = timeout(Duration::from_millis(5), service.classify(&request_value)).await;
-            assert!(dropped.is_err());
+            let timed_out = dropped.is_err();
+            assert!(timed_out);
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
                 classified(&outcome).cause,
@@ -368,7 +369,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 2);
         }
-        Boundary::DroppedHalfOpenProbeReopens => {
+        BoundaryCase::DroppedHalfOpenProbeReopens => {
             let (service, completion, clock) = harness(
                 &Fixture::new(section::ClassifierType::Llm),
                 vec![
@@ -388,7 +389,8 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             clock.store(30_000, Ordering::SeqCst);
             let probe = request("api", &[], None);
             let dropped = timeout(Duration::from_millis(5), service.classify(&probe)).await;
-            assert!(dropped.is_err());
+            let timed_out = dropped.is_err();
+            assert!(timed_out);
             clock.store(60_000, Ordering::SeqCst);
             let after = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
@@ -397,7 +399,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 3);
         }
-        Boundary::ConfiguredTimeoutExpires => {
+        BoundaryCase::ConfiguredTimeoutExpires => {
             let fixture = Fixture::new(section::ClassifierType::Llm).with_timeout(5);
             let (service, completion, _clock) = harness(&fixture, vec![Reply::Slow]);
             let first = timeout(
@@ -422,7 +424,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 1);
         }
-        Boundary::NonPositiveTimeoutFallsBackBeforeTheCall => {
+        BoundaryCase::NonPositiveTimeoutFallsBackBeforeTheCall => {
             let fixture = Fixture::new(section::ClassifierType::Llm).with_timeout(-1);
             let (service, completion, _clock) = harness(
                 &fixture,
@@ -445,7 +447,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 0);
         }
-        Boundary::EncryptedTaskSkipsShortCircuit => {
+        BoundaryCase::EncryptedTaskSkipsShortCircuit => {
             let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
                 .with_weights(0.0, 1.0)
                 .with_threshold("MEDIUM");

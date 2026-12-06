@@ -11,11 +11,23 @@ use super::{Fixture, build_tiers, fixture};
 
 #[test]
 fn llm_classifier_settings() {
+    the_gate_and_defaults();
+    the_operator_prompt();
+    the_agentic_rubric();
+    the_custom_tier_prompt();
+    the_reasoning_effort();
+}
+
+fn the_gate_and_defaults() {
     let (settings, _llm_scorer) = fixture(&Fixture::new(section::ClassifierType::Llm));
-    let tiers = build_tiers(None);
-    let window = u64::try_from(ContextSettings::default().window_size).unwrap_or(u64::MAX);
-    let expected = built_in_tier_prompt(None, window, &tiers.labeled_tiers(), None, None)
-        .expect("the built-in classifier prompt builds");
+    let expected = built_in_tier_prompt(
+        None,
+        window(),
+        &build_tiers(None).labeled_tiers(),
+        None,
+        None,
+    )
+    .expect("the built-in classifier prompt builds");
     let llm = settings.llm.as_ref().expect("the llm settings resolve");
     assert_eq!(llm.system_prompt, expected);
     assert_eq!(settings.gate, ClassifierGate::CallsLlm);
@@ -26,65 +38,67 @@ fn llm_classifier_settings() {
     let (heuristic, _heuristic_scorer) = fixture(&Fixture::new(section::ClassifierType::Heuristic));
     assert_eq!(heuristic.gate, ClassifierGate::DoesNotCallLlm);
     assert_eq!(heuristic.circuit_cooldown_seconds, None);
-    let disabled = Fixture::new(section::ClassifierType::Llm).with_breaker(false);
-    let (open, _breaker_scorer) = fixture(&disabled);
+    let (open, _breaker_scorer) =
+        fixture(&Fixture::new(section::ClassifierType::Llm).with_breaker(false));
     assert_eq!(open.circuit_cooldown_seconds, None);
+}
 
+fn the_operator_prompt() {
     let operator = "Classify by data sensitivity.";
     let configured = Fixture::new(section::ClassifierType::Llm).with_system_prompt(operator);
-    let (with_operator, _operator_scorer) = fixture(&configured);
-    assert_eq!(
-        with_operator
-            .llm
-            .as_ref()
-            .map(|llm| llm.system_prompt.as_str()),
-        Some(operator)
-    );
+    assert_system_prompt(&configured, operator);
+}
 
+fn the_agentic_rubric() {
     let rubric = Fixture::new(section::ClassifierType::Llm).with_rubric(section::Rubric::Agentic);
-    let (with_rubric, _rubric_scorer) = fixture(&rubric);
-    let expected_agentic = built_in_tier_prompt(
+    let expected = built_in_tier_prompt(
         None,
-        window,
-        &tiers.labeled_tiers(),
+        window(),
+        &build_tiers(None).labeled_tiers(),
         Some(ClassificationRubric::Agentic),
         None,
     )
     .expect("the agentic classifier prompt builds");
-    assert_eq!(
-        with_rubric
-            .llm
-            .as_ref()
-            .map(|llm| llm.system_prompt.as_str()),
-        Some(expected_agentic.as_str())
-    );
+    assert_system_prompt(&rubric, expected.as_str());
+}
 
+fn the_custom_tier_prompt() {
     let custom = Fixture::new(section::ClassifierType::Llm).with_fallback_tier("PREMIUM");
-    let (with_custom, _custom_scorer) = fixture(&custom);
     let definitions = build_tiers(Some("PREMIUM"));
-    let expected_custom = custom_tier_prompt(
+    let expected = custom_tier_prompt(
         definitions.definitions.as_deref().unwrap_or_default(),
         None,
-        window,
+        window(),
         None,
     )
     .expect("the custom classifier prompt builds");
-    assert_eq!(
-        with_custom
-            .llm
-            .as_ref()
-            .map(|llm| llm.system_prompt.as_str()),
-        Some(expected_custom.as_str())
-    );
+    assert_system_prompt(&custom, expected.as_str());
+}
 
+fn the_reasoning_effort() {
     let effort = Fixture::new(section::ClassifierType::Llm)
         .with_reasoning_effort(section::ReasoningEffort::High);
-    let (with_effort, _effort_scorer) = fixture(&effort);
+    let (settings, _effort_scorer) = fixture(&effort);
     assert_eq!(
-        with_effort
+        settings
             .llm
             .as_ref()
-            .and_then(|llm| llm.reasoning_effort.as_deref()),
+            .and_then(|config| config.reasoning_effort.as_deref()),
         Some("high")
+    );
+}
+
+fn window() -> u64 {
+    u64::try_from(ContextSettings::default().window_size).unwrap_or(u64::MAX)
+}
+
+fn assert_system_prompt(spec: &Fixture, expected: &str) {
+    let (settings, _scorer) = fixture(spec);
+    assert_eq!(
+        settings
+            .llm
+            .as_ref()
+            .map(|config| config.system_prompt.as_str()),
+        Some(expected)
     );
 }

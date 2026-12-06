@@ -35,7 +35,7 @@ pub struct Settings {
     pub circuit_cooldown_seconds: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmSettings {
     pub model: String,
     pub system_prompt: String,
@@ -84,22 +84,19 @@ impl Settings {
             .heuristic_first_max_tier
             .map(|name| active_tier(input.tiers, name))
             .transpose()?;
-        let vision = match configured {
-            Some(llm) => VisionSettings {
-                enabled: llm.vision.enabled,
-                max_images: llm.vision.max_images,
-                model_declares_vision_support: input.model_declares_vision_support,
-            },
-            None => VisionSettings::default(),
-        };
+        let vision = configured.map_or_else(VisionSettings::default, |config| VisionSettings {
+            enabled: config.vision.enabled,
+            max_images: config.vision.max_images,
+            model_declares_vision_support: input.model_declares_vision_support,
+        });
         let gate = if classifier_type.uses_llm() && llm.is_some() {
             ClassifierGate::CallsLlm
         } else {
             ClassifierGate::DoesNotCallLlm
         };
         let circuit_cooldown_seconds = configured
-            .filter(|llm| classifier_type.uses_llm() && llm.circuit_breaker_enabled)
-            .map(|llm| llm.cooldown_seconds);
+            .filter(|config| classifier_type.uses_llm() && config.circuit_breaker_enabled)
+            .map(|config| config.cooldown_seconds);
         Ok(Self {
             classifier_type,
             classifier_fallback,

@@ -62,7 +62,7 @@ pub enum ClassifierOutcome {
 
 impl ClassifierOutcome {
     #[must_use]
-    pub fn classifier_cost(&self) -> Option<Decimal> {
+    pub const fn classifier_cost(&self) -> Option<Decimal> {
         match self {
             Self::Classified(classification) => classification.classifier_cost,
             Self::DefaultModelFallback { .. } => None,

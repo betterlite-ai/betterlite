@@ -13,6 +13,7 @@ use betterlite_openai::chat::{ChatMessage, ContentPart, MessageContent, Role};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio::time::sleep;
 
 use crate::classifier_context::native::ReasoningOverride;
 use crate::classifier_context::settings::ContextSettings;
@@ -99,7 +100,7 @@ impl ClassifierCompletion for ScriptedCompletion {
             }),
             Some(Reply::Cancelled) => Err(ClassifierCallError::Cancelled),
             Some(Reply::Slow) => {
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                sleep(Duration::from_secs(60)).await;
                 Ok(ClassifierReply {
                     content: "{\"tier\": \"SIMPLE\"}".to_owned(),
                     cost: None,
@@ -120,10 +121,10 @@ struct Fixture {
     boundaries: Option<[f64; 3]>,
     threshold: Option<&'static str>,
     margin: Option<f64>,
-    vision: bool,
+    vision: Option<usize>,
     fallback_tier: Option<String>,
-    llm_configured: bool,
-    breaker: bool,
+    model: Option<&'static str>,
+    cooldown: Option<f64>,
     system_prompt: Option<&'static str>,
     rubric: Option<section::Rubric>,
     effort: Option<section::ReasoningEffort>,
@@ -140,10 +141,10 @@ impl Fixture {
             boundaries: None,
             threshold: None,
             margin: None,
-            vision: false,
+            vision: None,
             fallback_tier: None,
-            llm_configured: true,
-            breaker: true,
+            model: Some("judge-model"),
+            cooldown: Some(section::DEFAULT_COOLDOWN_SECONDS),
             system_prompt: None,
             rubric: None,
             effort: None,
@@ -174,7 +175,7 @@ impl Fixture {
     }
 
     fn with_vision(mut self) -> Self {
-        self.vision = true;
+        self.vision = Some(1);
         self
     }
 
@@ -189,12 +190,12 @@ impl Fixture {
     }
 
     fn with_llm_config(mut self, configured: bool) -> Self {
-        self.llm_configured = configured;
+        self.model = configured.then_some("judge-model");
         self
     }
 
     fn with_breaker(mut self, breaker: bool) -> Self {
-        self.breaker = breaker;
+        self.cooldown = breaker.then_some(section::DEFAULT_COOLDOWN_SECONDS);
         self
     }
 
@@ -219,15 +220,36 @@ impl Fixture {
     }
 }
 
-fn fixture(f: &Fixture) -> (Settings, Scorer) {
-    let scoring_input = scoring_section::Config {
+fn fixture(spec: &Fixture) -> (Settings, Scorer) {
+    let scoring = scoring_config::Config::resolve(&scoring_input(spec))
+        .expect("the fixture scoring config resolves");
+    let boundaries = scoring.tier_boundaries;
+    let scorer = Scorer::new(scoring).expect("the fixture scorer compiles");
+    let tiers = build_tiers(spec.fallback_tier.as_deref());
+    let settings = Settings::resolve(&SettingsInputs {
+        classifier: &classifier_config(spec),
+        tiers: &tiers,
+        boundaries,
+        heuristic_first_max_tier: spec.threshold,
+        hybrid_boundary_margin: spec.margin,
+        classification_prompt: None,
+        classification_examples: None,
+        context: ContextSettings::default(),
+        model_declares_vision_support: spec.vision.is_some(),
+    })
+    .expect("the fixture classifier settings resolve");
+    (settings, scorer)
+}
+
+fn scoring_input(spec: &Fixture) -> scoring_section::Config {
+    scoring_section::Config {
         tier_models: None,
         complexity_thresholds: None,
         dimension_weights: Some(BTreeMap::from([
-            ("codePresence".to_owned(), f.code_weight),
-            ("simpleIndicators".to_owned(), f.simple_weight),
+            ("codePresence".to_owned(), spec.code_weight),
+            ("simpleIndicators".to_owned(), spec.simple_weight),
         ])),
-        tier_boundaries: f.boundaries.map(|edges| {
+        tier_boundaries: spec.boundaries.map(|edges| {
             BTreeMap::from([
                 ("simple_medium".to_owned(), edges[0]),
                 ("medium_complex".to_owned(), edges[1]),
@@ -241,47 +263,28 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
         custom_technical_keywords: None,
         simple_keywords: Some(vec!["hello".to_owned()]),
         default_model: None,
-    };
-    let scoring = scoring_config::Config::resolve(&scoring_input)
-        .expect("the fixture scoring config resolves");
-    let boundaries = scoring.tier_boundaries;
-    let scorer = Scorer::new(scoring).expect("the fixture scorer compiles");
-    let tiers = build_tiers(f.fallback_tier.as_deref());
-    let llm_config = if f.llm_configured {
-        Some(section::LlmConfig {
-            model: "judge-model".to_owned(),
-            vision: section::VisionConfig {
-                enabled: f.vision,
-                max_images: 1,
-            },
-            reasoning_effort: f.effort,
-            timeout_ms: f.timeout_ms,
-            circuit_breaker_enabled: f.breaker,
-            cooldown_seconds: section::DEFAULT_COOLDOWN_SECONDS,
-            classification_rubric: f.rubric,
-            system_prompt: f.system_prompt.map(str::to_owned),
-        })
-    } else {
-        None
-    };
-    let classifier = section::Config {
-        classifier_type: f.kind,
+    }
+}
+
+fn classifier_config(spec: &Fixture) -> section::Config {
+    let llm_config = spec.model.map(|model| section::LlmConfig {
+        model: model.to_owned(),
+        vision: section::VisionConfig {
+            enabled: spec.vision.is_some(),
+            max_images: spec.vision.unwrap_or(1),
+        },
+        reasoning_effort: spec.effort,
+        timeout_ms: spec.timeout_ms,
+        circuit_breaker_enabled: spec.cooldown.is_some(),
+        cooldown_seconds: spec.cooldown.unwrap_or(section::DEFAULT_COOLDOWN_SECONDS),
+        classification_rubric: spec.rubric,
+        system_prompt: spec.system_prompt.map(str::to_owned),
+    });
+    section::Config {
+        classifier_type: spec.kind,
         classifier_llm_config: llm_config,
-        classifier_fallback: f.fallback,
-    };
-    let settings = Settings::resolve(&SettingsInputs {
-        classifier: &classifier,
-        tiers: &tiers,
-        boundaries,
-        heuristic_first_max_tier: f.threshold,
-        hybrid_boundary_margin: f.margin,
-        classification_prompt: None,
-        classification_examples: None,
-        context: ContextSettings::default(),
-        model_declares_vision_support: f.vision,
-    })
-    .expect("the fixture classifier settings resolve");
-    (settings, scorer)
+        classifier_fallback: spec.fallback,
+    }
 }
 
 fn build_tiers(fallback_tier: Option<&str>) -> TierSet {
@@ -308,10 +311,10 @@ fn clock_fn(clock: Arc<AtomicU64>) -> Arc<dyn Fn() -> f64 + Send + Sync> {
 }
 
 fn harness(
-    f: &Fixture,
+    spec: &Fixture,
     replies: Vec<Reply>,
 ) -> (ClassifierService, Arc<ScriptedCompletion>, Arc<AtomicU64>) {
-    let (settings, scorer) = fixture(f);
+    let (settings, scorer) = fixture(spec);
     let completion = Arc::new(ScriptedCompletion::new(replies));
     let completion_port: Arc<dyn ClassifierCompletion> =
         Arc::<ScriptedCompletion>::clone(&completion);
@@ -473,10 +476,9 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(classification.cause, RoutingDecisionCause::LlmClassifier);
             let call = completion.last_call();
             assert_eq!(call.model, "judge-model");
-            assert_eq!(
-                call.timeout,
-                Duration::from_millis(u64::try_from(section::DEFAULT_TIMEOUT_MS).unwrap_or(0))
-            );
+            let expected_timeout =
+                Duration::from_millis(u64::try_from(section::DEFAULT_TIMEOUT_MS).unwrap_or(0));
+            assert_eq!(call.timeout, expected_timeout);
             assert_eq!(call.messages.len(), 2);
             assert_eq!(call.messages[0].role, Role::System);
             assert_eq!(call.messages[1].role, Role::User);
@@ -488,10 +490,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             let proxy = object(&call.proxy_server_request);
             assert_eq!(proxy.get("originating_request_masked"), Some(&Json::Null));
             let body = object(proxy.get("body").expect("the classifier body"));
-            assert_eq!(
-                body.get("model"),
-                Some(&Json::Text("judge-model".to_owned()))
-            );
+            let model = body.get("model");
+            assert_eq!(model, Some(&Json::Text("judge-model".to_owned())));
         }
         Behavior::CostLandsOnTheCaller => {
             let (service, _completion, _clock) = harness(
@@ -552,10 +552,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert_eq!(masked.get("model"), Some(&Json::Text("gpt-4o".to_owned())));
             let body = object(proxy.get("body").expect("the classifier body"));
-            assert_eq!(
-                body.get("model"),
-                Some(&Json::Text("judge-model".to_owned()))
-            );
+            let model = body.get("model");
+            assert_eq!(model, Some(&Json::Text("judge-model".to_owned())));
         }
         Behavior::HeuristicFirstShortCircuit => {
             let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
@@ -572,7 +570,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
                 RoutingDecisionCause::HeuristicFirstShortCircuit
             );
             assert_eq!(classification.tier, Tier::BuiltIn(ComplexityTier::Simple));
-            assert_eq!(classification.score, Some(-1.0));
+            assert_eq!(classification.score, Some(-1.0_f64));
             assert_eq!(completion.call_count(), 0);
         }
         Behavior::HeuristicFirstNeedsSignal => {
@@ -724,7 +722,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             let classification = classified(&outcome);
             assert_eq!(classification.cause, RoutingDecisionCause::HeuristicScorer);
-            assert_eq!(classification.score, Some(0.5));
+            assert_eq!(classification.score, Some(0.5_f64));
             assert!(classification.signals.contains(&"code (api)".to_owned()));
             assert_eq!(classification.classifier_cost, None);
             assert_eq!(completion.call_count(), 1);
@@ -870,10 +868,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert!(native.text.is_some());
             let proxy = object(&call.proxy_server_request);
             let body = object(proxy.get("body").expect("the classifier body"));
-            assert_eq!(
-                body.get("model"),
-                Some(&Json::Text("judge-model".to_owned()))
-            );
+            let model = body.get("model");
+            assert_eq!(model, Some(&Json::Text("judge-model".to_owned())));
             assert_eq!(body.get("input"), Some(&Json::List(native.input.clone())));
             assert_eq!(body.get("store"), Some(&Json::Bool(false)));
             let reasoning = object(body.get("reasoning").expect("the Responses reasoning"));
