@@ -14,8 +14,7 @@ pub trait WriteReload: Send {
     async fn reload_after_write(&mut self) -> ReconcileOutcome;
 }
 
-// This pod's clear_cache. No route state carries the serving router yet, so the write's reload sees none and
-// clear_cache answers the empty outcome exactly as proxy_server does with llm_router None.
+// This pod's clear_cache with no serving router in the route state yet, answering the empty outcome as proxy_server does with llm_router None.
 pub struct PodReload<'repository, 'db> {
     gate: Mutex<()>,
     repository: Option<&'repository ModelRepository<'db>>,

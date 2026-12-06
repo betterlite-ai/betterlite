@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt::Display;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
@@ -43,9 +42,10 @@ pub struct RepositoryStore<'repository, 'db> {
     repository: &'repository ModelRepository<'db>,
 }
 
-impl<'repository, 'db> RepositoryStore<'repository, 'db> {
-    #[must_use]
-    pub const fn new(repository: &'repository ModelRepository<'db>) -> Self {
+impl<'repository, 'db> From<&'repository ModelRepository<'db>>
+    for RepositoryStore<'repository, 'db>
+{
+    fn from(repository: &'repository ModelRepository<'db>) -> Self {
         Self { repository }
     }
 }
@@ -58,12 +58,15 @@ impl ModelBlockStore for RepositoryStore<'_, '_> {
     }
 
     async fn find_row(&self, model_id: &str) -> Result<Option<JsonObject>, StoreError> {
-        let table = self.repository.table().map_err(database)?;
+        let table = self
+            .repository
+            .table()
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         let rows: Vec<ProxyModelTable> = table
             .as_ref()
             .find(KeyFilter::Equal(model_id))
             .await
-            .map_err(database)?;
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         Ok(rows.into_iter().next().map(row_object))
     }
 
@@ -84,11 +87,14 @@ impl ModelBlockStore for RepositoryStore<'_, '_> {
             "updated_at".to_owned(),
             JsonData::String(updated_at.to_owned()),
         );
-        let table = self.repository.table().map_err(database)?;
+        let table = self
+            .repository
+            .table()
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         let updated = table
             .update(RowWrite(data), model_id.to_owned())
             .await
-            .map_err(database)?;
+            .map_err(|error| StoreError::Database(error.to_string()))?;
         let Some(row) = updated else {
             return Err(StoreError::MissingRow);
         };
@@ -96,10 +102,6 @@ impl ModelBlockStore for RepositoryStore<'_, '_> {
             .map(row_object)
             .map_err(|source| StoreError::Row(source.to_string()))
     }
-}
-
-fn database(error: impl Display) -> StoreError {
-    StoreError::Database(error.to_string())
 }
 
 // LiteLLM's row dump: every column of LiteLLM_ProxyModelTable, nulls included, as FastAPI serializes the pydantic row.
@@ -167,8 +169,7 @@ fn json_data(value: &JsonData) -> Json {
     }
 }
 
-// Python's isoformat: a T separator, six fraction digits only when the column carries microseconds, and
-// the offset with its colon for an aware value.
+// Python's isoformat: a T separator, six fraction digits only when microseconds are nonzero, and the offset with its colon when aware.
 fn timestamp_json(value: Timestamp) -> Json {
     match value {
         Timestamp::Aware(aware) => {

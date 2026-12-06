@@ -1,5 +1,5 @@
 import asyncio
-import datetime
+import datetime as dt
 import logging
 import sys
 from collections.abc import Generator, Mapping, Sequence
@@ -27,7 +27,8 @@ PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 HELPER_LOGGER: Final = logging.getLogger("betterlite.oracle.b1214")
 HELPER_LOGGER.addHandler(logging.NullHandler())
 HELPER_LOGGER.propagate = False
-REQUEST: Final = Request(scope={"type": "http", "method": "POST", "path": "/model/block"})
+SCOPE: Final[dict[str, str]] = {"type": "http", "method": "POST", "path": "/model/block"}
+REQUEST: Final = Request(scope=SCOPE)
 
 
 class CallerInput(TypedDict):
@@ -96,8 +97,8 @@ class FakeModelTable:
         self.row = None if row is None else LiteLLM_ProxyModelTable(
             model_id=row["model_id"],
             model_name=row["model_name"],
-            litellm_params=dict(row["litellm_params"]),
-            model_info=None if row["model_info"] is None else dict(row["model_info"]),
+            litellm_params=row["litellm_params"],
+            model_info=row["model_info"],
             blocked=row["blocked"],
         )
         self.written = False
@@ -107,18 +108,17 @@ class FakeModelTable:
         return self.row
 
     async def update(
-        self, *, where: Mapping[str, str], data: Mapping[str, datetime.datetime | JsonValue]
+        self, *, where: Mapping[str, str], data: Mapping[str, dt.datetime | JsonValue]
     ) -> LiteLLM_ProxyModelTable:
         del where
         if self.row is None:
             raise RuntimeError("the model row is absent")
-        updated = self.row.model_copy(
-            update={
-                "blocked": data["blocked"],
-                "updated_by": data["updated_by"],
-                "updated_at": data["updated_at"],
-            }
-        )
+        updates: dict[str, dt.datetime | JsonValue] = {
+            "blocked": data["blocked"],
+            "updated_by": data["updated_by"],
+            "updated_at": data["updated_at"],
+        }
+        updated = self.row.model_copy(update=updates)
         self.row = updated
         self.written = True
         return updated
@@ -254,7 +254,7 @@ def caller_role(caller: CallerInput) -> LitellmUserRoles:
     return LitellmUserRoles.INTERNAL_USER
 
 
-async def answer(input_value: Input) -> JsonValue:
+async def answer(input_value: Input) -> Report:
     table = FakeModelTable(input_value.get("row"))
     router_ids = input_value.get("router_ids")
     router = FakeRouter([] if router_ids is None else router_ids)
@@ -289,6 +289,6 @@ def row_report(row: LiteLLM_ProxyModelTable | None) -> RowReport | None:
     return RowReport(model_id=row.model_id, blocked=row.blocked, updated_by=row.updated_by)
 
 
-def run(input_value: Input) -> JsonValue:
+def run(input_value: Input) -> Report:
     report = asyncio.run(answer(input_value))
     return report

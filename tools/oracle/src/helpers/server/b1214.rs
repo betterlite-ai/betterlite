@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -19,8 +18,7 @@ use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
-// _set_model_blocked_status driven with a fake model table and a canned reload outcome, so the
-// persistence and every ordered failure are observable without a Postgres or a serving router.
+// _set_model_blocked_status driven with a fake model table and a canned reload outcome, so persistence and every ordered failure are observable without a Postgres or a serving router.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
@@ -206,13 +204,15 @@ const fn blocked_state(action: Action) -> BlockedState {
 
 fn outcome(reload: &ReloadInput) -> ReconcileOutcome {
     ReconcileOutcome {
-        still_desired: reload.still_desired.as_deref().map(ids),
-        live_after: reload.live_after.as_deref().map(ids),
+        still_desired: reload
+            .still_desired
+            .as_deref()
+            .map(|names| names.iter().cloned().collect()),
+        live_after: reload
+            .live_after
+            .as_deref()
+            .map(|names| names.iter().cloned().collect()),
     }
-}
-
-fn ids(names: &[String]) -> BTreeSet<String> {
-    names.iter().cloned().collect()
 }
 
 fn row_report(row: &JsonObject) -> RowReport {

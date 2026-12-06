@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
@@ -20,7 +21,7 @@ use betterlite_server_management::model_block::caller::Caller;
 use betterlite_server_management::model_block::error::BlockFailure;
 use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_block::request::BlockModelRequest;
-use betterlite_server_management::model_block::response::{failure, success};
+use betterlite_server_management::model_block::response::failure;
 use betterlite_server_management::model_block::service::{
     BlockedState, Dependencies, set_model_blocked_status,
 };
@@ -54,8 +55,14 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         environment: state.shared.environment.get("LITELLM_ENVIRONMENT").cloned(),
     };
     Router::new()
-        .route("/model/block", post(block_model))
-        .route("/model/unblock", post(unblock_model))
+        .route(
+            "/model/block",
+            post(block_or_unblock).layer(Extension(BlockedState::Blocked)),
+        )
+        .route(
+            "/model/unblock",
+            post(block_or_unblock).layer(Extension(BlockedState::Unblocked)),
+        )
         .with_state(route_state)
 }
 
@@ -70,31 +77,13 @@ fn config_model_ids(state: &Arc<ServerState>) -> Vec<String> {
         .collect()
 }
 
-#[cfg_attr(test, mutants::skip)]
-async fn block_model(
-    State(state): State<ModelBlockState>,
-    caller: Option<Extension<AuthContext>>,
-    Json(request): Json<BlockModelRequest>,
-) -> Response {
-    block_or_unblock(state, caller.as_ref(), request, BlockedState::Blocked).await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn unblock_model(
-    State(state): State<ModelBlockState>,
-    caller: Option<Extension<AuthContext>>,
-    Json(request): Json<BlockModelRequest>,
-) -> Response {
-    block_or_unblock(state, caller.as_ref(), request, BlockedState::Unblocked).await
-}
-
 // _set_model_blocked_status over the CLI writer's model table and this pod's clear_cache
 #[cfg_attr(test, mutants::skip)]
 async fn block_or_unblock(
-    state: ModelBlockState,
-    caller: Option<&Extension<AuthContext>>,
-    request: BlockModelRequest,
-    blocked: BlockedState,
+    State(state): State<ModelBlockState>,
+    Extension(blocked): Extension<BlockedState>,
+    caller: Option<Extension<AuthContext>>,
+    Json(request): Json<BlockModelRequest>,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return unauthenticated();
@@ -114,7 +103,7 @@ async fn block_or_unblock(
         None,
         cipher(&state.config.general_settings.cipher),
     );
-    let row_store = RepositoryStore::new(&repository);
+    let row_store = RepositoryStore::from(&repository);
     let mut reload = PodReload::new(&repository);
     let principal = &context.principal;
     let caller = Caller {
@@ -129,7 +118,7 @@ async fn block_or_unblock(
         environment: state.environment.as_deref(),
     };
     match set_model_blocked_status(&request, &caller, blocked, &dependencies, &mut reload).await {
-        Ok(row) => success(row),
+        Ok(row) => (StatusCode::OK, Json(row)).into_response(),
         Err(error) => failure(error),
     }
 }

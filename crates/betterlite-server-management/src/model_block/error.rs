@@ -3,8 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 
 use super::store::StoreError;
 
@@ -59,10 +57,4 @@ pub fn unknown_model(model_id: &str) -> BlockFailure {
         404,
         None,
     )
-}
-
-// WrittenModel.model_info: the updated row's model_info column as the row protocol returns it.
-#[must_use]
-pub fn row_model_info(row: &JsonObject) -> Json {
-    row.get("model_info").cloned().unwrap_or(Json::Null)
 }

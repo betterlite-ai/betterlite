@@ -71,11 +71,11 @@ fn row_with(
 #[test]
 fn connected_requires_a_database_client() {
     let absent = model_repository(None);
-    assert!(!RepositoryStore::new(&absent).connected());
+    assert!(!RepositoryStore::from(&absent).connected());
     let store = PostgresStore { pool: None };
     let availability = Availability::default();
     let present = model_repository(Some(client(&store, &store, &availability)));
-    assert!(RepositoryStore::new(&present).connected());
+    assert!(RepositoryStore::from(&present).connected());
 }
 
 // A repository with a client but no pool: the SQL read fails before any row comes back.
@@ -84,7 +84,7 @@ async fn a_read_without_a_connection_is_a_store_error() {
     let store = PostgresStore { pool: None };
     let availability = Availability::default();
     let models = model_repository(Some(client(&store, &store, &availability)));
-    let rows = RepositoryStore::new(&models);
+    let rows = RepositoryStore::from(&models);
     match rows.find_row("m1").await {
         Err(StoreError::Database(_)) => {}
         other => panic!("expected a database store error, found {other:?}"),
@@ -96,7 +96,7 @@ async fn a_write_without_a_connection_is_a_store_error() {
     let store = PostgresStore { pool: None };
     let availability = Availability::default();
     let models = model_repository(Some(client(&store, &store, &availability)));
-    let rows = RepositoryStore::new(&models);
+    let rows = RepositoryStore::from(&models);
     match rows
         .update_blocked("m1", true, "admin-user", "2024-01-02T03:04:05")
         .await
@@ -125,9 +125,9 @@ fn row_object_renders_the_text_columns() {
         Some(&Json::Text("admin-user".to_owned()))
     );
     // LiteLLM's pydantic row keeps the nullable columns in the dump, as JSON null.
-    for column in ["model_info", "created_at", "updated_at"] {
-        assert_eq!(object.get(column), Some(&Json::Null));
-    }
+    assert_eq!(object.get("model_info"), Some(&Json::Null));
+    assert_eq!(object.get("created_at"), Some(&Json::Null));
+    assert_eq!(object.get("updated_at"), Some(&Json::Null));
 }
 
 #[test]

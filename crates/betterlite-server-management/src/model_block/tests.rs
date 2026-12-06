@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use axum::Json as AxumJson;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
@@ -17,7 +19,7 @@ use super::error::{
 };
 use super::reload::WriteReload;
 use super::request::BlockModelRequest;
-use super::response::{failure, success};
+use super::response::failure;
 use super::service::{BlockedState, Dependencies, set_model_blocked_status};
 use super::store::{ModelBlockStore, StoreError};
 use crate::model_reload::cache::ReconcileOutcome;
@@ -38,20 +40,13 @@ struct FakeStore {
 
 impl FakeStore {
     fn with_row(model_id: &str, blocked: bool) -> Self {
+        let mut model_info = JsonObject::new();
+        model_info.insert("db_model".to_owned(), Json::Bool(true));
         let mut rows = BTreeMap::new();
-        rows.insert(model_id.to_owned(), row(model_id, blocked));
+        rows.insert(model_id.to_owned(), row(model_id, blocked, model_info));
         Self {
             connected: true,
             rows: Mutex::new(rows),
-            writes: Mutex::new(Vec::new()),
-            find_error: None,
-        }
-    }
-
-    fn disconnected() -> Self {
-        Self {
-            connected: false,
-            rows: Mutex::new(BTreeMap::new()),
             writes: Mutex::new(Vec::new()),
             find_error: None,
         }
@@ -171,25 +166,10 @@ fn ids(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn row(model_id: &str, blocked: bool) -> JsonObject {
-    let mut model_info = JsonObject::new();
-    model_info.insert("db_model".to_owned(), Json::Bool(true));
+fn row(model_id: &str, blocked: bool, model_info: JsonObject) -> JsonObject {
     let mut found = JsonObject::new();
     found.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
     found.insert("blocked".to_owned(), Json::Bool(blocked));
-    found.insert("model_info".to_owned(), Json::Object(model_info));
-    found
-}
-
-fn environment_inactive_row(model_id: &str) -> JsonObject {
-    let mut model_info = JsonObject::new();
-    model_info.insert(
-        "supported_environments".to_owned(),
-        Json::List(vec![Json::Text("development".to_owned())]),
-    );
-    let mut found = JsonObject::new();
-    found.insert("model_id".to_owned(), Json::Text(model_id.to_owned()));
-    found.insert("blocked".to_owned(), Json::Bool(false));
     found.insert("model_info".to_owned(), Json::Object(model_info));
     found
 }
@@ -400,7 +380,12 @@ async fn db_success_reload_fails_unblocked() {
 
 #[tokio::test]
 async fn database_not_connected() {
-    let store = FakeStore::disconnected();
+    let store = FakeStore {
+        connected: false,
+        rows: Mutex::new(BTreeMap::new()),
+        writes: Mutex::new(Vec::new()),
+        find_error: None,
+    };
     let mut reload = FakeReload::healthy("m1");
     let config_models: Vec<String> = Vec::new();
     let dependencies = Dependencies {
@@ -620,12 +605,16 @@ async fn empty_user_id_defaults() {
 
 #[tokio::test]
 async fn environment_inactive_row_is_not_reported_missing() {
+    let mut model_info = JsonObject::new();
+    model_info.insert(
+        "supported_environments".to_owned(),
+        Json::List(vec![Json::Text("development".to_owned())]),
+    );
+    let mut rows = BTreeMap::new();
+    rows.insert("m1".to_owned(), row("m1", false, model_info));
     let store = FakeStore {
         connected: true,
-        rows: Mutex::new(BTreeMap::from([(
-            "m1".to_owned(),
-            environment_inactive_row("m1"),
-        )])),
+        rows: Mutex::new(rows),
         writes: Mutex::new(Vec::new()),
         find_error: None,
     };
@@ -659,7 +648,7 @@ async fn success_answers_200_with_the_row_json() {
     row.insert("model_id".to_owned(), Json::Text("m1".to_owned()));
     row.insert("blocked".to_owned(), Json::Bool(true));
 
-    let response = success(row.clone());
+    let response = (StatusCode::OK, AxumJson(row.clone())).into_response();
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();

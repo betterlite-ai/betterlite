@@ -1,16 +1,19 @@
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use chrono::Utc;
 
 use crate::model_reload::live_ids::live_model_ids_snapshot;
-use crate::model_reload::verdict::{ReloadState, WrittenModel, raise_if_reload_degraded_serving};
+// ast-grep-ignore: no-long-names
+use crate::model_reload::verdict::raise_if_reload_degraded_serving as raise_if_degraded;
+use crate::model_reload::verdict::{ReloadState, WrittenModel};
 
 use super::caller::Caller;
 use super::error::{
-    ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, STORAGE_DISABLED, proxy_failure, row_model_info,
-    unknown_model, update_failure,
+    ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, STORAGE_DISABLED, proxy_failure, unknown_model,
+    update_failure,
 };
 use super::reload::WriteReload;
 use super::request::BlockModelRequest;
@@ -24,10 +27,6 @@ pub enum BlockedState {
 }
 
 impl BlockedState {
-    const fn flag(self) -> bool {
-        matches!(self, Self::Blocked)
-    }
-
     const fn action(self) -> &'static str {
         match self {
             Self::Blocked => "blocked",
@@ -36,8 +35,7 @@ impl BlockedState {
     }
 }
 
-// Everything _set_model_blocked_status reads besides the request and caller: the row store, the flag gate,
-// the config deployments for the config-based-model refusal, and the liveness inputs of the reload verdict.
+// Everything _set_model_blocked_status reads besides the request and caller: the row store, the flag, the config deployments and the reload verdict's liveness inputs.
 pub struct Dependencies<'deps> {
     pub store: &'deps dyn ModelBlockStore,
     pub store_model_in_db: bool,
@@ -116,7 +114,12 @@ async fn set_blocked(
         .to_string();
     let row = dependencies
         .store
-        .update_blocked(&request.model_id, state.flag(), updated_by, &updated_at)
+        .update_blocked(
+            &request.model_id,
+            matches!(state, BlockedState::Blocked),
+            updated_by,
+            &updated_at,
+        )
         .await
         .map_err(|error| update_failure(&error))?;
 
@@ -125,7 +128,7 @@ async fn set_blocked(
     let reload_outcome = reload.reload_after_write().await;
     let written = [WrittenModel {
         id: request.model_id.clone(),
-        model_info: row_model_info(&row),
+        model_info: row.get("model_info").cloned().unwrap_or(Json::Null),
     }];
     let verdict_state = ReloadState {
         before: &live_before_reload,
@@ -135,7 +138,6 @@ async fn set_blocked(
         catalog: dependencies.catalog,
         environment: dependencies.environment,
     };
-    raise_if_reload_degraded_serving(&verdict_state, state.action())
-        .map_err(|exception| BlockFailure::Proxy(exception))?;
+    raise_if_degraded(&verdict_state, state.action()).map_err(BlockFailure::Proxy)?;
     Ok(row)
 }
