@@ -140,7 +140,8 @@ fn daily_page_request_defaults_missing_filters() {
         team_alias_metadata: BTreeMap::new(),
         api_key_filter: None,
     };
-    let defaults = daily_page_request(&scope, &DailyActivityQuery::default());
+    let query = DailyActivityQuery::default();
+    let defaults = daily_page_request(&scope, &query);
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 10);
     assert!(defaults.start_date.is_none());
