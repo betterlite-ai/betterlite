@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -64,12 +64,14 @@ impl MetricsAuthenticator for DenyingAuth {
 // reads the body the way user_api_key_auth does, then hands the inner app the replayed request
 struct ReplayAuth {
     seen: Mutex<Vec<u8>>,
+    saw_authorization: AtomicBool,
 }
 
 impl ReplayAuth {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             seen: Mutex::new(Vec::new()),
+            saw_authorization: AtomicBool::new(false),
         })
     }
 }
@@ -81,6 +83,10 @@ impl MetricsAuthenticator for ReplayAuth {
         request: Request<Body>,
     ) -> Result<Request<Body>, MetricsAuthError> {
         let (parts, body) = request.into_parts();
+        self.saw_authorization.store(
+            parts.headers.contains_key(header::AUTHORIZATION),
+            Ordering::AcqRel,
+        );
         let bytes = to_bytes(body, BODY_LIMIT).await.unwrap();
         *self.seen.lock().unwrap() = bytes.to_vec();
         Ok(Request::from_parts(parts, Body::from(bytes)))
@@ -341,12 +347,14 @@ async fn prometheus_auth_replays_the_body_the_authenticator_read() {
     let request = Request::builder()
         .method(Method::GET)
         .uri("/metrics")
+        .header(header::AUTHORIZATION, "Bearer sk-test")
         .body(Body::from("scrape=1"))
         .unwrap();
     let response = auth_app(middleware).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_text(response).await, "scrape=1");
     assert_eq!(replay.seen.lock().unwrap().as_slice(), b"scrape=1");
+    assert!(replay.saw_authorization.load(Ordering::Acquire));
 }
 
 #[tokio::test]
