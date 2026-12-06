@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::team_member_resets::error::{
     ACCESS_DENIED, NO_DATABASE, ResetError, SELF_RESET,
 };
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::error::ResetRouteError;
@@ -38,47 +39,45 @@ fn the_reset_paths_are_litellms() {
     assert_eq!(BUDGET_PATH, "/team/{team_id}/member/{user_id}/reset_budget");
 }
 
+#[rstest]
+#[case::no_database(
+    ResetError::NoDatabase,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    serde_json::json!({"error": NO_DATABASE})
+)]
+#[case::access_denied(
+    ResetError::AccessDenied,
+    StatusCode::FORBIDDEN,
+    serde_json::json!(ACCESS_DENIED)
+)]
+#[case::self_reset(
+    ResetError::SelfReset,
+    StatusCode::FORBIDDEN,
+    serde_json::json!({"error": SELF_RESET})
+)]
 #[tokio::test]
-async fn reset_errors_render_fastapis_envelopes() {
-    let cases = [
-        (
-            ResetError::NoDatabase,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({"error": NO_DATABASE}),
-        ),
-        (
-            ResetError::AccessDenied,
-            StatusCode::FORBIDDEN,
-            serde_json::json!(ACCESS_DENIED),
-        ),
-        (
-            ResetError::SelfReset,
-            StatusCode::FORBIDDEN,
-            serde_json::json!({"error": SELF_RESET}),
-        ),
-    ];
-    for (error, status, expected) in cases {
-        let response = ResetRouteError::Reset(error).into_response();
-        assert_eq!(response.status(), status);
-        let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
-        assert_eq!(detail, serde_json::json!({"detail": expected}));
-    }
+async fn reset_errors_render_fastapis_envelopes(
+    #[case] error: ResetError,
+    #[case] status: StatusCode,
+    #[case] expected: JsonValue,
+) {
+    let response = ResetRouteError::Reset(error).into_response();
+    assert_eq!(response.status(), status);
+    let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
+    assert_eq!(detail, serde_json::json!({"detail": expected}));
 }
 
+#[rstest]
+#[case::missing(Bytes::from_static(br#"{}"#), "missing")]
+#[case::boolean(Bytes::from_static(br#"{"reset_to": true}"#), "value_error")]
+#[case::object(Bytes::from_static(br#"{"reset_to": {}}"#), "float_parsing")]
 #[tokio::test]
-async fn a_bad_body_renders_fastapis_issue() {
-    let cases = [
-        (Bytes::from_static(br#"{}"#), "missing"),
-        (Bytes::from_static(br#"{"reset_to": true}"#), "value_error"),
-        (Bytes::from_static(br#"{"reset_to": {}}"#), "float_parsing"),
-    ];
-    for (body, issue_type) in cases {
-        let error = spend_target(&body).expect_err("a bad body");
-        let response = ResetRouteError::Reset(error).into_response();
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
-        assert_eq!(detail["detail"][0]["type"], issue_type);
-    }
+async fn a_bad_body_renders_fastapis_issue(#[case] body: Bytes, #[case] issue_type: &str) {
+    let error = spend_target(&body).expect_err("a bad body");
+    let response = ResetRouteError::Reset(error).into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
+    assert_eq!(detail["detail"][0]["type"], issue_type);
 }
