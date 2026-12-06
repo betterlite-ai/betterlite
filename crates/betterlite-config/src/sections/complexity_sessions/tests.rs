@@ -158,6 +158,10 @@ fn the_ttl_defaults_when_absent_and_rejects_zero() {
     );
     let error = settings(&router("        session_affinity_ttl_seconds: 0\n"), &[]).unwrap_err();
     assert!(error.contains("session_affinity_ttl_seconds"), "{error}");
+    assert_eq!(
+        config("        session_affinity_ttl_seconds: 1\n").session_affinity_ttl_seconds,
+        1
+    );
 }
 
 #[test]
