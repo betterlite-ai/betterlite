@@ -90,16 +90,18 @@ pub(crate) struct FakeSso {
 
 impl FakeSso {
     pub(crate) fn failing_read(failure: Failure) -> Self {
+        let base = Self::default();
         Self {
             read_failure: Some(failure),
-            ..Self::default()
+            ..base
         }
     }
 
     pub(crate) fn failing_write(failure: Failure) -> Self {
+        let base = Self::default();
         Self {
             write_failure: Some(failure),
-            ..Self::default()
+            ..base
         }
     }
 }
@@ -144,16 +146,18 @@ pub(crate) struct FakeEnvironmentVariables {
 
 impl FakeEnvironmentVariables {
     pub(crate) fn failing_update(failure: Failure) -> Self {
+        let base = Self::default();
         Self {
             update_failure: Some(failure),
-            ..Self::default()
+            ..base
         }
     }
 
     pub(crate) fn failing_invalidation(message: &str) -> Self {
+        let base = Self::default();
         Self {
             invalidation_failure: Some(message.to_owned()),
-            ..Self::default()
+            ..base
         }
     }
 }
