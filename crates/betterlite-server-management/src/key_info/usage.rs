@@ -122,8 +122,7 @@ fn usage_entry(current: Decimal) -> Result<JsonData, UsageError> {
     Ok(JsonData::Object(entry))
 }
 
-// both usage fields the routes attach: per-model spend needs a real token hash, while the
-// window usage keeps LiteLLM's "None" hash when the stored row carries no token
+// per-model usage needs a real token hash; window usage keeps LiteLLM's "None" fallback hash
 pub(super) async fn attach_usage<W>(
     spend: &W,
     info: &mut BTreeMap<String, JsonData>,
