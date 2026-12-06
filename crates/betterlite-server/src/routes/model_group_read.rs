@@ -64,30 +64,31 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 async fn list_route(State(state): State<Arc<GroupReadState>>) -> Response {
-    let database = state.database();
-    respond(list_access_groups(database.as_ref()).await)
+    match list_access_groups(state.database().as_ref()).await {
+        Ok(body) => Json(body).into_response(),
+        Err(failure) => failure_response(&failure),
+    }
 }
 
 async fn info_route(
     State(state): State<Arc<GroupReadState>>,
     Path(access_group): Path<String>,
 ) -> Response {
-    let database = state.database();
-    respond(get_access_group_info(database.as_ref(), &access_group).await)
+    match get_access_group_info(state.database().as_ref(), &access_group).await {
+        Ok(body) => Json(body).into_response(),
+        Err(failure) => failure_response(&failure),
+    }
 }
 
 // FastAPI's HTTPException answer: the status plus {"detail": {"error": message}}.
-fn respond<T: Serialize>(result: Result<T, HttpFailure>) -> Response {
-    match result {
-        Ok(body) => Json(body).into_response(),
-        Err(failure) => (
-            failure.status,
-            Json(ErrorBody {
-                detail: ErrorDetail {
-                    error: &failure.message,
-                },
-            }),
-        )
-            .into_response(),
-    }
+fn failure_response(failure: &HttpFailure) -> Response {
+    (
+        failure.status,
+        Json(ErrorBody {
+            detail: ErrorDetail {
+                error: &failure.message,
+            },
+        }),
+    )
+        .into_response()
 }

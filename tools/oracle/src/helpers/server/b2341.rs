@@ -1,4 +1,4 @@
-use std::future::{Future, ready};
+use std::future::{Future, Ready, ready};
 
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_models::decisions::Json;
@@ -15,7 +15,7 @@ use betterlite_server_management::model_group_data::types::{
 use betterlite_server_management::model_group_read::info::get_access_group_info;
 use betterlite_server_management::model_group_read::list::list_access_groups;
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
@@ -132,6 +132,24 @@ fn with_include(row: &GroupBudgetRow, include: BudgetInclude) -> GroupBudgetRow 
     found
 }
 
+fn budget_rows_with_include(
+    rows: &[GroupBudgetRow],
+    include: BudgetInclude,
+) -> Vec<GroupBudgetRow> {
+    let mut mapped = Vec::with_capacity(rows.len());
+    for row in rows {
+        mapped.push(with_include(row, include));
+    }
+    mapped
+}
+
+// The read handlers never write, so every write path answers as a broken database.
+fn never_written<T>() -> Ready<Result<T, GroupDataError>> {
+    ready(Err(GroupDataError::Runtime {
+        message: "the read handlers never write".to_owned(),
+    }))
+}
+
 impl GroupDatabase for FakeDatabase {
     fn deployment_find_many(
         &self,
@@ -152,9 +170,7 @@ impl GroupDatabase for FakeDatabase {
         _model_id: &str,
         _model_info: &str,
     ) -> impl Future<Output = Result<(), GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        never_written()
     }
 
     fn budget_find_unique(
@@ -162,11 +178,9 @@ impl GroupDatabase for FakeDatabase {
         access_group: &str,
         include: BudgetInclude,
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
-        let found = self
-            .budget_rows
-            .iter()
-            .find(|row| row.access_group_name == access_group)
-            .map(|row| with_include(row, include));
+        let found = budget_rows_with_include(&self.budget_rows, include)
+            .into_iter()
+            .find(|row| row.access_group_name == access_group);
         ready(Ok(found))
     }
 
@@ -174,12 +188,7 @@ impl GroupDatabase for FakeDatabase {
         &self,
         include: BudgetInclude,
     ) -> impl Future<Output = Result<Vec<GroupBudgetRow>, GroupDataError>> + Send {
-        let found = self
-            .budget_rows
-            .iter()
-            .map(|row| with_include(row, include))
-            .collect();
-        ready(Ok(found))
+        ready(Ok(budget_rows_with_include(&self.budget_rows, include)))
     }
 
     fn budget_upsert(
@@ -188,18 +197,14 @@ impl GroupDatabase for FakeDatabase {
         _update: &GroupBudgetUpdate,
         _include: BudgetInclude,
     ) -> impl Future<Output = Result<GroupBudgetRow, GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        never_written()
     }
 
     fn budget_delete(
         &self,
         _access_group: &str,
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        never_written()
     }
 }
 
@@ -220,10 +225,10 @@ impl Helper for Op {
 
 async fn answer(call: &Call) -> HelperResult {
     let database = call.database.then(|| FakeDatabase::from_call(call));
-    match call.function {
+    let body = match call.function {
         Function::List => match list_access_groups(database.as_ref()).await {
-            Ok(body) => success(&body),
-            Err(failure) => Ok(failure_answer(&failure)),
+            Ok(response) => serde_json::to_value(response)?,
+            Err(failure) => return Ok(failure_answer(&failure)),
         },
         Function::Info => {
             let Some(access_group) = call.access_group.as_deref() else {
@@ -237,17 +242,13 @@ async fn answer(call: &Call) -> HelperResult {
                 }));
             };
             match get_access_group_info(database.as_ref(), access_group).await {
-                Ok(body) => success(&body),
-                Err(failure) => Ok(failure_answer(&failure)),
+                Ok(info) => serde_json::to_value(info)?,
+                Err(failure) => return Ok(failure_answer(&failure)),
             }
         }
-    }
-}
-
-// FastAPI's success answer: 200 and the response model's JSON.
-fn success<T: Serialize>(body: &T) -> HelperResult {
-    let serialized = serde_json::to_value(body)?;
-    Ok(json!({"status": 200_u16, "body": serialized}))
+    };
+    // FastAPI's success answer: 200 and the response model's JSON.
+    Ok(json!({"status": 200_u16, "body": body}))
 }
 
 // FastAPI's HTTPException answer: the status plus {"detail": {"error": message}}.

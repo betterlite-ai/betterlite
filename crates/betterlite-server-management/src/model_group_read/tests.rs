@@ -22,9 +22,15 @@ struct ScriptedState {
     budgets: Vec<GroupBudgetRow>,
     deployment_failure: Option<Failure>,
     budget_failure: Option<Failure>,
-    deployment_reads: usize,
-    budget_reads: usize,
+    reads: Vec<Read>,
     budget_unique_reads: Vec<String>,
+}
+
+// Which table a read opened, in the order the handler opened them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Deployments,
+    Budgets,
 }
 
 enum Failure {
@@ -56,8 +62,7 @@ impl ScriptedDatabase {
                 budgets,
                 deployment_failure: None,
                 budget_failure: None,
-                deployment_reads: 0,
-                budget_reads: 0,
+                reads: Vec::new(),
                 budget_unique_reads: Vec::new(),
             }),
         }
@@ -73,19 +78,43 @@ impl ScriptedDatabase {
         state.budget_failure = Some(failure);
     }
 
-    fn deployment_reads(&self) -> usize {
+    fn reads(&self) -> Vec<Read> {
         let state = self.state.lock().expect("scripted database");
-        state.deployment_reads
-    }
-
-    fn budget_reads(&self) -> usize {
-        let state = self.state.lock().expect("scripted database");
-        state.budget_reads
+        state.reads.clone()
     }
 
     fn budget_unique_reads(&self) -> Vec<String> {
         let state = self.state.lock().expect("scripted database");
         state.budget_unique_reads.clone()
+    }
+
+    fn deployments_read(&self) -> Result<Vec<DeploymentRow>, GroupDataError> {
+        let mut state = self.state.lock().expect("scripted database");
+        state.reads.push(Read::Deployments);
+        outcome(&state.deployment_failure, state.deployments.clone())
+    }
+
+    fn budgets_read(&self, include: BudgetInclude) -> Result<Vec<GroupBudgetRow>, GroupDataError> {
+        let mut state = self.state.lock().expect("scripted database");
+        state.reads.push(Read::Budgets);
+        outcome(
+            &state.budget_failure,
+            with_include_all(&state.budgets, include),
+        )
+    }
+
+    fn budget_unique_read(
+        &self,
+        access_group: &str,
+        include: BudgetInclude,
+    ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
+        let mut state = self.state.lock().expect("scripted database");
+        state.reads.push(Read::Budgets);
+        state.budget_unique_reads.push(access_group.to_owned());
+        let found = with_include_all(&state.budgets, include)
+            .into_iter()
+            .find(|row| row.access_group_name == access_group);
+        outcome(&state.budget_failure, found)
     }
 }
 
@@ -97,21 +126,29 @@ fn with_include(row: &GroupBudgetRow, include: BudgetInclude) -> GroupBudgetRow 
     found
 }
 
+fn with_include_all(rows: &[GroupBudgetRow], include: BudgetInclude) -> Vec<GroupBudgetRow> {
+    rows.iter().map(|row| with_include(row, include)).collect()
+}
+
+fn outcome<T>(failure: &Option<Failure>, rows: T) -> Result<T, GroupDataError> {
+    match failure {
+        Some(failure) => Err(failure.error()),
+        None => Ok(rows),
+    }
+}
+
+fn not_a_writer() -> GroupDataError {
+    GroupDataError::Runtime {
+        message: "the read handlers never write".to_owned(),
+    }
+}
+
 impl GroupDatabase for ScriptedDatabase {
     fn deployment_find_many(
         &self,
         _model_names: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<DeploymentRow>, GroupDataError>> + Send {
-        let mut state = self.state.lock().expect("scripted database");
-        state.deployment_reads = state
-            .deployment_reads
-            .checked_add(1)
-            .expect("deployment reads");
-        let outcome = match &state.deployment_failure {
-            Some(failure) => Err(failure.error()),
-            None => Ok(state.deployments.clone()),
-        };
-        ready(outcome)
+        ready(self.deployments_read())
     }
 
     fn deployment_find_unique(
@@ -126,9 +163,7 @@ impl GroupDatabase for ScriptedDatabase {
         _model_id: &str,
         _model_info: &str,
     ) -> impl Future<Output = Result<(), GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        ready(Err(not_a_writer()))
     }
 
     fn budget_find_unique(
@@ -136,35 +171,14 @@ impl GroupDatabase for ScriptedDatabase {
         access_group: &str,
         include: BudgetInclude,
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
-        let mut state = self.state.lock().expect("scripted database");
-        state.budget_reads = state.budget_reads.checked_add(1).expect("budget reads");
-        state.budget_unique_reads.push(access_group.to_owned());
-        let outcome = match &state.budget_failure {
-            Some(failure) => Err(failure.error()),
-            None => Ok(state
-                .budgets
-                .iter()
-                .find(|row| row.access_group_name == access_group)
-                .map(|row| with_include(row, include))),
-        };
-        ready(outcome)
+        ready(self.budget_unique_read(access_group, include))
     }
 
     fn budget_find_many(
         &self,
         include: BudgetInclude,
     ) -> impl Future<Output = Result<Vec<GroupBudgetRow>, GroupDataError>> + Send {
-        let mut state = self.state.lock().expect("scripted database");
-        state.budget_reads = state.budget_reads.checked_add(1).expect("budget reads");
-        let outcome = match &state.budget_failure {
-            Some(failure) => Err(failure.error()),
-            None => Ok(state
-                .budgets
-                .iter()
-                .map(|row| with_include(row, include))
-                .collect()),
-        };
-        ready(outcome)
+        ready(self.budgets_read(include))
     }
 
     fn budget_upsert(
@@ -173,18 +187,14 @@ impl GroupDatabase for ScriptedDatabase {
         _update: &GroupBudgetUpdate,
         _include: BudgetInclude,
     ) -> impl Future<Output = Result<GroupBudgetRow, GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        ready(Err(not_a_writer()))
     }
 
     fn budget_delete(
         &self,
         _access_group: &str,
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
-        ready(Err(GroupDataError::Runtime {
-            message: "the read handlers never write".to_owned(),
-        }))
+        ready(Err(not_a_writer()))
     }
 }
 
@@ -287,7 +297,7 @@ async fn budget_only_group_hidden() {
         .expect("the group list");
     assert_eq!(response.access_groups.len(), 1);
     assert_eq!(response.access_groups[0].access_group, "visible");
-    assert_eq!(database.budget_reads(), 1);
+    assert_eq!(database.reads(), vec![Read::Deployments, Read::Budgets]);
 }
 
 #[tokio::test]
@@ -374,7 +384,7 @@ async fn info_exact_name_missing() {
         .expect_err("the missing group");
     assert_eq!(failure.status, StatusCode::NOT_FOUND);
     assert_eq!(failure.message, "Access group 'absent' not found");
-    assert_eq!(database.deployment_reads(), 1);
+    assert_eq!(database.reads(), vec![Read::Deployments]);
     assert!(database.budget_unique_reads().is_empty());
 }
 
