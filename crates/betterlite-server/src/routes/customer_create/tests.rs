@@ -385,7 +385,8 @@ async fn unblock_parses_the_body_before_the_enterprise_error() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "json_invalid");
     assert_eq!(body["detail"][0]["msg"], "JSON decode error");
-    let (shape_status, shape_body) = post(application, "/customer/unblock", "{}", Some(caller())).await;
+    let (shape_status, shape_body) =
+        post(application, "/customer/unblock", "{}", Some(caller())).await;
     assert_eq!(shape_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(shape_body["detail"][0]["type"], "value_error");
     assert!(
@@ -519,7 +520,7 @@ async fn assert_failure_mapping(error: CustomerCreateError, expected: StatusCode
 }
 
 #[tokio::test]
-async fn create_error_maps_every_failure_to_its_status() {
+async fn create_duplicate_is_a_bad_request() {
     let duplicate = create_error(
         &state(None, Arc::new(NoopEndUserCache), &[]),
         &CustomerCreateError::Duplicate {
@@ -535,13 +536,10 @@ async fn create_error_maps_every_failure_to_its_status() {
         body["error"]["message"],
         "Customer already exists, passed user_id=dup. Please pass a new user_id."
     );
-
-    assert_request_failure_mappings().await;
-    assert_guard_and_permission_mappings().await;
-    assert_internal_failure_mappings().await;
 }
 
-async fn assert_request_failure_mappings() {
+#[tokio::test]
+async fn create_error_maps_request_failures() {
     assert_failure_mapping(
         CustomerCreateError::NoRouter,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -576,7 +574,8 @@ async fn assert_request_failure_mappings() {
     .await;
 }
 
-async fn assert_guard_and_permission_mappings() {
+#[tokio::test]
+async fn create_error_maps_guard_and_permission_failures() {
     assert_failure_mapping(
         CustomerCreateError::Guard(ManagementGuardError::EmptyModelName),
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -601,7 +600,8 @@ async fn assert_guard_and_permission_mappings() {
     .await;
 }
 
-async fn assert_internal_failure_mappings() {
+#[tokio::test]
+async fn create_error_maps_internal_failures() {
     assert_failure_mapping(
         CustomerCreateError::Store(StoreError::Unavailable {
             message: "no row".to_owned(),
