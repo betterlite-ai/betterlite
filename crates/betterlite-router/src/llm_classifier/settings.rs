@@ -145,7 +145,7 @@ fn system_prompt(
     }
 }
 
-fn kind(value: section::ClassifierType) -> ClassifierKind {
+const fn kind(value: section::ClassifierType) -> ClassifierKind {
     match value {
         section::ClassifierType::Heuristic => ClassifierKind::Heuristic,
         section::ClassifierType::HeuristicV2 => ClassifierKind::HeuristicV2,
@@ -159,14 +159,14 @@ fn kind(value: section::ClassifierType) -> ClassifierKind {
     }
 }
 
-fn fallback(value: section::ClassifierFallback) -> ClassifierFallback {
+const fn fallback(value: section::ClassifierFallback) -> ClassifierFallback {
     match value {
         section::ClassifierFallback::Heuristic => ClassifierFallback::Heuristic,
         section::ClassifierFallback::DefaultModel => ClassifierFallback::DefaultModel,
     }
 }
 
-fn rubric(value: section::Rubric) -> ClassificationRubric {
+const fn rubric(value: section::Rubric) -> ClassificationRubric {
     match value {
         section::Rubric::Legacy => ClassificationRubric::Legacy,
         section::Rubric::Agentic => ClassificationRubric::Agentic,

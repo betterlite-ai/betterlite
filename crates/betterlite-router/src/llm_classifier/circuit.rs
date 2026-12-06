@@ -44,8 +44,9 @@ impl ClassifierCircuit {
             Phase::HalfOpen => None,
             Phase::Open => {
                 let since = state.opened_at;
-                let cooled = since
-                    .is_some_and(|opened_at| (self.clock)() - opened_at >= self.cooldown_seconds);
+                let cooled = since.is_some_and(|opened_at| {
+                    opened_at.mul_add(-1.0_f64, (self.clock)()) >= self.cooldown_seconds
+                });
                 if cooled {
                     state.phase = Phase::HalfOpen;
                     return Some(state.generation);

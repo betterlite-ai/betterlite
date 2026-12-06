@@ -259,7 +259,7 @@ fn build_tiers(fallback_tier: Option<&str>) -> TierSet {
 fn clock_fn(clock: Arc<AtomicU64>) -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(move || {
         let millis = clock.load(Ordering::SeqCst);
-        f64::from(u32::try_from(millis).unwrap_or(u32::MAX)) / 1000.0
+        f64::from(u32::try_from(millis).unwrap_or(u32::MAX)).mul_add(0.001_f64, 0.0_f64)
     })
 }
 
