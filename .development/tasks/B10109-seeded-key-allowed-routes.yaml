@@ -4,20 +4,20 @@ description: >-
   B883 builds the allowed_routes check of a virtual key in crates/betterlite-server/src/auth/virtual_key_routes.rs, and
   its proof stops at the production stages and a static-denial HTTP case. Its review asked for a case where a seeded
   key reaches that check through real HTTP, and B883 could not build it: until B052 installs key authentication, every
-  non-master bearer gets 401 at the master stage, and the postgres fixture's LiteLLM_VerificationToken table has no
-  allowed_routes column. This task adds that case once both have landed.
+  non-master bearer gets 401 at the master stage, and a case database got LiteLLM's 2025 baseline, whose
+  LiteLLM_VerificationToken has no allowed_routes column. B10258 gives every case database LiteLLM's pinned schema.
+  This task adds that case once B052 and B10258 have landed.
 
 
-  Give the fixture LiteLLM's column ("allowed_routes" TEXT[] DEFAULT ARRAY[]::TEXT[], the way baseline.sql already writes allowed_cache_controls), let a
-  seeded key row carry allowed_routes in KeyRow, and insert it in seed_sql.rs. Then add HTTP cases under
+  The pinned schema already has LiteLLM's column ("allowed_routes" TEXT[] DEFAULT ARRAY[]::TEXT[]), so the fixture's
+  schema doesn't change: let a seeded key row carry allowed_routes in KeyRow, and insert it in seed_sql.rs. Then add HTTP cases under
   tools/oracle/cases/auth/virtual-key-routes/ that seed a key with allowed_routes [/v1/models]: GET /v1/models answers
   200, and POST /chat/completions answers LiteLLM's 403 before any upstream call.
 
 
-  B886 builds the model grant checks for keys, teams, organizations, projects and users in crates/betterlite-server/src/auth/entity_model_access.rs, and its HTTP cases move here for the same reason: they need a seeded virtual key, and the fixture seeds no key, team or user model lists, member allowed_models or project rows. Seed those as schema.prisma declares them: models on LiteLLM_VerificationToken, LiteLLM_TeamTable, LiteLLM_UserTable and LiteLLM_ProjectTable, and a member's allowed_models on the LiteLLM_BudgetTable row its LiteLLM_TeamMembership points to. Then add HTTP cases under tools/oracle/cases/auth/entity-model-access/ where each grant (key, team, organization, project, user) denies a model at POST /chat/completions with LiteLLM's answer and no upstream request, and one where a permitted model reaches the upstream. Include a key whose access groups replace its own models and a team whose access groups add to its list, since B886 keeps those two apart.
+  B886 builds the model grant checks for keys, teams, organizations, projects and users in crates/betterlite-server/src/auth/entity_model_access.rs, and its HTTP cases move here for the same reason: they need a seeded virtual key, and the fixture seeds no key, team or user model lists, member allowed_models or project rows. Seed those as schema.prisma declares them: models on LiteLLM_VerificationToken, LiteLLM_TeamTable, LiteLLM_UserTable and LiteLLM_ProjectTable, and a member's allowed_models on the LiteLLM_BudgetTable row its LiteLLM_TeamMembership points to. The pinned schema already has LiteLLM_ProjectTable, LiteLLM_BudgetTable.allowed_models and the access group tables and columns, so only the seed rows and their inserts change. Then add HTTP cases under tools/oracle/cases/auth/entity-model-access/ where each grant (key, team, organization, project, user) denies a model at POST /chat/completions with LiteLLM's answer and no upstream request, and one where a permitted model reaches the upstream. Include a key whose access groups replace its own models and a team whose access groups add to its list, since B886 keeps those two apart.
 scope:
   paths:
-  - tools/postgres-fixture/fixtures/baseline.sql
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
   - tools/oracle/cases/auth/virtual-key-routes/**
@@ -32,8 +32,8 @@ references:
   why: How the key and resolved-model grants deny a model.
 dod:
 - text: >-
-    The fixture's LiteLLM_VerificationToken has allowed_routes, a seeded key row may set it, and the fixture's own tests
-    still pass.
+    A seeded key row may set allowed_routes, a case database stores it in LiteLLM_VerificationToken, and the
+    fixture's own tests still pass.
   proof: [fixture-tests]
 - text: >-
     The allowed and denied route cases pass against LiteLLM, and the denied one shows no upstream request.
@@ -46,8 +46,8 @@ checks:
   optional: []
   commands:
   - id: fixture-tests
-    why: The fixture schema or seed rows changed what another case gets.
-    run: cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail
+    why: KeyRow has no allowed_routes yet, or the new seed rows changed what another case or a bare seed gets.
+    run: grep -q allowed_routes tools/postgres-fixture/src/seed.rs && cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail
 oracle_cases:
 - tools/oracle/cases/auth/virtual-key-routes/allowed-route.yaml
 - tools/oracle/cases/auth/virtual-key-routes/denied-route.yaml
@@ -61,8 +61,11 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - The route check (B883), the model grant checks (B886) and key authentication (B052). This task only seeds the fixture and adds the cases.
+- tools/postgres-fixture/fixtures/baseline.sql stays byte for byte, since betterlite-db's identity tests pin it.
 pitfalls:
 - Every case seeds through KeyRow, so the new field defaults to an empty list and an older case needs no change.
+- allowed_routes, access_group_ids, LiteLLM_BudgetTable.allowed_models and LiteLLM_ProjectTable exist only in the pinned schema. A bare FixtureSeed through provision_with_name_generator still gets the baseline, and crate tests seed keys that way, so write those columns and rows only for a row that sets them, and provision fixture tests that set them through provision_pinned_sync.
+- The pinned LiteLLM_ProjectTable has created_by and updated_by NOT NULL without a default, so a project seed row writes both, the way the budget insert does.
 - A database case needs POSTGRES_TEST_URL when run by hand; nextest starts its own server.
 review_level: standard
 budget:
