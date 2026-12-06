@@ -118,6 +118,17 @@ async fn list_rejects_out_of_range_pagination(#[case] query: &str) {
 }
 
 #[tokio::test]
+async fn list_accepts_size_at_the_maximum() {
+    let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
+        "m1", "sub", "u1",
+    )]));
+    let uri = format!("{LIST_PATH}?page=1&size=100");
+    let (status, listed) = ask(Some(store), &admin_context(), "GET", &uri, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(int_field(&listed, "total_count"), 1);
+}
+
+#[tokio::test]
 async fn http_validation_and_permission_errors() {
     let store = Arc::new(ScriptedStore::with_rows(vec![mapping_row(
         "m1", "sub", "u1",

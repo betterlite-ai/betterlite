@@ -14,3 +14,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .map(|store| -> Arc<dyn JwtMappingStore> { Arc::new(PostgresJwtMappings { store }) });
     mount(JwtMappingState { store, cache: None })
 }
+
+mod tests;

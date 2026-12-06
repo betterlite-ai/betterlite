@@ -174,6 +174,7 @@ async fn update_invalidates_old() {
         .await
         .expect("the issuer changes");
     assert_eq!(response.jwt_issuer.as_deref(), Some("issuer-b"));
+    assert_eq!(response.updated_at, fixed_time(1));
     assert_eq!(
         cache.calls(),
         vec![vec![

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::key_digest::hashing::hash_token;
 
 use crate::jwt_mapping_api::fixtures::rows::mapping_row;
@@ -11,6 +13,7 @@ use crate::jwt_mapping_api::service::{
 use crate::jwt_mapping_api::token_hash::{
     AT_MOST_ONE_IDENTIFIER, EXACTLY_ONE_IDENTIFIER, TOKEN_HASH_DETAIL,
 };
+use crate::jwt_mapping_api::types::update_request as parse_update_request;
 
 use super::support::{admin, create_request, state_for, update_request};
 
@@ -135,4 +138,30 @@ async fn database_check_precedes_identifier_check() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(no_database_failure.detail, DATABASE_MISSING);
+}
+
+#[test]
+fn update_parses_the_active_flag() {
+    let mut false_fields = BTreeMap::new();
+    false_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
+    false_fields.insert("is_active".to_owned(), JsonData::Bool(false));
+    let false_request = parse_update_request(&false_fields).expect("the inactive flag parses");
+    assert_eq!(false_request.is_active, Some(Some(false)));
+
+    let mut absent_fields = BTreeMap::new();
+    absent_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
+    let absent_request = parse_update_request(&absent_fields).expect("the absent flag parses");
+    assert_eq!(absent_request.is_active, None);
+
+    let mut null_fields = BTreeMap::new();
+    null_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
+    null_fields.insert("is_active".to_owned(), JsonData::Null);
+    let null_request = parse_update_request(&null_fields).expect("the null flag parses");
+    assert_eq!(null_request.is_active, Some(None));
+
+    let mut typed_fields = BTreeMap::new();
+    typed_fields.insert("id".to_owned(), JsonData::String("m1".to_owned()));
+    typed_fields.insert("is_active".to_owned(), JsonData::String("true".to_owned()));
+    let typed_error = parse_update_request(&typed_fields).expect_err("a string flag is refused");
+    assert_eq!(typed_error.kind, "bool_type");
 }
