@@ -9,7 +9,6 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use speedate::Date as SpeedateDate;
 use speedate::DateTime as SpeedateDateTime;
 use speedate::DateTimeConfig;
-use speedate::MicrosecondsPrecisionOverflowBehavior;
 use speedate::TimeConfig;
 
 pub(super) const GTE_PARAM: &str = "filter[startTime][gte]";
@@ -60,10 +59,20 @@ pub struct SpendFacetQuery {
     pub page_size: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacetQueryInput {
+    pub query: SpendFacetQuery,
+    pub pairs: Vec<(String, String)>,
+}
+
 // the route and the fuzz target both enter through the raw bytes, so one decoder covers both
-pub fn decode_spend_facet_query_bytes(raw: &[u8]) -> Result<SpendFacetQuery, ManagementProblem> {
+pub fn decode_spend_facet_query_bytes(raw: &[u8]) -> Result<FacetQueryInput, ManagementProblem> {
     let decoded = decode_list_query(raw);
-    decode_spend_facet_query(&decoded)
+    let query = decode_spend_facet_query(&decoded)?;
+    Ok(FacetQueryInput {
+        query,
+        pairs: decoded.pairs,
+    })
 }
 
 // FastAPI reads the last value of a repeated scalar query parameter, and B1701's decoder keeps it
@@ -127,11 +136,10 @@ fn datetime_value(
     }
 }
 
-// pydantic reads a datetime with speedate, so the route accepts the separators, minute precision,
-// offsets and date-only form the reference accepts, and truncates fractions past a microsecond
+// pydantic parses datetimes with speedate; reuse it so accepted forms and truncation match
 fn pydantic_datetime(text: &str) -> Option<DateTime<Utc>> {
     let precision = TimeConfig::builder()
-        .microseconds_precision_overflow_behavior(MicrosecondsPrecisionOverflowBehavior::Truncate)
+        .microseconds_precision_overflow_behavior("truncate".parse().ok()?)
         .build();
     let config = DateTimeConfig::builder().time_config(precision).build();
     let parsed = match SpeedateDateTime::parse_str_with_config(text, &config) {
@@ -181,8 +189,7 @@ fn parse_integer(raw: &str) -> Option<(bool, u128)> {
     let mut magnitude = 0_u128;
     for byte in digits.bytes() {
         let digit = byte.checked_sub(b'0')?;
-        // pydantic parses the integer first and the bound second, so a value past every native
-        // range still has to be classified by that bound: saturation keeps its sign and size
+        // saturation keeps a past-native integer's sign and size for the bound check
         magnitude = magnitude
             .saturating_mul(10)
             .saturating_add(u128::from(digit));

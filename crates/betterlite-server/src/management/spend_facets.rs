@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::list_api::links::build_page_links;
-use betterlite_server_management::list_api::plan::query::decode_list_query;
 use betterlite_server_management::list_api::problem::problem_response;
 use betterlite_server_management::management_envelopes::{FacetListResponse, PageMeta};
 
@@ -19,7 +18,6 @@ pub mod problem;
 pub mod query;
 pub mod scope;
 pub mod store;
-#[cfg(test)]
 mod tests;
 
 const END_USERS_PATH: &str = "/management/v1/spend_logs/end_users";
@@ -33,22 +31,18 @@ pub struct SpendFacetState {
 
 pub fn router(state: SpendFacetState) -> Router {
     Router::new()
-        .route(END_USERS_PATH, get(end_users))
-        .route(USERS_PATH, get(users))
+        .route(END_USERS_PATH, get(facet))
+        .route(USERS_PATH, get(facet))
         .with_state(state)
 }
 
 // the composed management router mounts this once; both paths already carry the management prefix
 pub fn routes(state: &Arc<ServerState>) -> Router {
-    router(dependencies(state))
-}
-
-fn dependencies(state: &Arc<ServerState>) -> SpendFacetState {
     let Some(store) = crate::app::spend::cli_writer_store(state) else {
-        return SpendFacetState {
+        return router(SpendFacetState {
             store: None,
             scope: None,
-        };
+        });
     };
     let scope = state
         .auth_key_validation
@@ -62,10 +56,10 @@ fn dependencies(state: &Arc<ServerState>) -> SpendFacetState {
             };
             Arc::new(scope::VisibilityScope { visibility }) as Arc<dyn scope::TeamScope>
         });
-    SpendFacetState {
+    router(SpendFacetState {
         store: Some(Arc::new(store::PostgresFacetStore { store })),
         scope,
-    }
+    })
 }
 
 struct FacetRequest<'request> {
@@ -76,37 +70,26 @@ struct FacetRequest<'request> {
     raw_query: Option<&'request str>,
 }
 
-async fn end_users(
+async fn facet(
     State(state): State<SpendFacetState>,
     caller: Option<Extension<AuthContext>>,
+    matched: MatchedPath,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    execute(FacetRequest {
-        state: &state,
-        principal: &context.principal,
-        column: query::Column::EndUser,
-        path: END_USERS_PATH,
-        raw_query: raw_query.as_deref(),
-    })
-    .await
-}
-
-async fn users(
-    State(state): State<SpendFacetState>,
-    caller: Option<Extension<AuthContext>>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
+    let end_user = matched.as_str() == END_USERS_PATH;
+    let column = if end_user {
+        query::Column::EndUser
+    } else {
+        query::Column::User
     };
     execute(FacetRequest {
         state: &state,
         principal: &context.principal,
-        column: query::Column::User,
-        path: USERS_PATH,
+        column,
+        path: if end_user { END_USERS_PATH } else { USERS_PATH },
         raw_query: raw_query.as_deref(),
     })
     .await
@@ -114,11 +97,11 @@ async fn users(
 
 async fn execute(request: FacetRequest<'_>) -> Response {
     let raw = request.raw_query.unwrap_or_default();
-    let decoded = decode_list_query(raw.as_bytes());
-    let facet = match query::decode_spend_facet_query(&decoded) {
-        Ok(facet) => facet,
+    let decoded = match query::decode_spend_facet_query_bytes(raw.as_bytes()) {
+        Ok(decoded) => decoded,
         Err(error) => return error.into_response(),
     };
+    let facet = decoded.query;
     let Some(store) = request.state.store.as_deref() else {
         return problem_response(&problem::database_not_connected());
     };
@@ -138,9 +121,15 @@ async fn execute(request: FacetRequest<'_>) -> Response {
         page: facet.page,
         page_size: facet.page_size,
     };
-    if store::native_offset(facet_query.page, facet_query.page_size).is_none() {
-        // LiteLLM binds this offset as a bigint, so its query raises and its catch-all answers
-        // 500; the inner scan is capped at 10000 rows, so betterlite answers the empty page
+    if i64::try_from(
+        facet_query
+            .page
+            .saturating_sub(1)
+            .saturating_mul(facet_query.page_size),
+    )
+    .is_err()
+    {
+        // LiteLLM's driver cannot bind this bigint offset; the 10000-row scan makes the page empty
         return page_response(&facet_query, &decoded.pairs, request.path, Vec::new());
     }
     match store.facet_values(&facet_query).await {

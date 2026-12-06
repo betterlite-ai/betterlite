@@ -112,7 +112,8 @@ pub(super) fn build_query(query: &FacetQuery) -> BuiltQuery {
     params.extend(scope_params);
     let cap_index = params.len().saturating_add(1);
     let fetch = i64::try_from(query.page_size.saturating_add(1)).unwrap_or(i64::MAX);
-    let offset = native_offset(query.page, query.page_size).unwrap_or(i64::MAX);
+    let offset = i64::try_from(query.page.saturating_sub(1).saturating_mul(query.page_size))
+        .unwrap_or(i64::MAX);
     params.push(FacetParam::Integer(SCAN_CAP));
     params.push(FacetParam::Integer(fetch));
     params.push(FacetParam::Integer(offset));
@@ -123,12 +124,6 @@ pub(super) fn build_query(query: &FacetQuery) -> BuiltQuery {
         cap_index.saturating_add(2),
     );
     BuiltQuery { sql, params }
-}
-
-// LiteLLM binds (page - 1) * page_size as a bigint, so a page past that range fails its query
-pub(super) fn native_offset(page: u64, page_size: u64) -> Option<i64> {
-    let offset = page.saturating_sub(1).saturating_mul(page_size);
-    i64::try_from(offset).ok()
 }
 
 // _spend_log_scope_clause: one text bind for every permitted team, and no bind at all for FALSE

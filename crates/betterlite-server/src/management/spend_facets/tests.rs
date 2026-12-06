@@ -191,8 +191,9 @@ fn page_occurrences(link: &str) -> usize {
 
 #[test]
 fn defaults_apply_when_q_page_and_page_size_are_absent() {
-    let decoded =
-        query::decode_spend_facet_query_bytes(BOUNDS.as_bytes()).expect("the bounds are valid");
+    let decoded = query::decode_spend_facet_query_bytes(BOUNDS.as_bytes())
+        .expect("the bounds are valid")
+        .query;
     assert_eq!(decoded.window, window());
     assert_eq!(decoded.pattern, None);
     assert_eq!(decoded.page, 1);
@@ -204,8 +205,9 @@ fn repeated_parameters_keep_the_last_value() {
     let raw = format!(
         "filter[startTime][gte]=not-a-date&filter[startTime][gte]=2026-07-23T00:00:00Z&filter[startTime][lte]=2026-07-24T00:00:00Z&q=first&q=second&page=9&page=2&page_size=7"
     );
-    let decoded =
-        query::decode_spend_facet_query_bytes(raw.as_bytes()).expect("the last values are valid");
+    let decoded = query::decode_spend_facet_query_bytes(raw.as_bytes())
+        .expect("the last values are valid")
+        .query;
     assert_eq!(decoded.window, window());
     assert_eq!(decoded.pattern.as_deref(), Some("second"));
     assert_eq!(decoded.page, 2);
@@ -217,7 +219,8 @@ fn naive_timestamps_are_read_as_utc_and_offsets_are_converted() {
     let naive = query::decode_spend_facet_query_bytes(
         b"filter[startTime][gte]=2026-07-23T00:00:00&filter[startTime][lte]=2026-07-24T00:00:00",
     )
-    .expect("naive timestamps parse");
+    .expect("naive timestamps parse")
+    .query;
     assert_eq!(naive.window, window());
     let offset = query::decode_spend_facet_query_bytes(
         format!(
@@ -225,17 +228,20 @@ fn naive_timestamps_are_read_as_utc_and_offsets_are_converted() {
         )
         .as_bytes(),
     )
-    .expect("offset timestamps parse");
+    .expect("offset timestamps parse")
+    .query;
     assert_eq!(offset.window, window());
     let minute = query::decode_spend_facet_query_bytes(
         b"filter[startTime][gte]=2026-07-23T00:00&filter[startTime][lte]=2026-07-24T00:00",
     )
-    .expect("minute precision parses like pydantic");
+    .expect("minute precision parses like pydantic")
+    .query;
     assert_eq!(minute.window, window());
     let fraction = query::decode_spend_facet_query_bytes(
         b"filter[startTime][gte]=2026-07-23T00:00:00.123456789&filter[startTime][lte]=2026-07-24T00:00:00.999999999",
     )
-    .expect("pydantic truncates a fraction past a microsecond");
+    .expect("pydantic truncates a fraction past a microsecond")
+    .query;
     assert_eq!(
         fraction.window.start,
         DateTime::parse_from_rfc3339("2026-07-23T00:00:00.123456Z")
@@ -301,8 +307,9 @@ fn unknown_parameters_win_over_missing_bounds() {
 #[case::largest(1, 100)]
 fn page_and_page_size_boundaries_are_accepted(#[case] page: u64, #[case] page_size: u64) {
     let raw = format!("{BOUNDS}&page={page}&page_size={page_size}");
-    let decoded =
-        query::decode_spend_facet_query_bytes(raw.as_bytes()).expect("the boundaries are accepted");
+    let decoded = query::decode_spend_facet_query_bytes(raw.as_bytes())
+        .expect("the boundaries are accepted")
+        .query;
     assert_eq!(decoded.page, page);
     assert_eq!(decoded.page_size, page_size);
 }
@@ -310,7 +317,8 @@ fn page_and_page_size_boundaries_are_accepted(#[case] page: u64, #[case] page_si
 #[test]
 fn an_empty_q_is_no_pattern() {
     let decoded = query::decode_spend_facet_query_bytes(format!("{BOUNDS}&q=").as_bytes())
-        .expect("the query is valid");
+        .expect("the query is valid")
+        .query;
     assert_eq!(decoded.pattern, None);
 }
 
