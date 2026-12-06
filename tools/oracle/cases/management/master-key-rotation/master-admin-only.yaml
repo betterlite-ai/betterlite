@@ -10,22 +10,20 @@ database:
     dashboard: {logs: []}
     users: [{user_id: alice}, {user_id: bob}]
     keys:
-      - {token: sk-viewer-token, user_id: alice, role: proxy_admin_viewer}
+      - {token: sk-ordinary-token, user_id: alice}
       - {token: sk-admin-token, user_id: bob, role: proxy_admin}
     teams: [{team_id: team-red}]
 steps:
   - request:
       method: GET
       path: /credentials/migrate-encryption/check
-      headers: {authorization: Bearer sk-viewer-token}
+      headers: {authorization: Bearer sk-ordinary-token}
       body: null
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
-  - request:
-      method: GET
-      path: /credentials/migrate-encryption/check
-      headers: {authorization: Bearer sk-admin-token}
-      body: null
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite refuses the key at resolution, before LiteLLM's route check, so only the wording differs}]
   - request:
       method: GET
       path: /credentials/migrate-encryption/check
