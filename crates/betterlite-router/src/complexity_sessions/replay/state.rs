@@ -10,7 +10,7 @@ use crate::complexity_scoring::decision::{
 };
 use crate::complexity_scoring::tier::Tier;
 use crate::complexity_turn_overrides::plan::{apply_plan_mode_floor, matched_plan_mode_signal};
-use crate::context_placement::placement::{Placement, PlacementRequest};
+use crate::context_placement::placement::PlacementRequest;
 use crate::router_predicates::JsonMap;
 
 use super::super::SessionRouting;
@@ -53,7 +53,7 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         }
         self.hold().await?;
         self.floor().await?;
-        self.route().await?;
+        self.context_route().await?;
         self.record().await?;
         let (decision, params) = self.decide()?;
         Ok(Some(super::answer(self, decision, params).await))
@@ -179,10 +179,13 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
         Ok(())
     }
 
-    // the context window offers a placement for the tier its floor model was drawn from
-    async fn context_place(&self) -> Result<Option<Placement>, SessionError> {
+    // the context window offers a placement for the tier its floor model was drawn from, and a
+    // move to another tier records the original tier and routes from the moved placement's models
+    async fn context_route(&mut self) -> Result<(), SessionError> {
+        self.routed_model = self.floor_model.clone();
+        self.routed_tier = self.source_tier.clone();
         let Some(tier) = self.source_tier.as_ref() else {
-            return Ok(None);
+            return Ok(());
         };
         let pool = [self.floor_model.clone()];
         let request = PlacementRequest {
@@ -192,30 +195,23 @@ impl<'request, 'deps, 'rng, R: Rng + ?Sized> Replay<'request, 'deps, 'rng, R> {
             pool_override: Some(&pool),
             request: self.request.facts,
         };
-        Ok(self
+        let placement = self
             .routing
             .placement
             .context
             .context_window_placement(&request, Some(self.request.context_fit))
-            .await?)
-    }
-
-    async fn route(&mut self) -> Result<(), SessionError> {
-        let placement = self.context_place().await?;
-        let moved = self
-            .source_tier
-            .as_ref()
-            .zip(placement.as_ref())
-            .is_some_and(|(source, placed)| placed.tier.name() != source.name());
-        self.original_tier = self.source_tier.clone().filter(|_| moved);
-        self.routed_model = self.floor_model.clone();
-        self.routed_tier = self.source_tier.clone();
-        if let (Some(placed), true) = (&placement, self.original_tier.is_some()) {
-            self.routed_model = self
-                .place(&placed.tier, Some(placed.allowed_models.as_slice()))
-                .await?;
-            self.routed_tier = Some(placed.tier.clone());
+            .await?;
+        let Some(placed) = placement else {
+            return Ok(());
+        };
+        if placed.tier.name() == tier.name() {
+            return Ok(());
         }
+        self.original_tier = self.source_tier.clone();
+        self.routed_model = self
+            .place(&placed.tier, Some(placed.allowed_models.as_slice()))
+            .await?;
+        self.routed_tier = Some(placed.tier.clone());
         Ok(())
     }
 
