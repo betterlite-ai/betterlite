@@ -4,6 +4,8 @@ use betterlite_db::budget_permission_rows::Timestamp;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::model_group_data::types::BudgetRow;
+
 // LinkState: one LiteLLM_ModelAccessGroupBudgetTable row, including the columns a response never shows.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +86,7 @@ pub struct ScriptedState {
 impl ScriptedState {
     #[must_use]
     pub fn from_tables(
-        budgets: &BTreeMap<String, crate::model_group_data::types::BudgetRow>,
+        budgets: &BTreeMap<String, BudgetRow>,
         links: &BTreeMap<String, LinkState>,
     ) -> Self {
         let budget_states = budgets

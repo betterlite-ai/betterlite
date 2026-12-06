@@ -153,7 +153,7 @@ async fn postgres_create_commits_the_budget_before_linking_it() {
     let store = PostgresFixtureStore::new(&pool);
     let settings = BudgetResetSettings::default();
     let timezones = TimeZoneDatabase::from_env();
-    let cache = RecordingCache::new();
+    let cache = RecordingCache::default();
     let writes = store.writes();
     let deps = BudgetWriteDeps {
         writes: &writes,
@@ -207,7 +207,7 @@ async fn postgres_update_keeps_the_link_spend_and_creator() {
     let store = PostgresFixtureStore::new(&pool);
     let settings = BudgetResetSettings::default();
     let timezones = TimeZoneDatabase::from_env();
-    let cache = RecordingCache::new();
+    let cache = RecordingCache::default();
     let writes = store.writes();
     let deps = BudgetWriteDeps {
         writes: &writes,
@@ -264,7 +264,7 @@ async fn postgres_delete_keeps_the_shared_budget_row() {
     execute(&pool, SEEDED_BUDGET).await;
     execute(&pool, SEEDED_LINK).await;
     let store = PostgresFixtureStore::new(&pool);
-    let cache = RecordingCache::new();
+    let cache = RecordingCache::default();
     let response = clear_budget(&store.database(), &cache, GROUP)
         .await
         .expect("the group exists");
