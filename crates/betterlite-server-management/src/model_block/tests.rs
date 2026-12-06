@@ -4,15 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::caller::Caller;
-use super::error::{ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, STORAGE_DISABLED};
+use super::error::{
+    ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, DB_NOT_CONNECTED, STORAGE_DISABLED, unknown_model,
+};
 use super::reload::WriteReload;
 use super::request::BlockModelRequest;
+use super::response::{failure, success};
 use super::service::{BlockedState, Dependencies, set_model_blocked_status};
 use super::store::{ModelBlockStore, StoreError};
 use crate::model_reload::cache::ReconcileOutcome;
@@ -611,4 +616,47 @@ async fn environment_inactive_row_is_not_reported_missing() {
 
     assert_eq!(updated.get("blocked"), Some(&Json::Bool(true)));
     assert_eq!(store.blocked("m1"), Some(true));
+}
+
+#[tokio::test]
+async fn success_answers_200_with_the_row_json() {
+    let mut row = JsonObject::new();
+    row.insert("model_id".to_owned(), Json::Text("m1".to_owned()));
+    row.insert("blocked".to_owned(), Json::Bool(true));
+
+    let response = success(row.clone());
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let written: JsonObject = serde_json::from_slice(&body).unwrap();
+    assert_eq!(written, row);
+}
+
+#[tokio::test]
+async fn failure_answers_the_proxy_exception_status_and_error_object() {
+    let exception = proxy_failure(unknown_model("ghost"));
+    let response = failure(BlockFailure::Proxy(exception));
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let written: Json = serde_json::from_slice(&body).unwrap();
+    let expected: Json = serde_json::from_str(
+        r#"{"error":{"message":"Model ghost not found on proxy.","type":"not_found_error","param":null,"code":"404"}}"#,
+    )
+    .unwrap();
+    assert_eq!(written, expected);
+}
+
+#[tokio::test]
+async fn failure_answers_the_database_not_connected_detail() {
+    let response = failure(BlockFailure::DatabaseNotConnected);
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let written: Json = serde_json::from_slice(&body).unwrap();
+    let mut detail = JsonObject::new();
+    detail.insert("error".to_owned(), Json::Text(DB_NOT_CONNECTED.to_owned()));
+    let mut expected = JsonObject::new();
+    expected.insert("detail".to_owned(), Json::Object(detail));
+    assert_eq!(written, Json::Object(expected));
 }
