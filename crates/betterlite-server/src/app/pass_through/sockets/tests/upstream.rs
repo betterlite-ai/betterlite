@@ -23,7 +23,7 @@ use url::Url;
 
 use crate::app::pass_through::sockets::upstream::{TungsteniteConnector, handshake_headers};
 use crate::pass_through_lifecycle::websocket::{
-    ConnectError, SocketError, UpstreamEvent, UpstreamSocket,
+    ConnectError, SocketError, UpstreamConnector, UpstreamEvent, UpstreamSocket,
 };
 
 use super::support::{capture_logs, policy};

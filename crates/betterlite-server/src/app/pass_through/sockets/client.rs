@@ -115,10 +115,7 @@ impl AxumClientSocket {
     }
 
     async fn next_frame(&self) -> Result<RelayFrame, RelayError> {
-        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        let disconnected = states.client == WebSocketState::Disconnected;
-        drop(states);
-        if disconnected {
+        if self.client_state() == WebSocketState::Disconnected {
             return Err(RelayError {
                 message: DISCONNECTED.to_owned(),
             });
