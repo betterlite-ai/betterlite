@@ -44,10 +44,7 @@ pub(super) fn decode(
             buffered_reply(prepared, response)
         }
         // a refused stream arrives as a finished body, which the caller renders as the provider's own error
-        (
-            SubscriptionOperation::Chat(_) | SubscriptionOperation::Embedding(_),
-            Upstream::Buffered(response),
-        ) => {
+        (SubscriptionOperation::Chat(_), Upstream::Buffered(response)) => {
             success(response)?;
             Err(unsupported(prepared.member, "provider endpoint"))
         }

@@ -9,7 +9,6 @@ use betterlite_openai::chatgpt::chat::normalizer::ChatGptToolCallNormalizer;
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
-use betterlite_streaming::stream_chunk_shaping::records::JsonValue as StreamJson;
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, Stream};
 
@@ -82,13 +81,7 @@ impl Stream for Source {
             return Poll::Ready(None);
         }
         loop {
-            if let Some(event) = this.pending.pop_front() {
-                if let Some(poll) = this.event(event) {
-                    return poll;
-                }
-                continue;
-            }
-            if let Some(poll) = this.read_upstream(cx) {
+            if let Some(poll) = this.step(cx) {
                 return poll;
             }
         }
@@ -96,6 +89,14 @@ impl Stream for Source {
 }
 
 impl Source {
+    // One queued event, else one read from the upstream; None sends the caller round the poll loop again.
+    fn step(&mut self, cx: &mut Context<'_>) -> Option<Poll<Option<Chunk>>> {
+        let Some(event) = self.pending.pop_front() else {
+            return self.read_upstream(cx);
+        };
+        self.event(event)
+    }
+
     // A null event ends the stream, and an event that carries no chunk leaves the loop to the next one.
     fn event(&mut self, event: Vec<u8>) -> Option<Poll<Option<Chunk>>> {
         if event.as_slice() == b"[DONE]" {

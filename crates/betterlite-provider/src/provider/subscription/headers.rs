@@ -6,6 +6,7 @@ use betterlite_core::api::copilot_chat::messages::CopilotMessage;
 use betterlite_core::api::copilot_chat::{CopilotParts, GithubCopilotConfig};
 use betterlite_core::api::copilot_embedding::EmbeddingConfig;
 use betterlite_core::api::copilot_embedding::error::CopilotEmbeddingError;
+use betterlite_core::api::subscription_dispatch::ChatGptLoginParts;
 use betterlite_core::api::subscription_dispatch::CopilotAuthenticatorParts;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::shadow_requests::surfaces::environment::NoCapabilities;
@@ -24,7 +25,7 @@ use uuid::Uuid;
 
 use crate::openai_dispatch::error::OpenAiProviderError;
 use crate::openai_dispatch::headers::{chat_headers, present_text};
-use crate::operation::ChatOperation;
+use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -119,11 +120,14 @@ fn chatgpt_config(
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
-fn chatgpt_defaults<A: Authenticator>(
+fn chatgpt_defaults<A>(
     config: &mut ChatGptConfig<A>,
     token: SecretString,
     extra: Option<&Headers>,
-) -> Headers {
+) -> Headers
+where
+    A: Authenticator,
+{
     config.base.api_key = Some(token);
     let defaults = config.validate_environment(
         &LitellmParamsInput::Absent,
@@ -199,7 +203,10 @@ pub(super) async fn copilot_embedding(
 }
 
 // Both token stores create their directory when opened, so the message names the store that failed
-fn token_directory<D: fmt::Display>(member: &str, source: D) -> OperationError {
+fn token_directory<D>(member: &str, source: D) -> OperationError
+where
+    D: fmt::Display,
+{
     failure(format!(
         "the {member} token directory cannot be opened: {source}"
     ))

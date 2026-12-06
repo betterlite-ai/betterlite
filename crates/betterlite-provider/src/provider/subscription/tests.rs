@@ -252,11 +252,8 @@ fn decoded_stream(
     let decoded = Subscription::Chatgpt
         .decode(prepared, upstream)
         .expect("a decoded ChatGPT stream");
-    let OperationResult::Regional(regional) = decoded else {
+    let OperationResult::Regional(RegionalResult::Stream(frames)) = decoded else {
         panic!("the adapter answered a buffered operation");
-    };
-    let RegionalResult::Stream(frames) = regional else {
-        panic!("the adapter answered a buffered regional result");
     };
     frames
 }
@@ -481,13 +478,12 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
     let mut ids = Vec::new();
     for json in stream_json(&mut frames).await {
         let chunk: FrameChunk = serde_json::from_str(&json).expect("a JSON chunk");
-        for choice in chunk.choices {
-            for call in choice.delta.tool_calls.unwrap_or_default() {
-                if let Some(id) = call.id {
-                    ids.push(id);
-                }
-            }
-        }
+        let calls = chunk
+            .choices
+            .into_iter()
+            .flat_map(|choice| choice.delta.tool_calls.unwrap_or_default())
+            .filter_map(|call| call.id);
+        ids.extend(calls);
     }
     ids
 }
@@ -584,9 +580,9 @@ async fn a_decoded_shape_that_does_not_match_the_request_is_unsupported() {
         .expect("a chatgpt stream");
     serving.finish().expect("the request");
     // a buffered request never reads a live stream as its reply
-    let stream_error = Subscription::Chatgpt
-        .decode(&buffered_prepared, upstream)
-        .expect_err("a stream for a buffered request");
+    let Err(stream_error) = Subscription::Chatgpt.decode(&buffered_prepared, upstream) else {
+        panic!("a stream for a buffered request");
+    };
     assert!(matches!(
         stream_error,
         OperationError::UnsupportedOperation { provider, operation }
@@ -598,9 +594,9 @@ async fn a_decoded_shape_that_does_not_match_the_request_is_unsupported() {
         headers: HeaderMap::new(),
         body: REPLY_BODY.as_bytes().to_vec(),
     });
-    let finished_error = Subscription::Chatgpt
-        .decode(&streamed_prepared, finished)
-        .expect_err("a finished body for a streamed request");
+    let Err(finished_error) = Subscription::Chatgpt.decode(&streamed_prepared, finished) else {
+        panic!("a finished body for a streamed request");
+    };
     assert!(matches!(
         finished_error,
         OperationError::UnsupportedOperation { provider, operation }
@@ -663,9 +659,9 @@ async fn copilot_embedding_answers_401_for_an_empty_stored_key() {
     let prepared = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
         .expect("a prepared copilot embedding");
-    let error = execute(Subscription::GithubCopilot, &prepared, &built)
-        .await
-        .expect_err("an empty stored key");
+    let Err(error) = execute(Subscription::GithubCopilot, &prepared, &built).await else {
+        panic!("an empty stored key");
+    };
     let OperationError::Provider { response } = error else {
         panic!("the empty key did not answer as a provider error");
     };
