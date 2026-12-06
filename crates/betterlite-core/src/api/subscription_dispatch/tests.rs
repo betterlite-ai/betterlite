@@ -4,16 +4,20 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_openai::chatgpt::token_store::StoreError;
+use betterlite_openai::chatgpt::login::DeviceDisplay as _;
+use betterlite_openai::chatgpt::token_store::{Clock as _, StoreError};
 use betterlite_openai::copilot::device_auth::error::DeviceAuthError;
-use secrecy::ExposeSecret as _;
+use betterlite_openai::copilot::device_auth::output::StreamOutput;
+use rust_decimal::Decimal;
+use secrecy::{ExposeSecret as _, SecretString};
 
-use super::SubscriptionRuntime;
+use super::{ChatGptDisplay, SubscriptionRuntime, SystemClock};
 
 // 2100-01-01T00:00:00Z, far past any test run
 const EXPIRES_AT: i64 = 4_102_444_800;
@@ -143,7 +147,49 @@ fn debug_text_carries_no_token() {
     .expect("the key file");
 
     let runtime_debug = format!("{runtime:?}");
-    assert!(!runtime_debug.contains(TOKEN));
+    // the impl names its sections and still carries no token
+    assert!(
+        runtime_debug.contains("SubscriptionRuntime"),
+        "{runtime_debug}"
+    );
+    assert!(
+        runtime_debug.contains("experimental_handler"),
+        "{runtime_debug}"
+    );
+    assert!(!runtime_debug.contains(TOKEN), "{runtime_debug}");
     let authenticator_debug = format!("{authenticator:?}");
     assert!(!authenticator_debug.contains(TOKEN));
+}
+
+#[test]
+fn the_system_clock_reads_the_current_epoch_time() {
+    let now = SystemClock.now();
+    // 2023-11-14T22:13:20Z; a clock stuck at zero is far behind it
+    assert!(now > Decimal::from(1_700_000_000_i64), "{now}");
+}
+
+#[test]
+fn the_system_clock_sleeps_for_the_duration() {
+    let mut clock = SystemClock;
+    let started = Instant::now();
+    clock.sleep(Duration::from_millis(20));
+    assert!(started.elapsed() >= Duration::from_millis(10));
+}
+
+#[test]
+fn the_chatgpt_display_prints_the_login_instructions() {
+    let mut display = ChatGptDisplay {
+        output: StreamOutput { writer: Vec::new() },
+    };
+    display.show(
+        "https://chatgpt.example/device",
+        &SecretString::from(String::from("device-user-code")),
+    );
+    let printed = String::from_utf8(display.output.writer).expect("the printed instructions");
+    assert!(
+        printed.contains("https://chatgpt.example/device"),
+        "{printed}"
+    );
+    assert!(printed.contains("device-user-code"), "{printed}");
+    assert!(printed.contains("Never share this code"), "{printed}");
 }

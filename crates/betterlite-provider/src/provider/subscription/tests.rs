@@ -10,7 +10,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::controls::control_options::ControlOptions;
@@ -21,6 +21,7 @@ use betterlite_openai::embedding::{EmbeddingResponse, EmbeddingVector};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
@@ -39,6 +40,12 @@ use crate::regional_host_dispatch::gateway::RegionalResult;
 const EXPIRES_AT: i64 = 4_102_444_800;
 const CHAT: &str = r#"{"messages":[{"role":"system","content":"be nice"},{"role":"user","content":"hi"}],"temperature":0.2}"#;
 const STREAM_CHAT: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const USAGE_STREAM_CHAT: &str = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+const USAGE_STREAM: &str = concat!(
+    "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"gpt-5\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+    "data: [DONE]\n\n",
+);
 const EXTRA_CHAT: &str = r#"{"messages":[{"role":"system","content":"be nice"},{"role":"user","content":"hi"}],"extra_headers":{"x-caller":"caller-value","editor-version":"caller-editor"}}"#;
 const REPLY_BODY: &str = r#"{"id":"chatcmpl-copilot","object":"chat.completion","created":7,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello from copilot"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const NATIVE_BODY: &str = r#"{"role":"assistant","content":"native hello","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}"#;
@@ -63,6 +70,16 @@ struct FrameDelta {
 #[derive(Deserialize)]
 struct FrameCall {
     id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UsageChunk {
+    usage: Option<UsageCounts>,
+}
+
+#[derive(Deserialize)]
+struct UsageCounts {
+    total_tokens: u64,
 }
 
 fn client() -> ProxiedClient {
@@ -461,6 +478,42 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
     ids
 }
 
+async fn usage_chunks(request_body: &str) -> Vec<UsageChunk> {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let serving = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            USAGE_STREAM,
+        ),
+        Duration::ZERO,
+    )
+    .expect("a fixture server");
+    let address = serving.address;
+    let base = format!("http://{address}");
+    chatgpt_auth(root.path(), "chatgpt-token", "account-1");
+    let built = deployment(Some(runtime(root.path(), &base, true)), "");
+    let operation = chat_operation("gpt-5", request_body, true);
+    let prepared = Subscription::Chatgpt
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared chatgpt stream");
+    let upstream = execute(Subscription::Chatgpt, &prepared, &built)
+        .await
+        .expect("a chatgpt stream");
+    serving.finish().expect("the request");
+    let mut frames = decoded_stream(&prepared, upstream);
+    let mut chunks = Vec::new();
+    while let Some(frame) = frames.next().await {
+        let bytes = frame.expect("a shaped frame");
+        let text = String::from_utf8(bytes).expect("a UTF-8 frame");
+        let Some(json) = text.strip_prefix("data: ") else {
+            continue;
+        };
+        chunks.push(serde_json::from_str(json.trim()).expect("a JSON chunk"));
+    }
+    chunks
+}
+
 #[tokio::test]
 async fn chatgpt_chat_normalizes_repeated_tool_ids_per_stream() {
     let stream = concat!(
@@ -477,6 +530,64 @@ async fn chatgpt_chat_normalizes_repeated_tool_ids_per_stream() {
         tool_ids_from_stream(stream).await,
         vec![String::from("call_1")]
     );
+}
+
+#[tokio::test]
+async fn chatgpt_stream_usage_follows_the_stream_options() {
+    // without the option the usage-only chunk is dropped and no chunk carries usage
+    let without_option = usage_chunks(STREAM_CHAT).await;
+    assert!(without_option.iter().all(|chunk| chunk.usage.is_none()));
+    // with it the usage chunk reaches the client
+    let with_option = usage_chunks(USAGE_STREAM_CHAT).await;
+    assert!(with_option.iter().any(|chunk| {
+        chunk
+            .usage
+            .as_ref()
+            .is_some_and(|usage| usage.total_tokens == 5)
+    }));
+}
+
+#[tokio::test]
+async fn a_decoded_shape_that_does_not_match_the_request_is_unsupported() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    chatgpt_auth(root.path(), "chatgpt-token", "account-1");
+    let built = deployment(Some(runtime(root.path(), &base, true)), "");
+    let buffered_operation = chat_operation("gpt-4o", CHAT, false);
+    let buffered_prepared = Subscription::Chatgpt
+        .prepare(&buffered_operation, &built, &catalog())
+        .expect("a prepared buffered chat");
+    let streamed_operation = chat_operation("gpt-4o", STREAM_CHAT, true);
+    let streamed_prepared = Subscription::Chatgpt
+        .prepare(&streamed_operation, &built, &catalog())
+        .expect("a prepared streamed chat");
+    let upstream = execute(Subscription::Chatgpt, &streamed_prepared, &built)
+        .await
+        .expect("a chatgpt stream");
+    serving.finish().expect("the request");
+    // a buffered request never reads a live stream as its reply
+    let stream_error = Subscription::Chatgpt
+        .decode(&buffered_prepared, upstream)
+        .expect_err("a stream for a buffered request");
+    assert!(matches!(
+        stream_error,
+        OperationError::UnsupportedOperation { provider, operation }
+            if provider == "chatgpt" && operation == "provider endpoint"
+    ));
+    // a streamed request never reads a finished body as its stream
+    let finished = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: REPLY_BODY.as_bytes().to_vec(),
+    });
+    let finished_error = Subscription::Chatgpt
+        .decode(&streamed_prepared, finished)
+        .expect_err("a finished body for a streamed request");
+    assert!(matches!(
+        finished_error,
+        OperationError::UnsupportedOperation { provider, operation }
+            if provider == "chatgpt" && operation == "provider endpoint"
+    ));
 }
 
 #[tokio::test]

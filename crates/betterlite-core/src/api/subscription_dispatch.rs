@@ -17,7 +17,9 @@ use betterlite_openai::chatgpt::token_store::{ChatGptTokenStore, Clock, StoreErr
 use betterlite_openai::copilot::device_auth::Authenticator;
 use betterlite_openai::copilot::device_auth::error::DeviceAuthError;
 use betterlite_openai::copilot::device_auth::files::LocalFiles as CopilotFiles;
-use betterlite_openai::copilot::device_auth::output::{OperatorOutput as _, StdoutOutput};
+use betterlite_openai::copilot::device_auth::output::{
+    OperatorOutput as _, StdoutOutput, StreamOutput,
+};
 use betterlite_openai::copilot::device_auth::sleeper::TokioSleeper;
 use betterlite_openai::copilot::device_auth::transport::HttpTransport;
 use rust_decimal::Decimal;
@@ -30,7 +32,7 @@ mod tests;
 const TOKEN_REQUEST_DEADLINE: Duration = Duration::from_mins(10);
 
 pub type ChatGptLoginParts =
-    ChatGptLogin<ChatGptFiles, SystemClock, ProxiedTransport, ChatGptDisplay>;
+    ChatGptLogin<ChatGptFiles, SystemClock, ProxiedTransport, ChatGptDisplay<io::Stdout>>;
 pub type CopilotAuthenticatorParts =
     Authenticator<CopilotFiles, TokioSleeper, HttpTransport, StdoutOutput>;
 
@@ -128,11 +130,11 @@ impl Pause for SystemClock {
 
 // LiteLLM prints these four lines once, through the same output writer the Copilot login uses
 #[derive(Debug, Default)]
-pub struct ChatGptDisplay {
-    pub output: StdoutOutput,
+pub struct ChatGptDisplay<W> {
+    pub output: StreamOutput<W>,
 }
 
-impl DeviceDisplay for ChatGptDisplay {
+impl<W: io::Write> DeviceDisplay for ChatGptDisplay<W> {
     fn show(&mut self, verify_url: &str, user_code: &SecretString) {
         self.output.instructions(&format!(
             "Sign in with ChatGPT using device code:\n1) Visit {verify_url}\n2) Enter code: {}\nDevice codes are a common phishing target. Never share this code.",
