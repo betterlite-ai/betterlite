@@ -215,7 +215,8 @@ async fn admin_empty_id() {
 #[tokio::test]
 async fn unknown_user_empty() {
     let rows = Arc::new(FakeRows::new(Vec::new()));
-    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
+    let source = Arc::clone(&rows);
+    let resolver = UserMetadataResolver::new(source);
     let metadata = resolver.resolve(Vec::new()).await;
     assert!(metadata.is_empty());
     assert!(rows.requested().is_empty());
@@ -611,7 +612,8 @@ async fn distinct_page_users() {
         user("alice", Some("alice@example.com"), None),
         user("bob", None, Some("Bob")),
     ]));
-    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
+    let source = Arc::clone(&rows);
+    let resolver = UserMetadataResolver::new(source);
     let metadata = resolver
         .resolve(vec![
             Some(String::from("alice")),
@@ -646,7 +648,8 @@ async fn no_page_users_skips_lookup() {
         Some("alice@example.com"),
         None,
     )]));
-    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
+    let source = Arc::clone(&rows);
+    let resolver = UserMetadataResolver::new(source);
     let metadata = resolver.resolve(vec![None, Some(String::new())]).await;
     assert!(metadata.is_empty());
     assert!(rows.requested().is_empty());
