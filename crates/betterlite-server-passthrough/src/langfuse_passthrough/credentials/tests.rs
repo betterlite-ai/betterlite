@@ -222,7 +222,10 @@ fn get_credentials_falls_back_for_an_empty_dynamic_public_key() {
     };
     let credentials = get_credentials(false, &dynamic, &secrets).expect("the credentials resolve");
     assert_eq!(credentials.public_key.as_deref(), Some("pk-secret"));
-    assert_eq!(secrets.lookup_calls(), vec![PUBLIC_KEY_SECRET.to_owned()]);
+    assert_eq!(
+        secrets.lookup_calls(),
+        vec![PUBLIC_KEY_SECRET.to_owned(), SECRET_KEY_SECRET.to_owned()]
+    );
 }
 
 #[test]
