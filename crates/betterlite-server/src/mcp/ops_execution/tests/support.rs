@@ -358,7 +358,7 @@ impl PostCallGuardrails for FakePost {
             request_data: request_data.clone(),
             has_auth: auth.is_some(),
         });
-        state.reply.take().map_or_else(|| Ok(result), |reply| reply)
+        state.reply.take().unwrap_or(Ok(result))
     }
 }
 
@@ -413,7 +413,7 @@ impl FakeLog {
 
     pub(super) fn record_count(&self) -> usize {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.successes.len() + state.failures.len()
+        state.successes.len().saturating_add(state.failures.len())
     }
 
     pub(super) fn suppresses(&self) -> usize {
@@ -465,8 +465,7 @@ impl ToolCallLog for FakeLog {
         _start_time: chrono::DateTime<chrono::FixedOffset>,
         _end_time: chrono::DateTime<chrono::FixedOffset>,
     ) -> Result<CallToolResult, LogError> {
-        self.take_rewrite()
-            .map_or_else(|| Ok(result), |reply| reply)
+        self.take_rewrite().unwrap_or(Ok(result))
     }
 
     async fn record(

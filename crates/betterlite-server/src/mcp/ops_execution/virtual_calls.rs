@@ -50,7 +50,7 @@ where
             return Err(VirtualError::Handler(error));
         }
     };
-    finish_proxy_logging(&log, outcome, start, auth, &request_data).await
+    finish_proxy_logging(log.as_deref(), outcome, start, auth, &request_data).await
 }
 
 // LiteLLM requires an authenticated key for a proxy call and builds its logging handle only for proxy/call_tool
@@ -95,7 +95,7 @@ async fn fire_proxy_failure(
 }
 
 async fn finish_proxy_logging<BuildError>(
-    log: &Option<Box<dyn ToolCallLog>>,
+    log: Option<&dyn ToolCallLog>,
     outcome: CallToolResult,
     start: DateTime<FixedOffset>,
     auth: &UserAPIKeyAuth,
@@ -108,7 +108,7 @@ where
         return Ok(Some(outcome));
     };
     let result = fire_mcp_tool_call_logging(
-        &**handle,
+        handle,
         outcome,
         LogWindow {
             start,

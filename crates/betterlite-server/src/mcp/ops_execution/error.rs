@@ -70,9 +70,7 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     pub fn from_precheck(error: PreCheckError<Access>) -> Self {
         match error {
             PreCheckError::Check(CheckError::Hooks(hook)) => Self::Guardrail(hook),
-            other @ PreCheckError::Check(_) | other @ PreCheckError::Access(_) => {
-                Self::PreCheck(other)
-            }
+            other @ (PreCheckError::Check(_) | PreCheckError::Access(_)) => Self::PreCheck(other),
         }
     }
 
