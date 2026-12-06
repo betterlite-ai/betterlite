@@ -316,6 +316,8 @@ fn query_defaults() {
         "start_date=2024-01-01&end_date=2024-01-31&model=gpt-4o&api_key=sk-one&user_id=alice&timezone=480&include_current_utc_day=false",
     ))
     .unwrap();
+    assert_eq!(filtered.start_date.as_deref(), Some("2024-01-01"));
+    assert_eq!(filtered.end_date.as_deref(), Some("2024-01-31"));
     assert_eq!(filtered.model.as_deref(), Some("gpt-4o"));
     assert_eq!(filtered.api_key_hash.as_deref(), Some("sk-one"));
     assert_eq!(filtered.user_id.as_deref(), Some("alice"));
@@ -350,6 +352,8 @@ fn page_bounds() {
     let allowed = query::decode(Some("page=1&page_size=1000")).unwrap();
     assert_eq!(allowed.page, 1);
     assert_eq!(allowed.page_size, 1000);
+    let smallest = query::decode(Some("page_size=1")).unwrap();
+    assert_eq!(smallest.page_size, 1);
 }
 
 #[tokio::test]

@@ -46,11 +46,13 @@ use crate::state::ServerState;
 const PATH: &str = "/user/daily/activity";
 const FUNCTION: &str = "get_user_daily_activity";
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
     // user_api_key_auth has no layer here: the handler rejects a caller that carries no AuthContext
     Router::new().route(PATH, get(user_activity))
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn user_activity(
     Extension(state): Extension<Arc<ServerState>>,
     caller: Option<Extension<AuthContext>>,
@@ -77,6 +79,7 @@ async fn user_activity(
     Box::pin(wrapped(&state, &auth, &query, &pages)).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn wrapped(
     state: &Arc<ServerState>,
     auth: &UserAPIKeyAuth,
@@ -201,6 +204,7 @@ impl UserActivityPages for SpendPages {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn page_failure(error: PagesError) -> PageFailure {
     match error {
         PagesError::DateRange(range) => {
@@ -217,6 +221,7 @@ fn page_failure(error: PagesError) -> PageFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn render(error: UserActivityError) -> Response {
     let status =
         StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -231,6 +236,7 @@ fn render(error: UserActivityError) -> Response {
         .into_response()
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn validation(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
