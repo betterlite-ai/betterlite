@@ -477,11 +477,12 @@ pub(crate) async fn send(
     caller: Option<AuthContext>,
 ) -> (StatusCode, JsonValue) {
     let mut builder = Request::builder().method(method).uri(path);
-    let payload = if let Some(value) = body {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-        Body::from(value.to_string())
-    } else {
-        Body::empty()
+    let payload = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
     };
     let mut request = builder.body(payload).unwrap();
     if let Some(context) = caller {
