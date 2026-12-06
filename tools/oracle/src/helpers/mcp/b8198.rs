@@ -85,10 +85,11 @@ async fn answer(input: &Input) -> HelperResult {
         wire_compat: WireCompat::Legacy,
         start_time,
     };
-    match operations.execute_mcp_tool(call).await {
-        Ok(result) => Ok(complete_answer(&result)),
-        Err(error) => Ok(error_answer(&error)),
-    }
+    let answer = match operations.execute_mcp_tool(call).await {
+        Ok(result) => complete_answer(&result),
+        Err(error) => error_answer(&error),
+    };
+    Ok(json!({"answer": answer}))
 }
 
 fn complete_answer(result: &ToolCallResult) -> JsonValue {

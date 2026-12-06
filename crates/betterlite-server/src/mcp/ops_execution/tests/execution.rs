@@ -242,7 +242,7 @@ async fn legacy_tool_runs_checks_with_the_bare_name() {
         .await
         .expect("the legacy call completes");
     assert_eq!(result, complete_result(plain_result("local")));
-    assert_eq!(harness.events.labels(), ["hook", "local"]);
+    assert_eq!(harness.events.labels(), ["hook", "local", "post"]);
     let record = harness
         .local
         .state
@@ -287,7 +287,7 @@ async fn pre_call_hook_rewrites_the_arguments() {
     execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the local call completes");
-    assert_eq!(harness.events.labels(), ["hook", "local"]);
+    assert_eq!(harness.events.labels(), ["hook", "local", "post"]);
     let record = harness
         .local
         .state
@@ -680,7 +680,7 @@ async fn warm_up_runs_before_dispatch() {
     execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect("the managed call completes");
-    assert_eq!(harness.events.labels(), ["warm_up", "managed"]);
+    assert_eq!(harness.events.labels(), ["warm_up", "managed", "post"]);
     let state = harness
         .warm
         .state
