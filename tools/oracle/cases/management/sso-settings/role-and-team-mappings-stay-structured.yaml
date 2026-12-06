@@ -1,0 +1,38 @@
+kind: helper
+name: role-and-team-mappings-stay-structured
+call:
+  b1661:
+    calls:
+      # the structured sub-objects are stored as given, never encrypted or published as env vars
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: null
+        environment: {}
+        body:
+          role_mappings:
+            provider: generic
+            group_claim: groups
+            default_role: internal_user
+            roles:
+              proxy_admin: [admins]
+          team_mappings:
+            team_ids_jwt_field: groups.teams
+      # a read returns them as objects too, and the provenance map stays the resolver's sixteen scalars
+      - request: get
+        database: true
+        store_model_in_db: true
+        sso_settings:
+          role_mappings:
+            provider: generic
+            group_claim: groups
+            default_role: internal_user
+            roles:
+              proxy_admin: [admins]
+          team_mappings:
+            team_ids_jwt_field: groups.teams
+        environment_variables: null
+        environment: {}
+env: {}
+compare: {ignore: []}
