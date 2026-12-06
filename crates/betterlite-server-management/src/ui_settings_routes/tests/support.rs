@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use axum::Json;
 use axum::body::to_bytes;
 use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::settings_rules::{JsonValue, Section};
@@ -31,11 +32,11 @@ pub(super) fn shared_config(yaml: &str, store_model_in_db: bool) -> Arc<SharedSe
     Arc::new(SharedSettingsStore::new(config_store, store_model_in_db))
 }
 
-pub(super) async fn response_parts<T: IntoResponse>(
+pub(super) async fn response_parts<T: serde::Serialize>(
     result: Result<T, UiSettingsRouteError>,
 ) -> (u16, JsonValue) {
     let response: Response = match result {
-        Ok(body) => body.into_response(),
+        Ok(body) => Json(body).into_response(),
         Err(error) => error.into_response(),
     };
     let status = response.status().as_u16();
