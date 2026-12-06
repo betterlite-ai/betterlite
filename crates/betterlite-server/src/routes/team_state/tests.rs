@@ -1,0 +1,319 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Extension;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::State;
+use axum::http::{Request, StatusCode, Uri};
+use axum::response::IntoResponse as _;
+use betterlite_auth::auth_identity::records::{Principal, SourceKey};
+use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
+use betterlite_auth::membership_load::cache::MembershipCache;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
+use betterlite_server_management::team_state::error::TeamStateError;
+use betterlite_server_management::team_state::ports::{
+    AvailableReads, BlockStore, MemberMeReads, ReadError,
+};
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
+use tower::ServiceExt as _;
+
+use crate::management_effects::data::ManagementData;
+use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
+use crate::management_effects::fixtures::journal::Effect;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+use super::live::LiveDeps;
+use super::{TeamStateRoutes, failure, handlers, routes, wrap};
+
+const TEAM_SCHEMA: &str = r#"
+CREATE TABLE "LiteLLM_TeamTable" (
+    "team_id" TEXT PRIMARY KEY,
+    "team_alias" TEXT,
+    "blocked" BOOLEAN NOT NULL DEFAULT FALSE,
+    "updated_at" TIMESTAMP
+);
+"#;
+
+const TEAM_SEED: &str =
+    r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('team-a', 'Alpha')"#;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+// LiteLLM's wrapper sends the alert, then the success span, then evicts the updated team
+#[tokio::test]
+async fn wrapper_evicts_after_alert_and_span() {
+    let harness = Harness::default();
+    let auth = actor_auth();
+    let parent = parent_span();
+    let data = ManagementData::UpdateTeam("team-a");
+    let result: Result<(), TeamStateError> = wrap(
+        harness.deps(),
+        call(Some(&data), Some(&auth), Some(&parent)),
+        async { Ok::<(), TeamStateError>(()) },
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(
+        harness.events.entries(),
+        vec![
+            Effect::Alert,
+            Effect::SuccessSpan,
+            Effect::Delete("team-a".to_owned()),
+        ]
+    );
+}
+
+// a plain Exception carries no HTTP status fact, so the wrapper logs it as class Exception
+#[test]
+fn failure_names_the_exception_class() {
+    let server = failure(TeamStateError::internal());
+    assert_eq!(server.exception.class_name, "Exception");
+    let client = failure(TeamStateError::detail_error(
+        StatusCode::BAD_REQUEST,
+        "bad team_id".to_owned(),
+    ));
+    assert_eq!(client.exception.class_name, "HTTPException");
+}
+
+#[tokio::test]
+async fn routes_serve_the_metadata_schema() {
+    let state = state_for(&empty_config());
+    let response = routes(&state)
+        .oneshot(
+            Request::get("/team/metadata_schema")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, br#"{"fields":[]}"#);
+}
+
+#[tokio::test]
+async fn uncached_cache_reads_miss_without_a_ttl() {
+    let cache = super::caches::Uncached;
+    assert_eq!(
+        ObjectPermissionCache::management_ttl(&cache).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        MembershipCache::management_ttl(&cache).to_bits(),
+        0.0_f64.to_bits()
+    );
+    let read = MembershipCache::read(&cache, "user-1:team-a", false)
+        .await
+        .unwrap();
+    assert_eq!(read, None);
+}
+
+#[test]
+fn caller_identity_reads_the_key_identity() {
+    let extension = Extension(caller_context(
+        r#"{"user_id":"u1","user_email":"u1@example.com","user_role":"internal_user"}"#,
+    ));
+    let caller = handlers::caller_identity(Some(&extension)).unwrap();
+    assert_eq!(caller.user_id.as_deref(), Some("u1"));
+    assert_eq!(caller.user_email.as_deref(), Some("u1@example.com"));
+}
+
+#[tokio::test]
+async fn handler_error_response_keeps_status_and_body() {
+    let response = handlers::HandlerError::State(TeamStateError::internal()).into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        &*body,
+        br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+}
+
+#[tokio::test]
+async fn available_teams_answers_bad_request_without_a_database() {
+    let state = state_for(&empty_config());
+    let state_routes = team_state_routes(&state, Some(vec!["team-a".to_owned()]));
+    let error = handlers::available_teams(State(state_routes), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+}
+
+// every read reports the missing database instead of inventing an empty answer
+#[tokio::test]
+async fn live_reads_answer_unavailable_without_a_database() {
+    let state = state_for(&empty_config());
+    let live = LiveDeps::resolve(&state);
+    assert!(!MemberMeReads::connected(&live));
+    assert!(!BlockStore::connected(&live));
+    assert!(!AvailableReads::connected(&live));
+    assert!(matches!(
+        MemberMeReads::team(&live, "team-a").await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        MemberMeReads::membership(&live, "user-1", "team-a").await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        MemberMeReads::user(&live, "user-1").await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        BlockStore::record(&live, "team-a").await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        BlockStore::set_blocked(&live, "team-a", true).await,
+        Err(ReadError::Unavailable)
+    ));
+    let caller = auth_source(r#"{"user_id":"admin","user_role":"proxy_admin"}"#);
+    let team = team_base();
+    assert!(matches!(
+        BlockStore::allowed(&live, &caller, &team).await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        AvailableReads::user(&live, Some("user-1")).await,
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
+        AvailableReads::teams_by_ids(&live, &["team-a".to_owned()]).await,
+        Err(ReadError::Unavailable)
+    ));
+}
+
+// a configured URL opens the pool, and a refused connection stays a typed session failure
+#[tokio::test]
+async fn live_reads_connect_when_a_database_url_is_configured() {
+    let state = state_for(&config_with_database(
+        "postgresql://user:pass@127.0.0.1:1/betterlite",
+    ));
+    let live = LiveDeps::resolve(&state);
+    assert!(MemberMeReads::connected(&live));
+    assert!(BlockStore::connected(&live));
+    assert!(AvailableReads::connected(&live));
+    assert!(matches!(
+        BlockStore::record(&live, "team-a").await,
+        Err(ReadError::Session(_))
+    ));
+}
+
+// the path picks the value LiteLLM writes, unblock clearing the flag block sets
+#[tokio::test]
+async fn block_and_unblock_write_the_path_flag() {
+    let (fixture, pool) = database().await;
+    execute(&pool, TEAM_SEED).await;
+    let config = config_with_database(fixture.options.url.expose_secret());
+    let state = state_for(&config);
+    let state_routes = team_state_routes(&state, None);
+    let caller = Some(Extension(caller_context(
+        r#"{"user_id":"admin","user_role":"proxy_admin"}"#,
+    )));
+    let unblocked = handlers::set_block(
+        State(state_routes.clone()),
+        Uri::from_static("/team/unblock"),
+        caller.clone(),
+        Bytes::from_static(br#"{"team_id":"team-a"}"#),
+    )
+    .await
+    .unwrap();
+    assert!(!unblocked.0.team.fields.base.blocked);
+    let blocked = handlers::set_block(
+        State(state_routes),
+        Uri::from_static("/team/block"),
+        caller,
+        Bytes::from_static(br#"{"team_id":"team-a"}"#),
+    )
+    .await
+    .unwrap();
+    assert!(blocked.0.team.fields.base.blocked);
+    pool.close();
+    fixture.close_async().await.expect("fixture close");
+}
+
+fn auth_source(fields: &str) -> UserAPIKeyAuth {
+    let map: BTreeMap<String, JsonData> = serde_json::from_str(fields).expect("auth fields");
+    UserAPIKeyAuth::construct(AuthInput::Dict(map)).expect("auth constructs")
+}
+
+fn caller_context(fields: &str) -> AuthContext {
+    let mut principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"user","auth_method":"api_key"}"#,
+    )
+    .expect("test principal");
+    principal.source_key = SourceKey(Some(auth_source(fields)));
+    AuthContext { principal }
+}
+
+fn team_base() -> TeamBase<String> {
+    let value: JsonData = serde_json::from_str(r#"{"team_id":"team-a"}"#).expect("team row");
+    LiteLLMTeamTable::try_from(value)
+        .expect("the typed team row")
+        .fields
+        .base
+}
+
+fn team_state_routes(
+    state: &Arc<ServerState>,
+    available_teams: Option<Vec<String>>,
+) -> TeamStateRoutes {
+    TeamStateRoutes {
+        live: Arc::new(LiveDeps::resolve(state)),
+        metadata: Arc::new(TeamMetadataSchemaRegistry::default()),
+        available_teams,
+    }
+}
+
+fn config_with_database(url: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("general_settings:\n  database_url: \"{url}\"\n"))
+    .unwrap()
+}
+
+async fn database() -> (PostgresFixture, Pool) {
+    let url = Environment::parse_from(["team-state-routes-tests"])
+        .url
+        .map(SecretString::from);
+    let fixture =
+        PostgresFixture::provision_with_statements(url.as_ref(), vec![TEAM_SCHEMA.to_owned()])
+            .resolve()
+            .await
+            .expect("postgres fixture");
+    let settings = fixture
+        .options
+        .url
+        .expose_secret()
+        .parse()
+        .expect("postgres url");
+    let manager = Manager::new(settings, NoTls);
+    let pool = Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("postgres pool");
+    (fixture, pool)
+}
+
+async fn execute(pool: &Pool, sql: &str) {
+    let client = pool.get().await.expect("postgres client");
+    client.batch_execute(sql).await.expect("seed sql");
+}
