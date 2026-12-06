@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::http::Method;
 use axum::http::StatusCode;
 
+use super::support::dispatch;
 use super::support::json;
 use super::support::json_value;
 use super::support::litellm_settings;
 use super::support::send;
-use super::support::send_bytes;
 use super::support::snapshot;
 use crate::cost_settings_routes::port::ConfigOverlayPortError;
 use crate::cost_settings_routes::port::ConfigSnapshot;
@@ -46,12 +46,12 @@ async fn adjustment_get_ignores_a_body_larger_than_the_request_limit() {
         "cost_discount_config": {"openai": 0.5}
     }))));
     let oversized = vec![b'{'; 2 * 1024 * 1024 + 1];
-    let (status, body) = send_bytes(
+    let (status, body) = dispatch(
         &port,
         Method::GET,
         DISCOUNT_PATH,
-        &oversized,
-        Some("application/json"),
+        (oversized.as_slice(), Some("application/json")),
+        true,
     )
     .await;
     assert_eq!(
@@ -354,19 +354,19 @@ async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
 #[tokio::test]
 async fn only_json_content_types_reach_the_body_decoder() {
     let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
-    assert_text_plain_body_is_untyped(&port).await;
-    assert_untyped_body_is_untyped(&port).await;
+    assert_untyped_body(&port, Some("text/plain")).await;
+    assert_untyped_body(&port, None).await;
     assert_null_bodies_follow_their_models(&port).await;
     assert!(port.saved.lock().unwrap().is_empty());
 }
 
-async fn assert_text_plain_body_is_untyped(port: &Arc<FakeOverlayPort>) {
-    let (status, body) = send_bytes(
+async fn assert_untyped_body(port: &Arc<FakeOverlayPort>, content_type: Option<&str>) {
+    let (status, body) = dispatch(
         port,
         Method::PATCH,
         DISCOUNT_PATH,
-        br#"{"openai": 0.5}"#,
-        Some("text/plain"),
+        (br#"{"openai": 0.5}"#.as_slice(), content_type),
+        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -376,43 +376,22 @@ async fn assert_text_plain_body_is_untyped(port: &Arc<FakeOverlayPort>) {
     );
 }
 
-async fn assert_untyped_body_is_untyped(port: &Arc<FakeOverlayPort>) {
-    let (status, body) = send_bytes(
-        port,
-        Method::PATCH,
-        DISCOUNT_PATH,
-        br#"{"openai": 0.5}"#,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        body["detail"][0]["type"], "dict_type",
-        "FastAPI's strict content type leaves an untyped body to Pydantic as raw bytes"
-    );
-}
-
 async fn assert_null_bodies_follow_their_models(port: &Arc<FakeOverlayPort>) {
-    let (status, body) = send_bytes(
-        port,
-        Method::PATCH,
-        DISCOUNT_PATH,
-        b"null",
-        Some("application/json"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["detail"][0]["type"], "dict_type");
-    let (switch_status, switch_body) = send_bytes(
-        port,
-        Method::PATCH,
-        SWITCH_PATH,
-        b"null",
-        Some("application/json"),
-    )
-    .await;
-    assert_eq!(switch_status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(switch_body["detail"][0]["type"], "model_attributes_type");
+    for (path, expected) in [
+        (DISCOUNT_PATH, "dict_type"),
+        (SWITCH_PATH, "model_attributes_type"),
+    ] {
+        let (status, body) = dispatch(
+            port,
+            Method::PATCH,
+            path,
+            (b"null".as_slice(), Some("application/json")),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["detail"][0]["type"], expected);
+    }
 }
 
 #[tokio::test]

@@ -58,17 +58,7 @@ pub(crate) async fn send(
     .await
 }
 
-pub(crate) async fn send_bytes(
-    port: &Arc<FakeOverlayPort>,
-    method: Method,
-    path: &str,
-    body: &[u8],
-    content_type: Option<&str>,
-) -> (StatusCode, JsonValue) {
-    dispatch(port, method, path, (body, content_type), true).await
-}
-
-async fn dispatch(
+pub(crate) async fn dispatch(
     port: &Arc<FakeOverlayPort>,
     method: Method,
     path: &str,
