@@ -6,8 +6,8 @@ use rstest::rstest;
 
 use crate::loader::ConfigLoader;
 use crate::sections::llm_classifier::{
-    ClassifierFallback, ClassifierType, Config, DEFAULT_CIRCUIT_BREAKER_COOLDOWN_SECONDS,
-    DEFAULT_CIRCUIT_BREAKER_ENABLED, DEFAULT_CLASSIFIER_FALLBACK, DEFAULT_CLASSIFIER_TYPE,
+    ClassifierFallback, ClassifierType, Config, DEFAULT_BREAKER_ENABLED,
+    DEFAULT_CLASSIFIER_FALLBACK, DEFAULT_CLASSIFIER_TYPE, DEFAULT_COOLDOWN_SECONDS,
     DEFAULT_TIMEOUT_MS, DEFAULT_VISION_ENABLED, DEFAULT_VISION_MAX_IMAGES, LlmConfig,
     ReasoningEffort, Rubric, Settings, VisionConfig,
 };
@@ -53,8 +53,8 @@ fn the_defaults_are_the_pinned_litellm_values() {
     assert_eq!(DEFAULT_CLASSIFIER_TYPE, ClassifierType::Heuristic);
     assert_eq!(DEFAULT_CLASSIFIER_FALLBACK, ClassifierFallback::Heuristic);
     assert_eq!(DEFAULT_TIMEOUT_MS, 3000);
-    const { assert!(DEFAULT_CIRCUIT_BREAKER_ENABLED) };
-    assert_eq!(DEFAULT_CIRCUIT_BREAKER_COOLDOWN_SECONDS, 30.0);
+    const { assert!(DEFAULT_BREAKER_ENABLED) };
+    assert_eq!(DEFAULT_COOLDOWN_SECONDS, 30.0);
     const { assert!(!DEFAULT_VISION_ENABLED) };
     assert_eq!(DEFAULT_VISION_MAX_IMAGES, 1);
     assert_eq!(
@@ -102,8 +102,8 @@ fn an_llm_config_fills_every_default_it_does_not_declare() {
             vision: VisionConfig::default(),
             reasoning_effort: None,
             timeout_ms: DEFAULT_TIMEOUT_MS,
-            circuit_breaker_enabled: DEFAULT_CIRCUIT_BREAKER_ENABLED,
-            circuit_breaker_cooldown_seconds: DEFAULT_CIRCUIT_BREAKER_COOLDOWN_SECONDS,
+            circuit_breaker_enabled: DEFAULT_BREAKER_ENABLED,
+            cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
             classification_rubric: None,
             system_prompt: None,
         })
@@ -132,7 +132,7 @@ fn declared_llm_values_replace_the_defaults() {
     assert_eq!(llm.reasoning_effort, Some(ReasoningEffort::High));
     assert_eq!(llm.timeout_ms, 850);
     assert!(!llm.circuit_breaker_enabled);
-    assert_eq!(llm.circuit_breaker_cooldown_seconds, 12.5);
+    assert_eq!(llm.cooldown_seconds, 12.5);
     assert_eq!(llm.classification_rubric, Some(Rubric::Agentic));
 }
 
@@ -172,7 +172,7 @@ fn environment_values_resolve_once_in_the_config() {
     assert!(llm.vision.enabled);
     assert_eq!(llm.vision.max_images, 3);
     assert!(!llm.circuit_breaker_enabled);
-    assert_eq!(llm.circuit_breaker_cooldown_seconds, 8.5);
+    assert_eq!(llm.cooldown_seconds, 8.5);
     assert_eq!(llm.reasoning_effort, Some(ReasoningEffort::Medium));
     assert_eq!(llm.classification_rubric, Some(Rubric::Business));
 }
@@ -290,53 +290,52 @@ fn a_whole_float_where_the_declaration_asks_for_an_int_is_rejected() {
     assert!(error.contains("timeout_ms"), "{error}");
 }
 
-#[test]
-fn every_literal_value_parses_to_its_variant() {
-    for (text, expected) in [
-        ("heuristic_v2", ClassifierType::HeuristicV2),
-        ("llm", ClassifierType::Llm),
-        ("capability", ClassifierType::Capability),
-        ("llm_v2", ClassifierType::LlmV2),
-        ("custom", ClassifierType::Custom),
-        ("heuristic_first", ClassifierType::HeuristicFirst),
-        ("hybrid", ClassifierType::Hybrid),
-        ("jev", ClassifierType::Jev),
-    ] {
-        let found = configured(&format!("        classifier_type: {text}\n"), &[]);
-        if expected.uses_llm() {
-            let error = found.unwrap_err();
-            assert!(error.contains("classifier_llm_config"), "{error}");
-        } else {
-            assert_eq!(found.unwrap().classifier_type, expected);
-        }
+#[rstest]
+#[case("heuristic_v2", ClassifierType::HeuristicV2)]
+#[case("llm", ClassifierType::Llm)]
+#[case("capability", ClassifierType::Capability)]
+#[case("llm_v2", ClassifierType::LlmV2)]
+#[case("custom", ClassifierType::Custom)]
+#[case("heuristic_first", ClassifierType::HeuristicFirst)]
+#[case("hybrid", ClassifierType::Hybrid)]
+#[case("jev", ClassifierType::Jev)]
+fn every_classifier_type_literal_parses(#[case] text: &str, #[case] expected: ClassifierType) {
+    let found = configured(&format!("        classifier_type: {text}\n"), &[]);
+    if expected.uses_llm() {
+        let error = found.unwrap_err();
+        assert!(error.contains("classifier_llm_config"), "{error}");
+    } else {
+        assert_eq!(found.unwrap().classifier_type, expected);
     }
-    for (text, expected) in [
-        ("none", ReasoningEffort::NoReasoning),
-        ("minimal", ReasoningEffort::Minimal),
-        ("low", ReasoningEffort::Low),
-        ("medium", ReasoningEffort::Medium),
-        ("high", ReasoningEffort::High),
-        ("xhigh", ReasoningEffort::XHigh),
-        ("max", ReasoningEffort::Max),
-    ] {
-        let extra = format!("          reasoning_effort: {text}\n");
-        let found = configured(&llm_fields(&extra), &[]).unwrap();
-        assert_eq!(
-            found.classifier_llm_config.unwrap().reasoning_effort,
-            Some(expected)
-        );
-    }
-    for (text, expected) in [
-        ("legacy", Rubric::Legacy),
-        ("agentic", Rubric::Agentic),
-        ("chat", Rubric::Chat),
-        ("business", Rubric::Business),
-    ] {
-        let extra = format!("          classification_rubric: {text}\n");
-        let found = configured(&llm_fields(&extra), &[]).unwrap();
-        assert_eq!(
-            found.classifier_llm_config.unwrap().classification_rubric,
-            Some(expected)
-        );
-    }
+}
+
+#[rstest]
+#[case("none", ReasoningEffort::NoReasoning)]
+#[case("minimal", ReasoningEffort::Minimal)]
+#[case("low", ReasoningEffort::Low)]
+#[case("medium", ReasoningEffort::Medium)]
+#[case("high", ReasoningEffort::High)]
+#[case("xhigh", ReasoningEffort::XHigh)]
+#[case("max", ReasoningEffort::Max)]
+fn every_reasoning_effort_literal_parses(#[case] text: &str, #[case] expected: ReasoningEffort) {
+    let extra = format!("          reasoning_effort: {text}\n");
+    let found = configured(&llm_fields(&extra), &[]).unwrap();
+    assert_eq!(
+        found.classifier_llm_config.unwrap().reasoning_effort,
+        Some(expected)
+    );
+}
+
+#[rstest]
+#[case("legacy", Rubric::Legacy)]
+#[case("agentic", Rubric::Agentic)]
+#[case("chat", Rubric::Chat)]
+#[case("business", Rubric::Business)]
+fn every_rubric_literal_parses(#[case] text: &str, #[case] expected: Rubric) {
+    let extra = format!("          classification_rubric: {text}\n");
+    let found = configured(&llm_fields(&extra), &[]).unwrap();
+    assert_eq!(
+        found.classifier_llm_config.unwrap().classification_rubric,
+        Some(expected)
+    );
 }

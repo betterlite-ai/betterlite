@@ -10,14 +10,12 @@ mod tests;
 
 const PATH_ROOT: &str = "litellm_params.complexity_router_config";
 
-// ComplexityRouterConfig's declaration defaults for the three keys this section reads
+// ComplexityRouterConfig's and ClassifierLLMConfig's declaration defaults
 pub const DEFAULT_CLASSIFIER_TYPE: ClassifierType = ClassifierType::Heuristic;
 pub const DEFAULT_CLASSIFIER_FALLBACK: ClassifierFallback = ClassifierFallback::Heuristic;
-
-// ClassifierLLMConfig's and ClassifierVisionConfig's declaration defaults
 pub const DEFAULT_TIMEOUT_MS: u64 = 3000;
-pub const DEFAULT_CIRCUIT_BREAKER_ENABLED: bool = true;
-pub const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_SECONDS: f64 = 30.0;
+pub const DEFAULT_BREAKER_ENABLED: bool = true;
+pub const DEFAULT_COOLDOWN_SECONDS: f64 = 30.0;
 pub const DEFAULT_VISION_ENABLED: bool = false;
 pub const DEFAULT_VISION_MAX_IMAGES: usize = 1;
 
@@ -102,58 +100,49 @@ pub enum Rubric {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Raw {
-    #[serde(default)]
     model_list: Vec<RawDeployment>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawDeployment {
-    #[serde(default)]
     litellm_params: RawParams,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawParams {
-    #[serde(default)]
     complexity_router_config: Option<RawRouterConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawRouterConfig {
-    #[serde(default)]
     classifier_type: Option<String>,
-    #[serde(default)]
     classifier_llm_config: Option<RawLlmConfig>,
-    #[serde(default)]
     classifier_fallback: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawLlmConfig {
-    #[serde(default)]
     model: Option<String>,
-    #[serde(default)]
     vision: Option<RawVisionConfig>,
-    #[serde(default)]
     reasoning_effort: Option<String>,
-    #[serde(default)]
     timeout_ms: Option<RawNumber>,
-    #[serde(default)]
     circuit_breaker_enabled: Option<RawFlag>,
-    #[serde(default)]
-    circuit_breaker_cooldown_seconds: Option<RawNumber>,
-    #[serde(default)]
+    #[serde(rename = "circuit_breaker_cooldown_seconds")]
+    cooldown_seconds: Option<RawNumber>,
     classification_rubric: Option<String>,
-    #[serde(default)]
     system_prompt: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawVisionConfig {
-    #[serde(default)]
     enabled: Option<RawFlag>,
-    #[serde(default)]
     max_images: Option<RawNumber>,
 }
 
@@ -165,21 +154,11 @@ enum RawFlag {
     Text(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     pub classifier_type: ClassifierType,
     pub classifier_llm_config: Option<LlmConfig>,
     pub classifier_fallback: ClassifierFallback,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            classifier_type: DEFAULT_CLASSIFIER_TYPE,
-            classifier_llm_config: None,
-            classifier_fallback: DEFAULT_CLASSIFIER_FALLBACK,
-        }
-    }
 }
 
 // ClassifierLLMConfig: one router's classifier model and the safeguards around calling it
@@ -190,7 +169,7 @@ pub struct LlmConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub timeout_ms: u64,
     pub circuit_breaker_enabled: bool,
-    pub circuit_breaker_cooldown_seconds: f64,
+    pub cooldown_seconds: f64,
     pub classification_rubric: Option<Rubric>,
     pub system_prompt: Option<String>,
 }
