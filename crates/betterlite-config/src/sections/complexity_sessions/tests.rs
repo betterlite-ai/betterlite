@@ -53,7 +53,7 @@ fn a_deployment_without_the_key_keeps_its_index() {
         "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n";
     let found = settings(source, &[]).unwrap();
     assert_eq!(found.deployments, vec![None]);
-    assert!(found.deployment(0).is_none());
+    assert!(found.deployments.first().and_then(Option::as_ref).is_none());
 }
 
 #[test]
@@ -250,8 +250,8 @@ fn deployments_stay_index_aligned_with_the_model_list() {
     assert_eq!(found.deployments.len(), 2);
     assert!(found.deployments[0].is_none());
     assert!(found.deployments[1].unwrap().session_affinity);
-    assert!(found.deployment(1).is_some());
-    assert!(found.deployment(2).is_none());
+    assert!(found.deployments.get(1).and_then(Option::as_ref).is_some());
+    assert!(found.deployments.get(2).and_then(Option::as_ref).is_none());
 }
 
 #[test]

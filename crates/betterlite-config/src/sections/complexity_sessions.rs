@@ -127,14 +127,6 @@ pub struct Settings {
     pub deployments: Vec<Option<Config>>,
 }
 
-impl Settings {
-    // the settings of the model_list row at index, or the declaration defaults when it configures none
-    #[must_use]
-    pub fn deployment(&self, index: usize) -> Option<&Config> {
-        self.deployments.get(index)?.as_ref()
-    }
-}
-
 impl Section for Raw {
     type Settings = Settings;
 
