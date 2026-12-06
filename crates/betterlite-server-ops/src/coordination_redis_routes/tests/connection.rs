@@ -3,10 +3,11 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use secrecy::ExposeSecret as _;
-use serde_json::json;
+use tokio::time::Instant;
 
 use super::support::{
-    Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin, events, save_body, test,
+    Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin, events, json, json_object,
+    save_body, test,
 };
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
@@ -65,7 +66,10 @@ async fn a_failed_ping_is_an_unhealthy_200_with_the_credential_scrubbed() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "unhealthy");
-    assert_eq!(body["error"], json!(format!("auth failed for {REDACTED}")));
+    assert_eq!(
+        body["error"],
+        JsonValue::String(format!("auth failed for {REDACTED}"))
+    );
     assert!(!body.to_string().contains("secret-1"));
     assert_eq!(harness.probe_disconnects(), 1);
 }
@@ -85,7 +89,7 @@ async fn a_client_build_failure_is_an_unhealthy_200_and_disconnects_nothing() {
     assert_eq!(body["status"], "unhealthy");
     assert_eq!(
         body["error"],
-        json!(format!("cannot connect with {REDACTED}"))
+        JsonValue::String(format!("cannot connect with {REDACTED}"))
     );
     assert_eq!(harness.probe_builds(), 1);
     assert_eq!(harness.probe_disconnects(), 0);
@@ -96,7 +100,7 @@ async fn a_slow_ping_times_out_after_five_seconds_and_still_disconnects() {
     let mut parts = healthy_parts();
     parts.probe = ProbePlan::Slow;
     let harness = Harness::start(parts);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let (status, body) = test(
         &harness,
         admin(),
@@ -130,7 +134,10 @@ async fn a_connection_test_resolves_a_redacted_password_from_the_saved_block() {
     let (status, body) = test(
         &harness,
         admin(),
-        Some(&save_body(json!({"password": REDACTED}))),
+        Some(&save_body(json_object([(
+            "password",
+            JsonValue::from(REDACTED),
+        )]))),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

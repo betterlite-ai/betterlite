@@ -1,3 +1,4 @@
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
@@ -14,7 +15,7 @@ struct RecordingInvalidator {
 impl ConfigParamInvalidator for RecordingInvalidator {
     fn invalidate_param<'call>(&'call self, param_name: &'call str) -> InvalidateFuture<'call> {
         self.seen.lock().unwrap().push(param_name.to_owned());
-        Box::pin(std::future::ready(()))
+        Box::pin(ready(()))
     }
 }
 

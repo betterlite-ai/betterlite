@@ -1,8 +1,7 @@
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
-use serde_json::json;
 
-use super::support::{Harness, HarnessParts, admin, post, post_raw, test, viewer};
+use super::support::{Harness, HarnessParts, admin, json, post, post_raw, test, viewer};
 
 fn issue(body: &JsonValue) -> &JsonValue {
     &body["detail"][0]

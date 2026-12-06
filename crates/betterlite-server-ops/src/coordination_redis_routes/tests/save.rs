@@ -4,11 +4,10 @@ use std::sync::Mutex;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::audit_events::enums::AuditAction;
-use serde_json::json;
 
 use super::support::{
-    FakeDatabase, Harness, HarnessParts, HarnessSwitch, REDACTED, admin, audit_entry, events, post,
-    save_body, timeline,
+    FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
+    audit_entry, events, json, json_object, post, save_body, timeline,
 };
 use crate::coordination_redis_routes::audit::AuditAdmission;
 use crate::coordination_redis_routes::settings::SettingsFailure;
@@ -28,8 +27,18 @@ fn database_holding(row: JsonValue) -> FakeDatabase {
 
 #[tokio::test]
 async fn a_save_without_a_database_is_a_500_and_reads_no_settings() {
-    let mut parts = HarnessParts::default();
-    parts.database = None;
+    let mut parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: None,
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     parts.settings.current = Err(SettingsFailure::Database("settings were read".to_owned()));
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
@@ -39,8 +48,18 @@ async fn a_save_without_a_database_is_a_500_and_reads_no_settings() {
 
 #[tokio::test]
 async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
-    let mut parts = HarnessParts::default();
-    parts.store_model_in_db = HarnessSwitch(false);
+    let mut parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(false),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     parts.settings.current = Err(SettingsFailure::Database("settings were read".to_owned()));
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
@@ -50,9 +69,18 @@ async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
 
 #[tokio::test]
 async fn the_database_guard_runs_before_the_storage_guard() {
-    let mut parts = HarnessParts::default();
-    parts.database = None;
-    parts.store_model_in_db = HarnessSwitch(false);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: None,
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(false),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -61,12 +89,22 @@ async fn the_database_guard_runs_before_the_storage_guard() {
 
 #[tokio::test]
 async fn a_save_replaces_only_the_coordination_redis_block() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(database_holding(json!({
-        "log": "error",
-        "num_retries": 2,
-        "coordination_redis": {"host": "redis-old"},
-    })));
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(database_holding(json!({
+            "log": "error",
+            "num_retries": 2,
+            "coordination_redis": {"host": "redis-old"}
+        }))),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, _body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -74,11 +112,11 @@ async fn a_save_replaces_only_the_coordination_redis_block() {
     assert_eq!(written.len(), 1);
     assert_eq!(
         written[0],
-        json!({
-            "log": "error",
-            "num_retries": 2,
-            "coordination_redis": settings(),
-        })
+        json_object([
+            ("log", JsonValue::from("error")),
+            ("num_retries", JsonValue::from(2_u16)),
+            ("coordination_redis", settings()),
+        ])
     );
 }
 
@@ -88,19 +126,32 @@ async fn a_save_creates_the_general_settings_row_when_absent() {
     let (status, _body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
     let written = harness.database.as_ref().unwrap().written();
-    assert_eq!(written[0], json!({"coordination_redis": settings()}));
+    assert_eq!(
+        written[0],
+        json_object([("coordination_redis", settings())])
+    );
 }
 
 #[tokio::test]
 async fn a_save_does_not_retain_omitted_redis_fields() {
-    let mut parts = HarnessParts::default();
+    let mut parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(database_holding(json!({
+            "coordination_redis": {"host": "redis-old", "port": 6379, "username": "old-user"}
+        }))),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     parts.settings.current = Ok(Some(json!({
         "host": "redis-old",
         "port": 6379,
-        "username": "old-user",
-    })));
-    parts.database = Some(database_holding(json!({
-        "coordination_redis": {"host": "redis-old", "port": 6379, "username": "old-user"},
+        "username": "old-user"
     })));
     let harness = Harness::start(parts);
     let body = save_body(json!({"host": "redis-new"}));
@@ -118,17 +169,20 @@ async fn a_redacted_password_falls_back_to_the_saved_value() {
     let mut parts = HarnessParts::default();
     parts.settings.current = Ok(Some(json!({
         "host": "redis-a",
-        "password": "old-secret",
+        "password": "old-secret"
     })));
     let harness = Harness::start(parts);
-    let body = save_body(json!({"host": "redis-a", "password": REDACTED}));
+    let body = save_body(json_object([
+        ("host", JsonValue::from("redis-a")),
+        ("password", JsonValue::from(REDACTED)),
+    ]));
     let (status, answer) = post(&harness, admin(), Some(&body), &[]).await;
     assert_eq!(status, StatusCode::OK);
     let written = harness.database.as_ref().unwrap().written();
     assert_eq!(
         written[0],
         json!({
-            "coordination_redis": {"host": "redis-a", "password": "old-secret"},
+            "coordination_redis": {"host": "redis-a", "password": "old-secret"}
         })
     );
     assert_eq!(answer["settings"]["password"], REDACTED);
@@ -147,7 +201,7 @@ async fn the_success_answer_names_the_restart_and_masks_credentials() {
     );
     assert_eq!(body["status"], "success");
     assert_eq!(body["settings"]["host"], "redis-new");
-    assert_eq!(body["settings"]["port"], 6380);
+    assert_eq!(body["settings"]["port"], 6380_u16);
     assert_eq!(body["settings"]["password"], REDACTED);
     let text = serde_json::to_string(&body).unwrap();
     assert!(!text.contains("new-secret"));
@@ -167,14 +221,24 @@ async fn a_save_writes_then_invalidates_then_audits() {
 
 #[tokio::test]
 async fn a_failed_write_returns_500_and_submits_no_audit() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(FakeDatabase {
-        row: Mutex::new(None),
-        writes: Mutex::new(Vec::new()),
-        fail_read: false,
-        fail_write: true,
-        timeline: timeline(),
-    });
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase {
+            row: Mutex::new(None),
+            writes: Mutex::new(Vec::new()),
+            fail_read: false,
+            fail_write: true,
+            timeline: timeline(),
+        }),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -188,8 +252,18 @@ async fn a_failed_write_returns_500_and_submits_no_audit() {
 
 #[tokio::test]
 async fn a_failed_invalidation_returns_500_and_submits_no_audit() {
-    let mut parts = HarnessParts::default();
-    parts.invalidation_fails = HarnessSwitch(true);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(true),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -207,14 +281,24 @@ async fn a_failed_invalidation_returns_500_and_submits_no_audit() {
 
 #[tokio::test]
 async fn a_failed_general_settings_read_returns_500_before_writing() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(FakeDatabase {
-        row: Mutex::new(None),
-        writes: Mutex::new(Vec::new()),
-        fail_read: true,
-        fail_write: false,
-        timeline: timeline(),
-    });
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase {
+            row: Mutex::new(None),
+            writes: Mutex::new(Vec::new()),
+            fail_read: true,
+            fail_write: false,
+            timeline: timeline(),
+        }),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -229,10 +313,20 @@ async fn a_failed_general_settings_read_returns_500_before_writing() {
 
 #[tokio::test]
 async fn the_audit_action_is_updated_when_a_saved_block_exists() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(database_holding(json!({
-        "coordination_redis": {"host": "redis-old"},
-    })));
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(database_holding(json!({
+            "coordination_redis": {"host": "redis-old"}
+        }))),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, _body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -251,10 +345,20 @@ async fn the_audit_action_is_created_when_no_saved_block_exists() {
 
 #[tokio::test]
 async fn the_audit_action_is_created_when_the_saved_block_is_not_a_dictionary() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(database_holding(
-        json!({"coordination_redis": "not-a-block"}),
-    ));
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(database_holding(
+            json!({"coordination_redis": "not-a-block"}),
+        )),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, _body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -265,8 +369,18 @@ async fn the_audit_action_is_created_when_the_saved_block_is_not_a_dictionary() 
 
 #[tokio::test]
 async fn a_non_object_general_settings_row_is_a_500_read_failure() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(database_holding(json!("text")));
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(database_holding(json!("text"))),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -290,11 +404,21 @@ async fn a_save_never_builds_or_disconnects_a_probe_client() {
 
 #[tokio::test]
 async fn a_config_owned_coordination_redis_key_is_rejected_before_the_row_read() {
-    let mut parts = HarnessParts::default();
-    parts.general_settings_yaml = BTreeMap::from([(
-        "coordination_redis".to_owned(),
-        json!({"host": "file-redis"}),
-    )]);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::from([(
+            "coordination_redis".to_owned(),
+            json!({"host": "file-redis"}),
+        )]),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -361,10 +485,10 @@ async fn validation_sees_the_merged_settings_not_only_the_new_block() {
     let mut parts = HarnessParts::default();
     parts.settings.current = Ok(Some(json!({
         "host": "redis-a",
-        "password": "old-secret",
+        "password": "old-secret"
     })));
     let harness = Harness::start(parts);
-    let body = save_body(json!({"password": REDACTED}));
+    let body = save_body(json_object([("password", JsonValue::from(REDACTED))]));
     let (status, _answer) = post(&harness, admin(), Some(&body), &[]).await;
     assert_eq!(status, StatusCode::OK);
     let written = harness.database.as_ref().unwrap().written();
@@ -377,8 +501,18 @@ async fn validation_sees_the_merged_settings_not_only_the_new_block() {
 // B065's queue can drop this record; the settings are already saved, so the answer stays success.
 #[tokio::test]
 async fn a_rejected_audit_admission_still_answers_success() {
-    let mut parts = HarnessParts::default();
-    parts.audit_admission = AuditAdmission::Rejected;
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Rejected,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);

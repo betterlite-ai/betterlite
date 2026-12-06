@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -6,16 +7,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
-use betterlite_auth::auth_identity::records::{Principal, SourceKey};
+use axum::response::Response;
+use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use serde_json::json;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use crate::coordination_redis_routes::audit::{
@@ -32,24 +33,45 @@ use crate::coordination_redis_routes::settings::{
 };
 use crate::coordination_redis_routes::state::CoordinationRedisRoutesState;
 
-pub const REDACTED: &str = "***REDACTED***";
+// serde_json's macro names the Map type the workspace lints ban; fixtures state their JSON as text.
+macro_rules! json {
+    ($($part:tt)*) => {
+        $crate::coordination_redis_routes::tests::support::parse_json(stringify!($($part)*))
+    };
+}
+pub(crate) use json;
 
-pub fn empty_object() -> JsonValue {
+pub(crate) fn parse_json(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+pub(crate) fn json_object<const N: usize>(members: [(&str, JsonValue); N]) -> JsonValue {
+    JsonValue::Object(
+        members
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
+}
+
+pub(crate) const REDACTED: &str = "***REDACTED***";
+
+pub(crate) fn empty_object() -> JsonValue {
     JsonValue::Object(BTreeMap::<String, JsonValue>::new().into_iter().collect())
 }
 
-pub fn timeline() -> Arc<Mutex<Vec<&'static str>>> {
+pub(crate) fn timeline() -> Arc<Mutex<Vec<&'static str>>> {
     Arc::new(Mutex::new(Vec::new()))
 }
 
-pub fn record(timeline: &Mutex<Vec<&'static str>>, event: &'static str) {
+pub(crate) fn record(timeline: &Mutex<Vec<&'static str>>, event: &'static str) {
     timeline
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(event);
 }
 
-pub fn events(timeline: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
+pub(crate) fn events(timeline: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
     timeline
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -62,16 +84,16 @@ fn bump_counter(counter: &Mutex<u32>) {
 }
 
 #[derive(Clone)]
-pub enum ValidationPlan {
+pub(crate) enum ValidationPlan {
     Accept,
     MissingTarget,
     InvalidFields(String),
     Resolution(String),
 }
 
-pub struct FakeSettings {
-    pub current: Result<Option<JsonValue>, SettingsFailure>,
-    pub validation: ValidationPlan,
+pub(crate) struct FakeSettings {
+    pub(crate) current: Result<Option<JsonValue>, SettingsFailure>,
+    pub(crate) validation: ValidationPlan,
 }
 
 impl Default for FakeSettings {
@@ -152,17 +174,17 @@ impl CoordinationSettings for FakeSettings {
         let mut catalog = Vec::with_capacity(FIELD_NAMES.len());
         for name in FIELD_NAMES {
             let value = members
-                .and_then(|members| members.get(name))
+                .and_then(|saved| saved.get(name))
                 .map_or(JsonValue::Null, |value| masked_value(name, value));
-            catalog.push(json!({
-                "field_name": name,
-                "field_type": "String",
-                "field_value": value,
-                "field_description": "test field",
-                "field_default": null,
-                "ui_field_name": name,
-                "section": "connection",
-            }));
+            catalog.push(json_object([
+                ("field_name", JsonValue::from(name)),
+                ("field_type", JsonValue::from("String")),
+                ("field_value", value),
+                ("field_description", JsonValue::from("test field")),
+                ("field_default", JsonValue::Null),
+                ("ui_field_name", JsonValue::from(name)),
+                ("section", JsonValue::from("connection")),
+            ]));
         }
         catalog
     }
@@ -243,16 +265,16 @@ fn redacted_object(
 }
 
 #[derive(Default)]
-pub struct FakeDatabase {
-    pub row: Mutex<Option<JsonValue>>,
-    pub writes: Mutex<Vec<JsonValue>>,
-    pub fail_read: bool,
-    pub fail_write: bool,
-    pub timeline: Arc<Mutex<Vec<&'static str>>>,
+pub(crate) struct FakeDatabase {
+    pub(crate) row: Mutex<Option<JsonValue>>,
+    pub(crate) writes: Mutex<Vec<JsonValue>>,
+    pub(crate) fail_read: bool,
+    pub(crate) fail_write: bool,
+    pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl FakeDatabase {
-    pub fn holding(row: JsonValue) -> Self {
+    pub(crate) fn holding(row: JsonValue) -> Self {
         Self {
             row: Mutex::new(Some(row)),
             writes: Mutex::new(Vec::new()),
@@ -262,7 +284,7 @@ impl FakeDatabase {
         }
     }
 
-    pub fn written(&self) -> Vec<JsonValue> {
+    pub(crate) fn written(&self) -> Vec<JsonValue> {
         self.writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -298,10 +320,10 @@ impl GeneralSettingsRows for FakeDatabase {
     }
 }
 
-pub struct FakeInvalidation {
-    pub fail: bool,
-    pub calls: Mutex<u32>,
-    pub timeline: Arc<Mutex<Vec<&'static str>>>,
+pub(crate) struct FakeInvalidation {
+    pub(crate) fail: bool,
+    pub(crate) calls: Mutex<u32>,
+    pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
 #[async_trait]
@@ -319,18 +341,18 @@ impl GeneralSettingsInvalidation for FakeInvalidation {
 }
 
 #[derive(Clone)]
-pub enum ProbePlan {
+pub(crate) enum ProbePlan {
     Healthy,
     BuildError(String),
     PingError(String),
     Slow,
 }
 
-pub struct FakeProbe {
-    pub plan: ProbePlan,
-    pub builds: Arc<Mutex<u32>>,
-    pub built: Mutex<Vec<CoordinationRedisParams>>,
-    pub disconnects: Arc<Mutex<u32>>,
+pub(crate) struct FakeProbe {
+    pub(crate) plan: ProbePlan,
+    pub(crate) builds: Arc<Mutex<u32>>,
+    pub(crate) built: Mutex<Vec<CoordinationRedisParams>>,
+    pub(crate) disconnects: Arc<Mutex<u32>>,
 }
 
 struct FakeRedis {
@@ -370,7 +392,7 @@ impl DisposableRedis for FakeRedis {
                 message: message.clone(),
             }),
             ProbePlan::Slow => {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                sleep(Duration::from_secs(10)).await;
                 Ok(())
             }
         }
@@ -382,25 +404,16 @@ impl DisposableRedis for FakeRedis {
     }
 }
 
-pub struct RecordingAudit {
-    pub enabled: bool,
-    pub admission: AuditAdmission,
-    pub entries: Mutex<Vec<CoordinationRedisAuditEntry>>,
-    pub timeline: Arc<Mutex<Vec<&'static str>>>,
+pub(crate) struct RecordingAudit {
+    pub(crate) enabled: bool,
+    pub(crate) admission: AuditAdmission,
+    pub(crate) entries: Mutex<Vec<CoordinationRedisAuditEntry>>,
+    pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl RecordingAudit {
-    pub fn enabled(timeline: Arc<Mutex<Vec<&'static str>>>) -> Self {
-        Self {
-            enabled: true,
-            admission: AuditAdmission::Accepted,
-            entries: Mutex::new(Vec::new()),
-            timeline,
-        }
-    }
-
-    pub fn taken(&self) -> Vec<CoordinationRedisAuditEntry> {
-        std::mem::take(&mut *self.entries.lock().unwrap_or_else(PoisonError::into_inner))
+    pub(crate) fn taken(&self) -> Vec<CoordinationRedisAuditEntry> {
+        take(&mut *self.entries.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -419,33 +432,33 @@ impl CoordinationRedisAudit for RecordingAudit {
     }
 }
 
-pub struct Harness {
-    pub settings: Arc<FakeSettings>,
-    pub database: Option<Arc<FakeDatabase>>,
-    pub invalidation: Arc<FakeInvalidation>,
-    pub probe: Arc<FakeProbe>,
-    pub audit: Arc<RecordingAudit>,
-    pub config: Arc<ProxyConfigState>,
-    pub cache_is_redis: bool,
-    pub environment: Arc<BTreeMap<String, String>>,
-    pub timeline: Arc<Mutex<Vec<&'static str>>>,
+pub(crate) struct Harness {
+    pub(crate) settings: Arc<FakeSettings>,
+    pub(crate) database: Option<Arc<FakeDatabase>>,
+    pub(crate) invalidation: Arc<FakeInvalidation>,
+    pub(crate) probe: Arc<FakeProbe>,
+    pub(crate) audit: Arc<RecordingAudit>,
+    pub(crate) config: Arc<ProxyConfigState>,
+    pub(crate) cache_is_redis: bool,
+    pub(crate) environment: Arc<BTreeMap<String, String>>,
+    pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
 // A bool in the harness parts; the newtype keeps struct_excessive_bools off the four switches
 #[derive(Debug, Clone, Copy)]
-pub struct HarnessSwitch(pub bool);
+pub(crate) struct HarnessSwitch(pub(crate) bool);
 
-pub struct HarnessParts {
-    pub settings: FakeSettings,
-    pub database: Option<FakeDatabase>,
-    pub invalidation_fails: HarnessSwitch,
-    pub probe: ProbePlan,
-    pub audit_enabled: HarnessSwitch,
-    pub audit_admission: AuditAdmission,
-    pub store_model_in_db: HarnessSwitch,
-    pub cache_is_redis: HarnessSwitch,
-    pub environment: BTreeMap<String, String>,
-    pub general_settings_yaml: BTreeMap<String, JsonValue>,
+pub(crate) struct HarnessParts {
+    pub(crate) settings: FakeSettings,
+    pub(crate) database: Option<FakeDatabase>,
+    pub(crate) invalidation_fails: HarnessSwitch,
+    pub(crate) probe: ProbePlan,
+    pub(crate) audit_enabled: HarnessSwitch,
+    pub(crate) audit_admission: AuditAdmission,
+    pub(crate) store_model_in_db: HarnessSwitch,
+    pub(crate) cache_is_redis: HarnessSwitch,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) general_settings_yaml: BTreeMap<String, JsonValue>,
 }
 
 impl Default for HarnessParts {
@@ -466,7 +479,7 @@ impl Default for HarnessParts {
 }
 
 impl Harness {
-    pub fn start(parts: HarnessParts) -> Self {
+    pub(crate) fn start(parts: HarnessParts) -> Self {
         let timeline = timeline();
         let database = parts.database.map(|mut database| {
             database.timeline = Arc::clone(&timeline);
@@ -489,12 +502,12 @@ impl Harness {
             entries: Mutex::new(Vec::new()),
             timeline: Arc::clone(&timeline),
         });
-        let mut config =
+        let mut proxy_config =
             ProxyConfigState::new(PathBuf::from("/config.yaml"), parts.store_model_in_db.0);
-        config
+        proxy_config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
-        let config = Arc::new(config);
+        let config = Arc::new(proxy_config);
         Self {
             settings: Arc::new(parts.settings),
             database,
@@ -508,7 +521,7 @@ impl Harness {
         }
     }
 
-    pub fn built_params(&self) -> Vec<CoordinationRedisParams> {
+    pub(crate) fn built_params(&self) -> Vec<CoordinationRedisParams> {
         self.probe
             .built
             .lock()
@@ -516,7 +529,7 @@ impl Harness {
             .clone()
     }
 
-    pub fn probe_builds(&self) -> u32 {
+    pub(crate) fn probe_builds(&self) -> u32 {
         *self
             .probe
             .builds
@@ -524,7 +537,7 @@ impl Harness {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn probe_disconnects(&self) -> u32 {
+    pub(crate) fn probe_disconnects(&self) -> u32 {
         *self
             .probe
             .disconnects
@@ -532,7 +545,7 @@ impl Harness {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn state(&self) -> CoordinationRedisRoutesState {
+    pub(crate) fn state(&self) -> CoordinationRedisRoutesState {
         let settings: Arc<dyn CoordinationSettings> = Arc::<FakeSettings>::clone(&self.settings);
         let invalidation: Arc<dyn GeneralSettingsInvalidation> =
             Arc::<FakeInvalidation>::clone(&self.invalidation);
@@ -557,20 +570,23 @@ impl Harness {
     }
 }
 
-pub fn principal(role: Role) -> AuthContext {
-    let value = json!({
-        "principal_type": "human",
-        "subject": "caller",
-        "auth_method": "api_key",
-        "roles": [role],
-    });
+pub(crate) fn principal(role: Role) -> AuthContext {
+    let value = json_object([
+        ("principal_type", JsonValue::from("human")),
+        ("subject", JsonValue::from("caller")),
+        ("auth_method", JsonValue::from("api_key")),
+        (
+            "roles",
+            JsonValue::Array(vec![serde_json::to_value(role).unwrap()]),
+        ),
+    ]);
     AuthContext {
         principal: serde_json::from_value(value).unwrap(),
     }
 }
 
 // A proxy_admin principal whose key carries the user_id and api_key user_api_key_dict does.
-pub fn keyed_principal(user_id: &str) -> AuthContext {
+pub(crate) fn keyed_principal(user_id: &str) -> AuthContext {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     fields.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
     fields.insert(
@@ -582,31 +598,25 @@ pub fn keyed_principal(user_id: &str) -> AuthContext {
         JsonData::String("sk-hashed-value".to_owned()),
     );
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
-    let value = json!({
-        "principal_type": "human",
-        "subject": "caller",
-        "auth_method": "api_key",
-        "roles": [Role::PlatformAdmin],
-    });
-    let mut principal: Principal = serde_json::from_value(value).unwrap();
-    principal.source_key = SourceKey(Some(key));
-    AuthContext { principal }
+    let mut context = principal(Role::PlatformAdmin);
+    context.principal.source_key = SourceKey(Some(key));
+    context
 }
 
-pub fn admin() -> AuthContext {
+pub(crate) fn admin() -> AuthContext {
     principal(Role::PlatformAdmin)
 }
 
-pub fn viewer() -> AuthContext {
+pub(crate) fn viewer() -> AuthContext {
     principal(Role::PlatformViewer)
 }
 
-pub const SETTINGS_PATH: &str = "/coordination_redis/settings";
+pub(crate) const SETTINGS_PATH: &str = "/coordination_redis/settings";
 
-pub const TEST_PATH: &str = "/coordination_redis/settings/test";
+pub(crate) const TEST_PATH: &str = "/coordination_redis/settings/test";
 
 #[cfg(test)]
-pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonValue) {
+pub(crate) async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonValue) {
     call(
         harness,
         request(Method::GET, SETTINGS_PATH, Some(caller), Vec::new(), &[]),
@@ -615,7 +625,7 @@ pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonVal
 }
 
 #[cfg(test)]
-pub async fn post(
+pub(crate) async fn post(
     harness: &Harness,
     caller: AuthContext,
     body: Option<&JsonValue>,
@@ -635,7 +645,7 @@ pub async fn post(
 }
 
 #[cfg(test)]
-pub async fn post_raw(
+pub(crate) async fn post_raw(
     harness: &Harness,
     caller: AuthContext,
     body: Vec<u8>,
@@ -648,7 +658,7 @@ pub async fn post_raw(
 }
 
 #[cfg(test)]
-pub async fn test(
+pub(crate) async fn test(
     harness: &Harness,
     caller: AuthContext,
     body: Option<&JsonValue>,
@@ -664,7 +674,7 @@ fn body_bytes(body: Option<&JsonValue>) -> Vec<u8> {
     body.map_or_else(Vec::new, |value| serde_json::to_vec(value).unwrap())
 }
 
-pub fn request(
+pub(crate) fn request(
     method: Method,
     path: &str,
     caller: Option<AuthContext>,
@@ -679,13 +689,13 @@ pub fn request(
         builder = builder.header(*name, *value);
     }
     let mut built = builder.body(Body::from(body)).unwrap();
-    if let Some(caller) = caller {
-        let _previous = built.extensions_mut().insert(caller);
+    if let Some(context) = caller {
+        let _previous = built.extensions_mut().insert(context);
     }
     built
 }
 
-pub async fn answer(response: axum::response::Response) -> (StatusCode, JsonValue) {
+pub(crate) async fn answer(response: Response) -> (StatusCode, JsonValue) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = serde_json::from_slice(&bytes).unwrap_or(JsonValue::Null);
@@ -699,7 +709,7 @@ async fn call(harness: &Harness, prepared: Request<Body>) -> (StatusCode, JsonVa
 
 // No AuthContext extension stands for a request no middleware authenticated.
 #[cfg(test)]
-pub async fn send_anonymous(
+pub(crate) async fn send_anonymous(
     harness: &Harness,
     method: Method,
     path: &str,
@@ -708,14 +718,10 @@ pub async fn send_anonymous(
     call(harness, request(method, path, None, body_bytes(body), &[])).await
 }
 
-pub fn save_body(settings: JsonValue) -> JsonValue {
-    json!({ "settings": settings })
+pub(crate) fn save_body(settings: JsonValue) -> JsonValue {
+    json_object([("settings", settings)])
 }
 
-pub fn audit_entry(entries: &[CoordinationRedisAuditEntry]) -> &CoordinationRedisAuditEntry {
+pub(crate) fn audit_entry(entries: &[CoordinationRedisAuditEntry]) -> &CoordinationRedisAuditEntry {
     entries.first().unwrap()
-}
-
-pub fn action_updated(entry: &CoordinationRedisAuditEntry) -> bool {
-    entry.action == AuditAction::Updated
 }

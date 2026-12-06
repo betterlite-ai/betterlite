@@ -7,12 +7,14 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 use tokio_postgres::NoTls;
 
 use crate::coordination_redis_routes::database::{
     DatabaseGeneralSettings, GeneralSettingsRows as _,
 };
+use crate::coordination_redis_routes::settings::SettingsFailure;
+
+use super::support::json;
 
 #[derive(clap::Parser)]
 struct Environment {
@@ -73,7 +75,7 @@ async fn the_general_settings_row_round_trips_through_the_database() {
     assert!(rows.read().await.expect("the first read runs").is_none());
     let row = json!({
         "log": "error",
-        "coordination_redis": {"host": "redis-a", "port": 6379},
+        "coordination_redis": {"host": "redis-a", "port": 6379}
     });
     rows.write(&row).await.expect("the row writes");
     assert_eq!(rows.read().await.expect("the row reads back").unwrap(), row);
@@ -107,9 +109,6 @@ async fn a_non_object_config_value_is_reported_as_not_an_object() {
         .expect("the config row commits");
     let rows = fixture.rows();
     let failure = rows.read().await.expect_err("a string row is not settings");
-    assert_eq!(
-        failure,
-        crate::coordination_redis_routes::settings::SettingsFailure::NotAnObject
-    );
+    assert_eq!(failure, SettingsFailure::NotAnObject);
     fixture.close().await;
 }

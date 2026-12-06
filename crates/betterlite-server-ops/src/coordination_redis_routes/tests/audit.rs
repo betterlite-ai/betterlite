@@ -1,17 +1,18 @@
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use chrono::DateTime;
 use secrecy::ExposeSecret as _;
-use serde_json::json;
 
 use super::support::{
-    Harness, HarnessParts, HarnessSwitch, REDACTED, admin, audit_entry, keyed_principal, post,
-    save_body,
+    FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
+    audit_entry, json, json_object, keyed_principal, post, save_body,
 };
 use crate::coordination_redis_routes::audit::{
-    COORDINATION_REDIS_OBJECT_ID, CoordinationRedisAuditEntry, pending_record,
+    AuditAdmission, COORDINATION_REDIS_OBJECT_ID, CoordinationRedisAuditEntry, pending_record,
 };
 
 fn now() -> DateTime<chrono::FixedOffset> {
@@ -114,10 +115,20 @@ async fn the_route_passes_the_callers_user_id_and_key_into_the_audit_entry() {
 
 #[tokio::test]
 async fn the_audit_text_masks_every_before_and_after_value() {
-    let mut parts = HarnessParts::default();
-    parts.database = Some(super::support::FakeDatabase::holding(json!({
-        "coordination_redis": {"host": "redis-old", "password": "old-secret"},
-    })));
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::holding(json!({
+            "coordination_redis": {"host": "redis-old", "password": "old-secret"}
+        }))),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -125,22 +136,33 @@ async fn the_audit_text_masks_every_before_and_after_value() {
     let entry = audit_entry(&entries);
     let before: JsonValue = serde_json::from_str(&entry.before_value).unwrap();
     let after: JsonValue = serde_json::from_str(&entry.updated_values).unwrap();
-    assert_eq!(
-        before,
-        json!({"settings": {"host": REDACTED, "password": REDACTED}})
-    );
-    assert_eq!(
-        after,
-        json!({"settings": {"host": REDACTED, "password": REDACTED}})
-    );
+    let masked = json_object([(
+        "settings",
+        json_object([
+            ("host", JsonValue::from(REDACTED)),
+            ("password", JsonValue::from(REDACTED)),
+        ]),
+    )]);
+    assert_eq!(before, masked);
+    assert_eq!(after, masked);
     assert!(!entry.before_value.contains("old-secret"));
     assert!(!entry.updated_values.contains("new-secret"));
 }
 
 #[tokio::test]
 async fn a_save_without_audit_logging_still_saves_but_submits_nothing() {
-    let mut parts = HarnessParts::default();
-    parts.audit_enabled = HarnessSwitch(false);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(false),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);

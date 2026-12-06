@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+
 use axum::http::{Method, StatusCode};
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::sections::settings::JsonValue;
-use serde_json::json;
 
 use super::support::{
-    Harness, HarnessParts, SETTINGS_PATH, TEST_PATH, admin, get, post, principal, save_body,
-    send_anonymous, test, viewer,
+    FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, SETTINGS_PATH, TEST_PATH, admin,
+    get, json, post, principal, save_body, send_anonymous, test, viewer,
 };
+use crate::coordination_redis_routes::audit::AuditAdmission;
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
 fn settings() -> JsonValue {
@@ -22,10 +24,11 @@ async fn viewers_read_settings_but_cannot_write_them() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "coordination_redis");
 
-    let (status, body) = post(&harness, viewer(), Some(&save_body(settings())), &[]).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (write_status, write_body) =
+        post(&harness, viewer(), Some(&save_body(settings())), &[]).await;
+    assert_eq!(write_status, StatusCode::FORBIDDEN);
     assert_eq!(
-        body["detail"]["error"],
+        write_body["detail"]["error"],
         "Only proxy admins can manage coordination Redis settings"
     );
 }
@@ -47,8 +50,18 @@ async fn a_caller_without_admin_view_cannot_read_settings() {
 // LiteLLM enforces the proxy admin before its database guard, so a viewer with no database gets 403.
 #[tokio::test]
 async fn a_viewer_gets_403_before_the_database_guard() {
-    let mut parts = HarnessParts::default();
-    parts.database = None;
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: None,
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, viewer(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

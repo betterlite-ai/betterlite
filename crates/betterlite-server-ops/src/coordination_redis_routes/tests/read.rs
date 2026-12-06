@@ -2,9 +2,12 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
-use serde_json::json;
 
-use super::support::{Harness, HarnessParts, HarnessSwitch, REDACTED, admin, get};
+use super::support::{
+    FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
+    get, json,
+};
+use crate::coordination_redis_routes::audit::AuditAdmission;
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
 fn with_current(value: JsonValue) -> HarnessParts {
@@ -22,12 +25,12 @@ async fn the_read_masks_credentials_and_keeps_other_values() {
         "sentinel_password": "sentinel-secret",
         "url": "redis://:secret@redis-a:6379/0",
         "username": "default",
-        "ssl": true,
+        "ssl": true
     })));
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["values"]["host"], "redis-a");
-    assert_eq!(body["values"]["port"], 6379);
+    assert_eq!(body["values"]["port"], 6379_u16);
     assert_eq!(body["values"]["username"], "default");
     assert_eq!(body["values"]["ssl"], true);
     assert_eq!(body["values"]["password"], REDACTED);
@@ -43,7 +46,7 @@ async fn the_read_masks_credentials_and_keeps_other_values() {
 async fn the_field_catalog_carries_the_masked_value_for_every_setting() {
     let harness = Harness::start(with_current(json!({
         "host": "redis-a",
-        "password": "secret",
+        "password": "secret"
     })));
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
@@ -62,8 +65,18 @@ async fn the_field_catalog_carries_the_masked_value_for_every_setting() {
 
 #[tokio::test]
 async fn the_source_falls_back_to_a_redis_cache_backend() {
-    let mut parts = HarnessParts::default();
-    parts.cache_is_redis = HarnessSwitch(true);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(true),
+        environment: BTreeMap::new(),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
@@ -73,8 +86,18 @@ async fn the_source_falls_back_to_a_redis_cache_backend() {
 
 #[tokio::test]
 async fn the_source_falls_back_to_the_environment() {
-    let mut parts = HarnessParts::default();
-    parts.environment = BTreeMap::from([("REDIS_HOST".to_owned(), "env-redis".to_owned())]);
+    let parts = HarnessParts {
+        settings: FakeSettings::default(),
+        database: Some(FakeDatabase::default()),
+        invalidation_fails: HarnessSwitch(false),
+        probe: ProbePlan::Healthy,
+        audit_enabled: HarnessSwitch(true),
+        audit_admission: AuditAdmission::Accepted,
+        store_model_in_db: HarnessSwitch(true),
+        cache_is_redis: HarnessSwitch(false),
+        environment: BTreeMap::from([("REDIS_HOST".to_owned(), "env-redis".to_owned())]),
+        general_settings_yaml: BTreeMap::new(),
+    };
     let harness = Harness::start(parts);
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
