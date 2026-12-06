@@ -41,20 +41,12 @@ pub struct DisplayNames<Store> {
 
 // Every batch hands its ids to one B1645 free function with the store and, where that function takes one, its own extra field
 macro_rules! forward_batch {
-    ($method:ident, $function:ident) => {
+    ($method:ident, $function:ident $(, $field:ident)?) => {
         async fn $method(
             &self,
             ids: &[String],
         ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-            $function(&self.store, ids).await
-        }
-    };
-    ($method:ident, $function:ident, $field:ident) => {
-        async fn $method(
-            &self,
-            ids: &[String],
-        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-            $function(&self.store, ids, &self.$field).await
+            $function(&self.store, ids $(, &self.$field)?).await
         }
     };
 }
