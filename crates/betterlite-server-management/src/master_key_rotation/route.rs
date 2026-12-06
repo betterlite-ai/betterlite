@@ -12,6 +12,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::management_admins::scope::AdminCaller;
 use betterlite_server_base::model_query::read_query;
 use serde::Serialize;
+use tokio_util::task::TaskTracker;
 
 use super::service::MigrationService;
 use crate::saml_entrypoints::error::internal_error;
@@ -107,6 +108,7 @@ async fn rotation_route<S>(
     method: Method,
     State(state): State<RotationState<S>>,
     caller: Option<Extension<AuthContext>>,
+    Extension(tasks): Extension<TaskTracker>,
     RawQuery(raw_query): RawQuery,
 ) -> Response
 where
@@ -131,14 +133,17 @@ where
         return database_not_connected();
     };
     match rotation {
-        Rotation::Migrate { dry_run } => match service.migrate(dry_run, admin.user_id).await {
-            Ok(report) => respond_with_report(&report, Some(dry_run)),
-            Err(_) => internal_error(),
-        },
-        Rotation::Check => match service.check().await {
-            Ok(report) => respond_with_report(&report, None),
-            Err(_) => internal_error(),
-        },
+        Rotation::Migrate { dry_run } => service
+            .migrate(dry_run, admin.user_id, &tasks)
+            .await
+            .map_or_else(
+                |_| internal_error(),
+                |report| respond_with_report(&report, Some(dry_run)),
+            ),
+        Rotation::Check => service.check(&tasks).await.map_or_else(
+            |_| internal_error(),
+            |report| respond_with_report(&report, None),
+        ),
     }
 }
 
@@ -153,25 +158,29 @@ fn respond_with_report(report: &MigrationReport, dry_run: Option<bool>) -> Respo
     let Ok(projection) = report.as_dict() else {
         return internal_error();
     };
-    match dry_run {
-        Some(flag) => (
-            StatusCode::OK,
-            Json(MigrateBody {
-                status: SUCCESS,
-                dry_run: flag,
-                report: &projection,
-            }),
-        )
-            .into_response(),
-        None => (
-            StatusCode::OK,
-            Json(CheckBody {
-                status: SUCCESS,
-                report: &projection,
-            }),
-        )
-            .into_response(),
-    }
+    dry_run.map_or_else(
+        || {
+            (
+                StatusCode::OK,
+                Json(CheckBody {
+                    status: SUCCESS,
+                    report: &projection,
+                }),
+            )
+                .into_response()
+        },
+        |flag| {
+            (
+                StatusCode::OK,
+                Json(MigrateBody {
+                    status: SUCCESS,
+                    dry_run: flag,
+                    report: &projection,
+                }),
+            )
+                .into_response()
+        },
+    )
 }
 
 fn unauthenticated() -> Response {

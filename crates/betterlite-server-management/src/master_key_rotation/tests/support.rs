@@ -13,6 +13,7 @@ use betterlite_db::encryption_scan::report::{
 };
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Deserialize;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::master_key_rotation::service::MigrationService;
@@ -150,6 +151,7 @@ impl MigrationService for FakeService {
         &self,
         dry_run: bool,
         actor: Option<&str>,
+        _tasks: &TaskTracker,
     ) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
         self.record(Call::Migrate {
             dry_run,
@@ -158,7 +160,10 @@ impl MigrationService for FakeService {
         ready(self.next_answer().result())
     }
 
-    fn check(&self) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
+    fn check(
+        &self,
+        _tasks: &TaskTracker,
+    ) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
         self.record(Call::Check);
         ready(self.next_answer().result())
     }
@@ -175,7 +180,7 @@ pub(super) fn zero_counts() -> LocationCounts {
     }
 }
 
-pub(super) fn report(location: &str, counts: LocationCounts) -> MigrationReport {
+pub(super) fn report(location: &str, counts: &LocationCounts) -> MigrationReport {
     MigrationReport {
         locations: vec![LocationReport {
             location: location.to_owned(),
@@ -190,7 +195,7 @@ pub(super) fn report(location: &str, counts: LocationCounts) -> MigrationReport 
 }
 
 pub(super) fn healthy() -> Answer {
-    Answer::Report(report("credentials", zero_counts()))
+    Answer::Report(report("credentials", &zero_counts()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +226,7 @@ pub(super) async fn call(
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
+    request.extensions_mut().insert(TaskTracker::new());
     if let Some(context) = caller {
         request.extensions_mut().insert(context);
     }

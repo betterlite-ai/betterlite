@@ -22,17 +22,17 @@ async fn denied_both(caller: AuthContext) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(text, FORBIDDEN);
-    let service = Arc::new(FakeService::new(vec![support::healthy()]));
-    let (status, text) = support::call(
-        route::routes(Some(service)),
+    let check_service = Arc::new(FakeService::new(vec![support::healthy()]));
+    let (check_status, check_text) = support::call(
+        route::routes(Some(check_service)),
         Method::GET,
         CHECK_PATH,
         Some(caller),
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(text, FORBIDDEN);
+    assert_eq!(check_status, StatusCode::FORBIDDEN);
+    assert_eq!(check_text, FORBIDDEN);
 }
 
 async fn refused_bool(value: &str) {
@@ -47,6 +47,19 @@ async fn refused_bool(value: &str) {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(text, BAD_BOOL);
+}
+
+async fn migrate_body(service: &Arc<FakeService>, query: &str, body: &str) -> MigrateBody {
+    let (status, text) = support::call(
+        route::routes(Some(Arc::clone(service))),
+        Method::POST,
+        &format!("{MIGRATE_PATH}{query}"),
+        Some(support::admin()),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_str(&text).unwrap()
 }
 
 const FORBIDDEN: &str =
@@ -65,9 +78,9 @@ async fn migration_missing_auth_401() {
         text,
         r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
-    let router: Router = route::routes::<FakeService>(None);
-    let (status, _) = support::call(router, Method::GET, CHECK_PATH, None, "").await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let check_router: Router = route::routes::<FakeService>(None);
+    let (check_status, _) = support::call(check_router, Method::GET, CHECK_PATH, None, "").await;
+    assert_eq!(check_status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -84,7 +97,7 @@ async fn migration_admin_only() {
     assert_eq!(status, StatusCode::OK);
     let body: MigrateBody = serde_json::from_str(&text).unwrap();
     assert_eq!(body.status, "success");
-    let (status, _) = support::call(
+    let (anonymous_status, _) = support::call(
         route::routes(Some(Arc::clone(&service))),
         Method::POST,
         MIGRATE_PATH,
@@ -92,7 +105,7 @@ async fn migration_admin_only() {
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(anonymous_status, StatusCode::OK);
     assert_eq!(
         service.calls(),
         [
@@ -106,10 +119,10 @@ async fn migration_admin_only() {
             },
         ]
     );
-    denied_both(support::viewer()).await;
-    denied_both(support::team_admin()).await;
-    denied_both(support::org_admin()).await;
-    denied_both(support::ordinary()).await;
+    Box::pin(denied_both(support::viewer())).await;
+    Box::pin(denied_both(support::team_admin())).await;
+    Box::pin(denied_both(support::org_admin())).await;
+    Box::pin(denied_both(support::ordinary())).await;
     assert_eq!(service.calls().len(), 2);
 }
 
@@ -126,17 +139,17 @@ async fn migration_denial_before_database() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(text, FORBIDDEN);
-    let router: Router = route::routes::<FakeService>(None);
-    let (status, text) = support::call(
-        router,
+    let get_router: Router = route::routes::<FakeService>(None);
+    let (get_status, get_text) = support::call(
+        get_router,
         Method::GET,
         CHECK_PATH,
         Some(support::ordinary()),
         "",
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(text, FORBIDDEN);
+    assert_eq!(get_status, StatusCode::FORBIDDEN);
+    assert_eq!(get_text, FORBIDDEN);
 }
 
 #[tokio::test]
@@ -152,11 +165,17 @@ async fn migration_no_database() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(text, DB_MISSING);
-    let router: Router = route::routes::<FakeService>(None);
-    let (status, text) =
-        support::call(router, Method::GET, CHECK_PATH, Some(support::admin()), "").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(text, DB_MISSING);
+    let get_router: Router = route::routes::<FakeService>(None);
+    let (get_status, get_text) = support::call(
+        get_router,
+        Method::GET,
+        CHECK_PATH,
+        Some(support::admin()),
+        "",
+    )
+    .await;
+    assert_eq!(get_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(get_text, DB_MISSING);
 }
 
 #[tokio::test]
@@ -196,16 +215,7 @@ async fn migration_missing_salt_error() {
 #[tokio::test]
 async fn migration_dry_run_default_false() {
     let service = Arc::new(FakeService::new(vec![support::healthy()]));
-    let (status, text) = support::call(
-        route::routes(Some(Arc::clone(&service))),
-        Method::POST,
-        MIGRATE_PATH,
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let body: MigrateBody = serde_json::from_str(&text).unwrap();
+    let body = migrate_body(&service, "", "").await;
     assert_eq!(body.status, "success");
     assert!(!body.dry_run);
     assert_eq!(
@@ -233,32 +243,14 @@ async fn migration_query_bool_422() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(text, BAD_BOOL);
     assert!(service.calls().is_empty());
-    let (status, text) = support::call(
-        route::routes(Some(Arc::clone(&service))),
-        Method::POST,
-        &format!("{MIGRATE_PATH}?dry_run=TRUE"),
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let body: MigrateBody = serde_json::from_str(&text).unwrap();
-    assert!(body.dry_run);
+    let uppercase = migrate_body(&service, "?dry_run=TRUE", "").await;
+    assert!(uppercase.dry_run);
 }
 
 #[tokio::test]
 async fn migration_body_flag_ignored() {
     let service = Arc::new(FakeService::new(vec![support::healthy()]));
-    let (status, text) = support::call(
-        route::routes(Some(Arc::clone(&service))),
-        Method::POST,
-        MIGRATE_PATH,
-        Some(support::admin()),
-        r#"{"dry_run": true}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let body: MigrateBody = serde_json::from_str(&text).unwrap();
+    let body = migrate_body(&service, "", r#"{"dry_run": true}"#).await;
     assert!(!body.dry_run);
     assert_eq!(
         service.calls(),
@@ -314,18 +306,9 @@ async fn check_legacy_algorithm_allowed() {
 async fn report_zero_fields() {
     let service = Arc::new(FakeService::new(vec![Answer::Report(support::report(
         "mcp_server",
-        zero_counts(),
+        &zero_counts(),
     ))]));
-    let (status, text) = support::call(
-        route::routes(Some(service)),
-        Method::POST,
-        &format!("{MIGRATE_PATH}?dry_run=true"),
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let body: MigrateBody = serde_json::from_str(&text).unwrap();
+    let body = migrate_body(&service, "?dry_run=true", "").await;
     assert_eq!(body.report.residual_legacy, 0);
     assert_eq!(body.report.total_undecryptable, 0);
     assert_eq!(
@@ -346,18 +329,9 @@ async fn report_undecryptable_success() {
     };
     let service = Arc::new(FakeService::new(vec![Answer::Report(support::report(
         "credentials",
-        counts,
+        &counts,
     ))]));
-    let (status, text) = support::call(
-        route::routes(Some(service)),
-        Method::POST,
-        MIGRATE_PATH,
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let body: MigrateBody = serde_json::from_str(&text).unwrap();
+    let body = migrate_body(&service, "", "").await;
     assert_eq!(body.report.total_undecryptable, 2);
     assert_eq!(body.report.residual_legacy, 0);
     assert_eq!(
@@ -397,30 +371,12 @@ async fn migration_repeat_residual_counts() {
         legacy: 2,
     };
     let service = Arc::new(FakeService::new(vec![
-        Answer::Report(support::report("credentials", residual)),
-        Answer::Report(support::report("credentials", zero_counts())),
+        Answer::Report(support::report("credentials", &residual)),
+        Answer::Report(support::report("credentials", &zero_counts())),
     ]));
-    let (status, text) = support::call(
-        route::routes(Some(Arc::clone(&service))),
-        Method::POST,
-        MIGRATE_PATH,
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let first: MigrateBody = serde_json::from_str(&text).unwrap();
+    let first = migrate_body(&service, "", "").await;
     assert_eq!(first.report.residual_legacy, 2);
-    let (status, text) = support::call(
-        route::routes(Some(Arc::clone(&service))),
-        Method::POST,
-        MIGRATE_PATH,
-        Some(support::admin()),
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let second: MigrateBody = serde_json::from_str(&text).unwrap();
+    let second = migrate_body(&service, "", "").await;
     assert_eq!(second.report.residual_legacy, 0);
     assert_eq!(
         service.calls(),

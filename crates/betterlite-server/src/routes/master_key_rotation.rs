@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::Future;
 use std::sync::Arc;
 
 use axum::Router;
@@ -58,7 +57,50 @@ struct MasterKeyService {
     availability: Availability,
     secrets: Arc<SecretLookup>,
     warnings: Arc<Warnings>,
-    tasks: TaskTracker,
+}
+
+struct RotationStores<'db> {
+    migration: PostgresMigrationStore<'db>,
+    rotation: PostgresRotationStore<'db>,
+    mcp: McpPostgresRotationStore<'db>,
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn rotation_stores(client: PrismaClient<'_>) -> RotationStores<'_> {
+    RotationStores {
+        migration: PostgresMigrationStore {
+            client,
+            deadlines: MigrationDeadlines::default(),
+        },
+        rotation: PostgresRotationStore {
+            client,
+            model_timeout: MODEL_TRANSACTION_TIMEOUT,
+            acquire_timeout: DEFAULT_ACQUIRE_TIMEOUT,
+            query_timeout: DEFAULT_QUERY_TIMEOUT,
+        },
+        mcp: McpPostgresRotationStore {
+            servers: PrismaTableRepository::new(
+                Some(client),
+                redis_config_change_publisher(None),
+                MCPServerTable,
+            ),
+            oauth_clients: PrismaTableRepository::new(
+                Some(client),
+                redis_config_change_publisher(None),
+                MCPServerOAuthClient,
+            ),
+            user_credentials: PrismaTableRepository::new(
+                Some(client),
+                redis_config_change_publisher(None),
+                MCPUserCredentials,
+            ),
+            user_env_vars: PrismaTableRepository::new(
+                Some(client),
+                redis_config_change_publisher(None),
+                McpUserEnvVars,
+            ),
+        },
+    }
 }
 
 impl MasterKeyService {
@@ -71,7 +113,6 @@ impl MasterKeyService {
             availability: Availability::default(),
             secrets: Arc::new(SecretLookup::environment_only()),
             warnings: Arc::new(Warnings::default()),
-            tasks: TaskTracker::new(),
         }
     }
 
@@ -83,92 +124,68 @@ impl MasterKeyService {
             availability: &self.availability,
         }
     }
+
+    #[cfg_attr(test, mutants::skip)]
+    async fn rotate(
+        &self,
+        stores: &RotationStores<'_>,
+        actor: Option<&str>,
+        dry_run: bool,
+        tasks: &TaskTracker,
+    ) -> Result<MigrationReport, RotationFailure> {
+        let invalidate = RedisModelTableInvalidation { redis: None };
+        let assertions = PostgresAssertionRows {
+            store: self.store.as_ref().clone(),
+        };
+        let mut runtime = RuntimeEnvironment {
+            boot: self.environment.clone(),
+            overlay: BTreeMap::new(),
+        };
+        let mut rotation = StoredRotation {
+            store: &stores.rotation,
+            invalidate: &invalidate,
+            mcp: &stores.mcp,
+            assertions: &assertions,
+            cipher: &self.cipher,
+            secrets: &self.secrets,
+            warnings: &self.warnings,
+            tasks,
+            runtime: &mut runtime,
+        };
+        let mut migration = Migration {
+            store: &stores.migration,
+            rotation: &mut rotation,
+            cipher: self.cipher.as_ref(),
+            transform: CallbackVars,
+            actor,
+            dry_run,
+        };
+        migration.run().await
+    }
 }
 
 impl MigrationService for MasterKeyService {
     type Error = RotationFailure;
 
     #[cfg_attr(test, mutants::skip)]
-    fn migrate(
+    async fn migrate(
         &self,
         dry_run: bool,
         actor: Option<&str>,
-    ) -> impl Future<Output = Result<MigrationReport, RotationFailure>> + Send {
-        async move {
-            let client = self.client();
-            let store = PostgresMigrationStore {
-                client,
-                deadlines: MigrationDeadlines::default(),
-            };
-            let rotation_store = PostgresRotationStore {
-                client,
-                model_timeout: MODEL_TRANSACTION_TIMEOUT,
-                acquire_timeout: DEFAULT_ACQUIRE_TIMEOUT,
-                query_timeout: DEFAULT_QUERY_TIMEOUT,
-            };
-            let mcp = McpPostgresRotationStore {
-                servers: PrismaTableRepository::new(
-                    Some(client),
-                    redis_config_change_publisher(None),
-                    MCPServerTable,
-                ),
-                oauth_clients: PrismaTableRepository::new(
-                    Some(client),
-                    redis_config_change_publisher(None),
-                    MCPServerOAuthClient,
-                ),
-                user_credentials: PrismaTableRepository::new(
-                    Some(client),
-                    redis_config_change_publisher(None),
-                    MCPUserCredentials,
-                ),
-                user_env_vars: PrismaTableRepository::new(
-                    Some(client),
-                    redis_config_change_publisher(None),
-                    McpUserEnvVars,
-                ),
-            };
-            let invalidate = RedisModelTableInvalidation { redis: None };
-            let assertions = PostgresAssertionRows {
-                store: self.store.as_ref().clone(),
-            };
-            let mut runtime = RuntimeEnvironment {
-                boot: self.environment.clone(),
-                overlay: BTreeMap::new(),
-            };
-            let mut rotation = StoredRotation {
-                store: &rotation_store,
-                invalidate: &invalidate,
-                mcp: &mcp,
-                assertions: &assertions,
-                cipher: &self.cipher,
-                secrets: &self.secrets,
-                warnings: &self.warnings,
-                tasks: &self.tasks,
-                runtime: &mut runtime,
-            };
-            let mut migration = Migration {
-                store: &store,
-                rotation: &mut rotation,
-                cipher: self.cipher.as_ref(),
-                transform: CallbackVars,
-                actor,
-                dry_run,
-            };
-            migration.run().await
-        }
+        tasks: &TaskTracker,
+    ) -> Result<MigrationReport, RotationFailure> {
+        let stores = rotation_stores(self.client());
+        self.rotate(&stores, actor, dry_run, tasks).await
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn check(&self) -> impl Future<Output = Result<MigrationReport, RotationFailure>> + Send {
-        async move {
-            let store = PostgresMigrationStore {
-                client: self.client(),
-                deadlines: MigrationDeadlines::default(),
-            };
-            check_encryption(&store, self.cipher.as_ref())
-                .await
-                .map_err(MigrationError::Store)
-        }
+    async fn check(&self, _tasks: &TaskTracker) -> Result<MigrationReport, RotationFailure> {
+        let store = PostgresMigrationStore {
+            client: self.client(),
+            deadlines: MigrationDeadlines::default(),
+        };
+        check_encryption(&store, self.cipher.as_ref())
+            .await
+            .map_err(MigrationError::Store)
     }
 }
