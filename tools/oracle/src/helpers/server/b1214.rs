@@ -15,7 +15,7 @@ use betterlite_server_management::model_block::service::{
 };
 use betterlite_server_management::model_block::store::{ModelBlockStore, StoreError};
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
@@ -62,7 +62,7 @@ struct FakeStore {
 }
 
 impl FakeStore {
-    fn new(row: Option<JsonObject>) -> Self {
+    const fn new(row: Option<JsonObject>) -> Self {
         Self {
             row,
             stored: Mutex::new(None),
@@ -159,12 +159,7 @@ impl Helper for Op {
 
 async fn answer(input: &Input) -> HelperResult {
     let store = FakeStore::new(input.row.clone());
-    let now = DateTime::from_timestamp(NOW_SECONDS, 0).ok_or_else(|| {
-        helper_failure(
-            "RuntimeError",
-            "the fixed clock is outside the supported range".to_owned(),
-        )
-    })?;
+    let now = fixed_now()?;
     let dependencies = Dependencies {
         store: &store,
         store_model_in_db: input.store_model_in_db,
@@ -191,19 +186,35 @@ async fn answer(input: &Input) -> HelperResult {
         &mut reload,
     )
     .await;
-    let report = match result {
-        Ok(row) => Report {
+    let report = report_of(result, &store)?;
+    serde_json::to_value(report).map_err(|error| helper_failure("Output", error.to_string()))
+}
+
+fn fixed_now() -> Result<DateTime<Utc>, Box<HelperError>> {
+    DateTime::from_timestamp(NOW_SECONDS, 0).ok_or_else(|| {
+        helper_failure(
+            "RuntimeError",
+            "the fixed clock is outside the supported range".to_owned(),
+        )
+    })
+}
+
+fn report_of(
+    result: Result<JsonObject, BlockFailure>,
+    store: &FakeStore,
+) -> Result<Report, Box<HelperError>> {
+    match result {
+        Ok(row) => Ok(Report {
             row: Some(row_report(&row)),
             stored: store.stored_row().as_ref().map(row_report),
             error: None,
-        },
-        Err(failure) => Report {
+        }),
+        Err(failure) => Ok(Report {
             row: None,
             stored: store.stored_row().as_ref().map(row_report),
             error: Some(error_report(failure)?),
-        },
-    };
-    serde_json::to_value(report).map_err(|error| helper_failure("Output", error.to_string()))
+        }),
+    }
 }
 
 const fn blocked_state(action: Action) -> BlockedState {
