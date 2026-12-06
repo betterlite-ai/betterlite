@@ -37,6 +37,7 @@ async fn alias_relays_the_endpoint_to_openai() {
     assert_eq!(text, "relayed");
     let calls = harness.parts.handler.calls();
     assert_eq!(calls[0].endpoint, "v1/responses");
+    assert_eq!(calls[0].request_uri, "/openai_passthrough/v1/responses");
     assert_eq!(calls[0].target, "https://api.openai.com/v1/responses");
     assert_eq!(calls[0].provider.as_deref(), Some("openai"));
     assert_eq!(

@@ -37,6 +37,6 @@ deviations:
     why: These routes read the key from request extensions. B8606 mounts them behind B052's auth, so this arm guards a misconfigured mount, as on B3628's OpenAI router.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3433
   - what: The /openai_passthrough alias is exposed as openai_alias_route and the router serves only POST, PUT, DELETE and PATCH; B8606 adds the GET handler that dispatches a WebSocket upgrade and mounts the whole thing. LiteLLM registers one handler for every method on the same path, ahead of the native files and batches routes.
-    why: The task splits the mount: B8606 owns the composition and the WebSocket GET. Once mounted, every method reaches the same OpenAI pass-through handler.
+    why: The task splits the mount. B8606 owns the composition and the WebSocket GET. Once mounted, every method reaches the same OpenAI pass-through handler.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/openai_passthrough_endpoints.py#L15-L19
 kept_bugs: []
