@@ -12,7 +12,8 @@ use crate::access_group_write::database::AccessGroupWriteDatabase;
 use crate::access_group_write::error::{AccessGroupWriteError, map_unique_conflict};
 use crate::access_group_write::pipeline;
 
-use super::session::{FakeSession, lock_state, team_matches};
+use super::session::{FakeSession, lock_state};
+use super::session_reads::team_matches;
 use super::snapshot::FakeSnapshot;
 use super::state::{FakeScript, FakeState, PostCommitStep};
 
