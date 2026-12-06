@@ -1,4 +1,3 @@
-use std::future::{Future, ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,6 +35,22 @@ const MIGRATED_ONE: &str = r#"{"api_key":"v2:gcm:aaaa"}"#;
 const MODEL_ROW: &str = r#"{"api_key":"__SEALED__","api_base":"http://plain"}"#;
 const INTERNAL: &str =
     r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+const PINNED_CREDENTIAL_COUNTS: LocationCounts = LocationCounts {
+    scanned: 2,
+    migrated: 0,
+    already_v2: 1,
+    plaintext: 1,
+    undecryptable: 0,
+    legacy: 0,
+};
+const PINNED_MODEL_COUNTS: LocationCounts = LocationCounts {
+    scanned: 2,
+    migrated: 0,
+    already_v2: 0,
+    plaintext: 1,
+    undecryptable: 0,
+    legacy: 1,
+};
 
 #[derive(Parser)]
 struct Environment {
@@ -60,7 +75,8 @@ async fn database() -> (PostgresFixture, Pool) {
 }
 
 async fn close(fixture: PostgresFixture, pool: &Pool) {
-    close(fixture, &pool).await;
+    pool.close();
+    fixture.close_async().await.unwrap();
 }
 
 fn test_cipher() -> DbCipher {
@@ -103,18 +119,22 @@ enum ScanServiceError {
     Database(#[from] DbError),
     #[error(transparent)]
     Scan(#[from] ScanError),
+    #[error(transparent)]
+    Injected(#[from] TestError),
 }
 
 #[derive(Clone, Copy)]
 enum ScanMode {
     DryRun,
     Partial,
+    Failure,
 }
 
 struct ScanService {
     store: PostgresStore,
     cipher: Arc<DbCipher>,
     mode: ScanMode,
+    rolled_back: AtomicBool,
 }
 
 impl ScanService {
@@ -125,67 +145,10 @@ impl ScanService {
             .map_err(ScanServiceError::Scan)
     }
 
-    async fn migrate_one(&self) -> Result<MigrationReport, ScanServiceError> {
-        let client = self.store.session().await?;
-        client
-            .execute(UPDATE_ONE_SQL, &[&MIGRATED_ONE])
-            .await
-            .map_err(|source| ScanServiceError::Database(backend(source)))?;
-        scan_tables(&**client, &self.cipher)
-            .await
-            .map_err(ScanServiceError::Scan)
-    }
-}
-
-fn scan_service(pool: &Pool, mode: ScanMode) -> Arc<ScanService> {
-    Arc::new(ScanService {
-        store: PostgresStore {
-            pool: Some(pool.clone()),
-        },
-        cipher: Arc::new(test_cipher()),
-        mode,
-    })
-}
-
-impl MigrationService for ScanService {
-    type Error = ScanServiceError;
-
-    async fn migrate(
-        &self,
-        dry_run: bool,
-        _actor: Option<&str>,
-        _tasks: &TaskTracker,
-    ) -> Result<MigrationReport, ScanServiceError> {
-        match self.mode {
-            ScanMode::DryRun => {
-                assert!(dry_run, "the dry-run scan service only serves a dry run");
-                self.scan().await
-            }
-            ScanMode::Partial => {
-                assert!(!dry_run, "the partial service performs the migration");
-                self.migrate_one().await
-            }
-        }
-    }
-
-    fn check(
-        &self,
-        _tasks: &TaskTracker,
-    ) -> impl Future<Output = Result<MigrationReport, ScanServiceError>> + Send {
-        self.scan()
-    }
-}
-
-struct FailureService {
-    store: PostgresStore,
-    rolled_back: AtomicBool,
-}
-
-impl FailureService {
-    // the first attempt writes inside a transaction and rolls back; the second writes and fails after it
-    async fn fail_after_write(&self) -> Result<MigrationReport, TestError> {
+    // the first failure attempt writes inside a transaction and rolls back; the second writes and then fails
+    async fn fail_after_write(&self) -> Result<MigrationReport, ScanServiceError> {
         let rollback = !self.rolled_back.swap(true, Ordering::SeqCst);
-        let client = self.store.session().await.unwrap();
+        let client = self.store.session().await?;
         if rollback {
             client.batch_execute("BEGIN").await.unwrap();
             client
@@ -199,29 +162,65 @@ impl FailureService {
                 .await
                 .unwrap();
         }
-        Err(TestError::MissingKey)
+        Err(ScanServiceError::Injected(TestError::MissingKey))
+    }
+
+    async fn run(&self, request: Request) -> Result<MigrationReport, ScanServiceError> {
+        match (request, self.mode) {
+            (Request::Migrate { dry_run }, ScanMode::DryRun) => {
+                assert!(dry_run, "the dry-run scan service only serves a dry run");
+                self.scan().await
+            }
+            (Request::Migrate { dry_run }, ScanMode::Partial) => {
+                assert!(!dry_run, "the partial service performs the migration");
+                let client = self.store.session().await?;
+                client
+                    .execute(UPDATE_ONE_SQL, &[&MIGRATED_ONE])
+                    .await
+                    .map_err(|source| ScanServiceError::Database(backend(source)))?;
+                scan_tables(&**client, &self.cipher)
+                    .await
+                    .map_err(ScanServiceError::Scan)
+            }
+            (Request::Migrate { .. }, ScanMode::Failure) => self.fail_after_write().await,
+            (Request::Check, ScanMode::Failure) => Ok(MigrationReport {
+                locations: Vec::new(),
+            }),
+            (Request::Check, ScanMode::DryRun | ScanMode::Partial) => self.scan().await,
+        }
     }
 }
 
-impl MigrationService for FailureService {
-    type Error = TestError;
+fn scan_service(pool: &Pool, mode: ScanMode) -> Arc<ScanService> {
+    Arc::new(ScanService {
+        store: PostgresStore {
+            pool: Some(pool.clone()),
+        },
+        cipher: Arc::new(test_cipher()),
+        mode,
+        rolled_back: AtomicBool::new(false),
+    })
+}
 
-    fn migrate(
+enum Request {
+    Migrate { dry_run: bool },
+    Check,
+}
+
+impl MigrationService for ScanService {
+    type Error = ScanServiceError;
+
+    async fn migrate(
         &self,
-        _dry_run: bool,
+        dry_run: bool,
         _actor: Option<&str>,
         _tasks: &TaskTracker,
-    ) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
-        self.fail_after_write()
+    ) -> Result<MigrationReport, ScanServiceError> {
+        self.run(Request::Migrate { dry_run }).await
     }
 
-    fn check(
-        &self,
-        _tasks: &TaskTracker,
-    ) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
-        ready(Ok(MigrationReport {
-            locations: Vec::new(),
-        }))
+    async fn check(&self, _tasks: &TaskTracker) -> Result<MigrationReport, ScanServiceError> {
+        self.run(Request::Check).await
     }
 }
 
@@ -275,54 +274,12 @@ async fn pinned_check_body(pool: &Pool) -> CheckBody {
     serde_json::from_str(&text).unwrap()
 }
 
-fn assert_pinned_location_names(report: &MigrationReportProjection) {
+fn assert_pinned_report(report: &MigrationReportProjection, expected: &[(&str, LocationCounts)]) {
     let names: Vec<&str> = report.locations.keys().map(String::as_str).collect();
-    assert_eq!(
-        names,
-        [
-            "config_environment_variables",
-            "credentials",
-            "mcp_server",
-            "mcp_user_credentials",
-            "mcp_user_env_vars",
-            "model_table",
-        ]
-    );
-}
-
-fn assert_pinned_counts(report: &MigrationReportProjection) {
-    assert_eq!(
-        location_counts(report, "model_table"),
-        LocationCounts {
-            scanned: 2,
-            migrated: 0,
-            already_v2: 0,
-            plaintext: 1,
-            undecryptable: 0,
-            legacy: 1,
-        }
-    );
-    assert_eq!(
-        location_counts(report, "credentials"),
-        LocationCounts {
-            scanned: 2,
-            migrated: 0,
-            already_v2: 1,
-            plaintext: 1,
-            undecryptable: 0,
-            legacy: 0,
-        }
-    );
-}
-
-fn assert_empty_pinned_locations(report: &MigrationReportProjection) {
-    for empty in [
-        "config_environment_variables",
-        "mcp_server",
-        "mcp_user_credentials",
-        "mcp_user_env_vars",
-    ] {
-        assert_eq!(location_counts(report, empty), support::zero_counts());
+    let expected_names: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, expected_names);
+    for (name, counts) in expected {
+        assert_eq!(report.locations.get(*name), Some(counts));
     }
 }
 
@@ -356,9 +313,17 @@ pub(super) async fn pinned_rows() {
     assert_eq!(checked.status, "success");
     assert_eq!(checked.report.residual_legacy, 1);
     assert_eq!(checked.report.total_undecryptable, 0);
-    assert_pinned_location_names(&checked.report);
-    assert_pinned_counts(&checked.report);
-    assert_empty_pinned_locations(&checked.report);
+    assert_pinned_report(
+        &checked.report,
+        &[
+            ("config_environment_variables", support::zero_counts()),
+            ("credentials", PINNED_CREDENTIAL_COUNTS),
+            ("mcp_server", support::zero_counts()),
+            ("mcp_user_credentials", support::zero_counts()),
+            ("mcp_user_env_vars", support::zero_counts()),
+            ("model_table", PINNED_MODEL_COUNTS),
+        ],
+    );
     assert_pinned_dry_run(&pool, &checked.report).await;
     assert_pinned_rows_unchanged(&pool, &before).await;
     close(fixture, &pool).await;
@@ -387,7 +352,7 @@ async fn seed_failure_rows(pool: &Pool) -> FailureRows {
     rows
 }
 
-async fn failed_post(service: &Arc<FailureService>) -> String {
+async fn failed_post(service: &Arc<ScanService>) -> String {
     let (status, text) = support::call(
         route::routes(Some(Arc::clone(service))),
         Method::POST,
@@ -409,12 +374,7 @@ async fn assert_credential(pool: &Pool, name: &str, expected: &str) {
 pub(super) async fn failure_effects() {
     let (fixture, pool) = database().await;
     let before = seed_failure_rows(&pool).await;
-    let service = Arc::new(FailureService {
-        store: PostgresStore {
-            pool: Some(pool.clone()),
-        },
-        rolled_back: AtomicBool::new(false),
-    });
+    let service = scan_service(&pool, ScanMode::Failure);
     assert_eq!(failed_post(&service).await, INTERNAL);
     assert_credential(&pool, "one", &before.one).await;
     assert_credential(&pool, "two", &before.two).await;
