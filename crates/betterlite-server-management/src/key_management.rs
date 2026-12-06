@@ -4,5 +4,4 @@ pub mod error;
 pub mod flow;
 pub mod hooks;
 
-#[cfg(test)]
 mod tests;

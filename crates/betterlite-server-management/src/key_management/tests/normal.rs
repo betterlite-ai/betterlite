@@ -1,11 +1,11 @@
+use betterlite_config::sections::key_access::KeyGeneration;
+use betterlite_config::sections::org_admin_keys::Settings as OrgAdminKeySettings;
+
 use super::*;
 
 #[tokio::test]
 async fn no_database500_both_routes() {
-    let fake = Fake {
-        database: false,
-        ..Fake::default()
-    };
+    let fake = Fake::default().without_database();
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
@@ -18,21 +18,18 @@ async fn no_database500_both_routes() {
     assert_eq!(detail, &DetailValue::Error(DATABASE_MESSAGE.to_owned()));
     assert!(fake.steps().is_empty());
 
-    let fake = Fake {
-        database: false,
-        ..Fake::default()
-    };
+    let fake = Fake::default().without_database();
     let mut data = request("{}");
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            None,
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 500);
     assert_eq!(detail, &DetailValue::Error(DATABASE_MESSAGE.to_owned()));
@@ -43,13 +40,11 @@ async fn no_database500_both_routes() {
 async fn org_scope_before_hook() {
     let workspace = hook_workspace().await;
     let hook = load(&workspace, "sync_hook").await;
-    let org_admin = OrgAdminKeySettings {
-        key_generation_disabled: true,
-    };
-    let key_generation = KeyGeneration::default();
     let settings = KeyManagementSettings {
-        org_admin: &org_admin,
-        key_generation: &key_generation,
+        org_admin: OrgAdminKeySettings {
+            key_generation_disabled: true,
+        },
+        key_generation: KeyGeneration::default(),
         hook: Some(&hook),
     };
     let fake = Fake::default().with_generation(generated("sk-1"));
@@ -141,22 +136,22 @@ async fn normal_max_budget_null_zero_negative_nonfinite() {
     let nan = validate_budget(MAX_BUDGET, Some(GuardAmount::Nan)).unwrap_err();
     assert_eq!(
         CaughtFailure::from(nan),
-        CaughtFailure::http(
-            400,
-            DetailValue::Error(
+        CaughtFailure::Http {
+            status: 400,
+            detail: DetailValue::Error(
                 "max_budget must be a non-negative finite number. Received: nan".to_owned()
             )
-        )
+        }
     );
     let infinite = validate_budget(MAX_BUDGET, Some(GuardAmount::PositiveInfinity)).unwrap_err();
     assert_eq!(
         CaughtFailure::from(infinite),
-        CaughtFailure::http(
-            400,
-            DetailValue::Error(
+        CaughtFailure::Http {
+            status: 400,
+            detail: DetailValue::Error(
                 "max_budget must be a non-negative finite number. Received: inf".to_owned()
             )
-        )
+        }
     );
     let absent = request("{}");
     assert_eq!(guard_amount(absent.base.base.max_budget.as_ref()), None);
@@ -187,19 +182,22 @@ async fn soft_budget_before_custom_hook() {
 
     let fake = Fake::default();
     let mut data = request(r#"{"team_id":"team-1","soft_budget": -5}"#);
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        Some(&hook),
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            Some(&hook),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(
         failure,
-        CaughtFailure::failure("ValueError", GENERATE_NOT_COROUTINE.to_owned())
+        CaughtFailure::Failure {
+            class: "ValueError",
+            message: GENERATE_NOT_COROUTINE.to_owned(),
+        }
     );
     assert!(fake.mapped().is_empty());
     workspace.service.shutdown().await;
@@ -224,7 +222,10 @@ async fn hook_absent_async_sync_and_malformed_result() {
     assert_eq!(error.message, GENERATE_NOT_COROUTINE);
     assert_eq!(
         fake.mapped()[0],
-        CaughtFailure::failure("ValueError", GENERATE_NOT_COROUTINE.to_owned())
+        CaughtFailure::Failure {
+            class: "ValueError",
+            message: GENERATE_NOT_COROUTINE.to_owned(),
+        }
     );
 
     let allow = load(&workspace, "allow_hook").await;
@@ -253,10 +254,10 @@ async fn hook_absent_async_sync_and_malformed_result() {
     );
     assert_eq!(
         fake.mapped()[0],
-        CaughtFailure::failure(
-            "Exception",
-            "the custom key hook returned a value that is not a mapping".to_owned()
-        )
+        CaughtFailure::Failure {
+            class: "Exception",
+            message: "the custom key hook returned a value that is not a mapping".to_owned(),
+        }
     );
 
     let bad_message = load(&workspace, "bad_message").await;
@@ -293,16 +294,16 @@ async fn hook_decision_falsey_and_default_message() {
     let deny_custom = load(&workspace, "deny_custom").await;
     let fake = Fake::default();
     let mut data = request("{}");
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        Some(&deny_custom),
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            Some(&deny_custom),
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text("no keys".to_owned()));
@@ -316,7 +317,10 @@ async fn hook_decision_falsey_and_default_message() {
     assert_eq!(error.message, "decision must be a boolean");
     assert_eq!(
         fake.mapped()[0],
-        CaughtFailure::failure("Exception", "decision must be a boolean".to_owned())
+        CaughtFailure::Failure {
+            class: "Exception",
+            message: "decision must be a boolean".to_owned(),
+        }
     );
     workspace.service.shutdown().await;
 }
@@ -496,16 +500,16 @@ async fn admin_missing_team_continues_nonadmin400() {
         .failing_lookup()
         .with_generation(generated("sk-service"));
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let response = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap();
+    let response = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(fake.steps(), vec!["team_lookup:team-1", "generate"]);
     assert!(response.response.key.is_some());
 
@@ -568,12 +572,13 @@ async fn normal_policy_then_team_then_project_limits() {
 async fn changed_by_forwarded_to_common_generation() {
     let fake = Fake::default().with_generation(generated("sk-normal"));
     let mut data = request("{}");
-    normal_with(
+    let settings = KeyManagementSettings::defaults(None);
+    generate_key(
         &fake,
         &mut data,
         &admin(),
         &principal(true),
-        None,
+        &settings,
         Some("actor-1"),
     )
     .await
@@ -584,13 +589,14 @@ async fn changed_by_forwarded_to_common_generation() {
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service"));
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    service_with(
+    let settings = KeyManagementSettings::defaults(None);
+    generate_service_account_key(
         &fake,
         Some(&Teams { exists: true }),
         &mut data,
         &admin(),
         &principal(true),
-        None,
+        &settings,
         Some("actor-2"),
     )
     .await
@@ -610,8 +616,6 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
     let failure = CaughtFailure::Failure {
         class: "RuntimeError",
         message: "boom".to_owned(),
-        status: None,
-        param: Some("key_alias".to_owned()),
     };
     let fake = Fake::default().failing_generation(failure.clone());
     let mut data = request("{}");
@@ -626,20 +630,23 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .failing_generation(failure.clone());
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let caught = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let caught = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            None,
+        )
+        .await
+        .unwrap_err();
     assert_eq!(caught, failure);
     assert!(fake.mapped().is_empty());
 
-    let http_failure = CaughtFailure::text(409, "stored row conflict".to_owned());
+    let http_failure = CaughtFailure::Http {
+        status: 409,
+        detail: DetailValue::Text("stored row conflict".to_owned()),
+    };
     let fake = Fake::default().failing_generation(http_failure.clone());
     let mut data = request("{}");
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
@@ -653,10 +660,10 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
 async fn generation_order_partial_writes() {
     let fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
-        .failing_generation(CaughtFailure::failure(
-            "ValueError",
-            "the key row was written, then the budget failed".to_owned(),
-        ));
+        .failing_generation(CaughtFailure::Failure {
+            class: "ValueError",
+            message: "the key row was written, then the budget failed".to_owned(),
+        });
     let mut data = request(r#"{"team_id":"team-1","project_id":"proj-1"}"#);
     let error = normal(&fake, &mut data, &admin(), &principal(true), None)
         .await
@@ -701,16 +708,16 @@ async fn generated_raw_key_authenticates_stored_hash_only() {
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service-secret"));
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let response = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap();
+    let response = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(
         response
             .response
@@ -734,10 +741,10 @@ async fn source_management_effects_once() {
     assert_eq!(fake.calls().len(), 1);
     assert!(fake.mapped().is_empty());
 
-    let fake = Fake::default().failing_generation(CaughtFailure::failure(
-        "RuntimeError",
-        "generation failed".to_owned(),
-    ));
+    let fake = Fake::default().failing_generation(CaughtFailure::Failure {
+        class: "RuntimeError",
+        message: "generation failed".to_owned(),
+    });
     let mut data = request("{}");
     normal(&fake, &mut data, &admin(), &principal(true), None)
         .await

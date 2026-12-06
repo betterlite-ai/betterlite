@@ -4,16 +4,16 @@ use super::*;
 async fn service_team_validation_before_stamp() {
     let fake = Fake::default();
     let mut data = request(r#"{"key_alias":"svc"}"#);
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            None,
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 400);
     assert_eq!(
@@ -25,7 +25,8 @@ async fn service_team_validation_before_stamp() {
 
     let fake = Fake::default();
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let failure = service(&fake, None, &mut data, &admin(), &principal(true), None)
+    let failure = fake
+        .service(None, &mut data, &admin(), &principal(true), None)
         .await
         .unwrap_err();
     let (status, _detail) = http(&failure);
@@ -40,16 +41,9 @@ async fn service_metadata(text: &str) -> JsonData {
         .with_generation(generated("sk-service"));
     let teams = Teams { exists: true };
     let mut data = request(text);
-    service(
-        &fake,
-        Some(&teams),
-        &mut data,
-        &admin(),
-        &principal(true),
-        None,
-    )
-    .await
-    .unwrap();
+    fake.service(Some(&teams), &mut data, &admin(), &principal(true), None)
+        .await
+        .unwrap();
     data.base
         .base
         .metadata
@@ -126,16 +120,16 @@ async fn service_hook_sees_stamp_and_original_owner() {
     let hook = load(&workspace, "sees_service").await;
     let fake = Fake::default();
     let mut data = request(r#"{"team_id":"team-1","key_alias":"svc","user_id":"owner"}"#);
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &admin(),
-        &principal(true),
-        Some(&hook),
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &admin(),
+            &principal(true),
+            Some(&hook),
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 403);
     assert_eq!(detail, &DetailValue::Text("svc|owner".to_owned()));
@@ -149,8 +143,7 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
         .failing_lookup()
         .with_generation(generated("sk-service"));
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    service(
-        &fake,
+    fake.service(
         Some(&Teams { exists: true }),
         &mut data,
         &admin(),
@@ -163,18 +156,21 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
 
     let fake = Fake::default()
         .with_team(team(r#"{"team_id":"team-1"}"#))
-        .failing_team_limits(CaughtFailure::text(429, "team limit".to_owned()));
+        .failing_team_limits(CaughtFailure::Http {
+            status: 429,
+            detail: DetailValue::Text("team limit".to_owned()),
+        });
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &member("member-1"),
-        &principal(false),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &member("member-1"),
+            &principal(false),
+            None,
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 429);
     assert_eq!(detail, &DetailValue::Text("team limit".to_owned()));
@@ -187,16 +183,16 @@ async fn service_owner_cleared_only_after_policy() {
         r#"{"team_id":"team-1","members_with_roles":[{"user_id":"svc-user","role":"admin"}]}"#;
     let fake = Fake::default().with_team(team(roster));
     let mut data = request(r#"{"team_id":"team-1","user_id":"other"}"#);
-    let failure = service(
-        &fake,
-        Some(&Teams { exists: true }),
-        &mut data,
-        &member("svc-user"),
-        &principal(false),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let failure = fake
+        .service(
+            Some(&Teams { exists: true }),
+            &mut data,
+            &member("svc-user"),
+            &principal(false),
+            None,
+        )
+        .await
+        .unwrap_err();
     let (status, detail) = http(&failure);
     assert_eq!(status, 400);
     assert_eq!(
@@ -210,8 +206,7 @@ async fn service_owner_cleared_only_after_policy() {
         .with_team(team(roster))
         .with_generation(generated("sk-service"));
     let mut data = request(r#"{"team_id":"team-1","user_id":"svc-user"}"#);
-    service(
-        &fake,
+    fake.service(
         Some(&Teams { exists: true }),
         &mut data,
         &member("svc-user"),
@@ -234,8 +229,7 @@ async fn service_no_added_project_or_budget_route_check() {
         .with_generation(generated("sk-service"));
     let mut data =
         request(r#"{"team_id":"team-1","project_id":"proj-1","max_budget":-5,"soft_budget":-5}"#);
-    service(
-        &fake,
+    fake.service(
         Some(&Teams { exists: true }),
         &mut data,
         &admin(),

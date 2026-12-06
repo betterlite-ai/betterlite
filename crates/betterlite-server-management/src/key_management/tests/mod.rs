@@ -10,8 +10,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_auth::user_roles::UserRole;
-use betterlite_config::sections::key_access::KeyGeneration;
-use betterlite_config::sections::org_admin_keys::Settings as OrgAdminKeySettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -154,8 +152,7 @@ struct GeneratedCall {
 struct Fake {
     database: bool,
     team: Mutex<Option<Result<LiteLLMTeamTableCachedObj, TeamLookupError>>>,
-    team_failure: Mutex<Option<CaughtFailure>>,
-    project_failure: Mutex<Option<CaughtFailure>>,
+    limit_failure: Mutex<Option<CaughtFailure>>,
     generation: Mutex<Option<Result<GenerateKeyResponse, CaughtFailure>>>,
     log: Mutex<Vec<String>>,
     lookups: Mutex<Vec<(String, Option<ParentOtelSpan>)>>,
@@ -168,8 +165,7 @@ impl Default for Fake {
         Self {
             database: true,
             team: Mutex::new(None),
-            team_failure: Mutex::new(None),
-            project_failure: Mutex::new(None),
+            limit_failure: Mutex::new(None),
             generation: Mutex::new(None),
             log: Mutex::new(Vec::new()),
             lookups: Mutex::new(Vec::new()),
@@ -192,8 +188,21 @@ impl Fake {
         self
     }
 
+    fn without_database(mut self) -> Self {
+        self.database = false;
+        self
+    }
+
+    fn limit_result(&self, step: String) -> Result<(), CaughtFailure> {
+        self.record(step);
+        match self.limit_failure.lock().unwrap().take() {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        }
+    }
+
     fn failing_team_limits(self, failure: CaughtFailure) -> Self {
-        *self.team_failure.lock().unwrap() = Some(failure);
+        *self.limit_failure.lock().unwrap() = Some(failure);
         self
     }
 
@@ -252,11 +261,7 @@ impl KeyManagementEffects for Fake {
         _team: &LiteLLMTeamTableCachedObj,
         _data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure> {
-        self.record("team_limits".to_owned());
-        match self.team_failure.lock().unwrap().take() {
-            Some(failure) => Err(failure),
-            None => Ok(()),
-        }
+        self.limit_result("team_limits".to_owned())
     }
 
     async fn project_limits(
@@ -264,11 +269,7 @@ impl KeyManagementEffects for Fake {
         project_id: &str,
         _data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure> {
-        self.record(format!("project_limits:{project_id}"));
-        match self.project_failure.lock().unwrap().take() {
-            Some(failure) => Err(failure),
-            None => Ok(()),
-        }
+        self.limit_result(format!("project_limits:{project_id}"))
     }
 
     async fn generate(
@@ -360,55 +361,30 @@ async fn normal(
     principal: &Principal,
     hook: Option<&LoadedHook>,
 ) -> Result<GenerateKeyResponse, ProxyException> {
-    normal_with(fake, data, caller, principal, hook, None).await
+    let settings = KeyManagementSettings::defaults(hook);
+    generate_key(fake, data, caller, principal, &settings, None).await
 }
 
-async fn normal_with(
-    fake: &Fake,
-    data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    hook: Option<&LoadedHook>,
-    changed_by: Option<&str>,
-) -> Result<GenerateKeyResponse, ProxyException> {
-    let org_admin = OrgAdminKeySettings::default();
-    let key_generation = KeyGeneration::default();
-    let settings = KeyManagementSettings {
-        org_admin: &org_admin,
-        key_generation: &key_generation,
-        hook,
-    };
-    generate_key(fake, data, caller, principal, &settings, changed_by).await
-}
-
-async fn service(
-    fake: &Fake,
-    teams: Option<&dyn TeamDirectory>,
-    data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    hook: Option<&LoadedHook>,
-) -> Result<GenerateKeyResponse, CaughtFailure> {
-    service_with(fake, teams, data, caller, principal, hook, None).await
-}
-
-async fn service_with(
-    fake: &Fake,
-    teams: Option<&dyn TeamDirectory>,
-    data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    hook: Option<&LoadedHook>,
-    changed_by: Option<&str>,
-) -> Result<GenerateKeyResponse, CaughtFailure> {
-    let org_admin = OrgAdminKeySettings::default();
-    let key_generation = KeyGeneration::default();
-    let settings = KeyManagementSettings {
-        org_admin: &org_admin,
-        key_generation: &key_generation,
-        hook,
-    };
-    generate_service_account_key(fake, teams, data, caller, principal, &settings, changed_by).await
+impl Fake {
+    async fn service(
+        &self,
+        teams: Option<&dyn TeamDirectory>,
+        data: &mut GenerateKeyRequest,
+        caller: &KeyCaller,
+        principal: &Principal,
+        hook: Option<&LoadedHook>,
+    ) -> Result<GenerateKeyResponse, CaughtFailure> {
+        generate_service_account_key(
+            self,
+            teams,
+            data,
+            caller,
+            principal,
+            &KeyManagementSettings::defaults(hook),
+            None,
+        )
+        .await
+    }
 }
 
 fn http(failure: &CaughtFailure) -> (u16, &DetailValue) {

@@ -35,10 +35,4 @@ impl KeyCaller {
             is_ui_session_team_key: self.is_ui_session_team_key,
         }
     }
-
-    // LiteLLM compares the role text, so only PROXY_ADMIN passes; a proxy admin viewer does not
-    #[must_use]
-    pub const fn is_proxy_admin(&self) -> bool {
-        matches!(self.user_role, Some(UserRole::ProxyAdmin))
-    }
 }

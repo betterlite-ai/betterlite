@@ -6,8 +6,6 @@ use betterlite_server_base::key_fields::request::GenerateKeyRequest;
 use crate::key_management::caller::KeyCaller;
 use crate::key_management::effects::KeyManagementEffects;
 
-use super::team_id;
-
 // A service account create never fails on its team read, so a non-admin caller with an unknown team continues with team=None.
 pub(super) async fn lookup_team<E>(
     effects: &E,
@@ -17,7 +15,7 @@ pub(super) async fn lookup_team<E>(
 where
     E: KeyManagementEffects + ?Sized,
 {
-    let team_id = team_id(data)?;
+    let team_id = data.base.base.team_id.as_ref().and_then(Option::as_deref)?;
     match effects
         .lookup_team(team_id, caller.parent_otel_span.as_ref())
         .await

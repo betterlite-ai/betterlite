@@ -1,11 +1,11 @@
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 use crate::key_access::error::{DetailShape, KeyAccessError};
 use crate::key_delegation::error::{DelegationDetail, DelegationError};
 use crate::key_patch_fields::error::KeyPatchError;
 use crate::key_policy_fields::hooks::HookPolicyError;
 use crate::org_admin_keys::OrgAdminKeysError;
-use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 // The two shapes an HTTPException detail takes: the string itself, or {"error": message}.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,32 +34,10 @@ pub enum CaughtFailure {
     Failure {
         class: &'static str,
         message: String,
-        status: Option<u16>,
-        param: Option<String>,
     },
 }
 
 impl CaughtFailure {
-    #[must_use]
-    pub fn http(status: u16, detail: DetailValue) -> Self {
-        Self::Http { status, detail }
-    }
-
-    #[must_use]
-    pub fn text(status: u16, detail: String) -> Self {
-        Self::http(status, DetailValue::Text(detail))
-    }
-
-    #[must_use]
-    pub fn failure(class: &'static str, message: String) -> Self {
-        Self::Failure {
-            class,
-            message,
-            status: None,
-            param: None,
-        }
-    }
-
     // the message LiteLLM's error log line carries, and the one B2400's crash report keys on
     #[must_use]
     pub fn message(&self) -> String {
@@ -71,12 +49,37 @@ impl CaughtFailure {
     }
 }
 
+// KeyPatchError and KeyAccessError both classify their response shape the same way; KeyAccessError adds a ProxyException that survives the catch.
+fn key_response_failure(
+    proxy: Option<ProxyException>,
+    response: (Option<u16>, Option<DetailShape>),
+    message: String,
+) -> CaughtFailure {
+    if let Some(proxy) = proxy {
+        return CaughtFailure::Proxy(Box::new(proxy));
+    }
+    match response {
+        (Some(status), Some(DetailShape::Error)) => CaughtFailure::Http {
+            status,
+            detail: DetailValue::Error(message),
+        },
+        (Some(status), _) => CaughtFailure::Http {
+            status,
+            detail: DetailValue::Text(message),
+        },
+        (None, _) => CaughtFailure::Failure {
+            class: "Exception",
+            message,
+        },
+    }
+}
+
 impl From<OrgAdminKeysError> for CaughtFailure {
     fn from(error: OrgAdminKeysError) -> Self {
-        Self::http(
-            error.status_code().as_u16(),
-            DetailValue::Error(error.detail().error.to_owned()),
-        )
+        CaughtFailure::Http {
+            status: error.status_code().as_u16(),
+            detail: DetailValue::Error(error.detail().error.to_owned()),
+        }
     }
 }
 
@@ -84,33 +87,29 @@ impl From<KeyPatchError> for CaughtFailure {
     fn from(error: KeyPatchError) -> Self {
         let response = error.response();
         let message = error.to_string();
-        match response {
-            (Some(status), Some(DetailShape::Text)) => Self::text(status, message),
-            (Some(status), Some(DetailShape::Error)) => {
-                Self::http(status, DetailValue::Error(message))
-            }
-            (Some(status), None) => Self::text(status, message),
-            (None, None) | (None, Some(DetailShape::Text)) | (None, Some(DetailShape::Error)) => {
-                Self::failure("Exception", message)
-            }
-        }
+        key_response_failure(None, response, message)
     }
 }
 
 impl From<HookPolicyError> for CaughtFailure {
     fn from(error: HookPolicyError) -> Self {
         match error {
-            HookPolicyError::Denied { message } => Self::text(403, message),
-            HookPolicyError::NotCoroutine { message } => {
-                Self::failure("ValueError", message.to_owned())
-            }
+            HookPolicyError::Denied { message } => CaughtFailure::Http {
+                status: 403,
+                detail: DetailValue::Text(message),
+            },
+            HookPolicyError::NotCoroutine { message } => CaughtFailure::Failure {
+                class: "ValueError",
+                message: message.to_owned(),
+            },
             other @ (HookPolicyError::Call(_)
             | HookPolicyError::Decode(_)
             | HookPolicyError::ResultNotAnObject
             | HookPolicyError::DecisionNotBool { .. }
-            | HookPolicyError::MessageNotString { .. }) => {
-                Self::failure("Exception", other.to_string())
-            }
+            | HookPolicyError::MessageNotString { .. }) => CaughtFailure::Failure {
+                class: "Exception",
+                message: other.to_string(),
+            },
         }
     }
 }
@@ -118,40 +117,32 @@ impl From<HookPolicyError> for CaughtFailure {
 impl From<DelegationError> for CaughtFailure {
     fn from(error: DelegationError) -> Self {
         let status = error.status_code().as_u16();
-        match error.detail() {
-            DelegationDetail::Message(message) => Self::text(status, message),
-            DelegationDetail::Error(message) => Self::http(status, DetailValue::Error(message)),
-        }
+        let detail = match error.detail() {
+            DelegationDetail::Message(message) => DetailValue::Text(message),
+            DelegationDetail::Error(message) => DetailValue::Error(message),
+        };
+        CaughtFailure::Http { status, detail }
     }
 }
 
 impl From<ManagementGuardError> for CaughtFailure {
     fn from(error: ManagementGuardError) -> Self {
-        let status = error.status_code().map(|status| status.as_u16());
         let message = error.to_string();
-        match status {
-            Some(status) => Self::http(status, DetailValue::Error(message)),
-            None => Self::failure("Exception", message),
+        if let Some(status) = error.status_code() {
+            return CaughtFailure::Http {
+                status: status.as_u16(),
+                detail: DetailValue::Error(message),
+            };
+        }
+        CaughtFailure::Failure {
+            class: "Exception",
+            message,
         }
     }
 }
 
 impl From<KeyAccessError> for CaughtFailure {
     fn from(error: KeyAccessError) -> Self {
-        if let Some(proxy) = error.proxy_exception() {
-            return Self::Proxy(Box::new(proxy));
-        }
-        let response = error.response();
-        let message = error.to_string();
-        match response {
-            (Some(status), Some(DetailShape::Text)) => Self::text(status, message),
-            (Some(status), Some(DetailShape::Error)) => {
-                Self::http(status, DetailValue::Error(message))
-            }
-            (Some(status), None) => Self::text(status, message),
-            (None, None) | (None, Some(DetailShape::Text)) | (None, Some(DetailShape::Error)) => {
-                Self::failure("Exception", message)
-            }
-        }
+        key_response_failure(error.proxy_exception(), error.response(), error.to_string())
     }
 }
