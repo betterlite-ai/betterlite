@@ -18,7 +18,7 @@ use crate::model_group_budget::budget::BudgetClock;
 use crate::model_group_budget::handlers::{BudgetActor, clear_budget, set_budget};
 use crate::model_group_budget::postgres::PostgresSharedBudgets;
 use crate::model_group_budget::request::AccessGroupBudgetRequest;
-use crate::model_group_budget::testing::RecordingCache;
+use crate::model_group_budget::testing::{RecordingCache, lock};
 use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
 use crate::model_group_data::store::PostgresGroupData;
 
@@ -189,7 +189,7 @@ async fn postgres_create_commits_the_budget_before_linking_it() {
     let (created_by, updated_by) = link_actors(&pool).await;
     assert_eq!(created_by, "user-1");
     assert_eq!(updated_by, "user-1");
-    assert_eq!(cache.evictions().len(), 1);
+    assert_eq!(lock(&cache.evictions).len(), 1);
     pool.close();
     fixture.close_async().await.expect("the fixture teardown");
 }
@@ -268,7 +268,7 @@ async fn postgres_delete_keeps_the_shared_budget_row() {
     assert_eq!(count(&pool, "LiteLLM_ModelAccessGroupBudgetTable").await, 0);
     assert_eq!(count(&pool, "LiteLLM_BudgetTable").await, 1);
     assert_eq!(count(&pool, "LiteLLM_ProxyModelTable").await, 1);
-    assert_eq!(cache.evictions().len(), 1);
+    assert_eq!(lock(&cache.evictions).len(), 1);
     pool.close();
     fixture.close_async().await.expect("the fixture teardown");
 }

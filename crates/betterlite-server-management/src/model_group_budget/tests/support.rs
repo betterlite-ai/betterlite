@@ -39,7 +39,7 @@ impl Fixture {
     ) -> Self {
         Self {
             database: ScriptedDatabase::new(deployments, budgets, links, failures),
-            cache: RecordingCache::new(),
+            cache: RecordingCache::default(),
             settings: BudgetResetSettings::default(),
             timezones: TimeZoneDatabase::from_env(),
         }
@@ -51,10 +51,6 @@ impl Fixture {
             reset: &self.settings,
             database: &self.timezones,
         }
-    }
-
-    pub fn evictions(&self) -> Vec<Vec<String>> {
-        self.cache.evictions()
     }
 }
 

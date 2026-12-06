@@ -12,8 +12,8 @@ use crate::model_group_budget::handlers::{
     BUDGET_FIELDS_REQUIRED, BudgetActor, clear_budget, read_budget, set_budget,
 };
 use crate::model_group_budget::request::{AccessGroupBudgetRequest, decode_access_group_budget};
-use crate::model_group_budget::testing::{Effect, FailingCache, Failures};
-use crate::model_group_budget::types::DeleteAccessGroupBudgetResponse;
+use crate::model_group_budget::testing::{Effect, FailingCache, Failures, ScriptedState, lock};
+use crate::model_group_budget::types::DeleteBudgetResponse;
 use crate::model_group_data::types::AccessGroupBudgetResponse;
 
 use super::support::{GROUP, budget_row, decimal, deployments, fields, link, now, reset_timestamp};
@@ -190,7 +190,7 @@ async fn set_zero_budget_creates_a_budget() {
     .expect("zero is a supplied budget");
     let written = response.budget.expect("the created budget");
     assert_eq!(written.max_budget, Some(decimal(0)));
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     assert!(matches!(effects.first(), Some(Effect::BudgetCreate { .. })));
 }
 
@@ -222,7 +222,7 @@ async fn set_invalid_duration_is_400_before_the_group_lookup() {
     let error = error.expect_err("a zero-hour duration cannot be persisted");
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(detail_message(error), expected);
-    assert!(fixture.database.effects().is_empty());
+    assert!(lock(&fixture.database.tables).effects.is_empty());
 }
 
 #[tokio::test]
@@ -263,10 +263,14 @@ async fn set_supplied_budget_id_wins_over_the_fields() {
     .await
     .expect("the group exists");
     assert!(response.budget.is_none());
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     assert_eq!(effects.len(), 1);
     assert!(matches!(effects[0], Effect::LinkUpsert { .. }));
-    let stored = fixture.database.link(GROUP).expect("the link row");
+    let stored = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the link row");
     assert_eq!(stored.budget_id.as_deref(), Some("budget-ext"));
 }
 
@@ -285,7 +289,7 @@ async fn set_creates_the_budget_before_linking_it() {
     )
     .await
     .expect("the group exists");
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     match &effects[0] {
         Effect::BudgetCreate {
             created_by,
@@ -329,7 +333,7 @@ async fn set_updates_the_linked_budget_and_recomputes_its_reset() {
     assert_eq!(written.max_budget, Some(decimal(15)));
     assert_eq!(written.budget_duration.as_deref(), Some("30d"));
     assert!(written.budget_reset_at.is_some());
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     match &effects[0] {
         Effect::BudgetUpdate {
             budget_id,
@@ -365,7 +369,7 @@ async fn set_explicit_budget_id_on_a_linked_group_is_internal_error() {
     .await
     .expect_err("the duplicate budget_id keyword fails before any write");
     assert_internal(error);
-    assert!(fixture.database.effects().is_empty());
+    assert!(lock(&fixture.database.tables).effects.is_empty());
 }
 
 #[tokio::test]
@@ -387,7 +391,7 @@ async fn set_actor_falls_back_to_the_proxy_admin_name() {
     )
     .await
     .expect("the group exists");
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     match &effects[0] {
         Effect::BudgetCreate {
             created_by,
@@ -399,7 +403,11 @@ async fn set_actor_falls_back_to_the_proxy_admin_name() {
         }
         _ => panic!("the budget is created first"),
     }
-    let created = fixture.database.link(GROUP).expect("the created link row");
+    let created = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the created link row");
     assert_eq!(
         created.created_by.as_deref(),
         Some(LITELLM_PROXY_ADMIN_NAME)
@@ -425,7 +433,11 @@ async fn set_upsert_preserves_spend_and_created_by() {
     )
     .await
     .expect("the group exists");
-    let stored = fixture.database.link(GROUP).expect("the link row stays");
+    let stored = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the link row stays");
     assert_eq!(stored.spend, decimal(3));
     assert_eq!(stored.created_by.as_deref(), Some("seed"));
     assert_eq!(stored.updated_by.as_deref(), Some("user-1"));
@@ -446,7 +458,7 @@ async fn row_then_registry_eviction() {
     )
     .await
     .expect("the group exists");
-    let evictions = fixture.evictions();
+    let evictions = lock(&fixture.cache.evictions).clone();
     assert_eq!(evictions.len(), 1);
     assert_eq!(
         evictions[0],
@@ -455,7 +467,7 @@ async fn row_then_registry_eviction() {
             super::support::REGISTRY_KEY.to_owned()
         ]
     );
-    let effects = fixture.database.effects();
+    let effects = lock(&fixture.database.tables).effects.clone();
     assert!(matches!(effects.last(), Some(Effect::LinkUpsert { .. })));
 }
 
@@ -476,15 +488,23 @@ async fn cache_failure_keeps_link() {
     .expect("a failed eviction is best effort");
     let written = response.budget.expect("the linked budget");
     assert_eq!(written.max_budget, Some(decimal(2)));
-    let stored = fixture.database.link(GROUP).expect("the link row stays");
+    let stored = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the link row stays");
     assert_eq!(stored.budget_id, Some(written.budget_id));
 }
 
 #[tokio::test]
 async fn budget_write_survives_link_failure() {
     let failures = Failures {
+        deployment_read: false,
+        budget_read: false,
         budget_upsert: true,
-        ..Failures::default()
+        budget_delete: false,
+        budget_create: false,
+        budget_update: false,
     };
     let fixture = super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), failures);
     let error = set_budget(
@@ -499,18 +519,25 @@ async fn budget_write_survives_link_failure() {
     .await
     .expect_err("the link write fails");
     assert_internal(error);
-    let state = fixture.database.state();
+    let state = {
+        let tables = lock(&fixture.database.tables);
+        ScriptedState::from_tables(&tables.budgets, &tables.links)
+    };
     assert_eq!(state.budgets.len(), 1);
     assert_eq!(state.budgets[0].max_budget, Some(decimal(9)));
     assert!(state.links.is_empty());
-    assert!(fixture.evictions().is_empty());
+    assert!(lock(&fixture.cache.evictions).is_empty());
 }
 
 #[tokio::test]
 async fn set_budget_write_failure_leaves_no_link() {
     let failures = Failures {
+        deployment_read: false,
+        budget_read: false,
+        budget_upsert: false,
+        budget_delete: false,
         budget_create: true,
-        ..Failures::default()
+        budget_update: false,
     };
     let fixture = super::support::Fixture::new(deployments(), Vec::new(), Vec::new(), failures);
     let error = set_budget(
@@ -525,8 +552,8 @@ async fn set_budget_write_failure_leaves_no_link() {
     .await
     .expect_err("the budget write fails");
     assert_internal(error);
-    assert!(fixture.database.state().links.is_empty());
-    assert!(fixture.database.effects().is_empty());
+    assert!(lock(&fixture.database.tables).links.is_empty());
+    assert!(lock(&fixture.database.tables).effects.is_empty());
 }
 
 #[tokio::test]
@@ -540,18 +567,21 @@ async fn delete_removes_the_link_and_keeps_the_budget_rows() {
     let response = clear_budget(&fixture.database, &fixture.cache, GROUP)
         .await
         .expect("the group exists");
-    let expected = DeleteAccessGroupBudgetResponse {
+    let expected = DeleteBudgetResponse {
         access_group: GROUP.to_owned(),
         budget_deleted: true,
         message: "Budget for access group 'production-models' deleted successfully".to_owned(),
     };
     assert_eq!(response, expected);
-    let state = fixture.database.state();
+    let state = {
+        let tables = lock(&fixture.database.tables);
+        ScriptedState::from_tables(&tables.budgets, &tables.links)
+    };
     assert!(state.links.is_empty());
     assert_eq!(state.budgets.len(), 1);
     assert_eq!(state.budgets[0].budget_id, "budget-1");
     assert_eq!(
-        fixture.evictions()[0],
+        lock(&fixture.cache.evictions)[0],
         vec![
             super::support::BUDGET_KEY.to_owned(),
             super::support::REGISTRY_KEY.to_owned()
@@ -571,14 +601,18 @@ async fn delete_false_response() {
         response.message,
         "Access group 'production-models' has no budget to delete"
     );
-    assert_eq!(fixture.evictions().len(), 1);
+    assert_eq!(lock(&fixture.cache.evictions).len(), 1);
 }
 
 #[tokio::test]
 async fn repository_error_not_swallowed() {
     let failures = Failures {
+        deployment_read: false,
+        budget_read: false,
+        budget_upsert: false,
         budget_delete: true,
-        ..Failures::default()
+        budget_create: false,
+        budget_update: false,
     };
     let fixture = super::support::Fixture::new(
         deployments(),
@@ -590,7 +624,11 @@ async fn repository_error_not_swallowed() {
         .await
         .expect_err("the delete fails");
     assert_internal(error);
-    let stored = fixture.database.link(GROUP).expect("the link stays");
+    let stored = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the link stays");
     assert_eq!(stored.spend, decimal(3));
 }
 
@@ -733,9 +771,16 @@ async fn set_standalone_budget_id_links_without_creating_a_budget() {
     )
     .await
     .expect("the group exists");
-    let state = fixture.database.state();
+    let state = {
+        let tables = lock(&fixture.database.tables);
+        ScriptedState::from_tables(&tables.budgets, &tables.links)
+    };
     assert!(state.budgets.is_empty());
-    let linked = fixture.database.link(GROUP).expect("the link row");
+    let linked = lock(&fixture.database.tables)
+        .links
+        .get(GROUP)
+        .cloned()
+        .expect("the link row");
     assert_eq!(linked.budget_id.as_deref(), Some("budget-ext"));
 }
 
@@ -768,10 +813,14 @@ fn plan_rejects_a_supplied_id_only_when_the_group_is_linked() {
 }
 
 #[test]
-fn fields_are_empty_only_when_every_budget_field_is_null() {
-    assert!(fields(None, None, None).is_empty());
-    assert!(!fields(Some(decimal(0)), None, None).is_empty());
-    assert!(!fields(None, None, Some("")).is_empty());
+fn unlinked_group_links_nothing_only_when_no_budget_field_is_supplied() {
+    let nothing = plan_budget(&request(None, None, None, None), None).expect("nothing to write");
+    assert!(matches!(nothing, BudgetPlan::Link(None)));
+    let zero = plan_budget(&request(None, Some(0), None, None), None).expect("zero is supplied");
+    assert!(matches!(zero, BudgetPlan::Create(_)));
+    let empty_text =
+        plan_budget(&request(None, None, None, Some("")), None).expect("empty text is supplied");
+    assert!(matches!(empty_text, BudgetPlan::Create(_)));
     let decoded = decode_access_group_budget(br#"{"max_budget": 0}"#).expect("a zero budget");
     assert_eq!(decoded.fields(), fields(Some(decimal(0)), None, None));
 }

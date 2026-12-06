@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use crate::model_group_budget::testing::cache::lock;
-use crate::model_group_budget::testing::effects::{Effect, LinkState, ScriptedState};
+use crate::model_group_budget::testing::effects::{Effect, LinkState};
 use crate::model_group_data::errors::GroupDataError;
 use crate::model_group_data::ports::{
     BudgetInclude, GroupBudgetCreate, GroupBudgetUpdate, GroupDatabase,
@@ -25,17 +25,17 @@ pub struct Failures {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Tables {
-    pub(super) budgets: BTreeMap<String, BudgetRow>,
-    pub(super) links: BTreeMap<String, LinkState>,
-    pub(super) effects: Vec<Effect>,
+pub struct Tables {
+    pub budgets: BTreeMap<String, BudgetRow>,
+    pub links: BTreeMap<String, LinkState>,
+    pub effects: Vec<Effect>,
 }
 
 // the two tables and the deployment tags every budget route reads, all held in memory.
 pub struct ScriptedDatabase {
-    pub(super) tables: Mutex<Tables>,
+    pub tables: Mutex<Tables>,
     deployments: Vec<DeploymentRow>,
-    pub(super) failures: Failures,
+    pub failures: Failures,
 }
 
 impl ScriptedDatabase {
@@ -58,24 +58,6 @@ impl ScriptedDatabase {
             deployments,
             failures,
         }
-    }
-
-    #[must_use]
-    pub fn effects(&self) -> Vec<Effect> {
-        let tables = lock(&self.tables);
-        tables.effects.clone()
-    }
-
-    #[must_use]
-    pub fn state(&self) -> ScriptedState {
-        let tables = lock(&self.tables);
-        ScriptedState::from_tables(&tables.budgets, &tables.links)
-    }
-
-    #[must_use]
-    pub fn link(&self, access_group: &str) -> Option<LinkState> {
-        let tables = lock(&self.tables);
-        tables.links.get(access_group).cloned()
     }
 }
 

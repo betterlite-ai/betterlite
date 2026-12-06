@@ -13,20 +13,7 @@ pub fn lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 // the auth cache as the budget writes see it: every eviction is kept in call order.
 #[derive(Debug, Default)]
 pub struct RecordingCache {
-    evictions: Mutex<Vec<Vec<String>>>,
-}
-
-impl RecordingCache {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[must_use]
-    pub fn evictions(&self) -> Vec<Vec<String>> {
-        let evictions = lock(&self.evictions);
-        evictions.clone()
-    }
+    pub evictions: Mutex<Vec<Vec<String>>>,
 }
 
 impl ModelAccessGroupCache for RecordingCache {
