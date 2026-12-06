@@ -72,13 +72,13 @@ async fn discount_patch_replaces_the_whole_map_and_publishes_after_saving() {
             "values": {"openai": 0.5}
         })
     );
-    let saved = port.saved();
+    let saved = port.saved.lock().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(
         saved[0].values["litellm_settings"],
         serde_json::json!({"num_retries": 2, "cost_discount_config": {"openai": 0.5}})
     );
-    let published = port.published();
+    let published = port.published.lock().unwrap();
     assert_eq!(published.len(), 1);
     assert_eq!(published[0].key, "cost_discount_config");
     assert_eq!(published[0].value, serde_json::json!({"openai": 0.5}));
@@ -97,13 +97,13 @@ async fn patch_creates_litellm_settings_only_when_absent() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({"enabled": true}));
-    let saved = port.saved();
+    let saved = port.saved.lock().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(
         saved[0].values["litellm_settings"],
         serde_json::json!({"block_requests_for_models_without_pricing": true})
     );
-    let published = port.published();
+    let published = port.published.lock().unwrap();
     assert_eq!(published.len(), 1);
     assert_eq!(
         published[0].key,
@@ -132,8 +132,8 @@ async fn patch_refuses_a_non_object_litellm_settings() {
         body["detail"]["error"],
         "Failed to update cost discount config: litellm_settings is not a JSON object"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -149,8 +149,8 @@ async fn storage_guard_runs_before_semantic_validation() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["detail"]["error"], STORAGE_DISABLED);
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -165,7 +165,7 @@ async fn database_guard_runs_before_semantic_validation() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(port.saved().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -186,8 +186,8 @@ async fn failed_save_returns_the_prefixed_500_and_never_publishes() {
         body["detail"]["error"],
         "Failed to update cost discount config: the config database is not reachable"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -219,7 +219,7 @@ async fn discount_validation_returns_the_litellm_bodies() {
         body,
         serde_json::json!({"detail": {"error": "Invalid provider(s): not-a-provider. Must be valid LiteLLM providers. See https://docs.litellm.ai/docs/providers for the full list."}})
     );
-    assert!(port.saved().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -270,7 +270,7 @@ async fn margin_patch_keeps_unknown_numeric_fields() {
         serde_json::json!({"openai": {"mode": 1.0, "percentage": 5.0}})
     );
     assert_eq!(
-        port.saved()[0].values["litellm_settings"]["cost_margin_config"],
+        port.saved.lock().unwrap()[0].values["litellm_settings"]["cost_margin_config"],
         serde_json::json!({"openai": {"mode": 1.0, "percentage": 5.0}})
     );
 }
@@ -291,7 +291,7 @@ async fn decode_failures_use_the_fastapi_envelope_over_http() {
         body,
         serde_json::json!({"detail": [{"type": "float_type", "loc": ["body", "openai"], "msg": "Input should be a valid number"}]})
     );
-    assert!(port.saved().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -310,7 +310,7 @@ async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
         body,
         serde_json::json!({"detail": "Margin for openai must be a finite, representable number"})
     );
-    assert!(port.saved().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -328,6 +328,6 @@ async fn unauthenticated_requests_change_nothing() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }

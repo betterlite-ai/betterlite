@@ -19,9 +19,9 @@ pub struct FakeOverlayPort {
     pub snapshot: ConfigSnapshot,
     pub reload_error: Option<ConfigOverlayPortError>,
     pub save_error: Option<ConfigOverlayPortError>,
+    pub saved: Mutex<Vec<ConfigSnapshot>>,
+    pub published: Mutex<Vec<LitellmSettingUpdate>>,
     block_unpriced: AtomicBool,
-    saved: Mutex<Vec<ConfigSnapshot>>,
-    published: Mutex<Vec<LitellmSettingUpdate>>,
 }
 
 impl FakeOverlayPort {
@@ -55,19 +55,6 @@ impl FakeOverlayPort {
     pub fn with_block_unpriced(mut self, enabled: bool) -> Self {
         self.block_unpriced = AtomicBool::new(enabled);
         self
-    }
-
-    pub fn saved(&self) -> Vec<ConfigSnapshot> {
-        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
-        saved.clone()
-    }
-
-    pub fn published(&self) -> Vec<LitellmSettingUpdate> {
-        let published = self
-            .published
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        published.clone()
     }
 }
 

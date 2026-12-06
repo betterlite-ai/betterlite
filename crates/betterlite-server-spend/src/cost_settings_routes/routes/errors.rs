@@ -25,42 +25,40 @@ pub(super) fn decode_failure(error: DecodeError) -> Response {
 }
 
 pub(super) fn validation_failure(failure: ValidationFailure) -> Response {
-    match failure {
+    let detail = match failure {
         ValidationFailure::InvalidProviders {
             providers,
             global_allowed,
-        } => {
-            let allowed = if global_allowed { " or 'global'" } else { "" };
-            let detail = format!(
-                "Invalid provider(s): {}. Must be valid LiteLLM providers{allowed}. See https://docs.litellm.ai/docs/providers for the full list.",
-                providers.join(", ")
-            );
-            (
-                StatusCode::BAD_REQUEST,
-                Json(ObjectDetail {
-                    detail: ErrorDetail { error: &detail },
-                }),
-            )
-                .into_response()
+        } => return invalid_providers(&providers, global_allowed),
+        ValidationFailure::DiscountRange { provider } => {
+            format!("Discount for {provider} must be between 0 and 1 (0% to 100%)")
         }
-        ValidationFailure::DiscountRange { provider } => text_failure(format!(
-            "Discount for {provider} must be between 0 and 1 (0% to 100%)"
-        )),
-        ValidationFailure::MarginPercentageRange { provider } => text_failure(format!(
-            "Margin percentage for {provider} must be between 0 and 10 (0% to 1000%)"
-        )),
-        ValidationFailure::FixedAmountNegative { provider } => text_failure(format!(
-            "Fixed margin amount for {provider} must be non-negative"
-        )),
-        ValidationFailure::EmptyMargin { provider } => text_failure(format!(
+        ValidationFailure::MarginPercentageRange { provider } => {
+            format!("Margin percentage for {provider} must be between 0 and 10 (0% to 1000%)")
+        }
+        ValidationFailure::FixedAmountNegative { provider } => {
+            format!("Fixed margin amount for {provider} must be non-negative")
+        }
+        ValidationFailure::EmptyMargin { provider } => format!(
             "Margin config for {provider} cannot be empty. Must include 'percentage' and/or 'fixed_amount'"
-        )),
-    }
+        ),
+    };
+    (StatusCode::BAD_REQUEST, Json(TextDetail { detail })).into_response()
 }
 
-fn text_failure(detail: String) -> Response {
-    let body = TextDetail { detail };
-    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+fn invalid_providers(providers: &[String], global_allowed: bool) -> Response {
+    let allowed = if global_allowed { " or 'global'" } else { "" };
+    let detail = format!(
+        "Invalid provider(s): {}. Must be valid LiteLLM providers{allowed}. See https://docs.litellm.ai/docs/providers for the full list.",
+        providers.join(", ")
+    );
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ObjectDetail {
+            detail: ErrorDetail { error: &detail },
+        }),
+    )
+        .into_response()
 }
 
 pub(super) fn save_failure(prefix: &str, reason: &str) -> Response {

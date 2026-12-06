@@ -10,7 +10,7 @@ use crate::cost_settings_routes::decode::MarginAmount;
 use crate::cost_settings_routes::decode::ValidationIssue;
 use crate::cost_settings_routes::decode::decode_cost_management_body;
 
-fn decode(value: JsonValue, kind: CostManagementKind) -> Result<CostManagementBody, DecodeError> {
+fn decode(value: &JsonValue, kind: CostManagementKind) -> Result<CostManagementBody, DecodeError> {
     decode_cost_management_body(value.to_string().as_bytes(), kind)
 }
 
@@ -30,10 +30,30 @@ fn decimal(text: &str) -> Decimal {
     text.parse().unwrap()
 }
 
+fn assert_switch(value: &JsonValue, expected: bool) {
+    assert_eq!(
+        decode(value, BlockUnpriced),
+        Ok(CostManagementBody::BlockUnpriced { enabled: expected }),
+        "{value}"
+    );
+}
+
+fn assert_dict_type(value: &JsonValue) {
+    assert_eq!(
+        decode(value, Discount),
+        Err(DecodeError::Validation(vec![issue(
+            "dict_type",
+            &["body"],
+            "Input should be a valid dictionary"
+        )])),
+        "{value}"
+    );
+}
+
 #[test]
 fn discount_coerces_booleans_numbers_and_numeric_strings() {
     let body = decode(
-        serde_json::json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 "}),
+        &serde_json::json!({"openai": true, "anthropic": false, "vertex_ai": 0.5, "gemini": " .25 "}),
         Discount,
     );
     let Ok(CostManagementBody::Discount(amounts)) = body else {
@@ -48,7 +68,7 @@ fn discount_coerces_booleans_numbers_and_numeric_strings() {
 #[test]
 fn discount_reports_the_pydantic_float_error_for_non_numbers() {
     let body = decode(
-        serde_json::json!({"openai": null, "vertex_ai": [1], "azure": "abc"}),
+        &serde_json::json!({"openai": null, "vertex_ai": [1], "azure": "abc"}),
         Discount,
     );
     let Err(DecodeError::Validation(issues)) = body else {
@@ -78,9 +98,9 @@ fn discount_reports_the_pydantic_float_error_for_non_numbers() {
 
 #[test]
 fn nonfinite_and_unrepresentable_amounts_are_rejected_before_validation() {
-    let special = decode(serde_json::json!({"openai": "nan"}), Discount);
+    let special = decode(&serde_json::json!({"openai": "nan"}), Discount);
     assert!(matches!(special, Err(DecodeError::Unrepresentable { .. })));
-    let infinity = decode(serde_json::json!({"openai": "-Infinity"}), Discount);
+    let infinity = decode(&serde_json::json!({"openai": "-Infinity"}), Discount);
     assert!(matches!(infinity, Err(DecodeError::Unrepresentable { .. })));
     let huge = decode_cost_management_body(br#"{"openai": 1e400}"#, Discount);
     assert!(matches!(huge, Err(DecodeError::Unrepresentable { .. })));
@@ -106,7 +126,7 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
             "Field required"
         )]))
     );
-    let null = decode(JsonValue::Null, Margin);
+    let null = decode(&JsonValue::Null, Margin);
     assert_eq!(
         null,
         Err(DecodeError::Validation(vec![issue(
@@ -120,7 +140,7 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
 #[test]
 fn margin_objects_keep_unknown_numeric_fields() {
     let body = decode(
-        serde_json::json!({"openai": {"percentage": 5, "fixed_amount": "0.001", "mode": 1}}),
+        &serde_json::json!({"openai": {"percentage": 5, "fixed_amount": "0.001", "mode": 1}}),
         Margin,
     );
     let Ok(CostManagementBody::Margin(amounts)) = body else {
@@ -137,7 +157,7 @@ fn margin_objects_keep_unknown_numeric_fields() {
 #[test]
 fn margin_reports_the_union_errors_for_both_branches() {
     let body = decode(
-        serde_json::json!({"openai": [], "vertex_ai": {"percentage": "abc"}}),
+        &serde_json::json!({"openai": [], "vertex_ai": {"percentage": "abc"}}),
         Margin,
     );
     let Err(DecodeError::Validation(issues)) = body else {
@@ -172,7 +192,7 @@ fn margin_reports_the_union_errors_for_both_branches() {
 
 #[test]
 fn margin_scalars_and_empty_objects_decode() {
-    let body = decode(serde_json::json!({"global": 5, "openai": {}}), Margin);
+    let body = decode(&serde_json::json!({"global": 5, "openai": {}}), Margin);
     let Ok(CostManagementBody::Margin(amounts)) = body else {
         panic!("the margin map decodes: {body:?}");
     };
@@ -188,27 +208,20 @@ fn margin_scalars_and_empty_objects_decode() {
 
 #[test]
 fn switch_parses_pydantic_boolean_forms() {
-    let cases = [
-        (serde_json::json!({"enabled": true}), true),
-        (serde_json::json!({"enabled": "TRUE"}), true),
-        (serde_json::json!({"enabled": "on"}), true),
-        (serde_json::json!({"enabled": 1}), true),
-        (serde_json::json!({"enabled": false}), false),
-        (serde_json::json!({"enabled": "off"}), false),
-        (serde_json::json!({"enabled": 0}), false),
-    ];
-    for (value, expected) in cases {
-        assert_eq!(
-            decode(value.clone(), BlockUnpriced),
-            Ok(CostManagementBody::BlockUnpriced { enabled: expected }),
-            "{value}"
-        );
-    }
+    assert_switch(&serde_json::json!({"enabled": true}), true);
+    assert_switch(&serde_json::json!({"enabled": "TRUE"}), true);
+    assert_switch(&serde_json::json!({"enabled": "t"}), true);
+    assert_switch(&serde_json::json!({"enabled": "on"}), true);
+    assert_switch(&serde_json::json!({"enabled": 1}), true);
+    assert_switch(&serde_json::json!({"enabled": false}), false);
+    assert_switch(&serde_json::json!({"enabled": "F"}), false);
+    assert_switch(&serde_json::json!({"enabled": "off"}), false);
+    assert_switch(&serde_json::json!({"enabled": 0}), false);
 }
 
 #[test]
 fn switch_rejects_missing_and_unparseable_values() {
-    let missing = decode(serde_json::json!({}), BlockUnpriced);
+    let missing = decode(&serde_json::json!({}), BlockUnpriced);
     assert_eq!(
         missing,
         Err(DecodeError::Validation(vec![issue(
@@ -217,7 +230,7 @@ fn switch_rejects_missing_and_unparseable_values() {
             "Field required"
         )]))
     );
-    let unparsed = decode(serde_json::json!({"enabled": " true "}), BlockUnpriced);
+    let unparsed = decode(&serde_json::json!({"enabled": " true "}), BlockUnpriced);
     assert_eq!(
         unparsed,
         Err(DecodeError::Validation(vec![issue(
@@ -226,7 +239,7 @@ fn switch_rejects_missing_and_unparseable_values() {
             "Input should be a valid boolean, unable to interpret input"
         )]))
     );
-    let wrong = decode(serde_json::json!({"enabled": null}), BlockUnpriced);
+    let wrong = decode(&serde_json::json!({"enabled": null}), BlockUnpriced);
     assert_eq!(
         wrong,
         Err(DecodeError::Validation(vec![issue(
@@ -235,7 +248,7 @@ fn switch_rejects_missing_and_unparseable_values() {
             "Input should be a valid boolean"
         )]))
     );
-    let not_a_model = decode(serde_json::json!([]), BlockUnpriced);
+    let not_a_model = decode(&serde_json::json!([]), BlockUnpriced);
     assert_eq!(
         not_a_model,
         Err(DecodeError::Validation(vec![issue(
@@ -248,19 +261,7 @@ fn switch_rejects_missing_and_unparseable_values() {
 
 #[test]
 fn non_object_bodies_report_the_dict_type() {
-    for value in [
-        serde_json::json!([]),
-        serde_json::json!("x"),
-        serde_json::json!(1),
-    ] {
-        assert_eq!(
-            decode(value.clone(), Discount),
-            Err(DecodeError::Validation(vec![issue(
-                "dict_type",
-                &["body"],
-                "Input should be a valid dictionary"
-            )])),
-            "{value}"
-        );
-    }
+    assert_dict_type(&serde_json::json!([]));
+    assert_dict_type(&serde_json::json!("x"));
+    assert_dict_type(&serde_json::json!(1));
 }

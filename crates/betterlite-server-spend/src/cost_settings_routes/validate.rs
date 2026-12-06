@@ -42,7 +42,7 @@ pub fn validate_discount(amounts: &BTreeMap<String, Decimal>) -> Result<(), Vali
         });
     }
     for (provider, amount) in amounts {
-        if *amount < Decimal::ZERO || *amount > Decimal::ONE {
+        if !(Decimal::ZERO..=Decimal::ONE).contains(amount) {
             return Err(ValidationFailure::DiscountRange {
                 provider: provider.clone(),
             });

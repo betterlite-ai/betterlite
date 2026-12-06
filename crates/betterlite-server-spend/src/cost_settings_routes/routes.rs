@@ -5,12 +5,12 @@ use axum::routing::get;
 use betterlite_config::sections::settings::JsonValue;
 use serde::Serialize;
 
-use self::handlers::get_block_requests_for_models_without_pricing;
 use self::handlers::get_cost_discount_config;
 use self::handlers::get_cost_margin_config;
-use self::handlers::update_block_requests_for_models_without_pricing;
+use self::handlers::get_unpriced_switch;
 use self::handlers::update_cost_discount_config;
 use self::handlers::update_cost_margin_config;
+use self::handlers::update_unpriced_switch;
 use super::decode::ValidationIssue;
 use super::port::ConfigOverlayPort;
 
@@ -51,8 +51,7 @@ pub fn router(port: Arc<dyn ConfigOverlayPort>) -> Router {
         )
         .route(
             "/config/block_requests_for_models_without_pricing",
-            get(get_block_requests_for_models_without_pricing)
-                .patch(update_block_requests_for_models_without_pricing),
+            get(get_unpriced_switch).patch(update_unpriced_switch),
         )
         .with_state(CostSettingsState { port })
 }

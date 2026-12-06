@@ -10,25 +10,27 @@ use super::STORE_MODEL_IN_DB_REQUIRED;
 use super::errors::configuration_failure;
 use super::errors::save_failure;
 
-pub(super) fn require_writable(port: &dyn ConfigOverlayPort) -> Result<(), Response> {
+// Some is the 500 to answer with, None means both guards allow the write.
+pub(super) fn require_writable(port: &dyn ConfigOverlayPort) -> Option<Response> {
     if !port.database_connected() {
-        return Err(configuration_failure(NO_DATABASE));
+        return Some(configuration_failure(NO_DATABASE));
     }
     if !port.store_model_in_db() {
-        return Err(configuration_failure(STORE_MODEL_IN_DB_REQUIRED));
+        return Some(configuration_failure(STORE_MODEL_IN_DB_REQUIRED));
     }
-    Ok(())
+    None
 }
 
+// Some is the prefixed 500 to answer with, None means the section was saved and then published.
 pub(super) async fn persist(
     port: &dyn ConfigOverlayPort,
     key: &'static str,
     values: JsonValue,
     prefix: &str,
-) -> Result<(), Response> {
+) -> Option<Response> {
     let mut snapshot = match port.reload_config().await {
         Ok(snapshot) => snapshot,
-        Err(error) => return Err(save_failure(prefix, &error.to_string())),
+        Err(error) => return Some(save_failure(prefix, &error.to_string())),
     };
     let absent = serde_json::json!({});
     let section = snapshot
@@ -36,17 +38,17 @@ pub(super) async fn persist(
         .entry(LITELLM_SETTINGS.to_owned())
         .or_insert(absent);
     let JsonValue::Object(settings) = section else {
-        return Err(save_failure(
+        return Some(save_failure(
             prefix,
             "litellm_settings is not a JSON object",
         ));
     };
     settings.insert(key.to_owned(), values.clone());
     if let Err(error) = port.save_config(&mut snapshot).await {
-        return Err(save_failure(prefix, &error.to_string()));
+        return Some(save_failure(prefix, &error.to_string()));
     }
     port.publish_setting(LitellmSettingUpdate { key, value: values });
-    Ok(())
+    None
 }
 
 pub(super) fn map_value(snapshot: &ConfigSnapshot, key: &str) -> JsonValue {

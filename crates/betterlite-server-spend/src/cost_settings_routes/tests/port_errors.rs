@@ -75,8 +75,8 @@ async fn port_error_discount_patch_database_unavailable() {
         body["detail"]["error"],
         "Failed to update cost discount config: the config database is not reachable"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -92,8 +92,8 @@ async fn port_error_discount_patch_reload() {
         body["detail"]["error"],
         "Failed to update cost discount config: the config could not be reloaded"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -109,8 +109,8 @@ async fn port_error_margin_patch_database_unavailable() {
         body["detail"]["error"],
         "Failed to update cost margin config: the config database is not reachable"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -126,8 +126,8 @@ async fn port_error_margin_patch_reload() {
         body["detail"]["error"],
         "Failed to update cost margin config: the config could not be reloaded"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -143,8 +143,8 @@ async fn port_error_switch_patch_database_unavailable() {
         body["detail"]["error"],
         "Failed to update setting: the config database is not reachable"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -160,6 +160,6 @@ async fn port_error_switch_patch_reload() {
         body["detail"]["error"],
         "Failed to update setting: the config could not be reloaded"
     );
-    assert!(port.saved().is_empty());
-    assert!(port.published().is_empty());
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
 }

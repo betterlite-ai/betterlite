@@ -68,13 +68,33 @@ pub(super) fn bool_scalar(value: &JsonValue) -> Option<bool> {
                 None
             }
         }
-        JsonValue::String(text) => match text.to_ascii_lowercase().as_str() {
-            "1" | "true" | "t" | "yes" | "y" | "on" => Some(true),
-            "0" | "false" | "f" | "no" | "n" | "off" => Some(false),
-            _ => None,
-        },
+        JsonValue::String(text) => pydantic_bool_text(text),
         JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => None,
     }
+}
+
+// Pydantic's bool field accepts these twelve spellings, case-insensitively and without trimming.
+fn pydantic_bool_text(text: &str) -> Option<bool> {
+    let lowered = text.to_ascii_lowercase();
+    if lowered == "1"
+        || lowered == "true"
+        || lowered == "t"
+        || lowered == "yes"
+        || lowered == "y"
+        || lowered == "on"
+    {
+        return Some(true);
+    }
+    if lowered == "0"
+        || lowered == "false"
+        || lowered == "f"
+        || lowered == "no"
+        || lowered == "n"
+        || lowered == "off"
+    {
+        return Some(false);
+    }
+    None
 }
 
 // Python's float() accepts a leading plus, a missing integer part, a trailing dot and inf/nan names, and Pydantic coerces strings with it.
