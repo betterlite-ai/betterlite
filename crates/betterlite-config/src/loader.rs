@@ -1,6 +1,7 @@
 use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
-use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_reporting::safe_proxy_config::ConfigObject;
 use secrecy::SecretString;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -158,24 +159,23 @@ where
     Ok((value, ignored))
 }
 
+// the bug report reads general_settings as plain data, and the typed view lifts it out of the document map
+#[derive(Default, Deserialize)]
+struct DocumentView {
+    #[serde(default)]
+    general_settings: ConfigObject,
+}
+
 fn document_copy(source: &str) -> Result<LoadedDocument, ConfigError> {
     let values = serde_saphyr::from_str::<Option<ConfigObject>>(source)
         .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
         .unwrap_or_default();
-    let general_settings = match values.get("general_settings") {
-        Some(ConfigValue::Object(object)) => object.clone(),
-        Some(
-            ConfigValue::Null
-            | ConfigValue::Bool(_)
-            | ConfigValue::Number(_)
-            | ConfigValue::Text(_)
-            | ConfigValue::List(_),
-        )
-        | None => ConfigObject::new(),
-    };
+    let view = serde_saphyr::from_str::<Option<DocumentView>>(source)
+        .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
+        .unwrap_or_default();
     Ok(LoadedDocument {
         values,
-        general_settings,
+        general_settings: view.general_settings,
     })
 }
 
