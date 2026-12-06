@@ -243,26 +243,32 @@ fn fixture(spec: &Fixture) -> (Settings, Scorer) {
 
 fn scoring_input(spec: &Fixture) -> scoring_section::Config {
     scoring_section::Config {
-        tier_models: None,
-        complexity_thresholds: None,
-        dimension_weights: Some(BTreeMap::from([
-            ("codePresence".to_owned(), spec.code_weight),
-            ("simpleIndicators".to_owned(), spec.simple_weight),
-        ])),
-        tier_boundaries: spec.boundaries.map(|edges| {
-            BTreeMap::from([
-                ("simple_medium".to_owned(), edges[0]),
-                ("medium_complex".to_owned(), edges[1]),
-                ("complex_reasoning".to_owned(), edges[2]),
-            ])
-        }),
-        reasoning_override_min_score: None,
+        dimension_weights: Some(weights(spec)),
+        tier_boundaries: spec.boundaries.as_ref().map(boundaries),
+        ..keyword_input()
+    }
+}
+
+fn weights(spec: &Fixture) -> BTreeMap<String, f64> {
+    BTreeMap::from([
+        ("codePresence".to_owned(), spec.code_weight),
+        ("simpleIndicators".to_owned(), spec.simple_weight),
+    ])
+}
+
+fn boundaries(edges: &[f64; 3]) -> BTreeMap<String, f64> {
+    BTreeMap::from([
+        ("simple_medium".to_owned(), edges[0]),
+        ("medium_complex".to_owned(), edges[1]),
+        ("complex_reasoning".to_owned(), edges[2]),
+    ])
+}
+
+fn keyword_input() -> scoring_section::Config {
+    scoring_section::Config {
         code_keywords: Some(vec!["api".to_owned()]),
-        reasoning_keywords: None,
-        technical_keywords: None,
-        custom_technical_keywords: None,
         simple_keywords: Some(vec!["hello".to_owned()]),
-        default_model: None,
+        ..scoring_section::Config::default()
     }
 }
 
