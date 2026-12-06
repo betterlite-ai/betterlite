@@ -1,92 +1,227 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_auth::auth_key_lookup::KeyLookups;
+use betterlite_auth::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
+use betterlite_auth::auth_key_lookup::key_object::{KeyRequest, get_key_object};
+use betterlite_auth::auth_key_lookup::reader::{KeyReader, KeySource};
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::combined_key_read::error::{DatabaseFailure, KeyReadError};
-use betterlite_db::combined_key_read::sql::COMBINED_KEY_SQL;
-use betterlite_db::combined_key_read::view::{CombinedKeyView, epoch_decimal};
+use betterlite_db::combined_key_read::grace::DeprecatedToken;
+use betterlite_db::combined_key_read::sql::{COMBINED_KEY_SQL, DEPRECATED_KEY_SQL};
+use betterlite_db::combined_key_read::view::{CombinedKeyView, ViewError, epoch_decimal};
+use betterlite_db::database_failures::gate::{
+    DbLookupStallTracker, LoopBoundSemaphore, SystemClock,
+};
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::key_hash::KeyHash;
+use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
+use opentelemetry::trace::SpanContext;
+use secrecy::ExposeSecret as _;
+use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
 mod tests;
 
+// The key read runs behind B738's loop gate, one semaphore per runtime, as the lookup's tests compose it.
+const LOOKUP_PERMITS: usize = 8;
+
 // Virtual keys read straight from the configured database until B870's identity store is installed.
 pub(super) struct DatabaseResolver {
-    store: Arc<PostgresStore>,
+    lookups: KeyLookups,
 }
 
 impl DatabaseResolver {
     pub(super) fn for_state(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
         let store = cli_writer_store(state)?;
-        let resolver: Arc<dyn MasterKeyResolver> = Arc::new(Self { store });
+        let deadline = state.config.sections.database_failures.deadline_seconds;
+        let resolver: Arc<dyn MasterKeyResolver> = Arc::new(Self::with_store(store, deadline));
         Some(resolver)
+    }
+
+    // B738's reader owns the deadline, the gate and the one reconnect retry; this stopgap adds only the source.
+    fn with_store(store: Arc<PostgresStore>, deadline_seconds: f64) -> Self {
+        Self {
+            lookups: KeyLookups {
+                reader: Some(Arc::new(KeyReader {
+                    source: Arc::new(PostgresKeySource { store }),
+                    reconnect: None,
+                    gate: Arc::new(LoopBoundSemaphore {
+                        value: LOOKUP_PERMITS,
+                        slot: Mutex::new(None),
+                    }),
+                    tracker: Arc::new(DbLookupStallTracker {
+                        clock: SystemClock,
+                        last_hit: Mutex::new(None),
+                    }),
+                    tasks: TaskTracker::new(),
+                    default_deadline_seconds: deadline_seconds,
+                })),
+                cache: Arc::new(UncachedKeys),
+                writer: Arc::new(UnwrittenKeys),
+                permissions: None,
+            },
+        }
     }
 }
 
+// get_key_object owns the row's validation into UserAPIKeyAuth and the missing-key answer; the database is read only.
 #[async_trait]
 impl MasterKeyResolver for DatabaseResolver {
     async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
-        read_key(&self.store, hashed_token)
+        let request = KeyRequest {
+            hashed_token,
+            parent_otel_span: None,
+            check_cache_only: None,
+            check_db_only: true,
+        };
+        get_key_object(&self.lookups, &request)
             .await
             .map_err(|error| error.failure())
     }
 }
 
-// get_key_object's combined view joins the key with its team, budget, project and organization first.
-async fn read_key(
+struct PostgresKeySource {
+    store: Arc<PostgresStore>,
+}
+
+#[async_trait]
+impl KeySource for PostgresKeySource {
+    async fn read_key(
+        &self,
+        hashed_token: &str,
+        _use_writer: bool,
+        _parent_otel_span: Option<SpanContext>,
+    ) -> Result<Option<CombinedKeyView>, KeyReadError> {
+        match combined_view(&self.store, hashed_token).await? {
+            Some(view) => Ok(Some(view)),
+            None => grace_view(&self.store, hashed_token).await,
+        }
+    }
+}
+
+// get_data's combined_view branch: the joined key row, before the deprecated-key hop.
+async fn combined_view(
     store: &PostgresStore,
     hashed_token: &str,
-) -> Result<UserAPIKeyAuth, KeyLookupError> {
-    let session = store.session().await.map_err(|error| {
-        KeyLookupError::Read(KeyReadError::Database(DatabaseFailure::Reported(DbError {
-            error_type: ErrorType::Connect,
-            message: error.to_string(),
-            code: None,
-            meta_code: None,
-            traceback_modules: Vec::new(),
-            cause: None,
-        })))
-    })?;
+) -> Result<Option<CombinedKeyView>, KeyReadError> {
+    let session = store.session().await.map_err(connect_failure)?;
     let hash = KeyHash::from(hashed_token);
-    let row = session
+    let found = session
         .query_opt(COMBINED_KEY_SQL, &[&hash])
         .await
         .map_err(driver_failure)?;
-    let Some(found) = row else {
-        return Err(KeyLookupError::MissingKey {
-            key: hashed_token.to_owned(),
-        });
+    let Some(row) = found else {
+        return Ok(None);
     };
-    let row_text: String = found.try_get(0).map_err(driver_failure)?;
-    key_from_row(&row_text)
+    let text: String = row.try_get(0).map_err(driver_failure)?;
+    view_from_text(&text).map(Some)
 }
 
-// UserAPIKeyAuth.model_validate(row.model_dump(exclude_none=True)): a null row field reads as its default.
-fn key_from_row(row_text: &str) -> Result<UserAPIKeyAuth, KeyLookupError> {
-    let fields: BTreeMap<String, JsonData> =
-        serde_json::from_str(row_text).map_err(KeyLookupError::Json)?;
-    let view = CombinedKeyView::construct(fields, epoch_decimal(Utc::now()))
-        .map_err(|error| KeyLookupError::Read(KeyReadError::View(error)))?;
-    let view_text = serde_json::to_string(&view).map_err(KeyLookupError::Json)?;
-    let mut view_fields: BTreeMap<String, JsonData> =
-        serde_json::from_str(&view_text).map_err(KeyLookupError::Json)?;
-    view_fields.retain(|_, value| !matches!(value, JsonData::Null));
-    UserAPIKeyAuth::construct(AuthInput::Dict(view_fields))
-        .map_err(|error| KeyLookupError::Row(Box::new(error)))
+fn view_from_text(text: &str) -> Result<CombinedKeyView, KeyReadError> {
+    let row: JsonData = serde_json::from_str(text)
+        .map_err(|error| database_failure(ErrorType::Data, error.to_string()))?;
+    let JsonData::Object(fields) = row else {
+        return Err(KeyReadError::View(ViewError::NotAnObject));
+    };
+    CombinedKeyView::construct(fields, epoch_decimal(Utc::now())).map_err(KeyReadError::View)
 }
 
-fn driver_failure(driver: tokio_postgres::Error) -> KeyLookupError {
-    KeyLookupError::Read(KeyReadError::Database(DatabaseFailure::Driver(Arc::new(
-        DriverError { driver },
-    ))))
+// _lookup_deprecated_key: a token inside its revoke window reads as the active key it was rotated to, once.
+async fn grace_view(
+    store: &PostgresStore,
+    hashed_token: &str,
+) -> Result<Option<CombinedKeyView>, KeyReadError> {
+    let Ok(Some(deprecated)) = deprecated_token(store, hashed_token).await else {
+        return Ok(None);
+    };
+    let active = deprecated.active_token_id.expose_secret();
+    if active.is_empty() {
+        return Ok(None);
+    }
+    let active_token = hash_token_if_needed(active);
+    combined_view(store, &active_token).await
+}
+
+async fn deprecated_token(
+    store: &PostgresStore,
+    hashed_token: &str,
+) -> Result<Option<DeprecatedToken>, KeyReadError> {
+    let session = store.session().await.map_err(connect_failure)?;
+    let hash = KeyHash::from(hashed_token);
+    let now = Utc::now().naive_utc();
+    let found = session
+        .query_opt(DEPRECATED_KEY_SQL, &[&hash, &now])
+        .await
+        .map_err(driver_failure)?;
+    let Some(row) = found else {
+        return Ok(None);
+    };
+    let active_token_id: Option<String> = row.try_get(0).map_err(driver_failure)?;
+    let revoke_at: Option<NaiveDateTime> = row.try_get(1).map_err(driver_failure)?;
+    DeprecatedToken::from_columns(active_token_id, revoke_at)
+        .map(Some)
+        .map_err(|error| database_failure(ErrorType::Data, error.to_string()))
+}
+
+fn connect_failure(error: DbError) -> KeyReadError {
+    KeyReadError::Database(DatabaseFailure::Reported(fault(
+        ErrorType::Connect,
+        error.to_string(),
+    )))
+}
+
+fn driver_failure(driver: tokio_postgres::Error) -> KeyReadError {
+    KeyReadError::Database(DatabaseFailure::Driver(Arc::new(DriverError { driver })))
+}
+
+fn database_failure(error_type: ErrorType, message: String) -> KeyReadError {
+    KeyReadError::Database(DatabaseFailure::Reported(fault(error_type, message)))
+}
+
+const fn fault(error_type: ErrorType, message: String) -> DbError {
+    DbError {
+        error_type,
+        message,
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    }
+}
+
+// check_db_only skips the cache read, so a hit and a miss answer the same lookup and no test can tell them apart.
+struct UncachedKeys;
+
+#[async_trait]
+impl KeyCache for UncachedKeys {
+    #[cfg_attr(test, mutants::skip)]
+    async fn read_key(&self, _hashed_token: &str) -> Option<UserAPIKeyAuth> {
+        None
+    }
+}
+
+// get_key_object returns before the cache write under check_db_only; its empty default is the same mutant.
+struct UnwrittenKeys;
+
+#[async_trait]
+impl KeyCacheWriter for UnwrittenKeys {
+    #[cfg_attr(test, mutants::skip)]
+    async fn write_key(
+        &self,
+        _hashed_token: &str,
+        _auth: &mut UserAPIKeyAuth,
+    ) -> Result<(), InvalidationError> {
+        Ok(())
+    }
 }

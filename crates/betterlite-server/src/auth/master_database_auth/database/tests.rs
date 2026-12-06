@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+use betterlite_auth::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::combined_key_read::error::KeyReadError;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::combined_key_read::error::{DatabaseFailure, KeyReadError};
+use betterlite_db::combined_key_read::view::ViewError;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -20,7 +23,7 @@ use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
-use super::{DatabaseResolver, key_from_row};
+use super::{DatabaseResolver, UncachedKeys, UnwrittenKeys, view_from_text};
 use crate::auth::master_database_auth::resolver_for;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -53,6 +56,30 @@ CREATE TABLE IF NOT EXISTS "LiteLLM_ProjectTable" (
     CONSTRAINT "LiteLLM_ProjectTable_pkey" PRIMARY KEY ("project_id")
 );
 "#;
+
+const DEPRECATED: &str = r#"
+CREATE TABLE IF NOT EXISTS "LiteLLM_DeprecatedVerificationToken" (
+    "id" TEXT NOT NULL,
+    "token" TEXT NOT NULL,
+    "active_token_id" TEXT NOT NULL,
+    "revoke_at" TIMESTAMP(3) NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "LiteLLM_DeprecatedVerificationToken_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "LiteLLM_DeprecatedVerificationToken_token_key" UNIQUE ("token")
+);
+"#;
+
+const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id, models)
+    VALUES ($1, 'alice', ARRAY[]::TEXT[])"#;
+const INSERT_LIVE_DEPRECATED: &str = r#"INSERT INTO "LiteLLM_DeprecatedVerificationToken"
+    (id, token, active_token_id, revoke_at)
+    VALUES ('dep-1', $1, $2, '2030-01-01 00:00:00')"#;
+const INSERT_EXPIRED_DEPRECATED: &str = r#"INSERT INTO "LiteLLM_DeprecatedVerificationToken"
+    (id, token, active_token_id, revoke_at)
+    VALUES ('dep-2', $1, $2, '2020-01-01 00:00:00')"#;
+const INSERT_EMPTY_DEPRECATED: &str = r#"INSERT INTO "LiteLLM_DeprecatedVerificationToken"
+    (id, token, active_token_id, revoke_at)
+    VALUES ('dep-3', $1, '', '2030-01-01 00:00:00')"#;
 
 #[derive(clap::Parser)]
 struct Environment {
@@ -90,31 +117,52 @@ async fn database_with(statements: Vec<String>) -> (PostgresFixture, Pool) {
 }
 
 async fn database() -> (PostgresFixture, Pool) {
-    database_with(vec![BASELINE.to_owned(), SCHEMA.to_owned()]).await
+    database_with(vec![
+        BASELINE.to_owned(),
+        SCHEMA.to_owned(),
+        DEPRECATED.to_owned(),
+    ])
+    .await
+}
+
+fn resolver_with(pool: &Pool) -> DatabaseResolver {
+    DatabaseResolver::with_store(
+        Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+        5.0_f64,
+    )
 }
 
 #[test]
-fn key_from_row_constructs_the_key() {
-    let row = r#"{"token":"hash-1","user_id":"alice","key_alias":"alice-key","spend":1.25,"litellm_budget_table_max_budget":25.5}"#;
-    let key = key_from_row(row).expect("the row decodes");
-    let identity = key_identity(&key);
-    assert_eq!(identity.user_id.as_deref(), Some("alice"));
-    assert!(identity.user_role.is_none());
-    let value = serde_json::to_value(&key).expect("the key serializes");
+fn view_from_text_constructs_the_view() {
+    let row = r#"{"token":"hash-1","user_id":"alice","litellm_budget_table_max_budget":25.5}"#;
+    let view = view_from_text(row).expect("the row decodes");
+    let value = serde_json::to_value(&view).expect("the view serializes");
     assert_eq!(value["token"].as_str(), Some("hash-1"));
+    assert_eq!(value["user_id"].as_str(), Some("alice"));
     assert_eq!(value["max_budget"].as_f64(), Some(25.5));
 }
 
 #[test]
-fn invalid_row_json_is_a_json_error() {
-    let error = key_from_row("not json").expect_err("the row does not decode");
-    assert!(matches!(error, KeyLookupError::Json(_)));
+fn invalid_row_json_is_a_data_failure() {
+    let error = view_from_text("not json").expect_err("the row does not decode");
+    assert!(matches!(
+        error,
+        KeyReadError::Database(DatabaseFailure::Reported(fault)) if fault.error_type == ErrorType::Data
+    ));
+}
+
+#[test]
+fn a_row_that_is_not_an_object_is_a_view_error() {
+    let error = view_from_text("[]").expect_err("the row is not an object");
+    assert!(matches!(error, KeyReadError::View(ViewError::NotAnObject)));
 }
 
 #[test]
 fn a_token_that_is_not_a_string_is_a_view_error() {
-    let error = key_from_row(r#"{"token":5}"#).expect_err("the token is not a string");
-    assert!(matches!(error, KeyLookupError::Read(KeyReadError::View(_))));
+    let error = view_from_text(r#"{"token":5}"#).expect_err("the token is not a string");
+    assert!(matches!(error, KeyReadError::View(ViewError::Json(_))));
 }
 
 #[test]
@@ -132,10 +180,20 @@ fn resolver_for_falls_back_to_the_database() {
 }
 
 #[tokio::test]
+async fn the_unwired_ports_answer_the_lookup() {
+    assert!(UncachedKeys.read_key("hash-1").await.is_none());
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"token":"hash-1"}"#).expect("the fields decode");
+    let mut key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the key builds");
+    UnwrittenKeys
+        .write_key("hash-1", &mut key)
+        .await
+        .expect("the unwired writer accepts the call");
+}
+
+#[tokio::test]
 async fn missing_pool_surfaces_a_connect_failure() {
-    let resolver = DatabaseResolver {
-        store: Arc::new(PostgresStore { pool: None }),
-    };
+    let resolver = DatabaseResolver::with_store(Arc::new(PostgresStore { pool: None }), 5.0_f64);
     let failure = resolver
         .resolve("hash-1")
         .await
@@ -147,13 +205,32 @@ async fn missing_pool_surfaces_a_connect_failure() {
 }
 
 #[tokio::test]
-async fn a_failed_query_is_a_driver_failure() {
-    let (fixture, pool) = database_with(vec![BASELINE.to_owned()]).await;
-    let resolver = DatabaseResolver {
-        store: Arc::new(PostgresStore {
+async fn a_stalled_pool_is_a_deadline_failure() {
+    let (fixture, pool) = database().await;
+    let held = pool.get().await.expect("the test pool connects");
+    let resolver = DatabaseResolver::with_store(
+        Arc::new(PostgresStore {
             pool: Some(pool.clone()),
         }),
-    };
+        0.05_f64,
+    );
+    let failure = resolver
+        .resolve(&hash_token("sk-alice-token"))
+        .await
+        .expect_err("the pool never answers");
+    assert!(matches!(
+        failure,
+        AuthFailure::Database(fault) if fault.error_type == ErrorType::Deadline
+    ));
+    drop(held);
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn a_failed_query_is_a_driver_failure() {
+    let (fixture, pool) = database_with(vec![BASELINE.to_owned()]).await;
+    let resolver = resolver_with(&pool);
     let failure = resolver
         .resolve(&hash_token("sk-alice-token"))
         .await
@@ -172,18 +249,11 @@ async fn resolves_a_seeded_key_from_the_database() {
     let hash = hash_token("sk-alice-token");
     let client = pool.get().await.expect("the test pool connects");
     client
-        .execute(
-            r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id, models) VALUES ($1, 'alice', ARRAY[]::TEXT[])"#,
-            &[&hash],
-        )
+        .execute(INSERT_KEY, &[&hash])
         .await
         .expect("the key row inserts");
     drop(client);
-    let resolver = DatabaseResolver {
-        store: Arc::new(PostgresStore {
-            pool: Some(pool.clone()),
-        }),
-    };
+    let resolver = resolver_with(&pool);
     let key = resolver
         .resolve(&hash)
         .await
@@ -200,6 +270,67 @@ async fn resolves_a_seeded_key_from_the_database() {
         absent,
         AuthFailure::Proxy { exception, .. }
             if exception.code == "401" && exception.param.as_deref() == Some("key")
+    ));
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn a_rotated_key_reads_its_active_key_within_the_grace_period() {
+    let (fixture, pool) = database().await;
+    let active = hash_token("sk-alice-token");
+    let old = hash_token("sk-old-token");
+    let expired = hash_token("sk-expired-token");
+    let empty = hash_token("sk-empty-token");
+    let client = pool.get().await.expect("the test pool connects");
+    client
+        .execute(INSERT_KEY, &[&active])
+        .await
+        .expect("the key row inserts");
+    client
+        .execute(INSERT_LIVE_DEPRECATED, &[&old, &active])
+        .await
+        .expect("the live grace row inserts");
+    client
+        .execute(INSERT_EXPIRED_DEPRECATED, &[&expired, &active])
+        .await
+        .expect("the expired grace row inserts");
+    client
+        .execute(INSERT_EMPTY_DEPRECATED, &[&empty])
+        .await
+        .expect("the empty grace row inserts");
+    drop(client);
+    let resolver = resolver_with(&pool);
+    let key = resolver
+        .resolve(&old)
+        .await
+        .expect("the grace key resolves");
+    assert_eq!(key_identity(&key).user_id.as_deref(), Some("alice"));
+    for token in [&expired, &empty] {
+        let refused = resolver
+            .resolve(token)
+            .await
+            .expect_err("the grace is over");
+        assert!(matches!(
+            refused,
+            AuthFailure::Proxy { exception, .. } if exception.code == "401"
+        ));
+    }
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn a_failed_grace_lookup_is_skipped() {
+    let (fixture, pool) = database_with(vec![BASELINE.to_owned(), SCHEMA.to_owned()]).await;
+    let resolver = resolver_with(&pool);
+    let failure = resolver
+        .resolve(&hash_token("sk-alice-token"))
+        .await
+        .expect_err("the absent key is still refused");
+    assert!(matches!(
+        failure,
+        AuthFailure::Proxy { exception, .. } if exception.code == "401"
     ));
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
