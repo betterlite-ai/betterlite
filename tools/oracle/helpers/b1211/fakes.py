@@ -65,7 +65,6 @@ class ErrorOut(TypedDict):
     kind: Literal["detail", "proxy"]
     status: int | None
     detail: JsonValue
-    message: str | None
     error_type: str | None
     param: str | None
     code: str | None

@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::audit_events::Settings as AuditPolicy;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -17,7 +18,6 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
-use betterlite_server_management::team_callback_policy::audit::TeamCallbackAudit;
 use betterlite_server_management::team_callback_policy::error::ErrorDetail;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_logging_controls::access::team_access;
@@ -50,13 +50,14 @@ use crate::management_effects::wrapper::{
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
-// What both handlers read once per build: the store the writer URL resolves, the configured cipher, the roster lookup and the audit emitter
+// What both handlers read once per build: the store the writer URL resolves, the configured cipher, the roster lookup and the audit inputs
 #[derive(Clone)]
 struct TeamLoggingState {
     store: Option<Arc<dyn TeamLoggingStore>>,
     cipher: Arc<DbCipher>,
     access: Arc<TeamAccess>,
-    audit: Arc<TeamCallbackAudit>,
+    // the audit emitter's config and store; the request's TaskTracker completes it per call
+    audit: (AuditPolicy, PostgresStore),
 }
 
 // The two team logging-control paths LiteLLM serves; every other /team path is FastAPI's 404, before auth
@@ -78,11 +79,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         access: Arc::new(team_access(
             state.auth_key_validation.user_lookup(state, None),
         )),
-        audit: Arc::new(postgres_team_callback_audit(
-            state.config.sections.audit_events.clone(),
-            audit_store,
-            TaskTracker::new(),
-        )),
+        audit: (state.config.sections.audit_events.clone(), audit_store),
     };
     Router::new()
         .route(
@@ -100,6 +97,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 #[cfg_attr(test, mutants::skip)]
 async fn disable_logging(
     State(state): State<TeamLoggingState>,
+    Extension(tasks): Extension<TaskTracker>,
     caller: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Path(team_id): Path<String>,
@@ -108,25 +106,24 @@ async fn disable_logging(
         return unauthenticated();
     }
     let changed_by = changed_by_header(&headers);
-    let outcome = manage(caller, "disable_team_logging", move |auth| {
-        let state = state.clone();
-        async move {
-            let caller = LoggingCaller::from_auth(&auth)
-                .map_err(|source| TeamLoggingError::Caller { source })?;
-            let cache = NoTeamCache;
-            let deps = DisableDeps {
-                store: state.store.as_deref(),
-                access: &state.access,
-                cache: &cache,
-                audit: &state.audit,
-            };
-            let call = DisableCall {
-                team_id: &team_id,
-                caller: &caller,
-                litellm_changed_by: changed_by.as_deref(),
-            };
-            disable_team_logging(&deps, &call, &state.cipher).await
-        }
+    let outcome = manage(caller, "disable_team_logging", move |auth| async move {
+        let caller = LoggingCaller::from_auth(&auth)
+            .map_err(|source| TeamLoggingError::Caller { source })?;
+        let cache = NoTeamCache;
+        let (audit_policy, audit_store) = state.audit;
+        let audit = postgres_team_callback_audit(audit_policy, audit_store, tasks);
+        let deps = DisableDeps {
+            store: state.store.as_deref(),
+            access: &state.access,
+            cache: &cache,
+            audit: &audit,
+        };
+        let call = DisableCall {
+            team_id: &team_id,
+            caller: &caller,
+            litellm_changed_by: changed_by.as_deref(),
+        };
+        disable_team_logging(&deps, &call, &state.cipher).await
     })
     .await;
     succeeded(outcome)

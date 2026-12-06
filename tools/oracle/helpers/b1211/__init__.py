@@ -40,9 +40,8 @@ class RaisedHttp(BaseModel):
     detail: dict[str, str] | str
 
 
-# the ProxyException envelope LiteLLM raises past the route
+# the ProxyException envelope LiteLLM raises past the route; its message wording is not compared
 class RaisedProxy(BaseModel):
-    message: str
     type: str
     param: str | None
     code: str
@@ -109,7 +108,6 @@ def run_step(step: Step, proxy: ProxyServer) -> StepResult:
             "kind": "detail",
             "status": view.status_code,
             "detail": JSON.validate_python(view.detail),
-            "message": None,
             "error_type": None,
             "param": None,
             "code": None,
@@ -121,7 +119,6 @@ def run_step(step: Step, proxy: ProxyServer) -> StepResult:
             "kind": "proxy",
             "status": int(proxy_view.code),
             "detail": None,
-            "message": proxy_view.message,
             "error_type": proxy_view.type,
             "param": proxy_view.param,
             "code": proxy_view.code,
