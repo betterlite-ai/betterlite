@@ -1,0 +1,13 @@
+id: B10265
+milestone: M4 keys, spend and management
+title: The server authenticates virtual keys from the database
+status: todo
+depends_on: [B10266, B10249, B10250, B10258, B052, B2326, B738, B870, B733, B734, B735, B715, B1100, B4677, B742]
+file: tasks/B10265-virtual-key-database-auth.yaml
+covers: []
+parent: B052
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
