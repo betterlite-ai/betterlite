@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-ws-refusal-disabled-default
+call:
+  b3628:
+    function: ws_refusal
+    value: null
+    allowlists:
+      - - all-proxy-models
+env: {}
+compare:
+  ignore: []
