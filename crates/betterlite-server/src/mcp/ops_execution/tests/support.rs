@@ -33,6 +33,7 @@ use crate::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_auth::HeaderInput;
 use crate::mcp::ops_auth::byok::{ByokChecks, CredentialRead};
+use crate::mcp::ops_execution::calls::CallContext;
 use crate::mcp::ops_execution::error::ExecutionError;
 use crate::mcp::ops_execution::execute::Operations;
 use crate::mcp::ops_execution::guardrails::PostCallGuardrails;
@@ -257,16 +258,12 @@ impl ManagedTools for FakeManaged {
             server_name: request.server_name.to_owned(),
             name: request.name.to_owned(),
             arguments: request.arguments.clone(),
-            header: request
-                .context
-                .mcp_auth_header
-                .as_ref()
-                .map(|value| value.expose_secret().to_owned()),
+            header: recorded_header(&request.context),
         });
-        match state.reply.take() {
-            Some(reply) => reply,
-            None => Ok(complete_result(plain_result("managed"))),
-        }
+        state
+            .reply
+            .take()
+            .unwrap_or(Ok(complete_result(plain_result("managed"))))
     }
 }
 
@@ -304,23 +301,25 @@ impl LocalTools for FakeLocal {
     async fn call(&self, request: LocalCall<'_>) -> Result<ToolOutcome, LocalToolError> {
         self.events.push("local");
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let reply = state.reply.take();
         state.calls.push(LocalRecord {
             name: request.name.to_owned(),
             server: request.server.map(|server| server.fields.name.clone()),
             arguments: request.arguments.clone(),
-            header: request
-                .context
-                .mcp_auth_header
-                .as_ref()
-                .map(|value| value.expose_secret().to_owned()),
+            header: recorded_header(&request.context),
         });
-        match state.reply.take() {
-            Some(reply) => reply,
-            None => Ok(ToolOutcome::Text(TextResult {
-                text: "local".to_owned(),
-            })),
-        }
+        drop(state);
+        reply.unwrap_or(Ok(ToolOutcome::Text(TextResult {
+            text: "local".to_owned(),
+        })))
     }
+}
+
+fn recorded_header(context: &CallContext<'_>) -> Option<String> {
+    context
+        .mcp_auth_header
+        .as_ref()
+        .map(|value| value.expose_secret().to_owned())
 }
 
 #[derive(Clone, Default)]
@@ -417,16 +416,14 @@ impl FakeLog {
     }
 
     pub fn failure_records(&self) -> Vec<CallFailure> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .records
-            .iter()
-            .filter_map(|record| match record {
-                Recorded::Failure(failure) => Some(failure.clone()),
-                Recorded::Success(_) => None,
-            })
-            .collect()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut failures = Vec::new();
+        for record in &state.records {
+            if let Recorded::Failure(failure) = record {
+                failures.push(failure.clone());
+            }
+        }
+        failures
     }
 
     pub fn record_count(&self) -> usize {
@@ -450,6 +447,14 @@ impl FakeLog {
             .unwrap_or_else(PoisonError::into_inner)
             .post_failures
             .clone()
+    }
+
+    fn take_rewrite(&self) -> Option<Result<CallToolResult, LogError>> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rewrite
+            .take()
     }
 }
 
@@ -480,8 +485,7 @@ impl ToolCallLog for FakeLog {
         _start_time: chrono::DateTime<chrono::FixedOffset>,
         _end_time: chrono::DateTime<chrono::FixedOffset>,
     ) -> Result<CallToolResult, LogError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match state.rewrite.take() {
+        match self.take_rewrite() {
             Some(reply) => reply,
             None => Ok(result),
         }
@@ -647,7 +651,8 @@ impl Harness {
         Self {
             routing: FakeRouting {
                 servers,
-                ..FakeRouting::default()
+                policy: PrefixPolicy::default(),
+                exposes: true,
             },
             managed: FakeManaged {
                 state: Arc::new(Mutex::new(ManagedState::default())),
@@ -743,6 +748,47 @@ impl FakeVirtualTools {
             .take()
             .unwrap_or_else(|| plain_result(fallback)))
     }
+
+    fn search_record(&self, kind: &'static str, query: &str, top_k: i64) {
+        self.record(VirtualRecord {
+            kind,
+            name: String::new(),
+            query: query.to_owned(),
+            top_k,
+            has_logging: false,
+        });
+    }
+
+    fn call_record(&self, kind: &'static str, name: &str, has_logging: bool) {
+        self.record(VirtualRecord {
+            kind,
+            name: name.to_owned(),
+            query: String::new(),
+            top_k: 0_i64,
+            has_logging,
+        });
+    }
+
+    async fn search(
+        &self,
+        kind: &'static str,
+        query: &str,
+        top_k: i64,
+        fallback: &str,
+    ) -> Result<CallToolResult, SearchHandlerError> {
+        self.search_record(kind, query, top_k);
+        self.done(fallback)
+    }
+
+    fn proxy_reply(&self) -> Result<CallToolResult, SearchHandlerError> {
+        let taken = self
+            .reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .proxy
+            .take();
+        taken.unwrap_or_else(|| Ok(plain_result("proxied")))
+    }
 }
 
 #[async_trait]
@@ -751,73 +797,39 @@ impl VirtualTools for FakeVirtualTools {
         &self,
         request: VirtualProxyCall<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.record(VirtualRecord {
-            kind: "proxy",
-            name: request.name.to_owned(),
-            query: String::new(),
-            top_k: 0_i64,
-            has_logging: request.logging.is_some(),
-        });
-        let mut reply = self.reply.lock().unwrap_or_else(PoisonError::into_inner);
-        match reply.proxy.take() {
-            Some(result) => result,
-            None => Ok(plain_result("proxied")),
-        }
+        self.call_record("proxy", request.name, request.logging.is_some());
+        self.proxy_reply()
     }
 
     async fn tool_search(
         &self,
         request: McpToolSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.record(VirtualRecord {
-            kind: "tool_search",
-            name: String::new(),
-            query: request.query.to_owned(),
-            top_k: request.top_k,
-            has_logging: false,
-        });
-        self.done("searched")
+        self.search("tool_search", request.query, request.top_k, "searched")
+            .await
     }
 
     async fn agent_search(
         &self,
         request: AgentSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.record(VirtualRecord {
-            kind: "agent_search",
-            name: String::new(),
-            query: request.query.to_owned(),
-            top_k: request.top_k,
-            has_logging: false,
-        });
-        self.done("agents")
+        self.search("agent_search", request.query, request.top_k, "agents")
+            .await
     }
 
     async fn skill_search(
         &self,
         request: SkillSearchRequest<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.record(VirtualRecord {
-            kind: "skill_search",
-            name: String::new(),
-            query: request.query.to_owned(),
-            top_k: request.top_k,
-            has_logging: false,
-        });
-        self.done("skills")
+        self.search("skill_search", request.query, request.top_k, "skills")
+            .await
     }
 
     async fn tool_call(
         &self,
         request: VirtualToolCall<'_>,
     ) -> Result<CallToolResult, SearchHandlerError> {
-        self.record(VirtualRecord {
-            kind: "tool_call",
-            name: request.tool_name.to_owned(),
-            query: String::new(),
-            top_k: 0_i64,
-            has_logging: request.logging.is_some(),
-        });
+        self.call_record("tool_call", request.tool_name, request.logging.is_some());
         self.done("called")
     }
 }

@@ -44,20 +44,17 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     pub(super) async fn local_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
-        let BranchCall {
-            call,
-            routed,
-            header,
-        } = branch;
-        let server = required_server(routed)?;
-        let arguments = self.local_arguments(call, routed, server).await?;
+        let server = required_server(branch.routed)?;
+        let arguments = self
+            .local_arguments(branch.call, branch.routed, server)
+            .await?;
         let request = LocalCall {
-            context: CallContext::from_call(call, header),
-            name: &routed.name,
+            context: CallContext::from_call(branch.call, branch.header),
+            name: &branch.routed.name,
             arguments,
             server: Some(server),
         };
-        self.local_response(request, call.wire_compat).await
+        self.local_response(request, branch.call.wire_compat).await
     }
 
     // The fallback only checks when the bare name is registered, and it resolves no upstream auth, as LiteLLM's legacy path does not
