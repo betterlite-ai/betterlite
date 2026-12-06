@@ -11,6 +11,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users: [{user_id: alice}, {user_id: alicia}]
     keys:
       - {token: sk-alice-token, user_id: alice}
