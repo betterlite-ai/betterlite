@@ -138,5 +138,5 @@ pitfalls:
   - All error responses use CommonProxyErrors enum values, matching LiteLLM's CommonProxyErrors.not_allowed_access, CommonProxyErrors.db_not_connected_error.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 2
