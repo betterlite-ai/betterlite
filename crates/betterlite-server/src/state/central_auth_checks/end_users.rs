@@ -9,7 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use http::HeaderMap;
 use tokio_util::task::TaskTracker;
 
-use crate::auth::end_user_identity::{ResolveCall, resolve_id};
+use crate::auth::end_user_identity::{ResolveCall, installed_for, resolve_id};
 use crate::state::ServerState;
 
 // B880's extraction and validation, over the end-user slot's settings and the shared resolver
@@ -44,8 +44,14 @@ impl EndUserIdResolution for ProductionEndUsers {
             state: Some(&state),
             tasks: Some(&tasks),
         };
-        resolve_id(call, raw, key_end_user_budget_id)
-            .await
-            .map_err(CentralChecksError::Proxy)
+        let production_resolver = installed_for(&call).await;
+        resolve_id(
+            call,
+            production_resolver.as_deref(),
+            raw,
+            key_end_user_budget_id,
+        )
+        .await
+        .map_err(CentralChecksError::Proxy)
     }
 }

@@ -103,14 +103,10 @@ pub(crate) async fn prefetch(
         .0
         .as_ref()
         .and_then(|key| KeyEndUserDefaults::of_key(key).key_end_user_budget_id);
-    let call = ResolveCall {
-        installed: stage.rule.resolver.as_deref(),
-        database: stage.database,
-        state: stage.state.as_ref(),
-        tasks: stage.tasks.as_ref(),
-    };
+    let production_resolver = installed_resolver(stage).await;
     let validated_id = resolve_id(
-        call,
+        resolve_call(stage),
+        production_resolver.as_deref(),
         stage.raw_end_user_id.as_deref(),
         key_end_user_budget_id.as_deref(),
     )
@@ -127,14 +123,24 @@ pub(crate) struct ResolveCall<'call> {
     pub(crate) tasks: Option<&'call TaskTracker>,
 }
 
+// the stage's own facts, as the ResolveCall the lookup and the validation take
+fn resolve_call(stage: &EndUserIdentityStageInput) -> ResolveCall<'_> {
+    ResolveCall {
+        installed: stage.rule.resolver.as_deref(),
+        database: stage.database,
+        state: stage.state.as_ref(),
+        tasks: stage.tasks.as_ref(),
+    }
+}
+
 // The installed resolver wins; without one the state's production resolver validates, and without a database the id passes.
 pub(crate) async fn resolve_id(
     call: ResolveCall<'_>,
+    production_resolver: Option<&EndUserIdResolver>,
     raw: Option<&str>,
     key_end_user_budget_id: Option<&str>,
 ) -> Result<Option<String>, Box<ProxyException>> {
-    let production_resolver = installed_for(&call).await;
-    let resolver = call.installed.or(production_resolver.as_deref());
+    let resolver = call.installed.or(production_resolver);
     match resolver {
         Some(identity) if call.database => identity
             .resolve(&ResolveRequest {
@@ -148,7 +154,14 @@ pub(crate) async fn resolve_id(
     }
 }
 
-async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
+// the resolver this stage validates with: what the proxy wired, or else the one the state builds on first use
+async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<EndUserIdResolver>> {
+    let call = resolve_call(stage);
+    installed_for(&call).await
+}
+
+// the production resolver the central end-user port reads too, which has no stage to build a ResolveCall from
+pub(crate) async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
     if let (None, true, Some(state), Some(tasks)) =
         (call.installed, call.database, call.state, call.tasks)
     {
@@ -164,18 +177,6 @@ async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>>
     } else {
         None
     }
-}
-
-// The stage-shaped entry the validation test drives; the central port reaches the same decision through a ResolveCall.
-#[cfg(test)]
-async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<EndUserIdResolver>> {
-    installed_for(&ResolveCall {
-        installed: stage.rule.resolver.as_deref(),
-        database: stage.database,
-        state: stage.state.as_ref(),
-        tasks: stage.tasks.as_ref(),
-    })
-    .await
 }
 
 // the budget stage that follows the validation takes its variant here too; the request's id replaces a carried one
