@@ -1,7 +1,8 @@
 name: scim-discovery-single-schema-and-greedy-unknown-uri
 native_feature_eligibility: true
 config: |
-  general_settings: {}
+  general_settings:
+    master_key: oracle-master
 env: {}
 upstream: []
 steps:
