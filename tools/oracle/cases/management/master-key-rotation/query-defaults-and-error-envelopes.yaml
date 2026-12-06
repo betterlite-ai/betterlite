@@ -10,7 +10,7 @@ database:
     dashboard: {logs: []}
     users: [{user_id: alice}, {user_id: bob}]
     keys:
-      - {token: sk-viewer-token, user_id: alice, role: proxy_admin_viewer}
+      - {token: sk-ordinary-token, user_id: alice}
       - {token: sk-admin-token, user_id: bob, role: proxy_admin}
     teams: [{team_id: team-red}]
 steps:
