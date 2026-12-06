@@ -9,6 +9,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_management::model_group_data::errors::GroupDataError;
+use betterlite_server_management::model_group_write::failure::WriteFailure;
 use betterlite_server_management::model_group_write::types::{
     NewModelGroupRequest, UpdateModelGroupRequest,
 };
@@ -62,6 +64,16 @@ fn database_is_built_from_the_writer_store() {
         database.client.is_some(),
         "the writer store becomes both the reader and the writer client"
     );
+}
+
+#[tokio::test]
+async fn escaped_errors_answer_a_plain_500() {
+    let response =
+        super::write_response::<String>(Err(WriteFailure::Escaped(GroupDataError::Runtime {
+            message: "router read failed".to_owned(),
+        })));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(text_of(response).await, "Internal Server Error");
 }
 
 #[tokio::test]
