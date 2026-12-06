@@ -198,7 +198,7 @@ fn legacy_environment_entries(
     text: &str,
 ) -> Result<BTreeMap<String, JsonData>, EnvironmentCleanupError> {
     let parsed =
-        serde_json::from_str::<JsonData>(text).map_err(|_| EnvironmentCleanupError::InvalidJson)?;
+        serde_json::from_str::<JsonData>(text).map_err(EnvironmentCleanupError::InvalidJson)?;
     let JsonData::Object(entries) = parsed else {
         return Err(EnvironmentCleanupError::NotAnObject);
     };

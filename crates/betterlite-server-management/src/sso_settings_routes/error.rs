@@ -59,7 +59,7 @@ pub enum EnvironmentCleanupError {
     #[error(
         "Error updating environment_variables: the environment_variables row is not valid JSON"
     )]
-    InvalidJson,
+    InvalidJson(#[source] serde_json::Error),
     #[error(
         "Error updating environment_variables: the environment_variables row is not a JSON object"
     )]
