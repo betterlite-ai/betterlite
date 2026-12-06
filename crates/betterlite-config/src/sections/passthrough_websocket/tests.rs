@@ -49,8 +49,12 @@ fn load(yaml: &str) -> Settings {
     false
 )]
 #[case::other_text(
-    "general_settings:\n  enable_openai_websocket_passthrough: yes\n",
+    "general_settings:\n  enable_openai_websocket_passthrough: \"yes\"\n",
     false
+)]
+#[case::yaml_yes_is_a_boolean(
+    "general_settings:\n  enable_openai_websocket_passthrough: yes\n",
+    true
 )]
 #[case::null_value(
     "general_settings:\n  enable_openai_websocket_passthrough: null\n",
