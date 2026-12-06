@@ -622,18 +622,11 @@ async fn legacy_memberships_and_keys() {
     assert_eq!(rows[0].keys.len(), 1);
     assert_eq!(key_team_id(&rows[0].keys[0]), "t2");
     assert_eq!(rows[1].team_memberships.len(), 1);
-    let JsonData::Object(membership) = &rows[1].team_memberships[0] else {
-        panic!("a stored membership row is an object");
-    };
-    assert_eq!(
-        membership.get("user_id"),
-        Some(&JsonData::String("u1".to_owned()))
-    );
-    assert_eq!(
-        membership.get("team_id"),
-        Some(&JsonData::String("t1".to_owned()))
-    );
-    assert_eq!(membership.get("budget_id"), Some(&JsonData::Null));
+    let membership = &rows[1].team_memberships[0];
+    assert_eq!(membership.user_id, "u1");
+    assert_eq!(membership.team_id, "t1");
+    assert_eq!(membership.budget_id, None);
+    assert_eq!(membership.litellm_budget_table, None);
     assert_eq!(rows[1].keys.len(), 2);
     assert!(rows[1].keys.iter().all(|key| key_team_id(key) == "t1"));
     fixture.close().await;

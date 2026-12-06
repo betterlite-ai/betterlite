@@ -33,8 +33,6 @@ pub enum TeamListError {
     Memberships(#[from] MembershipError),
     #[error(transparent)]
     Database(#[from] DbError),
-    #[error("a stored team list row cannot be read")]
-    StoredRow(#[source] serde_json::Error),
 }
 
 impl TeamListError {
@@ -54,8 +52,7 @@ impl TeamListError {
             )
             | Self::InvalidStatus
             | Self::Memberships(_)
-            | Self::Database(_)
-            | Self::StoredRow(_) => None,
+            | Self::Database(_) => None,
         }
     }
 }

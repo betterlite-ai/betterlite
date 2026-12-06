@@ -24,7 +24,7 @@ async fn null_required_lists_read_as_empty() {
 
 #[tokio::test]
 async fn stored_floats_read_as_floats() {
-    // the generated Prisma client hands a Float column to Python as a float, so 0 reaches the body as 0.0
+    // the generated Prisma client hands a Float column to Python as a float, so every list body carries the numeric value
     let fixture = database(
         &[
             team_insert("t1", "One", None, &["u1"], "2024-01-01 00:00:00"),
@@ -54,24 +54,57 @@ async fn stored_floats_read_as_floats() {
     let response = list_team_v2(&users, &admin(), fixture.client(), &v2_params())
         .await
         .unwrap();
-    let v2_text = serde_json::to_string(&response.teams[0]).unwrap();
-    assert!(v2_text.contains("\"spend\":0.0"));
-    assert!(v2_text.contains("\"max_budget\":5.0"));
-    assert!(v2_text.contains("\"soft_budget\":2.5"));
+    let v2_body: FloatBody = wire(&response.teams[0]);
+    assert_eq!(v2_body.spend, 0.0);
+    assert_eq!(v2_body.max_budget, Some(5.0));
+    assert_eq!(v2_body.soft_budget, Some(2.5));
     let legacy_rows = list_team(&users, &admin(), fixture.client(), &LegacyParams::default())
         .await
         .unwrap();
-    let legacy_text = serde_json::to_string(&legacy_rows[0]).unwrap();
-    assert!(legacy_text.contains("\"max_budget\":5.0"));
-    assert!(legacy_text.contains("\"spend\":3.0"));
-    assert!(legacy_text.contains("\"total_spend\":4.0"));
-    let JsonData::Object(key) = &legacy_rows[0].keys[0] else {
-        panic!("a stored key row is an object");
-    };
-    assert_eq!(key.get("models"), Some(&JsonData::Array(Vec::new())));
-    let key_text = serde_json::to_string(key).unwrap();
-    assert!(key_text.contains("\"spend\":0.0"));
-    assert!(key_text.contains("\"total_spend\":0.0"));
-    assert!(key_text.contains("\"max_budget\":7.0"));
+    let legacy_body: FloatBody = wire(&legacy_rows[0]);
+    assert_eq!(legacy_body.spend, 0.0);
+    assert_eq!(legacy_body.max_budget, Some(5.0));
+    assert_eq!(legacy_body.team_memberships[0].current, 3.0);
+    assert_eq!(legacy_body.team_memberships[0].lifetime, 4.0);
+    assert!(legacy_body.keys[0].models.is_empty());
+    assert_eq!(legacy_body.keys[0].spend, 0.0);
+    assert_eq!(legacy_body.keys[0].total_spend, 0.0);
+    assert_eq!(legacy_body.keys[0].max_budget, Some(7.0));
     fixture.close().await;
+}
+
+// the float fields of a body, read back so the numbers compare by value, not by text
+#[derive(serde::Deserialize)]
+struct FloatBody {
+    spend: f64,
+    max_budget: Option<f64>,
+    soft_budget: Option<f64>,
+    #[serde(default)]
+    team_memberships: Vec<FloatMembership>,
+    #[serde(default)]
+    keys: Vec<FloatKey>,
+}
+
+#[derive(serde::Deserialize)]
+struct FloatMembership {
+    #[serde(rename = "spend")]
+    current: f64,
+    #[serde(rename = "total_spend")]
+    lifetime: f64,
+}
+
+#[derive(serde::Deserialize)]
+struct FloatKey {
+    models: Vec<JsonData>,
+    spend: f64,
+    total_spend: f64,
+    max_budget: Option<f64>,
+}
+
+fn wire<T, U>(value: &T) -> U
+where
+    T: serde::Serialize + ?Sized,
+    U: serde::de::DeserializeOwned,
+{
+    serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
 }

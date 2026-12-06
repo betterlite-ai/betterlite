@@ -220,10 +220,9 @@ fn route_failure(error: &TeamListError) -> Response {
             }),
         )
             .into_response(),
-        TeamListError::Query(_)
-        | TeamListError::Memberships(_)
-        | TeamListError::Database(_)
-        | TeamListError::StoredRow(_) => internal_error(),
+        TeamListError::Query(_) | TeamListError::Memberships(_) | TeamListError::Database(_) => {
+            internal_error()
+        }
     }
 }
 

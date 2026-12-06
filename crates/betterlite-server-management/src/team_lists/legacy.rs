@@ -4,10 +4,12 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
-use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use rust_decimal::Decimal;
 use serde::Serialize;
+use serde::ser::Serializer;
 use tokio_postgres::types::ToSql;
 
 use crate::team_limits::memberships::all_team_memberships;
@@ -26,16 +28,16 @@ const TEAM_KEYS_SQL: &str = "SELECT (to_jsonb(t) || jsonb_build_object('litellm_
 
 const DEFAULT_ORGANIZATION: &str = "default_organization";
 
-// Prisma hands the key and membership Float columns to Python as floats, so a response writes 0.0 where jsonb writes 0
+// Prisma hands the key Float columns to Python as floats, so a response writes 0.0 where jsonb writes 0
 const KEY_FLOAT_FIELDS: [&str; 3] = ["spend", "total_spend", "max_budget"];
-const MEMBERSHIP_FLOAT_FIELDS: [&str; 2] = ["spend", "total_spend"];
 
 // TeamListResponseObject: the team row, its memberships and every stored key row
 #[derive(Debug, Serialize)]
 pub struct TeamListResponseObject {
     #[serde(flatten)]
     pub team: LiteLLMTeamTable,
-    pub team_memberships: Vec<JsonData>,
+    #[serde(serialize_with = "membership_rows")]
+    pub team_memberships: Vec<LiteLLMTeamMembership>,
     pub keys: Vec<JsonData>,
 }
 
@@ -91,8 +93,8 @@ async fn response_row(
     let team_memberships = memberships
         .iter()
         .filter(|membership| Some(membership.team_id.as_str()) == id.as_deref())
-        .map(membership_row)
-        .collect::<Result<Vec<_>, _>>()?;
+        .cloned()
+        .collect();
     Ok(Some(TeamListResponseObject {
         team,
         team_memberships,
@@ -100,20 +102,46 @@ async fn response_row(
     }))
 }
 
-// LiteLLM answers with its own membership model, and LiteLLM reads the stored row into it first
-fn membership_row(membership: &LiteLLMTeamMembership) -> Result<JsonData, TeamListError> {
-    stored_row(
-        &serde_json::to_string(membership).map_err(TeamListError::StoredRow)?,
-        &MEMBERSHIP_FLOAT_FIELDS,
-    )
+// LiteLLM's membership model renders its Float columns as floats, while a stored Decimal keeps jsonb's integer text
+#[derive(Serialize)]
+struct MembershipRow<'a> {
+    user_id: &'a str,
+    team_id: &'a str,
+    budget_id: Option<&'a str>,
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
+    spend: Option<Decimal>,
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
+    total_spend: Option<Decimal>,
+    litellm_budget_table: Option<&'a MembershipBudget>,
 }
 
-// a stored row reaches the response models the way Prisma's generated client reads it
-fn stored_row(text: &str, float_fields: &[&str]) -> Result<JsonData, TeamListError> {
+fn membership_rows<S>(
+    memberships: &[LiteLLMTeamMembership],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let rows: Vec<MembershipRow<'_>> = memberships
+        .iter()
+        .map(|membership| MembershipRow {
+            user_id: &membership.user_id,
+            team_id: &membership.team_id,
+            budget_id: membership.budget_id.as_deref(),
+            spend: membership.spend.0,
+            total_spend: membership.total_spend.0,
+            litellm_budget_table: membership.litellm_budget_table.as_ref(),
+        })
+        .collect();
+    rows.serialize(serializer)
+}
+
+// a stored key row reaches the response the way Prisma's generated client reads it
+fn stored_key_row(text: &str) -> Result<JsonData, TeamListError> {
     let mut record = TeamRecord::parse(text.as_bytes())
         .map_err(TeamListQueryError::from)?
         .ok_or_else(|| TeamListQueryError::from(TeamRecordError::NotAnObject))?;
-    normalize_prisma_row(&mut record, float_fields);
+    normalize_prisma_row(&mut record, &KEY_FLOAT_FIELDS);
     Ok(JsonData::Object(record.fields.into_iter().collect()))
 }
 
@@ -241,7 +269,7 @@ async fn read_keys(
     let mut keys = Vec::with_capacity(rows.len());
     for row in &rows {
         let text: String = row.try_get(0).map_err(backend)?;
-        keys.push(stored_row(&text, &KEY_FLOAT_FIELDS)?);
+        keys.push(stored_key_row(&text)?);
     }
     Ok(keys)
 }
