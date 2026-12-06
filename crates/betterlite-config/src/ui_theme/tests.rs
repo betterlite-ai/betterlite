@@ -51,15 +51,15 @@ fn loads_ui_theme_settings() {
         Some("https://env.example.com/favicon.ico")
     );
     assert_eq!(
-        settings.environment.field(LOGO_URL),
+        settings.environment.logo_url.as_deref(),
         Some("https://env.example.com/logo.png")
     );
     assert_eq!(
-        settings.environment.field(LOGO_URL_DARK),
+        settings.environment.logo_url_dark.as_deref(),
         Some("https://env.example.com/dark.png")
     );
     assert_eq!(
-        settings.environment.field(FAVICON_URL),
+        settings.environment.favicon_url.as_deref(),
         Some("https://env.example.com/favicon.ico")
     );
     let dumped = settings.stored.values();
@@ -89,9 +89,9 @@ fn loads_ui_theme_settings_treats_an_empty_environment_value_as_unset() {
         (LITELLM_FAVICON_URL, ""),
     ]);
     let settings = load_ui_theme_settings("{}", &env).expect("the empty config loads");
-    assert_eq!(settings.environment.field(LOGO_URL), None);
-    assert_eq!(settings.environment.field(LOGO_URL_DARK), None);
-    assert_eq!(settings.environment.field(FAVICON_URL), None);
+    assert_eq!(settings.environment.logo_url, None);
+    assert_eq!(settings.environment.logo_url_dark, None);
+    assert_eq!(settings.environment.favicon_url, None);
 }
 
 #[test]

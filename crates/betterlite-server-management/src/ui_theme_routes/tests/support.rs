@@ -51,7 +51,13 @@ impl Default for Setup {
 pub(super) fn setup(config: JsonValue) -> Setup {
     Setup {
         config: object(config),
-        ..Setup::default()
+        baseline: None,
+        boot: BTreeMap::new(),
+        overlay_error: None,
+        storage_enabled: true,
+        config_error: None,
+        environment_error: None,
+        uploads: None,
     }
 }
 
@@ -235,19 +241,23 @@ pub(super) fn get_theme() -> Request<Body> {
         .expect("a GET request")
 }
 
-pub(super) fn patch_theme(body: &str, role: Option<&str>) -> Request<Body> {
-    let mut request = Request::builder()
-        .method("PATCH")
-        .uri("/update/ui_theme_settings")
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
-        .expect("a PATCH request");
+fn with_role(mut request: Request<Body>, role: Option<&str>) -> Request<Body> {
     if let Some(role) = role {
         request.extensions_mut().insert(AuthContext {
             principal: principal(role),
         });
     }
     request
+}
+
+pub(super) fn patch_theme(body: &str, role: Option<&str>) -> Request<Body> {
+    let request = Request::builder()
+        .method("PATCH")
+        .uri("/update/ui_theme_settings")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .expect("a PATCH request");
+    with_role(request, role)
 }
 
 pub(super) fn multipart(filename: Option<&str>, content: &[u8]) -> Vec<u8> {
@@ -275,18 +285,13 @@ pub(super) fn upload_with_type(
     body: Vec<u8>,
     role: Option<&str>,
 ) -> Request<Body> {
-    let mut request = Request::builder()
+    let request = Request::builder()
         .method("POST")
         .uri("/upload/logo")
         .header("content-type", content_type)
         .body(Body::from(body))
         .expect("an upload request");
-    if let Some(role) = role {
-        request.extensions_mut().insert(AuthContext {
-            principal: principal(role),
-        });
-    }
-    request
+    with_role(request, role)
 }
 
 pub(super) async fn send(app: Router, request: Request<Body>) -> (StatusCode, JsonValue) {

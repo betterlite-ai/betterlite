@@ -131,8 +131,7 @@ fn part_headers_start(body: &[u8], delimiter: &[u8], from: usize) -> Result<usiz
 
 fn part_content_end(body: &[u8], closing: &[u8], from: usize) -> Result<usize, ThemeError> {
     let mut search = from;
-    loop {
-        let position = find(body, closing, search).ok_or(ThemeError::Multipart)?;
+    while let Some(position) = find(body, closing, search) {
         let after = position.saturating_add(closing.len());
         let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
         if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
@@ -140,6 +139,7 @@ fn part_content_end(body: &[u8], closing: &[u8], from: usize) -> Result<usize, T
         }
         search = position.saturating_add(1);
     }
+    Err(ThemeError::Multipart)
 }
 
 fn boundary_parameter(content_type: &str) -> Option<&str> {
@@ -188,19 +188,22 @@ fn header_value<'headers>(headers: &'headers str, name: &str) -> Option<&'header
 }
 
 fn parameter<'value>(disposition: &'value str, name: &str) -> Option<&'value str> {
-    disposition.split(';').skip(1).find_map(|segment| {
-        let (key, value) = segment.split_once('=')?;
+    for segment in disposition.split(';').skip(1) {
+        let Some((key, value)) = segment.split_once('=') else {
+            continue;
+        };
         if !key.trim().eq_ignore_ascii_case(name) {
-            return None;
+            continue;
         }
         let value = value.trim();
-        Some(
+        return Some(
             value
                 .strip_prefix('"')
                 .and_then(|rest| rest.strip_suffix('"'))
                 .unwrap_or(value),
-        )
-    })
+        );
+    }
+    None
 }
 
 // Path(filename).suffix.lower(): the final component's extension including its dot

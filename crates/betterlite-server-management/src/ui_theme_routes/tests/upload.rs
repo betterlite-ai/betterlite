@@ -2,6 +2,7 @@ use std::path::Path;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 use serde_json::json;
 
 use super::support::{
@@ -39,19 +40,20 @@ async fn without_a_caller_is_unauthorized() {
     assert_eq!(body, json!({"detail": "Authentication required"}));
 }
 
+#[rstest]
+#[case::internal_user("internal_user")]
+#[case::proxy_admin_viewer("proxy_admin_viewer")]
 #[tokio::test]
-async fn rejects_roles_other_than_proxy_admin() {
-    for role in ["internal_user", "proxy_admin_viewer"] {
-        let harness = harness(setup(json!({})));
-        let request = upload(multipart(Some("logo.png"), b"bytes"), Some(role));
-        let (status, body) = send(harness.keyed.clone(), request).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
-        assert_eq!(
-            body,
-            json!({"detail": "Only proxy admins can upload a UI logo."}),
-            "{role}"
-        );
-    }
+async fn rejects_roles_other_than_proxy_admin(#[case] role: &str) {
+    let harness = harness(setup(json!({})));
+    let request = upload(multipart(Some("logo.png"), b"bytes"), Some(role));
+    let (status, body) = send(harness.keyed.clone(), request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
+    assert_eq!(
+        body,
+        json!({"detail": "Only proxy admins can upload a UI logo."}),
+        "{role}"
+    );
 }
 
 #[tokio::test]
@@ -118,15 +120,22 @@ async fn checks_the_suffix_before_the_size() {
     assert_eq!(body, json!({"detail": INVALID_FILE_TYPE}));
 }
 
+#[rstest]
+#[case::gif("logo.gif")]
+#[case::bmp("logo.bmp")]
+#[case::missing("logo")]
+#[case::double_extension("logo.tar.gz")]
 #[tokio::test]
-async fn rejects_unknown_and_missing_suffixes() {
-    for name in ["logo.gif", "logo.bmp", "logo", "logo.tar.gz"] {
-        let harness = harness(setup(json!({})));
-        let request = upload(multipart(Some(name), b"bytes"), Some("proxy_admin"));
-        let (status, body) = send(harness.keyed.clone(), request).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
-        assert_eq!(body, json!({"detail": INVALID_FILE_TYPE}), "{name}");
-    }
+async fn rejects_unknown_and_missing_suffixes(#[case] name: &str) {
+    let harness = harness(setup(json!({})));
+    let request = upload(multipart(Some(name), b"bytes"), Some("proxy_admin"));
+    let (status, body) = send(harness.keyed.clone(), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    assert_eq!(body, json!({"detail": INVALID_FILE_TYPE}), "{name}");
+}
+
+#[tokio::test]
+async fn rejects_a_missing_filename() {
     let harness = harness(setup(json!({})));
     let request = upload(multipart(None, b"bytes"), Some("proxy_admin"));
     let (status, body) = send(harness.keyed.clone(), request).await;

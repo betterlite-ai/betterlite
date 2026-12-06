@@ -75,18 +75,6 @@ pub struct UIThemeEnvironment {
     pub favicon_url: Option<String>,
 }
 
-impl UIThemeEnvironment {
-    #[must_use]
-    pub fn field(&self, name: &str) -> Option<&str> {
-        match name {
-            LOGO_URL => self.logo_url.as_deref(),
-            LOGO_URL_DARK => self.logo_url_dark.as_deref(),
-            FAVICON_URL => self.favicon_url.as_deref(),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiThemeSettings {
     pub stored: UIThemeConfig,
@@ -120,18 +108,17 @@ where
         .unwrap_or_default();
     Ok(UiThemeSettings {
         stored,
+        // an env string counts as unset when it is empty, like a config reader's empty value
         environment: UIThemeEnvironment {
-            logo_url: environment_value(environment, UI_LOGO_PATH),
-            logo_url_dark: environment_value(environment, UI_LOGO_PATH_DARK),
-            favicon_url: environment_value(environment, LITELLM_FAVICON_URL),
+            logo_url: environment
+                .lookup(UI_LOGO_PATH)
+                .filter(|value| !value.is_empty()),
+            logo_url_dark: environment
+                .lookup(UI_LOGO_PATH_DARK)
+                .filter(|value| !value.is_empty()),
+            favicon_url: environment
+                .lookup(LITELLM_FAVICON_URL)
+                .filter(|value| !value.is_empty()),
         },
     })
-}
-
-// an env string counts as unset when it is empty, like a config reader's empty value
-fn environment_value<L>(environment: &L, name: &str) -> Option<String>
-where
-    L: EnvironmentLookup + ?Sized,
-{
-    environment.lookup(name).filter(|value| !value.is_empty())
 }

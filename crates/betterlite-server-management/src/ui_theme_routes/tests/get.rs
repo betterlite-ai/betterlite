@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use rstest::rstest;
 use serde_json::json;
 
 use super::support::{config_with_theme, get_theme, harness, send, setup};
@@ -150,21 +151,19 @@ async fn reload_database_unavailable_get_is_503_no_db_connection() {
     assert_eq!(body["error"]["code"], "503");
 }
 
+#[rstest]
+#[case::reload(ConfigOverlayPortError::Reload)]
+#[case::pass_through(ConfigOverlayPortError::PassThrough)]
 #[tokio::test]
-async fn reload_failure_get_is_internal_error() {
-    for error in [
-        ConfigOverlayPortError::Reload,
-        ConfigOverlayPortError::PassThrough,
-    ] {
-        let mut case = setup(json!({}));
-        case.overlay_error = Some(error);
-        let harness = harness(case);
-        let (status, body) = send(harness.public, get_theme()).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            body,
-            json!({"error": {"message": "Internal server error", "type": "internal_server_error"}}),
-            "{error:?}"
-        );
-    }
+async fn reload_failure_get_is_internal_error(#[case] error: ConfigOverlayPortError) {
+    let mut case = setup(json!({}));
+    case.overlay_error = Some(error);
+    let harness = harness(case);
+    let (status, body) = send(harness.public, get_theme()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        json!({"error": {"message": "Internal server error", "type": "internal_server_error"}}),
+        "{error:?}"
+    );
 }

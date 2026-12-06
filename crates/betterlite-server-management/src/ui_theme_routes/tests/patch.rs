@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 use serde_json::json;
 
 use super::support::{
@@ -192,30 +193,28 @@ async fn rejects_a_local_path_before_the_storage_guard() {
     assert!(audits(&harness.audit).is_empty());
 }
 
+#[rstest]
+#[case::local_path("/etc/passwd")]
+#[case::file_scheme("file:///etc/passwd")]
+#[case::ftp_scheme("ftp://example.com/logo.png")]
+#[case::protocol_relative("//cdn.example.com/logo.png")]
+#[case::empty_host("https:///logo.png")]
+#[case::no_scheme("cdn.example.com/logo.png")]
 #[tokio::test]
-async fn rejects_non_http_schemes_and_urls_without_hosts() {
-    for value in [
-        "/etc/passwd",
-        "file:///etc/passwd",
-        "ftp://example.com/logo.png",
-        "//cdn.example.com/logo.png",
-        "https:///logo.png",
-        "cdn.example.com/logo.png",
-    ] {
-        let harness = harness(setup(json!({})));
-        let input = format!(r#"{{"logo_url":"{value}"}}"#);
-        let (status, body) = send(
-            harness.keyed.clone(),
-            patch_theme(&input, Some("proxy_admin")),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
-        assert_eq!(
-            body["detail"]["error"],
-            "Invalid logo_url: must be an http(s) URL with a host. Local filesystem paths and non-http schemes are not allowed.",
-            "{value}"
-        );
-    }
+async fn rejects_non_http_schemes_and_urls_without_hosts(#[case] value: &str) {
+    let harness = harness(setup(json!({})));
+    let input = format!(r#"{{"logo_url":"{value}"}}"#);
+    let (status, body) = send(
+        harness.keyed.clone(),
+        patch_theme(&input, Some("proxy_admin")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(
+        body["detail"]["error"],
+        "Invalid logo_url: must be an http(s) URL with a host. Local filesystem paths and non-http schemes are not allowed.",
+        "{value}"
+    );
 }
 
 #[tokio::test]
@@ -398,29 +397,27 @@ async fn reload_database_unavailable_patch_writes_nothing() {
     assert!(runtime_values(&harness).await.is_empty());
 }
 
+#[rstest]
+#[case::reload(ConfigOverlayPortError::Reload)]
+#[case::pass_through(ConfigOverlayPortError::PassThrough)]
 #[tokio::test]
-async fn reload_failure_patch_writes_nothing() {
-    for error in [
-        ConfigOverlayPortError::Reload,
-        ConfigOverlayPortError::PassThrough,
-    ] {
-        let mut case = setup(json!({}));
-        case.overlay_error = Some(error);
-        let harness = harness(case);
-        let (status, body) = send(
-            harness.keyed.clone(),
-            patch_theme(
-                r#"{"logo_url":"https://cdn.example.com/logo.png"}"#,
-                Some("proxy_admin"),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error:?}");
-        assert_eq!(body, internal_error(), "{error:?}");
-        assert!(saved_configs(&harness.storage).is_empty(), "{error:?}");
-        assert!(environment_saves(&harness.storage).is_empty(), "{error:?}");
-        assert!(audits(&harness.audit).is_empty(), "{error:?}");
-    }
+async fn reload_failure_patch_writes_nothing(#[case] error: ConfigOverlayPortError) {
+    let mut case = setup(json!({}));
+    case.overlay_error = Some(error);
+    let harness = harness(case);
+    let (status, body) = send(
+        harness.keyed.clone(),
+        patch_theme(
+            r#"{"logo_url":"https://cdn.example.com/logo.png"}"#,
+            Some("proxy_admin"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error:?}");
+    assert_eq!(body, internal_error(), "{error:?}");
+    assert!(saved_configs(&harness.storage).is_empty(), "{error:?}");
+    assert!(environment_saves(&harness.storage).is_empty(), "{error:?}");
+    assert!(audits(&harness.audit).is_empty(), "{error:?}");
 }
 
 #[tokio::test]
@@ -465,23 +462,25 @@ async fn rejects_a_non_string_field() {
     assert!(saved_configs(&harness.storage).is_empty());
 }
 
+#[rstest]
+#[case::truncated("{")]
+#[case::array("[1]")]
+#[case::number("5")]
 #[tokio::test]
-async fn rejects_malformed_json_and_non_objects() {
-    for input in ["{", "[1]", "5"] {
-        let harness = harness(setup(json!({})));
-        let (status, body) = send(
-            harness.keyed.clone(),
-            patch_theme(input, Some("proxy_admin")),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{input}");
-        assert_eq!(body["detail"][0]["type"], "json_invalid", "{input}");
-        assert_eq!(
-            harness.overlay.reloads.load(Ordering::Relaxed),
-            0,
-            "{input}"
-        );
-    }
+async fn rejects_malformed_json_and_non_objects(#[case] input: &str) {
+    let harness = harness(setup(json!({})));
+    let (status, body) = send(
+        harness.keyed.clone(),
+        patch_theme(input, Some("proxy_admin")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{input}");
+    assert_eq!(body["detail"][0]["type"], "json_invalid", "{input}");
+    assert_eq!(
+        harness.overlay.reloads.load(Ordering::Relaxed),
+        0,
+        "{input}"
+    );
 }
 
 #[tokio::test]

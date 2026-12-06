@@ -73,19 +73,14 @@ impl From<ThemeStorageError> for ThemeError {
 
 impl From<ThemeDecodeError> for ThemeError {
     fn from(error: ThemeDecodeError) -> Self {
-        match error {
-            ThemeDecodeError::Json(_) => Self::Unprocessable {
-                field: None,
-                message: JSON_DECODE_ERROR.to_owned(),
-            },
-            ThemeDecodeError::NotAnObject => Self::Unprocessable {
-                field: None,
-                message: NOT_AN_OBJECT.to_owned(),
-            },
-            ThemeDecodeError::Field { field, .. } => Self::Unprocessable {
-                field: Some(field),
-                message: INVALID_STRING.to_owned(),
-            },
+        let (field, message) = match error {
+            ThemeDecodeError::Json(_) => (None, JSON_DECODE_ERROR),
+            ThemeDecodeError::NotAnObject => (None, NOT_AN_OBJECT),
+            ThemeDecodeError::Field { field, .. } => (Some(field), INVALID_STRING),
+        };
+        Self::Unprocessable {
+            field,
+            message: message.to_owned(),
         }
     }
 }
@@ -93,6 +88,16 @@ impl From<ThemeDecodeError> for ThemeError {
 #[derive(Serialize)]
 struct TextDetail<'detail> {
     detail: &'detail str,
+}
+
+struct TextResponse(StatusCode, &'static str);
+
+impl IntoResponse for TextResponse {
+    fn into_response(self) -> Response {
+        let Self(status, detail) = self;
+        let body = TextDetail { detail };
+        (status, Json(body)).into_response()
+    }
 }
 
 #[derive(Serialize)]
@@ -134,11 +139,21 @@ struct InternalMessage {
 impl IntoResponse for ThemeError {
     fn into_response(self) -> Response {
         match self {
-            Self::Unauthorized => text_detail(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED),
-            Self::UploadForbidden => text_detail(StatusCode::FORBIDDEN, UPLOAD_FORBIDDEN),
-            Self::InvalidFileType => text_detail(StatusCode::BAD_REQUEST, INVALID_FILE_TYPE),
-            Self::FileTooLarge => text_detail(StatusCode::BAD_REQUEST, FILE_TOO_LARGE),
-            Self::Multipart => text_detail(StatusCode::BAD_REQUEST, INVALID_MULTIPART),
+            Self::Unauthorized => {
+                TextResponse(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED).into_response()
+            }
+            Self::UploadForbidden => {
+                TextResponse(StatusCode::FORBIDDEN, UPLOAD_FORBIDDEN).into_response()
+            }
+            Self::InvalidFileType => {
+                TextResponse(StatusCode::BAD_REQUEST, INVALID_FILE_TYPE).into_response()
+            }
+            Self::FileTooLarge => {
+                TextResponse(StatusCode::BAD_REQUEST, FILE_TOO_LARGE).into_response()
+            }
+            Self::Multipart => {
+                TextResponse(StatusCode::BAD_REQUEST, INVALID_MULTIPART).into_response()
+            }
             Self::InvalidUrl(error) => error_detail(StatusCode::BAD_REQUEST, error),
             Self::Unprocessable { field, message } => validation_detail(field.as_deref(), &message),
             Self::StorageDisabled => error_detail(
@@ -149,10 +164,6 @@ impl IntoResponse for ThemeError {
             Self::Internal(message) => unhandled_error(&message),
         }
     }
-}
-
-fn text_detail(status: StatusCode, detail: &str) -> Response {
-    (status, Json(TextDetail { detail })).into_response()
 }
 
 fn error_detail(status: StatusCode, error: String) -> Response {

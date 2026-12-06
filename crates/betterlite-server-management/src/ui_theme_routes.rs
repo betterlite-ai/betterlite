@@ -4,6 +4,7 @@ pub mod logo;
 pub mod model;
 pub mod ports;
 mod tests;
+pub mod url;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,8 +82,7 @@ pub fn uploads_directory() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(UPLOADS_DIRECTORY))
 }
 
-// The fuzz target's one entry point: "j" reads a theme body, "m" a multipart logo body, and any other byte a
-// content-type line followed by the body
+// Fuzz entry point: "j" a theme body, "m" a multipart logo body, other bytes a content-type line then the body
 #[cfg(any(test, feature = "testing"))]
 pub fn fuzz_ui_theme_input(input: &[u8]) {
     let Some((mode, rest)) = input.split_first() else {
