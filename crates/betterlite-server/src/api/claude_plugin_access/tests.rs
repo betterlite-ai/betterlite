@@ -505,6 +505,21 @@ async fn store_failure_is_the_marketplace_500() {
     );
 }
 
+// betterlite authenticates ?key= through the master-key resolver, which needs a configured master key
+#[tokio::test]
+async fn a_proxy_without_a_master_key_ignores_the_key() {
+    let store = Arc::new(FakeStore::new());
+    let key_auth = production_key_auth(&state_for(&config("")));
+    let reply = call(
+        &store,
+        key_auth,
+        "/claude-code/marketplace.json?key=sk-anything",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text, catalog_body(&[]));
+}
+
 #[test]
 fn query_decoding_keeps_the_last_key() {
     let query = wire::decode(Some("key=sk-first&other=1&key=sk-last"));
