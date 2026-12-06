@@ -7,23 +7,32 @@ mod auth;
 pub mod backend;
 mod body;
 mod database;
+mod delete_settings;
+mod dry_run_export;
 pub mod error;
-mod handlers;
+mod export_settings;
+mod get_settings;
+mod init_settings;
+mod prelude;
 mod response;
 pub mod state;
 mod transport;
+mod update_settings;
 
 // The six routes answer 401 without an authenticated AuthContext; the role checks live in the handlers.
 pub fn routes(state: CloudZeroRoutesState) -> Router {
     Router::new()
         .route(
             "/cloudzero/settings",
-            get(handlers::get_settings).put(handlers::update_settings),
+            get(get_settings::get_settings).put(update_settings::update_settings),
         )
-        .route("/cloudzero/init", post(handlers::init_settings))
-        .route("/cloudzero/dry-run", post(handlers::dry_run_export))
-        .route("/cloudzero/export", post(handlers::export_settings))
-        .route("/cloudzero/delete", delete(handlers::delete_settings))
+        .route("/cloudzero/init", post(init_settings::init_settings))
+        .route("/cloudzero/dry-run", post(dry_run_export::dry_run_export))
+        .route("/cloudzero/export", post(export_settings::export_settings))
+        .route(
+            "/cloudzero/delete",
+            delete(delete_settings::delete_settings),
+        )
         .with_state(state)
 }
 
