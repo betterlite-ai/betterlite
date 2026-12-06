@@ -8,10 +8,12 @@ use rstest::rstest;
 use tokio::time::timeout;
 
 use betterlite_config::sections::llm_classifier as section;
+use betterlite_models::decisions::Json;
 
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::llm_classifier::circuit::ClassifierCircuit;
 use crate::llm_classifier::error::ClassifierError;
+use crate::llm_classifier::service::ClassifierRequest;
 
 use super::{Fixture, Reply, classified, clock_fn, harness, request};
 
@@ -39,6 +41,7 @@ enum Boundary {
     DroppedHalfOpenProbeReopens,
     ConfiguredTimeoutExpires,
     NonPositiveTimeoutFallsBackBeforeTheCall,
+    EncryptedTaskSkipsShortCircuit,
 }
 
 #[rstest]
@@ -66,6 +69,7 @@ enum Boundary {
 #[case::non_positive_timeout_falls_back_before_the_call(
     Boundary::NonPositiveTimeoutFallsBackBeforeTheCall
 )]
+#[case::encrypted_task_skips_short_circuit(Boundary::EncryptedTaskSkipsShortCircuit)]
 #[tokio::test]
 async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -440,6 +444,36 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
                     .contains(&"classifier-circuit-open".to_owned())
             );
             assert_eq!(completion.call_count(), 0);
+        }
+        Boundary::EncryptedTaskSkipsShortCircuit => {
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("MEDIUM");
+            let (service, completion, _clock) = harness(
+                &fixture,
+                vec![Reply::Verdict {
+                    content: "{\"tier\": \"COMPLEX\"}",
+                    cost: None,
+                }],
+            );
+            let task: Json = serde_json::from_str(
+                r#"{"type":"agent_message","id":"item-1","content":[{"type":"input_text","text":"hello"},{"type":"encrypted_content","encrypted_content":"blob"}]}"#,
+            )
+            .expect("the encrypted task");
+            let encrypted = ClassifierRequest {
+                prompt: "hello",
+                system_prompt: None,
+                request_kwargs: None,
+                messages: &[],
+                markers: &[],
+                encrypted_task: Some(&task),
+            };
+            let outcome = service.classify(&encrypted).await.unwrap();
+            assert_eq!(
+                classified(&outcome).cause,
+                RoutingDecisionCause::LlmClassifier
+            );
+            assert_eq!(completion.call_count(), 1);
         }
     }
 }
