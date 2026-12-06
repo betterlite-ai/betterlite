@@ -32,6 +32,7 @@ description: >-
   routes/validation, 230 state tests and 210 HTTP/fuzz material within 725 changed lines.
 scope:
   paths:
+    - "crates/betterlite-server-base/src/caller_identity/tests.rs"
     - crates/betterlite-server-management/src/ui_settings_routes.rs
     - crates/betterlite-server-management/src/ui_settings_routes/**
     - crates/betterlite-server-management/fuzz/Cargo.toml
