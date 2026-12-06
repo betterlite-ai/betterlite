@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use betterlite_auth::auth_identity::records::{
@@ -98,9 +98,7 @@ async fn reply(caller: Option<AuthContext>, body: &str) -> (StatusCode, Bytes) {
     )
     .await;
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, bytes)
 }
 
@@ -158,7 +156,7 @@ async fn an_unknown_status_names_the_record_field() {
 
 #[tokio::test]
 async fn a_batch_over_the_cap_is_rejected() {
-    let records: Vec<String> = (0..1001)
+    let records: Vec<String> = (0..1001_i32)
         .map(|index| {
             format!(
                 r#"{{"status":"success","standard_logging_payload":{{"id":"record-{index}"}}}}"#

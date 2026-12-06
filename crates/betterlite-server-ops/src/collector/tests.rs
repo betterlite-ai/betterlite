@@ -1,9 +1,13 @@
 #![cfg(test)]
 
+use std::fs::read;
+use std::future::ready;
+use std::io;
 use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -12,9 +16,14 @@ use betterlite_config::collector::CollectorAddress;
 use betterlite_test_ports::reserved_port::ReservedPort;
 use rstest::rstest;
 use tempfile::tempdir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::fs::{create_dir, metadata, write};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, duplex};
+use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{Instant, sleep, timeout};
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::{MakeWriter, fmt};
 
 use super::line::{CollectorFrame, MAX_EVENT_BYTES, decode_collector_line};
 use super::server::{
@@ -89,36 +98,36 @@ fn unix_address(path: &Path) -> CollectorAddress {
 }
 
 async fn wait_for_events(handler: &RecordingHandler, count: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     while handler.events().len() < count {
         assert!(
-            tokio::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "the handler never saw {count} events"
         );
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        sleep(Duration::from_millis(2)).await;
     }
 }
 
-async fn connect_unix(path: &Path) -> tokio::net::UnixStream {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+async fn connect_unix(path: &Path) -> UnixStream {
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     loop {
-        match tokio::net::UnixStream::connect(path).await {
+        match UnixStream::connect(path).await {
             Ok(stream) => return stream,
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            Err(_) if Instant::now() < deadline => {
+                sleep(Duration::from_millis(5)).await;
             }
             Err(error) => panic!("the collector socket never accepted: {error}"),
         }
     }
 }
 
-async fn connect_tcp(host: &str, port: u16) -> tokio::net::TcpStream {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+async fn connect_tcp(host: &str, port: u16) -> TcpStream {
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     loop {
-        match tokio::net::TcpStream::connect((host, port)).await {
+        match TcpStream::connect((host, port)).await {
             Ok(stream) => return stream,
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            Err(_) if Instant::now() < deadline => {
+                sleep(Duration::from_millis(5)).await;
             }
             Err(error) => panic!("the collector port never accepted: {error}"),
         }
@@ -131,7 +140,7 @@ async fn serve_duplex(
     limit: usize,
 ) -> ((usize, usize, usize), Vec<Vec<u8>>) {
     let (core, counters) = core(handler, limit);
-    let (mut client, server) = tokio::io::duplex(1024);
+    let (mut client, server) = duplex(1024);
     let (open, _open_receiver) = watch::channel(0_usize);
     let (_half_close, half_close_receiver) = watch::channel(false);
     let mut tasks = JoinSet::new();
@@ -146,8 +155,56 @@ async fn serve_duplex(
 
 async fn yield_to_the_reader() {
     for _ in 0..16_u8 {
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).expect("utf-8 log output")
+    }
+}
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+fn capture_logs() -> (LogBuffer, DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, set_default(subscriber))
 }
 
 #[test]
@@ -203,7 +260,7 @@ async fn serves_complete_lines_in_order() {
 async fn joins_a_line_split_across_reads() {
     let handler = Arc::new(RecordingHandler::default());
     let (core, counters) = core(&handler, 64);
-    let (mut client, server) = tokio::io::duplex(64);
+    let (mut client, server) = duplex(64);
     let (open, _open_receiver) = watch::channel(0_usize);
     let (_half_close, half_close_receiver) = watch::channel(false);
     let mut tasks = JoinSet::new();
@@ -222,18 +279,38 @@ async fn joins_a_line_split_across_reads() {
 
 #[tokio::test]
 async fn discards_a_truncated_final_line() {
+    let (logs, _guard) = capture_logs();
     let handler = Arc::new(RecordingHandler::default());
     let (counts, events) = serve_duplex(b"one\npartial", &handler, 64).await;
     assert_eq!(counts, (1, 1, 0));
     assert_eq!(events, vec![b"one".to_vec()]);
+    assert!(
+        logs.text()
+            .contains("collector: discarding truncated event")
+    );
 }
 
 #[tokio::test]
 async fn closes_the_connection_after_a_line_over_the_limit() {
     let handler = Arc::new(RecordingHandler::default());
-    let (counts, events) = serve_duplex(b"ok\n123456789\nlater\n", &handler, 8).await;
-    assert_eq!(counts, (1, 1, 0));
-    assert_eq!(events, vec![b"ok".to_vec()]);
+    let (core, counters) = core(&handler, 8);
+    let (mut client, server) = duplex(1024);
+    let (open, _open_receiver) = watch::channel(0_usize);
+    let (_half_close, half_close_receiver) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(serve_connection(server, core, open, half_close_receiver));
+    client.write_all(b"ok\n123456789\n").await.unwrap();
+    let mut byte = [0_u8; 1];
+    let read = timeout(Duration::from_secs(1), client.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, 0);
+    while let Some(joined) = tasks.join_next().await {
+        joined.unwrap();
+    }
+    assert_eq!(handler.events(), vec![b"ok".to_vec()]);
+    assert_eq!(counts(&counters), (1, 1, 0));
 }
 
 #[tokio::test]
@@ -249,15 +326,18 @@ async fn keeps_reading_after_a_failed_event() {
 async fn half_close_ends_the_producer_side() {
     let handler = Arc::new(RecordingHandler::default());
     let (core, counters) = core(&handler, 64);
-    let (mut client, server) = tokio::io::duplex(1024);
+    let (mut client, server) = duplex(1024);
     let (open, _open_receiver) = watch::channel(0_usize);
     let (half_close, half_close_receiver) = watch::channel(false);
     let mut tasks = JoinSet::new();
     tasks.spawn(serve_connection(server, core, open, half_close_receiver));
     client.write_all(b"one\n").await.unwrap();
-    half_close.send(true).unwrap();
     let mut byte = [0_u8; 1];
-    let read = tokio::time::timeout(Duration::from_secs(1), client.read(&mut byte))
+    timeout(Duration::from_millis(100), client.read(&mut byte))
+        .await
+        .unwrap_err();
+    half_close.send(true).unwrap();
+    let read = timeout(Duration::from_secs(1), client.read(&mut byte))
         .await
         .unwrap()
         .unwrap();
@@ -283,7 +363,7 @@ async fn drains_a_complete_line_before_stopping() {
     tasks.spawn(async move {
         runner
             .run(&address, Duration::from_secs(1), async {
-                stop_receiver.await.unwrap_or(())
+                stop_receiver.await.unwrap_or(());
             })
             .await
     });
@@ -292,7 +372,7 @@ async fn drains_a_complete_line_before_stopping() {
     wait_for_events(&handler, 1).await;
     stop.send(()).unwrap();
     let mut byte = [0_u8; 1];
-    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte))
+    let read = timeout(Duration::from_secs(2), client.read(&mut byte))
         .await
         .unwrap()
         .unwrap();
@@ -323,7 +403,7 @@ async fn cuts_a_producer_that_stays_open_past_the_drain_timeout() {
     tasks.spawn(async move {
         runner
             .run(&address, Duration::from_millis(50), async {
-                stop_receiver.await.unwrap_or(())
+                stop_receiver.await.unwrap_or(());
             })
             .await
     });
@@ -354,15 +434,11 @@ async fn creates_missing_parent_directories() {
         .join("collector.sock");
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     let report = consumer
-        .run(
-            &unix_address(&path),
-            Duration::from_millis(10),
-            std::future::ready(()),
-        )
+        .run(&unix_address(&path), Duration::from_millis(10), ready(()))
         .await
         .unwrap();
     assert_eq!(report.received, 0);
-    let metadata = tokio::fs::metadata(&path).await.unwrap();
+    let metadata = metadata(&path).await.unwrap();
     assert!(metadata.file_type().is_socket());
 }
 
@@ -370,17 +446,13 @@ async fn creates_missing_parent_directories() {
 async fn replaces_a_stale_socket_file() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("collector.sock");
-    tokio::fs::write(&path, b"stale").await.unwrap();
+    write(&path, b"stale").await.unwrap();
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     consumer
-        .run(
-            &unix_address(&path),
-            Duration::from_millis(10),
-            std::future::ready(()),
-        )
+        .run(&unix_address(&path), Duration::from_millis(10), ready(()))
         .await
         .unwrap();
-    let metadata = tokio::fs::metadata(&path).await.unwrap();
+    let metadata = metadata(&path).await.unwrap();
     assert!(metadata.file_type().is_socket());
 }
 
@@ -388,15 +460,11 @@ async fn replaces_a_stale_socket_file() {
 async fn refuses_a_socket_path_whose_parent_is_a_file() {
     let directory = tempdir().unwrap();
     let blocker = directory.path().join("blocker");
-    tokio::fs::write(&blocker, b"not a folder").await.unwrap();
+    write(&blocker, b"not a folder").await.unwrap();
     let path = blocker.join("collector.sock");
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     let error = consumer
-        .run(
-            &unix_address(&path),
-            Duration::from_millis(10),
-            std::future::ready(()),
-        )
+        .run(&unix_address(&path), Duration::from_millis(10), ready(()))
         .await
         .unwrap_err();
     assert!(matches!(error, CollectorError::Directory { .. }));
@@ -406,14 +474,10 @@ async fn refuses_a_socket_path_whose_parent_is_a_file() {
 async fn refuses_to_unlink_a_socket_path_that_is_a_directory() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("collector.sock");
-    tokio::fs::create_dir(&path).await.unwrap();
+    create_dir(&path).await.unwrap();
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     let error = consumer
-        .run(
-            &unix_address(&path),
-            Duration::from_millis(10),
-            std::future::ready(()),
-        )
+        .run(&unix_address(&path), Duration::from_millis(10), ready(()))
         .await
         .unwrap_err();
     assert!(matches!(error, CollectorError::StaleSocket { .. }));
@@ -421,9 +485,7 @@ async fn refuses_to_unlink_a_socket_path_that_is_a_directory() {
 
 #[tokio::test]
 async fn refuses_a_tcp_port_that_is_already_taken() {
-    let taken = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let taken = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = taken.local_addr().unwrap().port();
     let address = CollectorAddress::Tcp {
         host: "127.0.0.1".to_owned(),
@@ -431,7 +493,7 @@ async fn refuses_a_tcp_port_that_is_already_taken() {
     };
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     let error = consumer
-        .run(&address, Duration::from_millis(10), std::future::ready(()))
+        .run(&address, Duration::from_millis(10), ready(()))
         .await
         .unwrap_err();
     assert!(matches!(error, CollectorError::Bind { .. }));
@@ -454,7 +516,7 @@ async fn serves_a_tcp_producer() {
     tasks.spawn(async move {
         runner
             .run(&address, Duration::from_secs(1), async {
-                stop_receiver.await.unwrap_or(())
+                stop_receiver.await.unwrap_or(());
             })
             .await
     });
@@ -463,7 +525,7 @@ async fn serves_a_tcp_producer() {
     wait_for_events(&handler, 2).await;
     stop.send(()).unwrap();
     let mut byte = [0_u8; 1];
-    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte))
+    let read = timeout(Duration::from_secs(2), client.read(&mut byte))
         .await
         .unwrap()
         .unwrap();
@@ -476,21 +538,21 @@ async fn serves_a_tcp_producer() {
 #[test]
 fn corpus_seeds_frame_at_short_limits() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/spend_ingress");
-    let exact = std::fs::read(root.join("exact_limit.bin")).unwrap();
+    let exact = read(root.join("exact_limit.bin")).unwrap();
     assert!(matches!(
         decode_collector_line(&exact, 64),
         CollectorFrame::Complete(_)
     ));
     assert_eq!(decode_collector_line(&exact, 63), CollectorFrame::OverLimit);
-    let split = std::fs::read(root.join("split_newline.bin")).unwrap();
+    let split = read(root.join("split_newline.bin")).unwrap();
     assert_eq!(decode_collector_line(&split, 64), CollectorFrame::Split);
-    let long = std::fs::read(root.join("over_limit.bin")).unwrap();
+    let long = read(root.join("over_limit.bin")).unwrap();
     assert_eq!(decode_collector_line(&long, 8), CollectorFrame::OverLimit);
 }
 
 #[rstest]
 fn replays_the_spend_ingress_corpus(#[files("fuzz/corpus/spend_ingress/*")] path: PathBuf) {
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = read(&path).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     let line = match decode_collector_line(&bytes, MAX_EVENT_BYTES) {
         CollectorFrame::Complete(line) => line,

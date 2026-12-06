@@ -1,15 +1,19 @@
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::collector::CollectorAddress;
+use futures_util::future::{Either, select};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, split};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::bind::{AcceptedStream, bind};
 use super::line::{CollectorFrame, MAX_EVENT_BYTES, decode_collector_line};
@@ -99,18 +103,16 @@ impl SpendEventConsumer {
         let mut connections = JoinSet::new();
         {
             let listener = bind(address).await?;
-            let mut shutdown = std::pin::pin!(stop);
+            let mut shutdown = pin!(stop);
             loop {
-                tokio::select! {
-                    accepted = listener.accept() => {
-                        match accepted {
-                            Ok(accepted) => self.spawn_accepted(accepted, &mut connections),
-                            Err(error) => {
-                                tracing::warn!(%error, "collector: accepting a producer failed");
-                            }
+                match select(pin!(listener.accept()), shutdown.as_mut()).await {
+                    Either::Left((accepted, _shutdown)) => match accepted {
+                        Ok(connection) => self.spawn_accepted(connection, &mut connections),
+                        Err(error) => {
+                            tracing::warn!(%error, "collector: accepting a producer failed");
                         }
-                    }
-                    () = &mut shutdown => break,
+                    },
+                    Either::Right(((), _accept)) => break,
                 }
             }
         }
@@ -151,13 +153,13 @@ impl SpendEventConsumer {
         }
     }
 
-    async fn drain(&self, timeout: Duration) -> usize {
+    async fn drain(&self, drain_timeout: Duration) -> usize {
         if self.half_close.send(true).is_err() {
             tracing::debug!("collector: no producer connection to half-close");
         }
         let mut open = self.open.subscribe();
         let wait = open.wait_for(|count| *count == 0);
-        if tokio::time::timeout(timeout, wait).await.is_err() {
+        if timeout(drain_timeout, wait).await.is_err() {
             tracing::debug!("collector: the drain timeout ended with producers still connected");
         }
         *self.open.borrow()
@@ -173,39 +175,41 @@ pub(super) async fn serve_connection<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     open.send_modify(|count| *count = count.saturating_add(1));
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (mut reader, mut writer) = split(stream);
     let mut buffer: Vec<u8> = Vec::new();
     let mut closed = false;
     loop {
-        tokio::select! {
-            changed = half_close.changed(), if !closed => {
-                closed = true;
-                if changed.is_ok() && writer.shutdown().await.is_err() {
-                    tracing::debug!("collector: the producer was gone before the half-close");
+        let read = {
+            let mut changed = pin!(half_close.changed());
+            let mut read = pin!(reader.read_buf(&mut buffer));
+            poll_fn(|context| {
+                if !closed && changed.as_mut().poll(context).is_ready() {
+                    closed = true;
+                    return Poll::Ready(None);
                 }
+                read.as_mut().poll(context).map(Some)
+            })
+            .await
+        };
+        let Some(outcome) = read else {
+            if writer.shutdown().await.is_err() {
+                tracing::debug!("collector: the producer was gone before the half-close");
             }
-            read = reader.read_buf(&mut buffer) => {
-                match read {
-                    Ok(0) => {
-                        if !buffer.is_empty() {
-                            tracing::error!(
-                                bytes = buffer.len(),
-                                "collector: discarding truncated spend event"
-                            );
-                        }
-                        break;
-                    }
-                    Ok(_) => {
-                        if !consume_lines(&mut buffer, &core).await {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "collector: producer connection ended abnormally");
-                        break;
-                    }
-                }
+            continue;
+        };
+        if let Err(error) = &outcome {
+            tracing::warn!(%error, "collector: producer connection ended abnormally");
+            break;
+        }
+        let Ok(bytes) = outcome else { continue };
+        if bytes == 0 {
+            if !buffer.is_empty() {
+                tracing::error!(len = buffer.len(), "collector: discarding truncated event");
             }
+            break;
+        }
+        if !consume_lines(&mut buffer, &core).await {
+            break;
         }
     }
     open.send_modify(|count| *count = count.saturating_sub(1));
@@ -217,7 +221,7 @@ async fn consume_lines(buffer: &mut Vec<u8>, core: &ConsumerCore) -> bool {
         match decode_collector_line(buffer, core.limit) {
             CollectorFrame::Complete(line) => {
                 let event = line.to_vec();
-                buffer.drain(..event.len() + 1);
+                buffer.drain(..=event.len());
                 core.counters.received.fetch_add(1, Ordering::Relaxed);
                 match core.handler.handle(event).await {
                     Ok(()) => {

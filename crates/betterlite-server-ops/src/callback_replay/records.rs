@@ -10,7 +10,7 @@ pub enum CallbackLogStatus {
     Failure,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackLogRecord {
     pub status: CallbackLogStatus,
     pub standard_logging_payload: IndexMap<String, Json>,
@@ -46,12 +46,11 @@ impl CallbackLogsError {
             Self::MissingRecords => "missing",
             Self::RecordsShape => "list_type",
             Self::TooMany { .. } => "too_long",
-            Self::Field { kind, .. } => *kind,
+            Self::Field { kind, .. } => kind,
         }
     }
 }
 
-#[must_use]
 pub fn decode_callback_logs(body: &[u8]) -> Result<Vec<CallbackLogRecord>, CallbackLogsError> {
     let document: Json = serde_json::from_slice(body).map_err(|_source| CallbackLogsError::Json)?;
     let Json::Object(root) = document else {

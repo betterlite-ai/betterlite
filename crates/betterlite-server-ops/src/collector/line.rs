@@ -14,7 +14,9 @@ pub enum CollectorFrame<'input> {
 #[must_use]
 pub fn decode_collector_line(input: &[u8], limit: usize) -> CollectorFrame<'_> {
     match input.iter().position(|byte| *byte == b'\n') {
-        Some(position) if position <= limit => CollectorFrame::Complete(&input[..position]),
+        Some(position) if position <= limit => {
+            CollectorFrame::Complete(input.get(..position).unwrap_or_default())
+        }
         Some(_) => CollectorFrame::OverLimit,
         None if input.len() > limit => CollectorFrame::OverLimit,
         None => CollectorFrame::Split,

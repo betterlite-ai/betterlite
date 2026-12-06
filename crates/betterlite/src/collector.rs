@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use betterlite_server_ops::collector::server::{
     CollectorError, CollectorReport, SpendEventConsumer, SpendEventError, SpendEventHandler,
 };
 use clap::{CommandFactory as _, ErrorKind, Parser, Subcommand};
+use futures_util::future::select;
 use secrecy::SecretString;
 use thiserror::Error;
 use tracing::LevelFilter;
@@ -218,7 +220,6 @@ pub struct CollectorBootstrap {
 }
 
 impl CollectorBootstrap {
-    #[must_use]
     pub fn load(
         environment: &BTreeMap<String, String>,
         address_override: Option<&str>,
@@ -253,10 +254,7 @@ pub async fn stop_signal() -> io::Result<()> {
     {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
+        let _signal = select(pin!(terminate.recv()), pin!(interrupt.recv())).await;
         Ok(())
     }
     #[cfg(not(unix))]

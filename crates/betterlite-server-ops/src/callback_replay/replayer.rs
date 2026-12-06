@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use betterlite_logging::logging_failure::callbacks::FailureCallbacks;
 use betterlite_logging::logging_failure::{FailureCall, FailureRecord, FailureReport};
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_logging::payload::lifecycle::LoggingLifecycle;
 use betterlite_logging::registry::CallbackRegistry;
@@ -40,7 +40,7 @@ pub enum ReplayError {
     #[error(transparent)]
     Plan(#[from] ReplayTimeError),
     #[error("the logging state could not be built: {0}")]
-    LoggingState(#[source] betterlite_logging::logging_state::LoggingStateError),
+    LoggingState(#[source] LoggingStateError),
     #[error("the replay target failed")]
     Target,
 }
@@ -65,7 +65,7 @@ pub async fn replay_batch(
             Err(error) => Err(ReplayError::Plan(error)),
         };
         match replayed {
-            Ok(()) => processed += 1,
+            Ok(()) => processed = processed.saturating_add(1),
             Err(error) => {
                 tracing::error!(index, %error, "CallbackLogsReplayer: failed to replay record");
                 failures.push(CallbackLogFailure {
@@ -91,7 +91,7 @@ pub struct CallbackReplayer {
 
 impl CallbackReplayer {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         lifecycle: Arc<LoggingLifecycle>,
         registry: Arc<CallbackRegistry>,
         redactor: Arc<Redactor>,

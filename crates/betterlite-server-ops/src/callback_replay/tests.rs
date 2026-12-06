@@ -83,7 +83,7 @@ fn at(seconds: i64) -> DateTime<FixedOffset> {
 fn counting_clock(start: i64) -> impl FnMut() -> DateTime<FixedOffset> {
     let mut next = start;
     move || {
-        next += 1;
+        next = next.saturating_add(1);
         at(next)
     }
 }
@@ -252,14 +252,14 @@ fn reports_cpython_timestamp_errors() {
     );
     assert_eq!(
         epoch_to_datetime(253_402_300_800.0).unwrap_err(),
-        ReplayTimeError::Year { year: 10_000 }
+        ReplayTimeError::Year { year: 10_000_i32 }
     );
     assert_eq!(
         epoch_to_datetime(-62_135_596_801.0).unwrap_err(),
-        ReplayTimeError::Year { year: 0 }
+        ReplayTimeError::Year { year: 0_i32 }
     );
     assert_eq!(
-        ReplayTimeError::Year { year: 10_000 }.to_string(),
+        ReplayTimeError::Year { year: 10_000_i32 }.to_string(),
         "year 10000 is out of range"
     );
 }
@@ -289,7 +289,7 @@ fn typed_datetimes_are_kept_and_other_values_read_the_clock() {
             clock()
         }
     };
-    let resolved = resolve_time(&ReplayTime::Typed(typed.clone()), &mut clock).unwrap();
+    let resolved = resolve_time(&ReplayTime::Typed(typed), &mut clock).unwrap();
     assert_eq!(resolved, typed);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     let from_clock = resolve_time(&ReplayTime::Other, &mut clock).unwrap();
@@ -310,7 +310,7 @@ fn defaults_the_model_call_type_and_call_id() {
     assert_eq!(plan.init.stream, Some(false));
     assert_eq!(plan.init.function_id, "");
     assert_eq!(plan.init.messages, Some(Messages::Values(Vec::new())));
-    assert!(Uuid::parse_str(&plan.init.litellm_call_id).is_ok());
+    Uuid::parse_str(&plan.init.litellm_call_id).unwrap();
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn prefers_litellm_call_id_then_id_then_a_fresh_uuid() {
         .unwrap()
         .init
         .litellm_call_id;
-    assert!(Uuid::parse_str(&generated).is_ok());
+    Uuid::parse_str(&generated).unwrap();
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn an_unrepresentable_start_time_fails_the_plan() {
     let Err(error) = plan_replay(&record, &mut clock) else {
         panic!("the start time must be out of range");
     };
-    assert_eq!(error, ReplayTimeError::Year { year: 10_000 });
+    assert_eq!(error, ReplayTimeError::Year { year: 10_000_i32 });
     assert_eq!(error.to_string(), "year 10000 is out of range");
 }
 
@@ -478,40 +478,21 @@ fn maps_the_key_hash_into_both_metadata_names() {
         panic!("metadata must be an object");
     };
     assert_eq!(metadata.len(), 8);
-    assert_eq!(
-        metadata.get("user_api_key"),
-        Some(&Json::Text("hash".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_hash"),
-        Some(&Json::Text("hash".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_alias"),
-        Some(&Json::Text("alias".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_user_id"),
-        Some(&Json::Text("user".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_team_id"),
-        Some(&Json::Text("team".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_org_id"),
-        Some(&Json::Text("org".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("user_api_key_end_user_id"),
-        Some(&Json::Text("end".to_owned()))
-    );
+    for (key, value) in [
+        ("user_api_key", "hash"),
+        ("user_api_key_hash", "hash"),
+        ("user_api_key_alias", "alias"),
+        ("user_api_key_user_id", "user"),
+        ("user_api_key_team_id", "team"),
+        ("user_api_key_org_id", "org"),
+        ("user_api_key_end_user_id", "end"),
+    ] {
+        assert_eq!(metadata.get(key), Some(&Json::Text(value.to_owned())));
+    }
+    let spend_logs = IndexMap::from([("run".to_owned(), Json::Text("r1".to_owned()))]);
     assert_eq!(
         metadata.get("spend_logs_metadata"),
-        Some(&Json::Object(IndexMap::from([(
-            "run".to_owned(),
-            Json::Text("r1".to_owned()),
-        )])))
+        Some(&Json::Object(spend_logs))
     );
 }
 
@@ -650,7 +631,7 @@ impl ReplayTarget for RecordingTarget {
         let index = {
             let mut seen = self.seen.lock().unwrap();
             let index = seen.len();
-            seen.push(plan.init.litellm_call_id.clone());
+            seen.push(plan.init.litellm_call_id);
             index
         };
         if self.failing.lock().unwrap().contains(&index) {
@@ -736,7 +717,7 @@ struct RecordingFailureLogger {
 
 #[async_trait]
 impl CallbackLogger for RecordingFailureLogger {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "recording_failure"
     }
 
@@ -828,9 +809,12 @@ async fn replays_success_and_failure_through_the_logging_lifecycle() {
         .replay(plan_replay(&failure, &mut clock).unwrap())
         .await
         .unwrap();
-    let delivered = logger.payloads.lock().unwrap();
-    assert_eq!(delivered.len(), 1);
-    let information = delivered[0].error_information.as_ref().unwrap();
+    let payload = {
+        let delivered = logger.payloads.lock().unwrap();
+        assert_eq!(delivered.len(), 1);
+        Arc::clone(&delivered[0])
+    };
+    let information = payload.error_information.as_ref().unwrap();
     assert_eq!(information.error_class, Some(Some("Exception".to_owned())));
     assert_eq!(
         information.error_message,

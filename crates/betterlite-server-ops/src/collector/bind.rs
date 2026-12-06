@@ -2,6 +2,7 @@ use std::io;
 use std::path::Path;
 
 use betterlite_config::collector::CollectorAddress;
+use tokio::fs::{create_dir_all, remove_file};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 
 use super::server::CollectorError;
@@ -38,14 +39,14 @@ pub(super) async fn bind(address: &CollectorAddress) -> Result<Listener, Collect
             if let Some(parent) = Path::new(path).parent()
                 && !parent.as_os_str().is_empty()
             {
-                tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                    CollectorError::Directory {
+                create_dir_all(parent)
+                    .await
+                    .map_err(|source| CollectorError::Directory {
                         path: path.clone(),
                         source,
-                    }
-                })?;
+                    })?;
             }
-            if let Err(source) = tokio::fs::remove_file(path).await
+            if let Err(source) = remove_file(path).await
                 && source.kind() != io::ErrorKind::NotFound
             {
                 return Err(CollectorError::StaleSocket {

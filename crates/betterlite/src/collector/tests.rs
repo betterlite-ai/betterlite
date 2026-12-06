@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs::write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +20,7 @@ use tempfile::TempDir;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
+use tokio::time::timeout;
 use tracing::LevelFilter;
 
 use super::{
@@ -436,7 +438,7 @@ async fn a_startup_failure_prevents_the_listener_binding() {
 async fn the_shutdown_runs_when_the_listener_cannot_bind() {
     let directory = TempDir::new().unwrap();
     let blocker = directory.path().join("blocked");
-    std::fs::write(&blocker, b"x").unwrap();
+    write(&blocker, b"x").unwrap();
     let address = format!("unix://{}/socket", blocker.display());
     let bootstrap = bootstrap_for(&[], &address);
     let (mut lifecycle, recorder) = recorder(false, false);
@@ -517,6 +519,6 @@ async fn the_pending_handler_fails_every_event() {
 
 #[tokio::test]
 async fn the_stop_signal_waits_until_a_signal_arrives() {
-    let pending = tokio::time::timeout(Duration::from_millis(50), stop_signal()).await;
+    let pending = timeout(Duration::from_millis(50), stop_signal()).await;
     pending.expect_err("no stop signal was sent");
 }

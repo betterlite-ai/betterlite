@@ -15,7 +15,7 @@ use super::records::{CallbackLogRecord, CallbackLogStatus};
 pub const DEFAULT_CALL_TYPE: &str = "acompletion";
 pub const REPLAYED_FAILURE: &str = "replayed failure";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayOutcome {
     Success { response: Json },
     Failure { error_text: String },
@@ -132,7 +132,7 @@ pub fn resolve_time(
 ) -> Result<DateTime<FixedOffset>, ReplayTimeError> {
     match value {
         ReplayTime::Seconds(seconds) => epoch_to_datetime(*seconds),
-        ReplayTime::Typed(datetime) => Ok(datetime.clone()),
+        ReplayTime::Typed(datetime) => Ok(*datetime),
         ReplayTime::Other => Ok(clock()),
     }
 }
@@ -143,15 +143,13 @@ pub fn epoch_to_datetime(seconds: f64) -> Result<DateTime<FixedOffset>, ReplayTi
         return Err(ReplayTimeError::NotANumber);
     }
     let whole = seconds.trunc().to_i64().ok_or(ReplayTimeError::Timestamp)?;
-    let micros = (seconds.fract() * 1_000_000.0_f64)
-        .round()
-        .to_i64()
-        .ok_or(ReplayTimeError::Timestamp)?;
+    let fraction = seconds.fract().mul_add(1_000_000.0_f64, 0.0_f64).round();
+    let micros = fraction.to_i64().ok_or(ReplayTimeError::Timestamp)?;
     let base = DateTime::from_timestamp(whole, 0).ok_or(ReplayTimeError::Timestamp)?;
     let instant = base
         .checked_add_signed(ChronoDuration::microseconds(micros))
         .ok_or(ReplayTimeError::Timestamp)?;
-    if !(1..=9999).contains(&instant.year()) {
+    if !(1_i32..=9_999_i32).contains(&instant.year()) {
         return Err(ReplayTimeError::Year {
             year: instant.year(),
         });
@@ -236,7 +234,7 @@ fn response_object(payload: &IndexMap<String, Json>) -> Json {
     for key in ["prompt_tokens", "completion_tokens", "total_tokens"] {
         usage.insert(
             key.to_owned(),
-            payload.get(key).cloned().unwrap_or(zero.clone()),
+            payload.get(key).cloned().unwrap_or_else(|| zero.clone()),
         );
     }
     let mut response = IndexMap::new();
