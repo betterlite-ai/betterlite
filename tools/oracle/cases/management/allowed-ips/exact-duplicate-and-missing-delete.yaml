@@ -1,0 +1,68 @@
+kind: helper
+name: allowed-ips-exact-duplicate-and-missing-delete
+call:
+  b1658:
+    operation: add
+    body: '{"ip":"10.0.0.1"}'
+    general_settings:
+      allowed_ips: ["10.0.0.1"]
+    database_row: null
+    config: {}
+    database_connected: true
+    store_model_in_db: true
+    user_id: user-1
+calls:
+  - b1658:
+      operation: add
+      body: '{"ip":"10.0.0.1"}'
+      general_settings: {}
+      database_row:
+        allowed_ips: ["10.0.0.1"]
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: add
+      body: '{"ip":"10.0.0.10"}'
+      general_settings:
+        allowed_ips: ["10.0.0.1"]
+      database_row: null
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: add
+      body: '{"ip":"010.0.0.1"}'
+      general_settings:
+        allowed_ips: ["10.0.0.1"]
+      database_row: null
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: delete
+      body: '{"ip":"10.0.0.10"}'
+      general_settings:
+        allowed_ips: ["10.0.0.1"]
+      database_row: null
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: delete
+      body: '{"ip":"10.0.0.1"}'
+      general_settings:
+        allowed_ips: ["10.0.0.1"]
+      database_row: null
+      config:
+        general_settings:
+          allowed_ips: ["10.0.0.1"]
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+env: {}
+compare: {ignore: []}
