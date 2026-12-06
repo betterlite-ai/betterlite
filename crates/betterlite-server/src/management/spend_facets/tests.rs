@@ -19,6 +19,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::{empty_config, state_for};
 use crate::team_access::caller::TeamCaller;
 
 use super::query::{self, Column, Window};
@@ -647,6 +648,22 @@ async fn end_users_route_uses_the_end_user_column() {
     assert!(response.links.self_link.starts_with(END_USERS_PATH));
     let seen = store.seen.lock().expect("the store lock");
     assert_eq!(seen[0].column, Column::EndUser);
+}
+
+#[tokio::test]
+async fn routes_composes_the_facet_router_from_the_server_state() {
+    let state = state_for(&empty_config());
+    let response = super::routes(&state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(users_uri(""))
+                .body(Body::empty())
+                .expect("the request builds"),
+        )
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
