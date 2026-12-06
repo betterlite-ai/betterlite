@@ -21,6 +21,7 @@ use crate::sections::custom_dimensions::LoadError;
 use crate::types::{Config, GeneralSettings, LiteLlmSettings, Loaded, ProxyTrust, RouterSettings};
 mod deployment;
 pub mod startup;
+mod tests;
 use deployment::convert_deployment;
 pub trait EnvironmentLookup: Send + Sync {
     fn lookup(&self, name: &str) -> Option<String>;
