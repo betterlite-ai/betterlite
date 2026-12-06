@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_reporting::safe_proxy_config::ConfigObject;
 use betterlite_secrets::secret_codec::CipherSettings;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -17,8 +18,23 @@ pub struct Config {
     pub router_settings: Box<RouterSettings>,
     pub litellm_settings: LiteLlmSettings,
     pub environment_variables: BTreeMap<String, Option<SecretString>>,
+    // the loaded document's top-level map and general_settings as plain data, for the bug report snapshot
+    pub document: Box<LoadedDocument>,
     // boxed: futures holding a loaded Config would otherwise carry all of Sections and cross clippy's 16384-byte large_futures limit
     pub sections: Box<Sections>,
+}
+
+#[derive(Clone, Default)]
+pub struct LoadedDocument {
+    pub values: ConfigObject,
+    pub general_settings: ConfigObject,
+}
+
+// the document feeds the bug report, so printing it would put every loaded key into the shared config debug snapshots
+impl fmt::Debug for LoadedDocument {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LoadedDocument")
+    }
 }
 
 #[derive(Debug, Clone)]
