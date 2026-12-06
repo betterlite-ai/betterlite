@@ -1,0 +1,223 @@
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_models::model_registration::JsonObject;
+use serde::Serialize;
+
+use super::deps::{KeyCache, KeyDeleteState};
+use super::failure::{DeleteFailure, error_response};
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::{AuthenticationFailure, authentication_error};
+use crate::key_archive::clock::SystemArchiveClock;
+use crate::management_effects::data::ManagementData;
+use crate::management_effects::wrapper::{
+    ManagementCall, ManagementDeps, ManagementFailure, NoEffects, SystemClock,
+    default_management_auth, management_endpoint_wrapper,
+};
+use crate::management_payload::otel_span::ManagementSpanDeps;
+use crate::proxy_request_contracts::key::KeyRequest;
+
+use betterlite_server_management::key_delete::caller::DeleteCaller;
+use betterlite_server_management::key_delete::error::KeyDeleteError;
+use betterlite_server_management::key_delete::postgres::{
+    AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
+};
+use betterlite_server_management::key_delete::service::KeyDeleteService;
+
+const KEY_DELETE_PATH: &str = "/key/delete";
+const FUNCTION_NAME: &str = "delete_key_fn";
+const CHANGED_BY_HEADER: &str = "litellm-changed-by";
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn mount(state: Arc<KeyDeleteState>) -> Router {
+    Router::new()
+        .route(KEY_DELETE_PATH, post(delete))
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+struct DeleteKeysBody {
+    deleted_keys: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ValidationBody {
+    detail: String,
+}
+
+// the request as the handler needs it: the auth middleware's context and the validated body
+struct Incoming {
+    method: Method,
+    path: String,
+    headers: HeaderMap,
+    source_key: Option<UserAPIKeyAuth>,
+    request: KeyRequest,
+}
+
+async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>) -> Response {
+    let incoming = match read_request(request).await {
+        Ok(incoming) => incoming,
+        Err(response) => return response,
+    };
+    let Ok(auth) = default_management_auth(incoming.source_key.as_ref()) else {
+        return authentication_error(&AuthenticationFailure::Invalid);
+    };
+    let caller = match DeleteCaller::from_auth(&auth) {
+        Ok(caller) => caller,
+        Err(error) => {
+            let failure = DeleteFailure::internal(&error, &state.notices);
+            let headers = &incoming.headers;
+            return error_response(&state, &incoming.method, &incoming.path, headers, failure);
+        }
+    };
+    let changed_by = incoming
+        .headers
+        .get(CHANGED_BY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    invoke(&state, &incoming, &auth, &caller, changed_by.as_deref()).await
+}
+
+async fn read_request(request: Request<Body>) -> Result<Incoming, Response> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let headers = request.headers().clone();
+    let context = request.extensions().get::<AuthContext>().cloned();
+    let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(error) => return Err(unprocessable(&error.to_string())),
+    };
+    let request = match decode(&body) {
+        Ok(request) => request,
+        Err(message) => return Err(unprocessable(&message)),
+    };
+    let Some(context) = context else {
+        return Err(authentication_error(&AuthenticationFailure::Missing));
+    };
+    Ok(Incoming {
+        method,
+        path,
+        headers,
+        source_key: context.principal.source_key.0,
+        request,
+    })
+}
+
+async fn invoke(
+    state: &Arc<KeyDeleteState>,
+    incoming: &Incoming,
+    auth: &UserAPIKeyAuth,
+    caller: &DeleteCaller,
+    changed_by: Option<&str>,
+) -> Response {
+    let cached_keys = incoming.request.keys.clone().unwrap_or_default();
+    let data = (!cached_keys.is_empty()).then_some(ManagementData::DeleteKeys(&cached_keys));
+    let body_settings = RequestBodySettings::default();
+    let limits = ApiLimits::default();
+    let call = ManagementCall {
+        function_name: FUNCTION_NAME,
+        request_kwargs: JsonObject::new(),
+        data: data.as_ref(),
+        user_api_key_dict: incoming.source_key.as_ref(),
+        parent_otel_span: None,
+        http_request: None,
+    };
+    let deps = management_deps(state.cache.as_ref(), auth, &body_settings, &limits);
+    let handler = async move {
+        run_delete(state, &incoming.request, caller, changed_by)
+            .await
+            .map_err(|error| {
+                let failure = DeleteFailure::from_key_delete(error, &state.notices);
+                ManagementFailure {
+                    exception: failure.facts(),
+                    error: failure,
+                }
+            })
+    };
+    let wrapped = management_endpoint_wrapper(call, deps, handler);
+    match wrapped.await {
+        Ok(body) => Json(body).into_response(),
+        Err(failure) => {
+            let headers = &incoming.headers;
+            error_response(state, &incoming.method, &incoming.path, headers, failure)
+        }
+    }
+}
+
+fn management_deps<'deps>(
+    cache: &'deps KeyCache,
+    auth: &'deps UserAPIKeyAuth,
+    body_settings: &'deps RequestBodySettings,
+    limits: &'deps ApiLimits,
+) -> ManagementDeps<'deps, NoEffects, NoEffects, KeyCache> {
+    ManagementDeps {
+        alert: Option::<&NoEffects>::None,
+        span: ManagementSpanDeps {
+            transport: Option::<&NoEffects>::None,
+            otel_v2_enabled: false,
+            body_settings,
+            limits,
+        },
+        cache,
+        default_auth: auth,
+        clock: Arc::new(SystemClock),
+    }
+}
+
+fn decode(body: &[u8]) -> Result<KeyRequest, String> {
+    let value: JsonValue = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    KeyRequest::from_value(&value).map_err(|error| error.to_string())
+}
+
+fn unprocessable(message: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(ValidationBody {
+            detail: message.to_owned(),
+        }),
+    )
+        .into_response()
+}
+
+async fn run_delete(
+    state: &KeyDeleteState,
+    request: &KeyRequest,
+    caller: &DeleteCaller,
+    changed_by: Option<&str>,
+) -> Result<DeleteKeysBody, KeyDeleteError> {
+    let (Some(store), Some(jwt)) = (state.database.as_deref(), state.jwt.as_ref()) else {
+        return Err(KeyDeleteError::NoDatabase);
+    };
+    let clock = SystemArchiveClock;
+    let tables = PostgresKeyDelete {
+        store,
+        clock: &clock,
+    };
+    let invalidation = AuthStoreInvalidation {
+        invalidation: &state.invalidation,
+    };
+    let groups = PostgresKeyGroups {
+        store,
+        availability: &state.availability,
+        cache: &state.invalidation,
+    };
+    let service = KeyDeleteService {
+        tables: &tables,
+        jwt,
+        invalidation: &invalidation,
+        groups: &groups,
+    };
+    let outcome = service.delete(request, caller, changed_by).await?;
+    Ok(DeleteKeysBody {
+        deleted_keys: outcome.echo,
+    })
+}
