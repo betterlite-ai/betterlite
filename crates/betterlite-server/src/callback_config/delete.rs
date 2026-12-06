@@ -4,11 +4,10 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_base::caller_identity::audit_identity;
 use chrono::{DateTime, FixedOffset};
-use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::audit_events::enums::{AuditAction, AuditTable};
 use crate::audit_events::identity::CallerIdentity;
@@ -46,11 +45,15 @@ pub(crate) async fn delete_callback(
         Ok(identity) => identity,
         Err(error) => return CallbackConfigError::Json(error).into_delete_response(),
     };
-    let audit_identity = match audit_caller(&identity, &context.principal) {
-        Ok(audit_identity) => audit_identity,
+    let audit_caller = match audit_identity(&context.principal) {
+        Ok(mut caller) => {
+            // the route's identity falls back to the user record when the key carries no user_id
+            caller.user_id = identity.user_id.clone();
+            caller
+        }
         Err(error) => return CallbackConfigError::Json(error).into_delete_response(),
     };
-    match remove_callback(&state, &identity, &audit_identity, &request.callback_name).await {
+    match remove_callback(&state, &identity, &audit_caller, &request.callback_name).await {
         Ok(reply) => Json(reply).into_response(),
         Err(error) => error.into_delete_response(),
     }
@@ -155,30 +158,4 @@ fn local_timestamp(moment: &DateTime<FixedOffset>) -> String {
         return local.format("%Y-%m-%dT%H:%M:%S").to_string();
     }
     local.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
-}
-
-// the caller's user_id, and the key's safe provenance hash under the name LiteLLM's audit row uses
-fn audit_caller(
-    identity: &Identity,
-    principal: &Principal,
-) -> Result<CallerIdentity, serde_json::Error> {
-    let api_key = match principal.source_key.0.as_ref() {
-        Some(key) => {
-            let view: KeyProvenance = serde_json::from_value(serde_json::to_value(key)?)?;
-            view.api_key
-        }
-        None => None,
-    };
-    Ok(CallerIdentity {
-        user_id: identity.user_id.clone(),
-        api_key,
-        metadata: None,
-        team_metadata: None,
-    })
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct KeyProvenance {
-    api_key: Option<SecretString>,
 }

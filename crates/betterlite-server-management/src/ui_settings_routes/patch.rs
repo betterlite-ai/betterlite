@@ -11,9 +11,7 @@ use betterlite_config::ui_settings::{
     UiSettingsDict,
 };
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
-use secrecy::SecretString;
-use serde::Deserialize;
+use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, audit_identity, caller_identity};
 
 use crate::ui_settings_state::cache::UI_SETTINGS_CACHE_TTL_SECONDS;
 use crate::ui_settings_state::derived::derived_ui_settings;
@@ -30,14 +28,6 @@ const ENTERPRISE_ONLY_UI_SETTINGS: [&str; 1] = ["enable_projects_ui"];
 pub struct PatchCaller {
     pub user_role: String,
     pub identity: CallerIdentity,
-}
-
-#[derive(Deserialize)]
-struct AuditKeyView {
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default, rename = "api_key")]
-    hashed_api_key: Option<String>,
 }
 
 impl PatchCaller {
@@ -182,17 +172,4 @@ fn equals_derived_bool(value: &JsonValue, expected: bool) -> bool {
             false
         }
     }
-}
-
-fn audit_identity(principal: &Principal) -> Result<CallerIdentity, serde_json::Error> {
-    let Some(key) = principal.source_key.0.as_ref() else {
-        return Ok(CallerIdentity::default());
-    };
-    let view: AuditKeyView = serde_json::from_value(serde_json::to_value(key)?)?;
-    Ok(CallerIdentity {
-        user_id: view.user_id,
-        api_key: view.hashed_api_key.map(SecretString::from),
-        metadata: None,
-        team_metadata: None,
-    })
 }
