@@ -5060,6 +5060,7 @@ dependencies = [
  "betterlite-db",
  "betterlite-models",
  "betterlite-server",
+ "betterlite-server-management",
  "chrono",
  "form_urlencoded",
  "libfuzzer-sys",
