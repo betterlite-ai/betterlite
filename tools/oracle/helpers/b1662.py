@@ -12,7 +12,7 @@ from typing import Final, Literal, Protocol, TypeAlias, TypedDict, TypeVar, over
 import litellm
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.ui_crud_endpoints import proxy_setting_endpoints
 from litellm.proxy.ui_crud_endpoints.proxy_setting_endpoints import router
@@ -30,7 +30,7 @@ ENVIRONMENT_NAMES: Final[tuple[str, str, str]] = (
     "UI_LOGO_PATH_DARK",
     "LITELLM_FAVICON_URL",
 )
-UPLOADS_TOKEN: Final = "<uploads>"
+UPLOADS_PREFIX: Final = "<uploads>"
 GENERATED_NAME: Final[re.Pattern[str]] = re.compile(r"logo_[0-9a-f]{32}")
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 JSON_OBJECT: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
@@ -39,7 +39,14 @@ NUMBER: Final[TypeAdapter[int]] = TypeAdapter(int)
 
 AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
 AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
-AuditCall: TypeAlias = Callable[..., Coroutine[None, None, None]]
+
+
+class AuditCall(Protocol):
+    def __call__(
+        self, user_api_key_dict: UserAPIKeyAuth, **kwargs: JsonValue
+    ) -> Coroutine[None, None, None]: ...
+
+
 _Default = TypeVar("_Default")
 
 
@@ -181,10 +188,7 @@ class App(FastAPI):
 
 
 def environment_snapshot() -> dict[str, str | None]:
-    return {
-        name: os.environ[name] if name in os.environ else None
-        for name in ENVIRONMENT_NAMES
-    }
+    return {name: os.environ.get(name) for name in ENVIRONMENT_NAMES}
 
 
 def apply_environment(values: dict[str, str]) -> None:
@@ -203,10 +207,10 @@ def written_size(directory: Path) -> int:
 def normalized_upload(fields: dict[str, JsonValue], directory: Path) -> Upload:
     name = GENERATED_NAME.sub("logo_<uuid>", TEXT.validate_python(fields["filename"]), count=1)
     fields["filename"] = name
-    fields["file_path"] = f"{UPLOADS_TOKEN}/{name}"
+    fields["file_path"] = f"{UPLOADS_PREFIX}/{name}"
     return {
         "filename": name,
-        "file_path": f"{UPLOADS_TOKEN}/{name}",
+        "file_path": f"{UPLOADS_PREFIX}/{name}",
         "file_size": NUMBER.validate_python(fields["file_size"]),
         "written": written_size(directory),
     }

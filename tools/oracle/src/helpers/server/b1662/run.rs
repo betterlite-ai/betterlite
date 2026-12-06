@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
@@ -43,7 +43,8 @@ async fn call(input: &Input) -> HelperResult {
     let temp = tempfile::tempdir()?;
     let storage = Arc::new(Storage {
         enabled: input.store_model_in_db,
-        ..Storage::default()
+        saved: Mutex::new(Vec::new()),
+        environment_saves: Mutex::new(Vec::new()),
     });
     let audit = Arc::new(Audit::default());
     let overlay = Arc::new(Overlay {
