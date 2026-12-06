@@ -113,6 +113,6 @@ fn settings_and_once_flags_come_from_the_config() {
         run_common_checks: false,
     };
     assert!(slot.flags.warn_once_if_common_skipped(common).is_none());
-    let (quiet, _auth) = slots("");
+    let (quiet, _quiet_auth) = slots("");
     assert!(quiet.flags.warn_once_if_common_skipped(common).is_some());
 }
