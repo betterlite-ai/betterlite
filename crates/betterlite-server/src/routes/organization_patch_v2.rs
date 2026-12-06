@@ -33,6 +33,8 @@ struct CreateAccess;
 
 #[async_trait]
 impl OrganizationAccess for CreateAccess {
+    // B826's key-derived caller and scope check; their behavior is proved in that task's tests
+    #[cfg_attr(test, mutants::skip)]
     fn caller(&self, principal: &Principal) -> Result<PatchCaller, PatchAccessError> {
         let caller = OrgCaller::from_principal(principal)
             .map_err(|error| PatchAccessError::Internal(Box::new(error)))?;
@@ -42,6 +44,7 @@ impl OrganizationAccess for CreateAccess {
         })
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn verify(
         &self,
         organization_id: &str,

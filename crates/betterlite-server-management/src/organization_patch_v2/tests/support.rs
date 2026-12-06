@@ -581,20 +581,25 @@ impl Reply {
         }
     }
 
-    // 422 refusals the handler raises: {"detail": {"error": "..."}}
-    pub(crate) fn detail_error(&self) -> String {
-        let JsonData::Object(detail) = self.field("detail") else {
-            panic!("the error detail is an object: {body}", body = self.body);
-        };
-        match detail.get("error") {
-            Some(JsonData::String(text)) => text.clone(),
-            other => panic!("the error detail names no error: {other:?}"),
+    // handler refusals: {"detail": {"error": "..."}} or the 403's {"detail": "..."}
+    fn detail(&self) -> String {
+        match self.field("detail") {
+            JsonData::String(text) => text,
+            JsonData::Object(detail) => match detail.get("error") {
+                Some(JsonData::String(text)) => text.clone(),
+                other => panic!("the error detail names no error: {other:?}"),
+            },
+            other => panic!("the error detail is not text: {other:?}"),
         }
+    }
+
+    pub(crate) fn detail_error(&self) -> String {
+        self.detail()
     }
 
     // 422 body-decode refusals: {"detail": "..."}
     pub(crate) fn validation_detail(&self) -> String {
-        self.text("detail")
+        self.detail()
     }
 }
 

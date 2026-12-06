@@ -7,7 +7,7 @@ use rstest::rstest;
 use crate::organization_patch_v2::error::NO_ACCESS_DETAIL;
 use crate::organization_patch_v2::store::PostgresPatchWrites;
 
-use super::support::{ACTOR_MISSING, Calls, TestApp, assert_refused, caller};
+use super::support::{ACTOR_MISSING, Calls, TestApp, assert_refused, caller, json};
 
 const INVALID_DURATION: &str =
     "invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'";
@@ -16,7 +16,7 @@ const EMPTY_PERMISSION: &str = "object_permission cannot be an empty object; sen
 #[tokio::test]
 async fn v2_schema_unknown_fields() {
     let access = Calls::denying("editor");
-    let app = TestApp::without_database(access.clone());
+    let app = TestApp::with_unwired_store(access.clone());
     for body in [
         r#"{"budget_id":"x"}"#,
         r#"{"spend":1}"#,
@@ -38,7 +38,7 @@ async fn v2_schema_unknown_fields() {
 
 #[tokio::test]
 async fn v2_schema_all_known_fields_decode() {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let body = r#"{"organization_alias":"a","models":[],"metadata":{},"tpm_limit":0,"rpm_limit":0,"max_budget":0,"soft_budget":0,"max_parallel_requests":0,"model_max_budget":{},"budget_duration":"1d","object_permission":{"models":[]}}"#;
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 403, NO_ACCESS_DETAIL);
@@ -78,7 +78,7 @@ async fn v2_database_and_actor_order() {
 #[case::nulls_pass(r#"{"max_budget":null,"soft_budget":null}"#, 403, NO_ACCESS_DETAIL)]
 #[tokio::test]
 async fn v2_budget_numeric_matrix(#[case] body: &str, #[case] status: u16, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, status, message);
 }
@@ -90,7 +90,7 @@ async fn v2_budget_numeric_matrix(#[case] body: &str, #[case] status: u16, #[cas
 )]
 #[tokio::test]
 async fn v2_budget_check_order(#[case] body: &str, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, message);
 }
@@ -118,7 +118,7 @@ async fn v2_budget_check_order(#[case] body: &str, #[case] message: &str) {
 )]
 #[tokio::test]
 async fn v2_integer_limit_matrix(#[case] body: &str, #[case] status: u16, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, status, message);
 }
@@ -134,7 +134,7 @@ async fn v2_integer_limit_matrix(#[case] body: &str, #[case] status: u16, #[case
 )]
 #[tokio::test]
 async fn v2_integer_limit_order(#[case] body: &str, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, message);
 }
@@ -145,7 +145,7 @@ async fn v2_integer_limit_order(#[case] body: &str, #[case] message: &str) {
 #[case::two_months(r#"{"budget_duration":"2mo"}"#)]
 #[tokio::test]
 async fn v2_duration_error(#[case] body: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, INVALID_DURATION);
 }
@@ -155,7 +155,7 @@ async fn v2_duration_error(#[case] body: &str) {
 #[case::null(r#"{"budget_duration":null}"#)]
 #[tokio::test]
 async fn v2_duration_accepted(#[case] body: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 403, NO_ACCESS_DETAIL);
 }
@@ -171,7 +171,7 @@ async fn v2_duration_accepted(#[case] body: &str) {
 )]
 #[tokio::test]
 async fn v2_model_budget_value_error(#[case] body: &str, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, message);
 }
@@ -181,7 +181,7 @@ async fn v2_model_budget_value_error(#[case] body: &str, #[case] message: &str) 
 #[case::null(r#"{"model_max_budget":null}"#)]
 #[tokio::test]
 async fn v2_model_budget_not_validated_when_falsey(#[case] body: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 403, NO_ACCESS_DETAIL);
 }
@@ -193,7 +193,7 @@ async fn v2_model_budget_not_validated_when_falsey(#[case] body: &str) {
 )]
 #[tokio::test]
 async fn v2_numeric_before_model_budget(#[case] body: &str, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, message);
 }
@@ -225,7 +225,7 @@ async fn v2_numeric_before_model_budget(#[case] body: &str, #[case] message: &st
 #[case::permission_null(r#"{"object_permission":null}"#, 403, NO_ACCESS_DETAIL)]
 #[tokio::test]
 async fn v2_clear_token_matrix(#[case] body: &str, #[case] status: u16, #[case] message: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, status, message);
 }
@@ -236,7 +236,7 @@ async fn v2_clear_token_matrix(#[case] body: &str, #[case] status: u16, #[case] 
 #[case::false_flag_grant(r#"{"object_permission":{"mcp_tool_search_enabled":false}}"#)]
 #[tokio::test]
 async fn v2_permission_empty_vs_empty_grant(#[case] body: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 403, NO_ACCESS_DETAIL);
 }
@@ -246,7 +246,7 @@ async fn v2_permission_empty_vs_empty_grant(#[case] body: &str) {
 #[case::toolsets_null_is_empty(r#"{"object_permission":{"mcp_toolsets":null}}"#)]
 #[tokio::test]
 async fn v2_permission_null_fields_are_empty(#[case] body: &str) {
-    let app = TestApp::without_database(Calls::denying("editor"));
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
     let reply = app.patch(Some(caller("editor")), "org-1", body).await;
     assert_refused(&reply, 422, EMPTY_PERMISSION);
 }
@@ -254,7 +254,7 @@ async fn v2_permission_null_fields_are_empty(#[case] body: &str) {
 #[tokio::test]
 async fn v2_validation_before_scope() {
     let access = Calls::denying("editor");
-    let app = TestApp::without_database(access.clone());
+    let app = TestApp::with_unwired_store(access.clone());
     let reply = app
         .patch(Some(caller("editor")), "org-1", r#"{"max_budget":-1}"#)
         .await;
@@ -281,6 +281,29 @@ async fn v2_actor_before_field_validation() {
         .patch(Some(caller("editor")), "org-1", r#"{"nonsense":1}"#)
         .await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn v2_permission_prepare_failure_is_internal() {
+    let app = TestApp::start().await;
+    let db = app.db();
+    db.seed_budget("budget-1", 5.0).await;
+    db.seed_organization("org-1", "existing", None).await;
+    db.execute(r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#, &[])
+        .await;
+    let reply = app
+        .patch(
+            Some(caller("editor")),
+            "org-1",
+            r#"{"object_permission":{"mcp_servers":["s1"]}}"#,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.field("error"),
+        json(r#"{"message":"Internal server error","type":"internal_server_error"}"#)
+    );
+    app.close().await;
 }
 
 #[tokio::test]
