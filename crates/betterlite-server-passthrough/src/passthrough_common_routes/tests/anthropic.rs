@@ -15,7 +15,7 @@ struct DetailEnvelope {
     detail: String,
 }
 
-fn header(call: &RecordedCall, name: &str) -> Option<&str> {
+fn header<'call>(call: &'call RecordedCall, name: &str) -> Option<&'call str> {
     call.headers.get(name).map(String::as_str)
 }
 

@@ -278,11 +278,11 @@ pub(crate) fn harness_with_credentials(
     parts: DepsParts,
     cursor_credentials: Vec<CredentialItem>,
 ) -> Harness {
-    let handler: Arc<dyn PassThroughRoutePort> = Arc::clone(&parts.handler);
-    let gemini_handler: Arc<dyn QueryRoutePort> = Arc::clone(&parts.handler);
-    let key_auth: Arc<dyn KeyAuthPort> = Arc::clone(&parts.auth);
-    let target_url: Arc<dyn ProviderTargetUrl> = Arc::clone(&parts.targets);
-    let streaming: Arc<dyn RequestStreaming> = Arc::clone(&parts.streaming);
+    let handler: Arc<dyn PassThroughRoutePort> = Arc::<RecordingHandler>::clone(&parts.handler);
+    let gemini_handler: Arc<dyn QueryRoutePort> = Arc::<RecordingHandler>::clone(&parts.handler);
+    let key_auth: Arc<dyn KeyAuthPort> = Arc::<FakeKeyAuth>::clone(&parts.auth);
+    let target_url: Arc<dyn ProviderTargetUrl> = Arc::<FakeTargetUrl>::clone(&parts.targets);
+    let streaming: Arc<dyn RequestStreaming> = Arc::<FakeStreaming>::clone(&parts.streaming);
     let deps = Arc::new(CommonRoutesDeps {
         handler,
         gemini_handler,
