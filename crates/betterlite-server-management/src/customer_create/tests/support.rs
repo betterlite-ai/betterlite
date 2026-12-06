@@ -204,6 +204,16 @@ pub(crate) enum FailAt {
     CreateEndUser,
 }
 
+impl FailAt {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::SecondUpsert => "the second block upsert failed",
+            Self::CreateBudget => "the budget insert failed",
+            Self::CreateEndUser => "the customer insert failed",
+        }
+    }
+}
+
 pub(crate) struct FailingStore<'store> {
     pub(crate) inner: &'store dyn CustomerStore,
     pub(crate) fail_at: FailAt,
@@ -218,26 +228,28 @@ impl<'store> FailingStore<'store> {
             calls: AtomicUsize::new(0),
         }
     }
+
+    fn armed(&self, at: FailAt) -> Result<(), StoreError> {
+        if self.fail_at != at {
+            return Ok(());
+        }
+        let message = at.message().to_owned();
+        Err(StoreError::Unavailable { message })
+    }
 }
 
 #[async_trait]
 impl CustomerStore for FailingStore<'_> {
     async fn upsert_blocked(&self, user_id: &str) -> Result<LiteLLMEndUserTable, StoreError> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        if self.fail_at == FailAt::SecondUpsert && call == 2 {
-            return Err(StoreError::Unavailable {
-                message: "the second block upsert failed".to_owned(),
-            });
+        if call == 2 {
+            self.armed(FailAt::SecondUpsert)?;
         }
         self.inner.upsert_blocked(user_id).await
     }
 
     async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
-        if self.fail_at == FailAt::CreateBudget {
-            return Err(StoreError::Unavailable {
-                message: "the budget insert failed".to_owned(),
-            });
-        }
+        self.armed(FailAt::CreateBudget)?;
         self.inner.create_budget(data).await
     }
 
@@ -245,11 +257,7 @@ impl CustomerStore for FailingStore<'_> {
         &self,
         data: BTreeMap<String, JsonData>,
     ) -> Result<CustomerResponse, StoreError> {
-        if self.fail_at == FailAt::CreateEndUser {
-            return Err(StoreError::Unavailable {
-                message: "the customer insert failed".to_owned(),
-            });
-        }
+        self.armed(FailAt::CreateEndUser)?;
         self.inner.create_end_user(data).await
     }
 
