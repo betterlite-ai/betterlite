@@ -3,4 +3,7 @@ deviations:
   - what: Nonfinite or Decimal-unrepresentable adjustment amounts answer HTTP 400 with a detail string before persistence, rather than accepting a float that can later fail serialization or store invalid money.
     why: Costs and margins must remain finite checked Decimal values under the repository money rule.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L419-L460
+  - what: An adjustment PATCH whose litellm_settings is not a JSON object answers 500 with "Failed to update cost discount config: litellm_settings is not a JSON object" instead of Python's item-assignment TypeError text.
+    why: Python's message names no config field and depends on the runtime type, so betterlite names the corrupt section while keeping LiteLLM's 500 prefix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L298-L302
 kept_bugs: []
