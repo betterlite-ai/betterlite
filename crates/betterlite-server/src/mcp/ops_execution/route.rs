@@ -10,8 +10,9 @@ use betterlite_mcp::server_utils::prefixes::{
 };
 
 use crate::mcp::hook_payloads::ToolArguments;
-use crate::mcp::ops_execution::types::StandardLoggingMcpToolCall;
+use crate::mcp::ops_execution::types::{StandardLoggingMcpToolCall, tool_server_mismatch};
 use crate::mcp::ops_scoping::tools::resolve_display_name;
+use crate::mcp::transport_checks::McpHttpError;
 
 pub trait Routing {
     fn policy(&self) -> &PrefixPolicy;
@@ -106,7 +107,7 @@ pub fn resolve<R: Routing>(
     name: &str,
     allowed: &[MCPServer],
     requested_server_id: Option<&str>,
-) -> Result<Routed, crate::mcp::transport_checks::McpHttpError> {
+) -> Result<Routed, McpHttpError> {
     let policy = routing.policy();
     // B8195 owns the display-name reverse map; the sorted collision winner is its decision
     let name = resolve_display_name(name, allowed, policy);
@@ -169,7 +170,7 @@ fn resolve_owner<R: Routing>(
     split: (String, String),
     requested: Option<&MCPServer>,
     name_is_prefixed: bool,
-) -> Result<Owner, crate::mcp::transport_checks::McpHttpError> {
+) -> Result<Owner, McpHttpError> {
     let (split_tool_name, split_server_name) = split;
     if let Some(server) = requested.filter(|_requested| !name_is_prefixed) {
         return Ok((
@@ -220,18 +221,10 @@ fn prefixed_candidates<R: Routing>(
     None
 }
 
-fn mismatch(
-    tool_server: &str,
-    tool_name: &str,
-    requested: &MCPServer,
-) -> crate::mcp::transport_checks::McpHttpError {
-    crate::mcp::transport_checks::McpHttpError {
+fn mismatch(tool_server: &str, tool_name: &str, requested: &MCPServer) -> McpHttpError {
+    McpHttpError {
         status: 403,
-        detail: crate::mcp::ops_execution::types::tool_server_mismatch(
-            tool_name,
-            tool_server,
-            &requested.fields.name,
-        ),
+        detail: tool_server_mismatch(tool_name, tool_server, &requested.fields.name),
         headers: Vec::new(),
     }
 }

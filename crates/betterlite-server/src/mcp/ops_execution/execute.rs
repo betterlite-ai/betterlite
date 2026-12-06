@@ -33,6 +33,7 @@ use crate::mcp::tool_precheck::hooks::McpGuardrailHooks;
 use crate::mcp::tool_precheck::records::RequestLogger;
 use crate::mcp::tool_precheck::{PreCallCheck, PreCallHookResult, pre_call_check};
 use crate::mcp::upstream_auth::RawHeaders;
+use crate::mcp::upstream_client::resolution::identity;
 
 pub struct Operations<'deps, Route, Managed, Local, Post, Log, Warm, Store, Access> {
     pub routing: Route,
@@ -435,7 +436,7 @@ fn user_id<Access: StdError + Send + Sync + 'static>(
 ) -> Result<Option<String>, ExecutionError<Access>> {
     match auth {
         None => Ok(None),
-        Some(value) => crate::mcp::upstream_client::resolution::identity(Some(value))
+        Some(value) => identity(Some(value))
             .map(|identity| identity.user)
             .map_err(|error| ExecutionError::internal("JSONDecodeError", error.to_string())),
     }

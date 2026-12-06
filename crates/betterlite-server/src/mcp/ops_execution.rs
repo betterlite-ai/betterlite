@@ -7,4 +7,5 @@ pub mod logging;
 pub mod managed;
 pub mod route;
 pub mod types;
+pub mod virtual_dispatch;
 pub mod warm_up;
