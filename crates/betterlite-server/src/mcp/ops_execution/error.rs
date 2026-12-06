@@ -213,10 +213,10 @@ where
 fn detail_message(detail: &JsonValue) -> String {
     match detail {
         JsonValue::String(text) => text.clone(),
-        other @ JsonValue::Null
-        | other @ JsonValue::Bool(_)
-        | other @ JsonValue::Number(_)
-        | other @ JsonValue::Array(_)
-        | other @ JsonValue::Object(_) => other.to_string(),
+        other @ (JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::Array(_)
+        | JsonValue::Object(_)) => other.to_string(),
     }
 }
