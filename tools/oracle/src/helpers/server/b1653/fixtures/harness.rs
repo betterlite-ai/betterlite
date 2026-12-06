@@ -87,17 +87,18 @@ impl World {
     }
 
     pub(crate) fn state(&self) -> CoordinationRedisRoutesState {
-        let settings: Arc<dyn CoordinationSettings> = Arc::clone(&self.settings);
+        let settings: Arc<dyn CoordinationSettings> = Arc::<CaseSettings>::clone(&self.settings);
         let database = match &self.database {
             Some(database) => {
-                let rows: Arc<dyn GeneralSettingsRows> = Arc::clone(database);
+                let rows: Arc<dyn GeneralSettingsRows> = Arc::<CaseDatabase>::clone(database);
                 Some(rows)
             }
             None => None,
         };
-        let invalidation: Arc<dyn GeneralSettingsInvalidation> = Arc::clone(&self.invalidation);
-        let probe: Arc<dyn DisposableRedisFactory> = Arc::clone(&self.probe);
-        let audit: Arc<dyn CoordinationRedisAudit> = Arc::clone(&self.audit);
+        let invalidation: Arc<dyn GeneralSettingsInvalidation> =
+            Arc::<CountInvalidation>::clone(&self.invalidation);
+        let probe: Arc<dyn DisposableRedisFactory> = Arc::<CaseProbe>::clone(&self.probe);
+        let audit: Arc<dyn CoordinationRedisAudit> = Arc::<RecordingAudit>::clone(&self.audit);
         CoordinationRedisRoutesState {
             settings,
             database,

@@ -24,7 +24,7 @@ async fn the_config_param_invalidator_receives_the_general_settings_name() {
         seen: Mutex::new(Vec::new()),
     });
     let invalidation = ConfigParamInvalidation {
-        invalidator: Arc::clone(&invalidator),
+        invalidator: Arc::<RecordingInvalidator>::clone(&invalidator),
     };
     invalidation.invalidate().await.unwrap();
     assert_eq!(
