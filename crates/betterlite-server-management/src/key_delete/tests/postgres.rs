@@ -107,8 +107,7 @@ CREATE TRIGGER key_delete_fail_key BEFORE DELETE ON "LiteLLM_VerificationToken" 
 CREATE TRIGGER key_delete_require_archived BEFORE DELETE ON "LiteLLM_VerificationToken" FOR EACH ROW EXECUTE FUNCTION key_delete_require_archived();"#;
 
 const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "key_alias", "models") VALUES ($1, $2, $3, $4, ARRAY[]::TEXT[])"#;
-const INSERT_TEAM: &str =
-    r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles") VALUES ($1, $2::JSONB)"#;
+const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles") VALUES ($1, $2::TEXT::JSONB)"#;
 const LIVE_COUNT: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_VerificationToken""#;
 const LIVE_EXISTS: &str =
     r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_VerificationToken" WHERE "token" = $1)"#;
