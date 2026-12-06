@@ -128,6 +128,33 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
 }
 
 #[rstest]
+#[case::get("/auto_router/classifier/default_prompt", "GET", true)]
+#[case::post("/auto_router/classifier/default_prompt", "POST", true)]
+#[case::head("/auto_router/classifier/default_prompt", "HEAD", true)]
+#[case::trailing_slash("/auto_router/classifier/default_prompt/", "GET", false)]
+#[case::extra_segment("/auto_router/classifier/default_prompt/extra", "POST", false)]
+#[case::near_miss("/auto_router/classifier/default_prompts", "GET", false)]
+fn model_prompt_preview_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[tokio::test]
+async fn model_prompt_preview_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(
+            "/auto_router/classifier/default_prompt?context_window_size=3",
+        ))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
 #[case::slash("/a%2Fb", Some("/a/b"))]
 #[case::newline("/a%0Ab", Some("/a\nb"))]
 #[case::unicode("/%C3%A9", Some("/\u{e9}"))]
