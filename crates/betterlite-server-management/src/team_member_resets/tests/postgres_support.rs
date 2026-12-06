@@ -12,6 +12,13 @@ use tokio_util::task::TaskTracker;
 
 use crate::team_member_resets::postgres::PostgresMemberResets;
 
+// B737's team lookup selects these four columns, which the fixture's baseline team table predates
+const TEAM_COLUMNS: &str = r#"ALTER TABLE "LiteLLM_TeamTable"
+    ADD COLUMN IF NOT EXISTS "team_member_permissions" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "access_group_ids" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "policies" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "default_team_member_models" TEXT[] DEFAULT ARRAY[]::TEXT[]"#;
+
 // the failure stage table and the update trigger's body, as B860's bulk-removal tests inject them
 const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
 CREATE OR REPLACE FUNCTION test_fail_membership_update() RETURNS TRIGGER AS $$
@@ -52,7 +59,11 @@ impl Harness {
             .map(SecretString::from);
         let mut task = PostgresFixture::provision_with_statements(
             url.as_ref(),
-            vec![BASELINE.to_owned(), FAILURES.to_owned()],
+            vec![
+                BASELINE.to_owned(),
+                TEAM_COLUMNS.to_owned(),
+                FAILURES.to_owned(),
+            ],
         );
         let fixture = task.resolve().await.unwrap();
         let config: Config = fixture.options.url.expose_secret().parse().unwrap();
