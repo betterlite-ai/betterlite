@@ -54,8 +54,7 @@ struct Call<'call> {
 pub(super) async fn generate(
     State(state): State<Arc<KeyManagementState>>,
     caller: Option<Extension<AuthContext>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
+    (OriginalUri(uri), headers): (OriginalUri, HeaderMap),
     Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
