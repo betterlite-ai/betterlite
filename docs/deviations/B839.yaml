@@ -15,6 +15,9 @@ deviations:
   - what: The STORE_MODEL_IN_DB guard reads the environment variable once at startup and keeps that value.
     why: LiteLLM reads the live store_model_in_db global on every request, and also turns it on from general_settings.store_model_in_db and the general_settings database row; betterlite has no production provider for either source, so those setups get the 500 guard and a runtime flip is not observed here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10703
+  - what: A 422 body-validation detail item carries type, loc and msg and leaves out pydantic's input field, and an unknown field reports serde's value_error item instead of pydantic's extra_forbidden one.
+    why: The route decodes its body through the shared search_tool_routes::body decoder that the task description assigns to its direct dependencies, and that decoder renders FastAPI's item shape from serde's error; a missing model_groups already matches pydantic's type, loc and msg.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L169-L176
 kept_bugs:
   - what: The useful-links endpoint keeps LiteLLM's role message and logging text that name public model groups.
     why: The two endpoints share a copy-pasted guard and catch-all in the source, and a working setup that matches that message keeps matching it.
