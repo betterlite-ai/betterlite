@@ -105,7 +105,9 @@ pub(crate) async fn available_teams(
 }
 
 // The UserAPIKeyAuth projection these handlers read: the caller's user_id and user_email
-fn caller_identity(caller: Option<&Extension<AuthContext>>) -> Result<Caller, TeamStateError> {
+pub(crate) fn caller_identity(
+    caller: Option<&Extension<AuthContext>>,
+) -> Result<Caller, TeamStateError> {
     caller
         .and_then(|extension| extension.0.principal.source_key.0.as_ref())
         .map_or_else(|| Ok(Caller::default()), Caller::from_auth)

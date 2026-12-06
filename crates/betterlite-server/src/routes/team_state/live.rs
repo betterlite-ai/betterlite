@@ -4,11 +4,8 @@ use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_prefetch::permission::store::{BoundedPermissionStore, PermissionTable};
 use betterlite_auth::auth_read::table::ReadContext;
-use betterlite_auth::auth_team_lookup::lookup::{
-    TeamDatabase, TeamLookup, TeamRequest, TeamSource,
-};
+use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
-use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_auth::membership_load::MembershipLookup;
@@ -21,8 +18,6 @@ use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
 use betterlite_db::user_repository::UserRepository;
 use betterlite_server_base::team_access::access::{TEAM_OR_ORG_ADMIN, TeamAccess};
@@ -32,9 +27,9 @@ use tokio_util::task::TaskTracker;
 use crate::app::spend::cli_writer_store;
 use crate::routes::team_state::caches::Uncached;
 use crate::state::ServerState;
-use betterlite_server_management::team_state::ports::{
-    AvailableReads, BlockStore, MemberMeReads, ReadError,
-};
+use betterlite_server_management::team_state::ports::{AvailableReads, BlockStore, ReadError};
+
+mod member_me;
 
 const RECORD_SQL: &str =
     "SELECT row_to_json(team)::TEXT FROM \"LiteLLM_TeamTable\" team WHERE team.team_id = $1";
@@ -158,58 +153,6 @@ async fn read_team_text(
         return Ok(None);
     };
     row.try_get(0).map_err(ReadError::Query)
-}
-
-#[async_trait]
-impl MemberMeReads for LiveDeps {
-    fn connected(&self) -> bool {
-        self.store.is_some()
-    }
-
-    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTableCachedObj>, ReadError> {
-        let teams = self.teams.as_deref().ok_or(ReadError::Unavailable)?;
-        let object = get_team_object(
-            teams,
-            TeamRequest {
-                team_id,
-                source: TeamSource::CacheThenDatabase,
-                team_id_upsert: false,
-            },
-        )
-        .await
-        .map_err(ReadError::TeamLookup)?;
-        Ok(Some(object))
-    }
-
-    async fn membership(
-        &self,
-        user_id: &str,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, ReadError> {
-        let memberships = self.memberships.as_deref().ok_or(ReadError::Unavailable)?;
-        memberships
-            .get_team_membership(Some(user_id), Some(team_id))
-            .await
-            .map_err(ReadError::MembershipLookup)
-    }
-
-    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ReadError> {
-        let lookup = self
-            .state
-            .auth_key_validation
-            .user_lookup(&self.state, Some(&self.tasks))
-            .ok_or(ReadError::Unavailable)?;
-        lookup
-            .get_user_object(UserLookupRequest {
-                user_id: Some(user_id),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: None,
-            })
-            .await
-            .map_err(ReadError::UserLookup)
-    }
 }
 
 #[async_trait]

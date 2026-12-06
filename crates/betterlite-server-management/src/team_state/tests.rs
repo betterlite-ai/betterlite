@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -799,6 +801,17 @@ async fn available_missing_rows() {
             .collect::<Vec<_>>(),
         ["team-a"]
     );
+}
+
+#[tokio::test]
+async fn error_response_keeps_the_status_and_detail_body() {
+    let response =
+        TeamStateError::detail_error(StatusCode::BAD_REQUEST, "boom".to_owned()).into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("response body");
+    assert_eq!(&*body, br#"{"detail":{"error":"boom"}}"#);
 }
 
 // The Prisma record carries every scalar plus the two relation fields the MIT server leaves null.
