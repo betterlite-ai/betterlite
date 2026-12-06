@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use super::error::AccessGroupReadError;
-use super::protocols::records::TeamRecord;
 use super::protocols::tables::{TeamTable, TeamWhere};
 
 // B822's write precondition: one lookup on the caller's transaction, then a 400 listing every unknown id once
@@ -15,7 +14,7 @@ where
     if team_ids.is_empty() {
         return Ok(());
     }
-    let found: Vec<TeamRecord> = team_table
+    let found = team_table
         .find_many(&TeamWhere::IdIn(team_ids.to_vec()))
         .await?;
     let known: BTreeSet<&str> = found.iter().map(|team| team.team_id.as_str()).collect();

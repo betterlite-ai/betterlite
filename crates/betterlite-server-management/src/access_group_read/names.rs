@@ -39,14 +39,22 @@ pub struct DisplayNames<Store> {
     pub config_servers: BTreeMap<String, MCPServer>,
 }
 
-// Every batch hands its ids to one B1645 free function with the store and that function's own extra input
+// Every batch hands its ids to one B1645 free function with the store and, where that function takes one, its own extra field
 macro_rules! forward_batch {
-    ($method:ident, $function:ident $(, $extra:expr)?) => {
+    ($method:ident, $function:ident) => {
         async fn $method(
             &self,
             ids: &[String],
         ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-            $function(&self.store, ids $(, $extra)?).await
+            $function(&self.store, ids).await
+        }
+    };
+    ($method:ident, $function:ident, $field:ident) => {
+        async fn $method(
+            &self,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+            $function(&self.store, ids, &self.$field).await
         }
     };
 }
@@ -55,12 +63,8 @@ impl<Store> GroupDisplayNames for DisplayNames<Store>
 where
     Store: DisplayNameStore + Send + Sync,
 {
-    forward_batch!(
-        mcp_server_names,
-        mcp_server_display_names,
-        &self.config_servers
-    );
-    forward_batch!(agent_names, agent_display_names, &self.registry);
+    forward_batch!(mcp_server_names, mcp_server_display_names, config_servers);
+    forward_batch!(agent_names, agent_display_names, registry);
     forward_batch!(key_names, key_display_names);
 }
 

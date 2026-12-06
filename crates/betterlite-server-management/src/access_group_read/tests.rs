@@ -19,19 +19,19 @@ use rstest::rstest;
 
 use self::postgres_support::TestDatabase;
 use self::support::{
-    Counters, FakeDatabase, FakeNameStore, FakeTeamTable, RecordingCache, call, caller, database,
-    display_names, field, fixture, group, items, read_state, team, text_of,
+    Counters, Failure, FakeDatabase, FakeNameStore, FakeTeamTable, ReadState, RecordingCache, call,
+    caller, database, display_names, field, fixture, group, items, read_state, team, text_of,
 };
 use crate::access_group_read::cache::{cache_access_group_record, record_to_access_group_table};
 use crate::access_group_read::database::{AccessGroupReadDatabase as _, PostgresAccessGroupRead};
 use crate::access_group_read::error::AccessGroupReadError;
 use crate::access_group_read::guard::require_proxy_admin;
-use crate::access_group_read::names::DisplayNames;
+use crate::access_group_read::names::{DisplayNames, GroupDisplayNames};
 use crate::access_group_read::projection::{
     ResourceNames, attached_team_ids_by_group, record_to_response,
 };
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
-use crate::access_group_read::protocols::records::TeamRecord;
+use crate::access_group_read::protocols::records::{AccessGroupRecord, TeamRecord};
 use crate::access_group_read::protocols::tables::TeamWhere;
 use crate::access_group_read::responses::{attached_team_ids_for, responses_for};
 use crate::access_group_read::teams::require_teams_exist;
@@ -182,34 +182,30 @@ async fn missing_group(#[case] missing: &str) {
     assert_eq!(aliased, body);
 }
 
-#[tokio::test]
-async fn team_mirror_projection() {
+fn mirror_record() -> AccessGroupRecord {
     let mut stored = group("g1");
     stored.assigned_team_ids = Some(vec!["gone".to_owned(), "t2".to_owned()]);
+    stored
+}
+
+fn mirror_teams() -> Vec<TeamRecord> {
     let carried = vec!["g1".to_owned()];
-    let counters = Arc::new(Counters::default());
-    let teams = vec![
+    vec![
         team("t1", Some("Team One"), Some(&carried)),
         team("t2", None, None),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn team_mirror_projection() {
+    let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
-        groups: vec![stored],
-        teams,
-        fail_list: false,
-        fail_find: false,
-        fail_teams: false,
+        groups: vec![mirror_record()],
+        teams: mirror_teams(),
+        failure: Failure::None,
         counters: Arc::clone(&counters),
     };
-    let store = FakeNameStore {
-        mcp: BTreeMap::new(),
-        agents: BTreeMap::new(),
-        keys: BTreeMap::new(),
-        fail_mcp: false,
-        fail_agents: false,
-        fail_keys: false,
-        counters: Arc::clone(&counters),
-    };
-    let state = read_state(Some(db), store);
+    let state = read_state(Some(db), FakeNameStore::default());
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -293,18 +289,14 @@ async fn empty_projection_no_io() {
     let db = FakeDatabase {
         groups: Vec::new(),
         teams: Vec::new(),
-        fail_list: false,
-        fail_find: false,
-        fail_teams: false,
+        failure: Failure::None,
         counters: Arc::clone(&counters),
     };
     let names = display_names(FakeNameStore {
         mcp: BTreeMap::new(),
         agents: BTreeMap::new(),
         keys: BTreeMap::new(),
-        fail_mcp: false,
-        fail_agents: false,
-        fail_keys: false,
+        failure: Failure::None,
         counters: Arc::clone(&counters),
     });
     assert!(responses_for(&db, &names, &[]).await.unwrap().is_empty());
@@ -332,6 +324,17 @@ async fn attached_ids_for_queries_teams_once() {
     assert_eq!(attached.get("g1"), Some(&vec!["t1".to_owned()]));
 }
 
+// The production router's empty registry: a config agent outside the store has no name to project
+#[tokio::test]
+async fn config_agents_have_no_name_without_a_registry() {
+    let names = display_names(FakeNameStore::default());
+    let labels = names
+        .agent_names(&["config-agent".to_owned()])
+        .await
+        .expect("the empty batch answers");
+    assert!(labels.is_empty());
+}
+
 fn resource(id: &str, name: Option<&str>) -> AccessGroupResource {
     AccessGroupResource {
         id: id.to_owned(),
@@ -347,9 +350,7 @@ fn labeled_store(counters: Arc<Counters>) -> FakeNameStore {
         ]),
         agents: BTreeMap::from([("a1".to_owned(), "Agent One".to_owned())]),
         keys: BTreeMap::from([("k1".to_owned(), "Key One".to_owned())]),
-        fail_mcp: false,
-        fail_agents: false,
-        fail_keys: false,
+        failure: Failure::None,
         counters,
     }
 }
@@ -365,9 +366,7 @@ fn labeled_groups() -> (Arc<Counters>, FakeDatabase, DisplayNames<FakeNameStore>
     let db = FakeDatabase {
         groups: vec![first, second],
         teams: Vec::new(),
-        fail_list: false,
-        fail_find: false,
-        fail_teams: false,
+        failure: Failure::None,
         counters: Arc::clone(&counters),
     };
     let names = display_names(labeled_store(Arc::clone(&counters)));
@@ -460,37 +459,33 @@ async fn unknown_resource_null_label() {
     );
 }
 
-#[tokio::test]
-async fn key_hash_and_alias_projection() {
+fn key_hash_record() -> AccessGroupRecord {
     let mut record = group("g1");
     record.assigned_key_ids = Some(vec![
         "hash-a".to_owned(),
         "hash-b".to_owned(),
         "hash-a".to_owned(),
     ]);
+    record
+}
+
+fn alias_store(counters: Arc<Counters>) -> FakeNameStore {
+    FakeNameStore {
+        keys: BTreeMap::from([("hash-a".to_owned(), "alias-a".to_owned())]),
+        counters,
+        ..FakeNameStore::default()
+    }
+}
+
+#[tokio::test]
+async fn key_hash_and_alias_projection() {
     let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
-        groups: vec![record],
-        teams: Vec::new(),
-        fail_list: false,
-        fail_find: false,
-        fail_teams: false,
+        groups: vec![key_hash_record()],
         counters: Arc::clone(&counters),
+        ..FakeDatabase::default()
     };
-    let mut keys = BTreeMap::new();
-    keys.insert("hash-a".to_owned(), "alias-a".to_owned());
-    let state = read_state(
-        Some(db),
-        FakeNameStore {
-            mcp: BTreeMap::new(),
-            agents: BTreeMap::new(),
-            keys,
-            fail_mcp: false,
-            fail_agents: false,
-            fail_keys: false,
-            counters: Arc::clone(&counters),
-        },
-    );
+    let state = read_state(Some(db), alias_store(Arc::clone(&counters)));
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -510,31 +505,22 @@ async fn key_hash_and_alias_projection() {
 }
 
 #[rstest]
-#[case::mcp(true, false, false)]
-#[case::agents(false, true, false)]
-#[case::keys(false, false, true)]
+#[case::mcp(Failure::Mcp)]
+#[case::agents(Failure::Agents)]
+#[case::keys(Failure::Keys)]
 #[tokio::test]
-async fn enrichment_failure_propagates(
-    #[case] fail_mcp: bool,
-    #[case] fail_agents: bool,
-    #[case] fail_keys: bool,
-) {
+async fn enrichment_failure_propagates(#[case] failure: Failure) {
     let base = database(vec![group("g1")], Vec::new());
     let names = FakeNameStore {
-        mcp: BTreeMap::new(),
-        agents: BTreeMap::new(),
-        keys: BTreeMap::new(),
-        fail_mcp,
-        fail_agents,
-        fail_keys,
-        counters: Arc::new(Counters::default()),
+        failure,
+        ..FakeNameStore::default()
     };
     let error = responses_for(&base, &display_names(names), &base.groups)
         .await
         .expect_err("the failing enrichment is reported");
     assert!(matches!(error, AccessGroupReadError::Names(_)));
     let failing = FakeDatabase {
-        fail_teams: true,
+        failure: Failure::Teams,
         ..database(vec![group("g1")], Vec::new())
     };
     let error = responses_for(
@@ -547,66 +533,55 @@ async fn enrichment_failure_propagates(
     assert!(matches!(error, AccessGroupReadError::Store(_)));
 }
 
+fn failing_database(failure: Failure) -> FakeDatabase {
+    FakeDatabase {
+        failure,
+        ..FakeDatabase::default()
+    }
+}
+
+async fn fails_with_internal(state: ReadState, uri: &str) {
+    let (status, body) = call(state, uri, &caller("proxy_admin")).await;
+    assert_eq!(status, 500);
+    assert_eq!(
+        body,
+        fixture(
+            r#"{"error": {"message": "Internal server error", "type": "internal_server_error"}}"#
+        )
+    );
+}
+
 #[tokio::test]
 async fn database_failure_reaches_http() {
-    let internal = fixture(
-        r#"{"error": {"message": "Internal server error", "type": "internal_server_error"}}"#,
-    );
-    let state = read_state(
-        Some(database(vec![group("g1")], Vec::new())),
-        FakeNameStore {
-            mcp: BTreeMap::new(),
-            agents: BTreeMap::new(),
-            keys: BTreeMap::new(),
-            fail_mcp: true,
-            fail_agents: false,
-            fail_keys: false,
-            counters: Arc::new(Counters::default()),
-        },
-    );
-    let (status, body) = call(state, "/v1/access_group", &caller("proxy_admin")).await;
-    assert_eq!(status, 500);
-    assert_eq!(body, internal);
-    let failing = FakeDatabase {
-        groups: Vec::new(),
-        teams: Vec::new(),
-        fail_list: true,
-        fail_find: false,
-        fail_teams: false,
-        counters: Arc::new(Counters::default()),
+    let names = FakeNameStore {
+        failure: Failure::Mcp,
+        ..FakeNameStore::default()
     };
-    let (status, body) = call(
-        read_state(Some(failing), FakeNameStore::default()),
+    let state = read_state(Some(database(vec![group("g1")], Vec::new())), names);
+    fails_with_internal(state, "/v1/access_group").await;
+    fails_with_internal(
+        read_state(
+            Some(failing_database(Failure::List)),
+            FakeNameStore::default(),
+        ),
         "/v1/access_group",
-        &caller("proxy_admin"),
     )
     .await;
-    assert_eq!(status, 500);
-    assert_eq!(body, internal);
-    let failing = FakeDatabase {
-        groups: Vec::new(),
-        teams: Vec::new(),
-        fail_list: false,
-        fail_find: true,
-        fail_teams: false,
-        counters: Arc::new(Counters::default()),
-    };
-    let (status, body) = call(
-        read_state(Some(failing), FakeNameStore::default()),
+    fails_with_internal(
+        read_state(
+            Some(failing_database(Failure::Find)),
+            FakeNameStore::default(),
+        ),
         "/v1/access_group/g1",
-        &caller("proxy_admin"),
     )
     .await;
-    assert_eq!(status, 500);
-    assert_eq!(body, internal);
 }
 
 fn json_text(text: &str) -> Json {
     serde_json::from_str(text).expect("the request body parses")
 }
 
-#[test]
-fn request_shape_defaults() {
+fn create_request_defaults() {
     let create: AccessGroupCreateRequest =
         serde_json::from_str(r#"{"access_group_name": "n"}"#).unwrap();
     assert_eq!(create.access_group_name, "n");
@@ -617,11 +592,12 @@ fn request_shape_defaults() {
     assert_eq!(create.assigned_team_ids, None);
     assert_eq!(create.assigned_key_ids, None);
     serde_json::from_str::<AccessGroupCreateRequest>("{}").expect_err("the name is required");
+}
 
+fn update_request_fields() {
     let defaults = AccessGroupUpdateRequest::from_value(&json_text("{}")).unwrap();
     assert!(defaults.fields_set.is_empty());
     assert_eq!(defaults.description, None);
-
     let explicit = AccessGroupUpdateRequest::from_value(&json_text(
         r#"{"description": null, "access_model_names": null, "unknown": 1}"#,
     ))
@@ -632,7 +608,6 @@ fn request_shape_defaults() {
     );
     assert_eq!(explicit.description, None);
     assert_eq!(explicit.access_model_names, None);
-
     let named =
         AccessGroupUpdateRequest::from_value(&json_text(r#"{"assigned_key_ids": ["k1", "k2"]}"#))
             .unwrap();
@@ -644,13 +619,18 @@ fn request_shape_defaults() {
         named.fields_set,
         BTreeSet::from(["assigned_key_ids".to_owned()])
     );
-
     let described = AccessGroupUpdateRequest::from_value(&json_text(
         r#"{"access_group_name": "n", "description": "d"}"#,
     ))
     .unwrap();
     assert_eq!(described.access_group_name, Some("n".to_owned()));
     assert_eq!(described.description, Some("d".to_owned()));
+}
+
+#[test]
+fn request_shape_defaults() {
+    create_request_defaults();
+    update_request_fields();
 }
 
 #[test]
@@ -846,9 +826,23 @@ async fn require_teams_postgres_lookup() {
     database.close().await;
 }
 
-#[tokio::test]
-async fn cache_typed_record() {
-    let database = TestDatabase::start().await;
+fn access_group_reader(database: &TestDatabase) -> PostgresAccessGroupRead {
+    PostgresAccessGroupRead {
+        store: Arc::new(PostgresStore {
+            pool: Some(database.pool.clone()),
+        }),
+    }
+}
+
+async fn stored_group(database: &TestDatabase) -> AccessGroupRecord {
+    access_group_reader(database)
+        .find_by_id("g1")
+        .await
+        .expect("the stored row reads")
+        .expect("the stored row exists")
+}
+
+async fn insert_typed_group(database: &TestDatabase) {
     database
         .execute(
             r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "access_model_names", "access_mcp_server_ids", "access_agent_ids", "assigned_team_ids", "assigned_key_ids") VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
@@ -863,14 +857,13 @@ async fn cache_typed_record() {
             ],
         )
         .await;
-    let store = Arc::new(PostgresStore {
-        pool: Some(database.pool.clone()),
-    });
-    let record = PostgresAccessGroupRead { store }
-        .find_by_id("g1")
-        .await
-        .expect("the stored row reads")
-        .expect("the stored row exists");
+}
+
+#[tokio::test]
+async fn cache_typed_record() {
+    let database = TestDatabase::start().await;
+    insert_typed_group(&database).await;
+    let record = stored_group(&database).await;
     let table = record_to_access_group_table(&record).expect("the row has every typed list");
     assert_eq!(table.access_model_names, vec!["m1"]);
     assert_eq!(table.access_mcp_server_ids, vec!["mcp1"]);
@@ -879,7 +872,6 @@ async fn cache_typed_record() {
     assert_eq!(table.assigned_key_ids, vec!["hash-a"]);
     assert_eq!(table.created_at, Some(Timestamp::Naive(record.created_at)));
     assert_eq!(table.updated_at, Some(Timestamp::Naive(record.updated_at)));
-
     let cache = RecordingCache::default();
     cache_access_group_record(&cache, &record)
         .await
@@ -918,9 +910,7 @@ async fn cache_failure_propagates() {
     assert!(matches!(error, AccessGroupReadError::Cache(_)));
 }
 
-#[tokio::test]
-async fn postgres_projection_repairs_without_writing() {
-    let database = TestDatabase::start().await;
+async fn insert_mirror_rows(database: &TestDatabase) {
     database
         .execute(
             r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "assigned_team_ids") VALUES ($1, $2, $3)"#,
@@ -944,10 +934,25 @@ async fn postgres_projection_repairs_without_writing() {
             ],
         )
         .await;
-    let store = Arc::new(PostgresStore {
-        pool: Some(database.pool.clone()),
-    });
-    let reader = PostgresAccessGroupRead { store };
+}
+
+async fn stored_team_ids(database: &TestDatabase) -> Vec<String> {
+    let client = database.pool.get().await.expect("a fixture connection");
+    client
+        .query_one(
+            r#"SELECT "assigned_team_ids" FROM "LiteLLM_AccessGroupTable" WHERE "access_group_id" = $1"#,
+            &[&"g1"],
+        )
+        .await
+        .expect("the fixture query returns a row")
+        .get(0)
+}
+
+#[tokio::test]
+async fn postgres_projection_repairs_without_writing() {
+    let database = TestDatabase::start().await;
+    insert_mirror_rows(&database).await;
+    let reader = access_group_reader(&database);
     let record = reader
         .find_by_id("g1")
         .await
@@ -966,15 +971,9 @@ async fn postgres_projection_repairs_without_writing() {
             resource("t1", Some("Team One"))
         ]
     );
-    let client = database.pool.get().await.expect("a fixture connection");
-    let stored: Vec<String> = client
-        .query_one(
-            r#"SELECT "assigned_team_ids" FROM "LiteLLM_AccessGroupTable" WHERE "access_group_id" = $1"#,
-            &[&"g1"],
-        )
-        .await
-        .expect("the fixture query returns a row")
-        .get(0);
-    assert_eq!(stored, vec!["ghost".to_owned(), "t2".to_owned()]);
+    assert_eq!(
+        stored_team_ids(&database).await,
+        vec!["ghost".to_owned(), "t2".to_owned()]
+    );
     database.close().await;
 }

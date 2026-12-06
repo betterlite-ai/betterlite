@@ -34,6 +34,19 @@ use crate::management_display_names::{DisplayNameError, DisplayNameStore};
 // Both fake readers answer rows or the store error B10056 defines
 type TeamRows = Result<Vec<TeamRecord>, AccessGroupStoreError>;
 
+// The one stored lookup a fake is told to fail; a single field keeps clippy's bool limit off the fakes
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Failure {
+    #[default]
+    None,
+    List,
+    Find,
+    Teams,
+    Mcp,
+    Agents,
+    Keys,
+}
+
 #[derive(Default)]
 pub(crate) struct Counters {
     pub(crate) list: AtomicUsize,
@@ -52,9 +65,7 @@ pub(crate) struct Counters {
 pub(crate) struct FakeDatabase {
     pub(crate) groups: Vec<AccessGroupRecord>,
     pub(crate) teams: Vec<TeamRecord>,
-    pub(crate) fail_list: bool,
-    pub(crate) fail_find: bool,
-    pub(crate) fail_teams: bool,
+    pub(crate) failure: Failure,
     pub(crate) counters: Arc<Counters>,
 }
 
@@ -86,7 +97,7 @@ fn teams_matching(teams: &[TeamRecord], filter: &TeamWhere) -> Vec<TeamRecord> {
 impl AccessGroupReadDatabase for FakeDatabase {
     async fn list_newest_first(&self) -> Result<Vec<AccessGroupRecord>, AccessGroupStoreError> {
         self.counters.list.fetch_add(1, Ordering::SeqCst);
-        if self.fail_list {
+        if self.failure == Failure::List {
             return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
         }
         Ok(self.groups.clone())
@@ -97,7 +108,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
         access_group_id: &str,
     ) -> Result<Option<AccessGroupRecord>, AccessGroupStoreError> {
         self.counters.find.fetch_add(1, Ordering::SeqCst);
-        if self.fail_find {
+        if self.failure == Failure::Find {
             return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
         }
         Ok(self
@@ -110,7 +121,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
     async fn find_teams(&self, filter: &TeamWhere) -> TeamRows {
         self.counters.teams.fetch_add(1, Ordering::SeqCst);
         *self.counters.team_filter.lock().expect("team filter") = Some(filter.clone());
-        if self.fail_teams {
+        if self.failure == Failure::Teams {
             return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
         }
         Ok(teams_matching(&self.teams, filter))
@@ -122,9 +133,7 @@ pub(crate) struct FakeNameStore {
     pub(crate) mcp: BTreeMap<String, String>,
     pub(crate) agents: BTreeMap<String, String>,
     pub(crate) keys: BTreeMap<String, String>,
-    pub(crate) fail_mcp: bool,
-    pub(crate) fail_agents: bool,
-    pub(crate) fail_keys: bool,
+    pub(crate) failure: Failure,
     pub(crate) counters: Arc<Counters>,
 }
 
@@ -137,7 +146,7 @@ macro_rules! name_batch {
         ) -> Result<BTreeMap<String, String>, DisplayNameError> {
             self.counters.$counter.fetch_add(1, Ordering::SeqCst);
             *self.counters.$ids.lock().expect($message) = ids.iter().cloned().collect();
-            if self.$fail {
+            if self.failure == Failure::$fail {
                 return Err(DisplayNameError::Database(DbError::NoDbConnected));
             }
             Ok(ids
@@ -149,16 +158,9 @@ macro_rules! name_batch {
 }
 
 impl DisplayNameStore for FakeNameStore {
-    name_batch!(mcp_server_names, mcp, mcp, mcp_ids, fail_mcp, "mcp ids");
-    name_batch!(
-        agent_names,
-        agents,
-        agents,
-        agent_ids,
-        fail_agents,
-        "agent ids"
-    );
-    name_batch!(key_names, keys, keys, key_ids, fail_keys, "key ids");
+    name_batch!(mcp_server_names, mcp, mcp, mcp_ids, Mcp, "mcp ids");
+    name_batch!(agent_names, agents, agents, agent_ids, Agents, "agent ids");
+    name_batch!(key_names, keys, keys, key_ids, Keys, "key ids");
 }
 
 pub(crate) fn display_names(store: FakeNameStore) -> DisplayNames<FakeNameStore> {
@@ -241,8 +243,10 @@ impl TeamTable for FakeTeamTable {
     }
 
     async fn find_many(&self, filter: &TeamWhere) -> TeamRows {
-        let filters = self.filters.lock().expect("team filters");
-        filters.push(filter.clone());
+        self.filters
+            .lock()
+            .expect("team filters")
+            .push(filter.clone());
         Ok(teams_matching(&self.teams, filter))
     }
 
@@ -282,28 +286,20 @@ pub(crate) fn database(groups: Vec<AccessGroupRecord>, teams: Vec<TeamRecord>) -
     FakeDatabase {
         groups,
         teams,
-        fail_list: false,
-        fail_find: false,
-        fail_teams: false,
-        counters: Arc::new(Counters::default()),
+        ..FakeDatabase::default()
     }
 }
 
-pub(crate) fn read_state(
-    database: Option<FakeDatabase>,
-    names: FakeNameStore,
-) -> Arc<AccessGroupReadState<FakeDatabase, DisplayNames<FakeNameStore>>> {
+pub(crate) type ReadState = Arc<AccessGroupReadState<FakeDatabase, DisplayNames<FakeNameStore>>>;
+
+pub(crate) fn read_state(database: Option<FakeDatabase>, names: FakeNameStore) -> ReadState {
     Arc::new(AccessGroupReadState {
         database,
         names: display_names(names),
     })
 }
 
-pub(crate) async fn call(
-    state: Arc<AccessGroupReadState<FakeDatabase, DisplayNames<FakeNameStore>>>,
-    uri: &str,
-    context: &AuthContext,
-) -> (u16, Json) {
+pub(crate) async fn call(state: ReadState, uri: &str, context: &AuthContext) -> (u16, Json) {
     let request = Request::builder()
         .method("GET")
         .uri(uri)
@@ -326,7 +322,7 @@ pub(crate) fn fixture(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected body parses")
 }
 
-pub(crate) fn field<'a>(value: &'a Json, name: &str) -> &'a Json {
+pub(crate) fn field<'value>(value: &'value Json, name: &str) -> &'value Json {
     match value {
         Json::Object(fields) => fields
             .get(name)
