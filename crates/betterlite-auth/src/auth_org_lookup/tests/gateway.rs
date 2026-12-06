@@ -4,7 +4,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 
 use super::support::{cached_project, org_row, project_row};
-use crate::auth_cache::{AuthCache, gateway_cache};
+use crate::auth_cache::gateway_cache;
 use crate::auth_org_lookup::ports::{GatewayOrgCache, OrgCache as _};
 
 fn memory() -> Arc<LocalMemoryOps> {
@@ -37,10 +37,17 @@ fn cache() -> GatewayOrgCache<DualCache<LocalMemoryOps>> {
 #[tokio::test]
 async fn gateway_org_cache_org_round_trip() {
     let cache = cache();
-    assert_eq!(cache.read_org("org_id:o1", false).await.unwrap(), None);
+    assert!(cache.read_org("org_id:o1", false).await.unwrap().is_none());
     let org = org_row("o1", Some("acme"), "b1");
     cache.write_org("org_id:o1", &org, 5.0_f64).await.unwrap();
-    assert_eq!(cache.read_org("org_id:o1", false).await.unwrap(), Some(org));
+    let read = cache
+        .read_org("org_id:o1", false)
+        .await
+        .unwrap()
+        .expect("the org comes back from the cache");
+    assert_eq!(read.organization_id.as_deref(), Some("o1"));
+    assert_eq!(read.organization_alias.as_deref(), Some("acme"));
+    assert_eq!(read.budget_id, "b1");
     assert_eq!(
         cache.management_ttl(),
         60.0_f64,
@@ -61,9 +68,8 @@ async fn gateway_org_cache_project_round_trip() {
         cache.read_project("project_id:p1").await.unwrap(),
         Some(project)
     );
-    assert_eq!(
-        cache.read_org("org_id:o1", false).await.unwrap(),
-        None,
+    assert!(
+        cache.read_org("org_id:o1", false).await.unwrap().is_none(),
         "the two objects use separate keys"
     );
 }
