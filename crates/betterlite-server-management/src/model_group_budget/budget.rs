@@ -19,14 +19,6 @@ pub struct BudgetFields {
     pub budget_duration: Option<String>,
 }
 
-impl BudgetFields {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        let no_money = self.max_budget.is_none() && self.soft_budget.is_none();
-        no_money && self.budget_duration.is_none()
-    }
-}
-
 // the three things handle_budget_for_entity can decide for a supplied body
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BudgetPlan {
@@ -38,9 +30,7 @@ pub enum BudgetPlan {
     },
 }
 
-// handle_budget_for_entity: a supplied id wins over fields for an unlinked group; with a linked id any supplied
-// field goes through BudgetNewRequest(budget_id=existing, **_budget_data), whose duplicate budget_id keyword is the
-// 500 this plan reports before the budget write.
+// handle_budget_for_entity: a supplied id wins, and a linked id plus any supplied field is a duplicate budget_id 500.
 pub fn plan_budget(
     request: &AccessGroupBudgetRequest,
     existing_budget_id: Option<&str>,
@@ -50,7 +40,10 @@ pub fn plan_budget(
         if let Some(supplied) = &request.budget_id {
             return Ok(BudgetPlan::Link(Some(supplied.clone())));
         }
-        if fields.is_empty() {
+        if fields.max_budget.is_none()
+            && fields.soft_budget.is_none()
+            && fields.budget_duration.is_none()
+        {
             return Ok(BudgetPlan::Link(None));
         }
         return Ok(BudgetPlan::Create(fields));

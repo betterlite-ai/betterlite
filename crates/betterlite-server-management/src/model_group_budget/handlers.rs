@@ -5,9 +5,9 @@ use betterlite_server_base::management_guards::duration::validate_budget_duratio
 use crate::model_group_budget::budget::{
     BudgetClock, BudgetPlan, SharedBudgetWrites, plan_budget, reset_at_for,
 };
-use crate::model_group_budget::errors::{BudgetRouteError, data_failure, guard_failure};
+use crate::model_group_budget::errors::BudgetRouteError;
 use crate::model_group_budget::request::AccessGroupBudgetRequest;
-use crate::model_group_budget::types::DeleteAccessGroupBudgetResponse;
+use crate::model_group_budget::types::DeleteBudgetResponse;
 use crate::model_group_data::budgets::{
     budget_response, delete_group_budget_row, evict_group_cache_keys,
 };
@@ -49,13 +49,10 @@ pub async fn read_budget<Database>(
 where
     Database: GroupDatabase + ?Sized,
 {
-    require_group_exists(access_group, database)
-        .await
-        .map_err(data_failure)?;
+    require_group_exists(access_group, database).await?;
     let row = database
         .budget_find_unique(access_group, INCLUDE_BUDGET_TABLE)
-        .await
-        .map_err(data_failure)?;
+        .await?;
     Ok(budget_response(access_group, row.as_ref()))
 }
 
@@ -87,15 +84,11 @@ where
             calendar_timezone: None,
         },
         clock.database,
-    )
-    .map_err(guard_failure)?;
-    require_group_exists(access_group, database)
-        .await
-        .map_err(data_failure)?;
+    )?;
+    require_group_exists(access_group, database).await?;
     let existing = database
         .budget_find_unique(access_group, INCLUDE_BUDGET_TABLE)
-        .await
-        .map_err(data_failure)?;
+        .await?;
     let existing_budget_id = existing.as_ref().and_then(|row| row.budget_id.as_deref());
     let plan = plan_budget(request, existing_budget_id)?;
     let actor_name = actor.name();
@@ -129,8 +122,7 @@ where
     };
     let row: GroupBudgetRow = database
         .budget_upsert(&create, &update, INCLUDE_BUDGET_TABLE)
-        .await
-        .map_err(data_failure)?;
+        .await?;
     evict_group_cache_keys(access_group, cache).await;
     tracing::info!(
         "Set budget {} on access group '{}'",
@@ -170,23 +162,19 @@ pub async fn clear_budget<Database, Cache>(
     database: &Database,
     cache: &Cache,
     access_group: &str,
-) -> Result<DeleteAccessGroupBudgetResponse, BudgetRouteError>
+) -> Result<DeleteBudgetResponse, BudgetRouteError>
 where
     Database: GroupDatabase + ?Sized,
     Cache: ModelAccessGroupCache + ?Sized,
 {
-    require_group_exists(access_group, database)
-        .await
-        .map_err(data_failure)?;
-    let deleted = delete_group_budget_row(access_group, database, cache)
-        .await
-        .map_err(data_failure)?;
+    require_group_exists(access_group, database).await?;
+    let deleted = delete_group_budget_row(access_group, database, cache).await?;
     let message = if deleted {
         format!("Budget for access group '{access_group}' deleted successfully")
     } else {
         format!("Access group '{access_group}' has no budget to delete")
     };
-    Ok(DeleteAccessGroupBudgetResponse {
+    Ok(DeleteBudgetResponse {
         access_group: access_group.to_owned(),
         budget_deleted: deleted,
         message,
