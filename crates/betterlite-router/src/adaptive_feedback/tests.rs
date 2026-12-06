@@ -169,6 +169,7 @@ fn transcript_observation() -> CallObservation {
 #[case::awards_credit_once(awards_clean_credit_once)]
 #[case::reads_headers(reads_the_adaptive_model_header)]
 #[case::first_text_part(last_user_content_reads_the_first_text_part)]
+#[case::skips_without_a_chosen_model(skips_recording_without_a_chosen_model)]
 fn adaptive_feedback_behaviors(#[case] scenario: fn()) {
     scenario();
 }
@@ -232,6 +233,23 @@ fn last_user_content_reads_the_first_text_part() {
         Json::List(vec![Json::Object(image_part), Json::Object(text_part)]),
     )];
     assert_eq!(last_user_content(&messages).as_deref(), Some("hello there"));
+}
+
+fn skips_recording_without_a_chosen_model() {
+    let mut metadata_fields = IndexMap::new();
+    metadata_fields.insert("session_id".to_owned(), text("s1"));
+    let mut params_fields = IndexMap::new();
+    params_fields.insert("metadata".to_owned(), Json::Object(metadata_fields));
+    let observation = call_observation(
+        Json::Object(params_fields),
+        vec![message("user", text("hi"))],
+        Some("hello"),
+        Vec::new(),
+    );
+    let mut service = feedback();
+    assert!(service.record_success(&observation, T0).is_none());
+    assert!(service.session_states().is_empty());
+    assert!(service.feedback_contexts().is_empty());
 }
 
 fn attributes_feedback_to_the_previous_model() {
