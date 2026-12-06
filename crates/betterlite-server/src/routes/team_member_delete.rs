@@ -9,6 +9,7 @@ use axum::extract::{Extension, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -76,12 +77,13 @@ struct Wiring<'engine> {
 async fn delete_member(
     State(engine): State<Arc<Engine>>,
     caller: Option<Extension<AuthContext>>,
+    token: Option<Extension<UserAPIKeyAuth>>,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
+    let Some(source_key) = source_key_of(caller, token) else {
         return unauthenticated();
     };
-    let prepared = match prepare(context, &body) {
+    let prepared = match prepare(source_key, &body) {
         Ok(prepared) => prepared,
         Err(response) => return *response,
     };
@@ -95,7 +97,20 @@ async fn delete_member(
     }
 }
 
-fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Box<Response>> {
+// LiteLLM's user_api_key_auth hands the endpoint the token it resolved; the dev-mode token carries
+// no user, and the endpoint's own access check is what answers it
+fn source_key_of(
+    caller: Option<Extension<AuthContext>>,
+    token: Option<Extension<UserAPIKeyAuth>>,
+) -> Option<SourceKey> {
+    if let Some(Extension(context)) = caller {
+        return Some(context.principal.source_key);
+    }
+    let Extension(token) = token?;
+    Some(SourceKey(Some(token)))
+}
+
+fn prepare(source_key: SourceKey, body: &[u8]) -> Result<PreparedCall, Box<Response>> {
     let request = match serde_json::from_slice::<JsonValue>(body)
         .map_err(MemberContractError::from)
         .and_then(|value| TeamMemberDeleteRequest::from_value(&value))
@@ -103,8 +118,8 @@ fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Box<Respon
         Ok(request) => request,
         Err(error) => return Err(Box::new(unprocessable(&error))),
     };
-    let source_key = context.principal.source_key.0;
-    let auth = match default_management_auth(source_key.as_ref()) {
+    let presented = source_key.0;
+    let auth = match default_management_auth(presented.as_ref()) {
         Ok(auth) => auth,
         Err(error) => {
             tracing::error!(error = %error, "the team member delete caller cannot be read");
@@ -118,7 +133,7 @@ fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Box<Respon
             user_email: request.user_email,
         },
         auth,
-        source_key,
+        source_key: presented,
     })
 }
 
