@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
+use axum::http::Method;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -31,27 +32,16 @@ pub fn openai_router(deps: OpenAiRouterDeps) -> Router {
     Router::new()
         .route(
             "/openai/{*endpoint}",
-            get(openai_get)
-                .post(openai_http)
-                .put(openai_http)
-                .delete(openai_http)
-                .patch(openai_http),
+            get(openai_route)
+                .post(openai_route)
+                .put(openai_route)
+                .delete(openai_route)
+                .patch(openai_route),
         )
         .with_state(state)
 }
 
-async fn openai_get(
-    State(deps): State<Arc<OpenAiRouterDeps>>,
-    Path(endpoint): Path<String>,
-    request: Request,
-) -> Response {
-    if is_websocket_upgrade(&request) {
-        return openai_socket(deps, endpoint, request).await;
-    }
-    openai_http(State(deps), Path(endpoint), request).await
-}
-
-async fn openai_http(
+async fn openai_route(
     State(deps): State<Arc<OpenAiRouterDeps>>,
     Path(endpoint): Path<String>,
     request: Request,
@@ -59,6 +49,9 @@ async fn openai_http(
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
+    if request.method() == Method::GET && is_websocket_upgrade(&request) {
+        return openai_socket(deps, endpoint, request, key).await;
+    }
     openai_proxy_route(
         &endpoint,
         request,
@@ -74,10 +67,8 @@ async fn openai_socket(
     deps: Arc<OpenAiRouterDeps>,
     endpoint: String,
     request: Request,
+    key: UserAPIKeyAuth,
 ) -> Response {
-    let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
-    };
     let sockets = Arc::clone(&deps.sockets);
     let route: SocketRoute = Box::new(move |socket, served_key| {
         Box::pin(async move {
