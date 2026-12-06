@@ -191,22 +191,16 @@ pub fn decision_tier(decision: Option<&RoutingDecision>) -> Option<&str> {
 #[must_use]
 pub fn tier_for_model(set: &TierSet, model: &str) -> Option<ComplexityTier> {
     let order = set.tier_names();
-    let mut best: Option<(usize, ComplexityTier)> = None;
-    for (name, pool) in &set.pools {
-        let Some(tier) = ComplexityTier::built_in(name) else {
-            continue;
-        };
-        let Some(position) = order.iter().position(|active| *active == tier.name()) else {
-            continue;
-        };
-        if !pool.models().iter().any(|entry| entry.model_name == model) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(current, _)| position > *current) {
-            best = Some((position, tier));
-        }
-    }
-    best.map(|(_, tier)| tier)
+    set.pools
+        .iter()
+        .filter(|(_name, pool)| pool.models().iter().any(|entry| entry.model_name == model))
+        .filter_map(|(name, _pool)| {
+            let tier = ComplexityTier::built_in(name)?;
+            let position = order.iter().position(|active| *active == tier.name())?;
+            Some((position, tier))
+        })
+        .max_by_key(|(position, _tier)| *position)
+        .map(|(_position, tier)| tier)
 }
 
 // _escalate_tier: the next configured tier above, and a custom tier set has no ladder to climb

@@ -159,12 +159,12 @@ impl SessionRouting<'_> {
             }
             None => None,
         };
-        let pin_context_original_tier = match (&pin_placement, &pin_source_tier) {
-            (Some(placement), Some(source)) if placement.tier.name() != source.name() => {
-                Some(source.clone())
-            }
-            _ => None,
-        };
+        let pin_moved = pin_placement.as_ref().is_some_and(|placement| {
+            pin_source_tier
+                .as_ref()
+                .is_some_and(|source| placement.tier.name() != source.name())
+        });
+        let pin_context_original_tier = pin_source_tier.clone().filter(|_| pin_moved);
         let routed_model = match (&pin_placement, pin_context_original_tier.is_some()) {
             (Some(placement), true) => {
                 self.place_model(
