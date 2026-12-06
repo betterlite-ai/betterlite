@@ -50,8 +50,16 @@ impl Helper for Op {
     }
 }
 
-// One call: fresh fakes seeded from the case, the one route request, then their state.
-async fn answer(call: &Call) -> HelperResult {
+struct Seeded {
+    state: SsoSettingsState,
+    overlay: Arc<dyn ConfigOverlayPort>,
+    cipher: Arc<DbCipher>,
+    sso: Arc<FakeSso>,
+    environment_variables: Arc<FakeEnvironmentVariables>,
+    runtime: Arc<SharedRuntimeEnvironment>,
+}
+
+fn seeded(call: &Call) -> Result<Seeded, Box<HelperError>> {
     let db_cipher = Arc::new(cipher());
     let runtime = Arc::new(SharedRuntimeEnvironment(Mutex::new(RuntimeEnvironment {
         boot: call.environment.clone(),
@@ -79,8 +87,19 @@ async fn answer(call: &Call) -> HelperResult {
     };
     let overlay: Arc<dyn ConfigOverlayPort> =
         Arc::new(FakeOverlay(overlay_result(call.reload_error)));
+    Ok(Seeded {
+        state,
+        overlay,
+        cipher: db_cipher,
+        sso,
+        environment_variables,
+        runtime,
+    })
+}
+
+async fn exchanged(seeded: &Seeded, call: &Call) -> Result<(u16, JsonValue), Box<HelperError>> {
     let request = request_for(call)?;
-    let response = routes(state, overlay)
+    let response = routes(seeded.state.clone(), Arc::clone(&seeded.overlay))
         .oneshot(request)
         .await
         .map_err(|error| failure(error.to_string()))?;
@@ -93,13 +112,20 @@ async fn answer(call: &Call) -> HelperResult {
     } else {
         serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?
     };
+    Ok((status, body))
+}
+
+// One call: fresh fakes seeded from the case, the one route request, then their state.
+async fn answer(call: &Call) -> HelperResult {
+    let setup = seeded(call)?;
+    let (status, body) = exchanged(&setup, call).await?;
     let sso_settings = if call.database {
-        stored_settings(&sso, &db_cipher)?
+        stored_settings(&setup.sso, &setup.cipher)?
     } else {
         JsonValue::Null
     };
     let stored_variables = if call.database {
-        stored_environment_variables(&environment_variables)?
+        stored_environment_variables(&setup.environment_variables)?
     } else {
         JsonValue::Null
     };
@@ -108,7 +134,7 @@ async fn answer(call: &Call) -> HelperResult {
         "body": body,
         "sso_settings": sso_settings,
         "environment_variables": stored_variables,
-        "environment": environment_after(&runtime),
+        "environment": environment_after(&setup.runtime),
     }))
 }
 

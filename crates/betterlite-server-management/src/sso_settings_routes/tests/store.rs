@@ -139,14 +139,12 @@ async fn sso_settings_writer_upserts_and_replaces_the_sso_row() {
 }
 
 #[tokio::test]
-async fn database_environment_variables_reads_writes_and_invalidates_the_config_row() {
+async fn database_environment_variables_reads_and_writes_the_config_row() {
     let database = TestDatabase::start().await;
-    let invalidator = Arc::new(RecordingInvalidator::default());
-    let handle: Arc<dyn ConfigParamInvalidator> = Arc::clone(&invalidator);
     let variables = DatabaseEnvironmentVariables {
         store: Arc::clone(&database.store),
         availability: Arc::clone(&database.availability),
-        invalidator: handle,
+        invalidator: Arc::new(RecordingInvalidator::default()),
     };
 
     assert_eq!(variables.environment_variables().await.unwrap(), None);
@@ -176,6 +174,19 @@ async fn database_environment_variables_reads_writes_and_invalidates_the_config_
         variables.environment_variables().await.unwrap(),
         Some(JsonData::Object(cleared))
     );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn database_environment_variables_invalidates_the_config_row() {
+    let database = TestDatabase::start().await;
+    let invalidator = Arc::new(RecordingInvalidator::default());
+    let handle: Arc<dyn ConfigParamInvalidator> = Arc::clone(&invalidator);
+    let variables = DatabaseEnvironmentVariables {
+        store: Arc::clone(&database.store),
+        availability: Arc::clone(&database.availability),
+        invalidator: handle,
+    };
 
     variables.invalidate_environment().await.unwrap();
     let names = invalidator

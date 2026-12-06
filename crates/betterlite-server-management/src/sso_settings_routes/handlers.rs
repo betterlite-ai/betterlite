@@ -11,6 +11,7 @@ use betterlite_auth::sso_resolution::{resolve_sso_config, sso_field_env_vars};
 use betterlite_auth::sso_types::decode::decode_sso_record;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
@@ -24,8 +25,8 @@ use super::masking::mask_sso_secrets;
 use super::models::{SsoSettingsResponse, SsoUpdateResponse};
 use super::schema::sso_field_schema;
 use super::state::{
-    EnvironmentVariablesStore, SsoAuditEntry, SsoEnvironment, SsoRouteState, audit_caller_identity,
-    submit_sso_audit_log,
+    EnvironmentVariablesStore, SsoAuditEntry, SsoEnvironment, SsoRouteState, SsoSettingsDatabase,
+    audit_caller_identity, submit_sso_audit_log,
 };
 
 // get_sso_settings: the resolved record, masked, with the resolver's own provenance.
@@ -99,12 +100,7 @@ async fn update(
     if !state.settings.store_model_in_db.enabled() {
         return Err(SsoSettingsError::StorageDisabled);
     }
-    let existing = database.rows.stored_sso_settings().await?;
-    let before = existing
-        .as_deref()
-        .map(decode_stored_sso_settings)
-        .transpose()?
-        .flatten();
+    let before = read_before_image(database, state.settings.cipher.as_ref()).await?;
     state.overlay.reload_config().await?;
     let JsonValue::Object(settings) = serde_json::to_value(&config)? else {
         return Err(SsoSettingsError::ModelDump);
@@ -116,15 +112,11 @@ async fn update(
     let encrypted = encrypt_env(&settings, state.settings.cipher.as_ref(), None)?;
     let stored = serde_json::to_string(&encrypted)?;
     database.writer.upsert_sso_settings(&stored).await?;
-    let before_value = before.map(|entries| {
-        let variables: JsonMap = entries.into_iter().collect();
-        JsonValue::Object(decrypt_env(&variables, state.settings.cipher.as_ref()))
-    });
     let caller = audit_caller_identity(principal);
     submit_sso_audit_log(
         state.settings.audit.as_ref(),
         SsoAuditEntry {
-            before: before_value.as_ref(),
+            before: before.as_ref(),
             after: &JsonValue::Object(settings.clone()),
             caller: &caller,
         },
@@ -135,6 +127,23 @@ async fn update(
         status: "success",
         settings,
     })
+}
+
+// The stored row as the audit before-image: legacy JSON text parsed once more, then decrypted.
+async fn read_before_image(
+    database: &SsoSettingsDatabase,
+    cipher: &DbCipher,
+) -> Result<Option<JsonValue>, SsoSettingsError> {
+    let stored = database.rows.stored_sso_settings().await?;
+    let entries = stored
+        .as_deref()
+        .map(decode_stored_sso_settings)
+        .transpose()?
+        .flatten();
+    Ok(entries.map(|mapping| {
+        let variables: JsonMap = mapping.into_iter().collect();
+        JsonValue::Object(decrypt_env(&variables, cipher))
+    }))
 }
 
 fn environment_batch(settings: &JsonMap) -> EnvironmentBatch {

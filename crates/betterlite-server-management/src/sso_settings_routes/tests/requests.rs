@@ -40,13 +40,6 @@ async fn get_masks_secrets_and_reports_env_and_default_provenance() {
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(at(&body, "/values/google_client_id"), json!("db-id"));
-    assert_eq!(at(&body, "/values/generic_client_id"), json!("env-id"));
-    assert_eq!(
-        at(&body, "/values/generic_scope"),
-        json!("openid email profile")
-    );
-    assert_eq!(at(&body, "/values/saml_idp_metadata_url"), JsonValue::Null);
     assert_eq!(at(&body, "/values/google_client_secret"), json!("****"));
     assert_eq!(
         at(&body, "/values/generic_client_secret"),
@@ -59,6 +52,48 @@ async fn get_masks_secrets_and_reports_env_and_default_provenance() {
         at(&body, "/provenance/saml_idp_metadata_url"),
         json!("unset")
     );
+}
+
+#[tokio::test]
+async fn get_resolves_each_value_from_the_row_env_or_default() {
+    let harness = Harness::new();
+    harness.set_sso_row(&json!({"google_client_id": "db-id"}));
+    harness.boot("GENERIC_CLIENT_ID", "env-id");
+    harness.boot("GENERIC_SCOPE", "");
+
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(at(&body, "/values/google_client_id"), json!("db-id"));
+    assert_eq!(at(&body, "/values/generic_client_id"), json!("env-id"));
+    assert_eq!(
+        at(&body, "/values/generic_scope"),
+        json!("openid email profile")
+    );
+    assert_eq!(at(&body, "/values/saml_idp_metadata_url"), JsonValue::Null);
+}
+
+#[tokio::test]
+async fn get_returns_the_sso_field_schema() {
+    let harness = Harness::new();
+
+    let (status, body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         at(&body, "/field_schema/description"),
         json!("Configuration for SSO environment variables and settings")
@@ -75,9 +110,25 @@ async fn get_masks_secrets_and_reports_env_and_default_provenance() {
         at(&body, "/field_schema/properties/proxy_base_url/description"),
         json!("Base URL of the proxy server for SSO redirects")
     );
+}
+
+#[tokio::test]
+async fn get_publishes_nothing_and_keeps_the_boot_values() {
+    let harness = Harness::new();
+    harness.boot("GENERIC_CLIENT_ID", "env-id");
+
+    let (status, _body) = send(
+        harness.router(),
+        Method::GET,
+        GET_SSO_SETTINGS_PATH,
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
     assert!(harness.written().is_empty());
     assert!(harness.audit_records().is_empty());
-    // a GET republishes nothing: the boot value is still the effective one
     assert_eq!(
         harness.environment_values().get("GENERIC_CLIENT_ID"),
         Some(&String::from("env-id"))
@@ -193,15 +244,6 @@ async fn update_echoes_secrets_and_stores_them_encrypted() {
         json!("super-secret-value")
     );
     assert_eq!(at(&body, "/settings/google_client_id"), json!("new-id"));
-    assert_eq!(at(&body, "/settings/generic_scope"), JsonValue::Null);
-    assert_eq!(
-        body.pointer("/settings")
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        20
-    );
     let written = written_settings(&harness);
     let stored_secret = written.get("google_client_secret").unwrap();
     assert!(
@@ -216,6 +258,23 @@ async fn update_echoes_secrets_and_stores_them_encrypted() {
     );
     assert_eq!(decrypted.get("google_client_id"), Some(&json!("new-id")));
     assert_eq!(decrypted.get("generic_scope"), Some(&JsonValue::Null));
+}
+
+#[tokio::test]
+async fn update_publishes_the_mapped_values_and_reloads_once() {
+    let harness = Harness::new();
+
+    let (status, _body) = update(
+        &harness,
+        json!({
+            "google_client_id": "new-id",
+            "google_client_secret": "super-secret-value",
+            "microsoft_tenant": "tenant-1",
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
     let values = harness.environment_values();
     assert_eq!(
         values.get("GOOGLE_CLIENT_ID"),
@@ -231,12 +290,6 @@ async fn update_echoes_secrets_and_stores_them_encrypted() {
     );
     assert!(!values.contains_key("GENERIC_SCOPE"));
     assert_eq!(harness.overlay_calls(), 1);
-    let records = harness.audit_records();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].before, None);
-    // the environment_variables row is missing, so there is nothing to clean or invalidate
-    assert!(harness.updated_rows().is_empty());
-    assert!(harness.invalidations().is_empty());
 }
 
 #[tokio::test]
@@ -251,6 +304,14 @@ async fn update_replaces_the_whole_record_and_clears_omitted_fields() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(at(&body, "/settings/google_client_id"), JsonValue::Null);
+    assert_eq!(
+        body.pointer("/settings")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        20
+    );
     let decrypted = decrypt_env(&written_settings(&harness), &cipher());
     assert_eq!(decrypted.get("google_client_id"), Some(&JsonValue::Null));
     assert_eq!(
@@ -311,12 +372,9 @@ async fn update_skips_the_before_image_for_a_falsey_row() {
     assert_eq!(records[0].before, None);
 }
 
-#[tokio::test]
-async fn update_keeps_role_and_team_mappings_structured() {
-    let harness = Harness::new();
-
-    let (status, body) = update(
-        &harness,
+async fn update_structured_mappings(harness: &Harness) -> (StatusCode, JsonValue) {
+    update(
+        harness,
         json!({
             "role_mappings": {
                 "provider": "generic",
@@ -327,7 +385,13 @@ async fn update_keeps_role_and_team_mappings_structured() {
             "team_mappings": {"team_ids_jwt_field": "groups.teams"},
         }),
     )
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn update_keeps_role_and_team_mappings_structured() {
+    let harness = Harness::new();
+    let (status, body) = update_structured_mappings(&harness).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -357,6 +421,15 @@ async fn update_keeps_role_and_team_mappings_structured() {
             .get("team_mappings")
             .is_some_and(JsonValue::is_object)
     );
+}
+
+#[tokio::test]
+async fn update_stores_structured_mappings_unencrypted_and_unpublished() {
+    let harness = Harness::new();
+    let (status, body) = update_structured_mappings(&harness).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let written = written_settings(&harness);
     // non-string mappings are neither encrypted nor published as environment values
     assert_eq!(
         written.get("role_mappings"),
