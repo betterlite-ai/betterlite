@@ -8,7 +8,7 @@ use tokio_postgres::types::ToSql;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::errors::backend;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 
 // ast-grep-ignore: no-long-names - the shared B816 attach keeps its name
@@ -42,7 +42,7 @@ const DELETED_KEY_SQL: &str = concat!(
 #[derive(Debug, thiserror::Error)]
 pub enum KeyInfoSourceError {
     #[error("the database read failed")]
-    Database(#[from] betterlite_db::database_faults::DbError),
+    Database(#[from] DbError),
     #[error("the stored key row is not readable JSON")]
     Row(#[source] serde_json::Error),
     #[error("the stored key row is not a JSON object")]
@@ -144,7 +144,8 @@ async fn find_with_keys(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let params: &[&(dyn ToSql + Sync)] = &[&keys];
+    let values = keys.to_vec();
+    let params: &[&(dyn ToSql + Sync)] = &[&values];
     let rows = run(client, sql, params).await?;
     let mut decoded = Vec::with_capacity(rows.len());
     for row in &rows {
