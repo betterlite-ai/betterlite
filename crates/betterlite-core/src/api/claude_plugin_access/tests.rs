@@ -141,7 +141,7 @@ fn entry_keeps_the_manifest_values_it_receives() {
         version: None,
         description: None,
         author: Some(Json::Null),
-        homepage: Some(Json::Number(Number::from(7))),
+        homepage: Some(Json::Number(Number::from(7_i32))),
         keywords: Some(Json::List(Vec::new())),
         category: None,
     };

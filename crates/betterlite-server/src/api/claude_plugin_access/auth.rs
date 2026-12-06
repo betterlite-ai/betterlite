@@ -20,7 +20,10 @@ use crate::state::ServerState;
 // get_marketplace authenticates the ?key= value the way the proxy authenticates a request
 #[async_trait]
 pub(crate) trait MarketplaceKeyAuth: Send + Sync {
-    async fn caller(&self, key: &str) -> Result<Option<PluginCaller>, ClaudePluginAccessError>;
+    async fn caller(
+        &self,
+        key: &SecretString,
+    ) -> Result<Option<PluginCaller>, ClaudePluginAccessError>;
 }
 
 pub(crate) fn production_key_auth(state: &Arc<ServerState>) -> Arc<dyn MarketplaceKeyAuth> {
@@ -35,15 +38,17 @@ struct ConfiguredKeyAuth {
 
 #[async_trait]
 impl MarketplaceKeyAuth for ConfiguredKeyAuth {
-    async fn caller(&self, key: &str) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
+    async fn caller(
+        &self,
+        key: &SecretString,
+    ) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
         // the dev-mode identity authenticates nothing, so the catalog stays public
         let Some(master) = self.state.config.general_settings.master_key.as_ref() else {
             return Ok(None);
         };
-        let presented = SecretString::from(key.to_owned());
-        let is_master = auth_cached_sessions::session(Some(&presented), Some(master));
+        let is_master = auth_cached_sessions::session(Some(key), Some(master));
         let request = MasterDatabaseRequest {
-            presented: PresentedCredential::Text(presented.clone()),
+            presented: PresentedCredential::Text(key.clone()),
             is_master_key_valid: is_master,
             resolved_token: None,
             request_data: JsonObject::new(),
@@ -57,7 +62,7 @@ impl MarketplaceKeyAuth for ConfiguredKeyAuth {
         let outcome = master_database_auth::resolve(&self.state, resolver, request, master)
             .await
             .map_err(|failure| ClaudePluginAccessError::KeyRejected(Box::new(failure)))?;
-        let context = master_database_auth::project(&outcome.token, Some(&presented), is_master);
+        let context = master_database_auth::project(&outcome.token, Some(key), is_master);
         caller_from(context.principal).map(Some)
     }
 }
@@ -84,8 +89,16 @@ pub(super) fn caller_from(principal: Principal) -> Result<PluginCaller, ClaudePl
     };
     Ok(PluginCaller {
         principal,
-        object_permission: permission(grants.object_permission),
-        team_object_permission: permission(grants.team_object_permission),
+        object_permission: grants
+            .object_permission
+            .map(|granted| PluginObjectPermission {
+                skills: granted.skills,
+            }),
+        team_object_permission: grants.team_object_permission.map(|granted| {
+            PluginObjectPermission {
+                skills: granted.skills,
+            }
+        }),
     })
 }
 
@@ -93,10 +106,4 @@ fn grants_view(key: &UserAPIKeyAuth) -> Result<KeyGrants, ClaudePluginAccessErro
     let value =
         serde_json::to_value(key).map_err(|source| ClaudePluginAccessError::KeyView { source })?;
     serde_json::from_value(value).map_err(|source| ClaudePluginAccessError::KeyView { source })
-}
-
-fn permission(view: Option<GrantView>) -> Option<PluginObjectPermission> {
-    view.map(|granted| PluginObjectPermission {
-        skills: granted.skills,
-    })
 }

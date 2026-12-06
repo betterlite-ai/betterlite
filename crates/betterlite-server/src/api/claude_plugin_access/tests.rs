@@ -25,6 +25,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use super::auth::{MarketplaceKeyAuth, caller_from, production_key_auth};
@@ -135,7 +136,10 @@ struct FakeKeyAuth {
 
 #[async_trait]
 impl MarketplaceKeyAuth for FakeKeyAuth {
-    async fn caller(&self, _key: &str) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
+    async fn caller(
+        &self,
+        _key: &SecretString,
+    ) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
         Ok(self.caller.clone())
     }
 }
@@ -146,9 +150,12 @@ struct RecordingKeyAuth {
 
 #[async_trait]
 impl MarketplaceKeyAuth for RecordingKeyAuth {
-    async fn caller(&self, key: &str) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
+    async fn caller(
+        &self,
+        key: &SecretString,
+    ) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
         let mut guard = self.presented.lock().expect("the key recorder");
-        guard.push(key.to_owned());
+        guard.push(key.expose_secret().to_owned());
         drop(guard);
         Ok(None)
     }
@@ -188,7 +195,7 @@ async fn call(store: &Arc<FakeStore>, key_auth: Arc<dyn MarketplaceKeyAuth>, pat
         .uri(path)
         .body(Body::empty())
         .expect("the request builds");
-    send(app(Arc::clone(store)), key_auth, request).await
+    send(app(Arc::clone(store), key_auth), request).await
 }
 
 fn config(source: &str) -> Config {
@@ -392,8 +399,9 @@ async fn manifest_over_the_limit_is_skipped() {
         max_event_bytes: 1024 * 1024,
         max_items: 64 * 1024,
     };
+    let stored = Arc::clone(&store);
     let state = ClaudePluginAccessState {
-        store: Some(Arc::clone(&store)),
+        store: Some(stored),
         key_auth: fake_key_auth(None),
         limits,
     };
@@ -522,12 +530,15 @@ async fn a_proxy_without_a_master_key_ignores_the_key() {
 
 #[test]
 fn query_decoding_keeps_the_last_key() {
-    let query = wire::decode(Some("key=sk-first&other=1&key=sk-last"));
-    assert_eq!(query.key.as_deref(), Some("sk-last"));
-    let empty = wire::decode(Some("key="));
-    assert_eq!(empty.key.as_deref(), Some(""));
-    let absent = wire::decode(None);
-    assert_eq!(absent.key, None);
+    let query = wire::decode(Some("key=sk-first&other=1&key=sk-last")).expect("the query decodes");
+    assert_eq!(
+        query.key.as_ref().map(|key| key.expose_secret()),
+        Some("sk-last")
+    );
+    let empty = wire::decode(Some("key=")).expect("the query decodes");
+    assert_eq!(empty.key.as_ref().map(|key| key.expose_secret()), Some(""));
+    let absent = wire::decode(None).expect("the query decodes");
+    assert!(absent.key.is_none());
 }
 
 #[tokio::test]
@@ -536,7 +547,8 @@ async fn empty_key_is_no_key() {
     let recorder = Arc::new(RecordingKeyAuth {
         presented: Mutex::new(Vec::new()),
     });
-    let key_auth: Arc<dyn MarketplaceKeyAuth> = Arc::clone(&recorder);
+    let concrete = Arc::clone(&recorder);
+    let key_auth: Arc<dyn MarketplaceKeyAuth> = concrete;
     let reply = call(&store, key_auth, "/claude-code/marketplace.json?key=").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.text, catalog_body(&[]));

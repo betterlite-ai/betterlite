@@ -10,17 +10,22 @@ use betterlite_core::api::claude_plugin_access::{
 use betterlite_core::api::claude_plugin_policy::{
     PluginCaller, PluginRecord, SkillVisibility, skill_visibility,
 };
+use secrecy::ExposeSecret as _;
 
 use super::error::ClaudePluginAccessError;
-use super::store::{ClaudePluginAccessStore, StoredMarketplacePlugin};
+use super::store::StoredMarketplacePlugin;
 use super::wire::{self, MarketplaceQuery};
-use super::{ClaudePluginAccessDecodeError, ClaudePluginAccessState, decode_claude_plugin_access};
+use super::{ClaudePluginAccessState, decode_claude_plugin_access};
+use crate::api::claude_plugin_read::ClaudePluginReadDecodeError;
 
 pub(super) async fn marketplace(
     State(state): State<Arc<ClaudePluginAccessState>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let query = wire::decode(raw_query.as_deref());
+    let query = match wire::decode(raw_query.as_deref()) {
+        Ok(query) => query,
+        Err(error) => return error.into_response(),
+    };
     match market(state.as_ref(), &query).await {
         Ok(result) => {
             for skipped in &result.skipped {
@@ -36,7 +41,7 @@ async fn market(
     state: &ClaudePluginAccessState,
     query: &MarketplaceQuery,
 ) -> Result<ClaudePluginAccessResult, ClaudePluginAccessError> {
-    let store: Arc<dyn ClaudePluginAccessStore> = state.connected_store()?;
+    let store = state.connected_store()?;
     let caller = marketplace_caller(state, query).await?;
     let visibility = skill_visibility(caller.as_ref());
     let rows = store.list(&visibility.where_clause()).await?;
@@ -49,8 +54,8 @@ async fn marketplace_caller(
     state: &ClaudePluginAccessState,
     query: &MarketplaceQuery,
 ) -> Result<Option<PluginCaller>, ClaudePluginAccessError> {
-    match query.key.as_deref() {
-        Some(key) if !key.is_empty() => state.key_auth.caller(key).await,
+    match query.key.as_ref() {
+        Some(key) if !key.expose_secret().is_empty() => state.key_auth.caller(key).await,
         Some(_) | None => Ok(None),
     }
 }
@@ -69,19 +74,19 @@ fn visible_plugins(
         match plugin_row(row, limits) {
             Ok(entry) => plugins.push(entry),
             Err(error) => match error {
-                ClaudePluginAccessDecodeError::TooLarge { observed, limit } => tracing::warn!(
+                ClaudePluginReadDecodeError::TooLarge { observed, limit } => tracing::warn!(
                     plugin = %identity.name,
                     observed = %observed,
                     limit = %limit,
                     "Plugin manifest is over the size limit, skipping"
                 ),
-                ClaudePluginAccessDecodeError::Invalid { .. } => {
+                ClaudePluginReadDecodeError::Invalid { .. } => {
                     tracing::warn!(
                         plugin = %identity.name,
                         "Plugin has invalid manifest JSON, skipping"
                     );
                 }
-                ClaudePluginAccessDecodeError::Shape(_) => {
+                ClaudePluginReadDecodeError::Shape(_) => {
                     tracing::warn!(
                         plugin = %identity.name,
                         "Plugin has no source field, skipping"
@@ -103,7 +108,7 @@ fn plugin_record(row: &StoredMarketplacePlugin) -> PluginRecord {
 fn plugin_row(
     row: StoredMarketplacePlugin,
     limits: &ApiLimits,
-) -> Result<MarketplacePluginRow, ClaudePluginAccessDecodeError> {
+) -> Result<MarketplacePluginRow, ClaudePluginReadDecodeError> {
     let StoredMarketplacePlugin {
         name,
         version,

@@ -48,7 +48,7 @@ struct DetailBody {
     detail: PluginErrorDetail,
 }
 
-fn marketplace_failure(message: String) -> PluginErrorFields {
+const fn marketplace_failure(message: String) -> PluginErrorFields {
     PluginErrorFields {
         status_code: 500,
         detail: PluginErrorDetail { error: message },
