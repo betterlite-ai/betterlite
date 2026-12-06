@@ -106,7 +106,7 @@ fn query_values(raw: Option<&str>) -> Result<BTreeMap<String, String>, Response>
         .map_err(|_error| validation(INTEGER_MESSAGE))
 }
 
-// FastAPI validates warn_within_days: int before the handler; an unparseable value is a 422, and a negative one is allowed.
+// FastAPI validates warn_within_days: int before the handler; an unparsable value is a 422, and a negative one is allowed.
 fn warn_within_days(raw: Option<&str>) -> Result<Option<i32>, Response> {
     let values = query_values(raw)?;
     let Some(text) = values.get("warn_within_days") else {

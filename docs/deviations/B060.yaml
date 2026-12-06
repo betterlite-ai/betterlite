@@ -12,7 +12,7 @@ deviations:
   - what: The internal-to-public team name map is always built; general_settings.use_team_public_model_name false is not read and the config loader reports it as unsupported.
     why: No section owns that legacy flag yet, and the default it overrides is enabled, so a config that never sets it lists the same names LiteLLM does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L271-L273
-  - what: 'An unparseable warn_within_days answers the shared {"detail": [{"type", "loc", "msg"}]} 422 on both /model/deprecations and /v1/model/deprecations; LiteLLM answers the same detail body on /model/deprecations but its global RequestValidationError handler turns the /v1 alias into an RFC 7807 problem document.'
+  - what: 'An unparsable warn_within_days answers the shared {"detail": [{"type", "loc", "msg"}]} 422 on both /model/deprecations and /v1/model/deprecations; LiteLLM answers the same detail body on /model/deprecations but its global RequestValidationError handler turns the /v1 alias into an RFC 7807 problem document.'
     why: Query validation is one shared envelope in betterlite (B003/B002 own the parser), so the two aliases of a route cannot shape their validation failures differently.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2034-L2046
 kept_bugs: []
