@@ -28,7 +28,9 @@ use super::error::{BlockError, CustomerCreateError, StoreError};
 use super::permissions::{
     DbObjectPermissionUpdates, ObjectPermissionUpdates, apply_customer_permission,
 };
-use super::rows::{BlockUsersResponse, DeleteCustomersResponse, UnblockUsersResponse};
+use super::rows::{
+    BlockUsersResponse, CustomerResponse, DeleteCustomersResponse, UnblockUsersResponse,
+};
 use super::service::{block_customers, unblock_error_message};
 use super::store::PostgresCustomerStore;
 use crate::object_permissions::error::ObjectPermissionError;
@@ -316,7 +318,7 @@ async fn duplicate_keeps_the_orphan_budget(
     .unwrap_err();
     assert!(matches!(error, CustomerCreateError::Duplicate { user_id } if user_id == "taken"));
     let (budgets_after, orphan_budgets) = database.budget_counts().await;
-    assert_eq!(budgets_after, budgets_before + 2);
+    assert_eq!(budgets_after, budgets_before.saturating_add(2));
     assert!(orphan_budgets >= 1);
 }
 
@@ -537,6 +539,24 @@ fn response_contracts_keep_the_pinned_fields() {
         delete,
         json(r#"{"deleted_customers": 2, "message": "removed"}"#)
     );
+}
+
+#[test]
+fn a_null_budget_amount_decodes_as_unset() {
+    let row = json(
+        r#"{"user_id": "u", "blocked": false, "spend": 0,
+            "litellm_budget_table": {"budget_id": "b", "soft_budget": null, "max_budget": 5,
+                "temp_budget_increase": null, "budget_reset_at": "2026-01-02T00:00:00",
+                "created_at": "2026-01-01T00:00:00"}}"#,
+    );
+    let response: CustomerResponse = serde_json::from_value(row).expect("the include row decodes");
+    let table = response
+        .litellm_budget_table
+        .expect("the budget include is kept");
+    assert_eq!(table.budget.soft_budget, None);
+    assert_eq!(table.budget.max_budget, Some(Decimal::from(5_i32)));
+    assert_eq!(table.budget.temp_budget_increase, None);
+    assert!(table.budget_reset_at.is_some());
 }
 
 #[test]
