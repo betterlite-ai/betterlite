@@ -769,6 +769,21 @@ fn post_validation_cases() -> [(Json, &'static str); 5] {
 }
 
 #[tokio::test]
+async fn invalid_json_422_shape() {
+    let problem = RequestValidationError::InvalidJson {
+        message: "expected value at line 1 column 1".to_owned(),
+    };
+    let (status, body) = answer(problem.into_response()).await;
+    assert_eq!(status, 422);
+    assert_eq!(
+        body,
+        json_object(
+            r#"{"detail":[{"type":"json_invalid","loc":["body",0],"msg":"JSON decode error","input":{"error":"expected value at line 1 column 1"}}]}"#
+        )
+    );
+}
+
+#[tokio::test]
 async fn post_validation_422_shapes() {
     let store = ScriptedStore::default();
     let access = ScriptedAccess::default();
