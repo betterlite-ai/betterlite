@@ -1,0 +1,16 @@
+{
+  "kind": "helper",
+  "name": "mcp-semantic-hook-initialize-missing-enabled",
+  "call": {
+    "b8201": {
+      "operation": "initialize",
+      "config": {"embedding_model": "custom-embedding", "top_k": 2},
+      "use_router": true
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
