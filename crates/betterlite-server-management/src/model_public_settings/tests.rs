@@ -1,0 +1,378 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
+use indexmap::IndexMap;
+
+use super::error::UpdateError;
+use super::request::UsefulLinkValue;
+use super::service::{
+    Caller, Memory, ModelPublicSettings, PUBLIC_MODEL_GROUPS, PUBLIC_MODEL_GROUPS_LINKS,
+    PublicGroupsResponse, UsefulLinksResponse,
+};
+use super::store::{SettingsStore, StoreError};
+
+#[derive(Default)]
+struct MemoryStore {
+    value: Mutex<Option<JsonData>>,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+}
+
+impl MemoryStore {
+    fn seeded(raw: &str) -> Self {
+        let value: JsonData = serde_json::from_str(raw).expect("seed json");
+        Self {
+            value: Mutex::new(Some(value)),
+            reads: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+        }
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
+    }
+
+    fn stored(&self) -> Option<JsonData> {
+        self.value.lock().expect("store lock").clone()
+    }
+
+    fn stored_section(&self) -> BTreeMap<String, JsonData> {
+        match self.stored().expect("a saved section") {
+            JsonData::Object(fields) => fields,
+            other => panic!("the section is not an object: {other:?}"),
+        }
+    }
+}
+
+#[async_trait]
+impl SettingsStore for MemoryStore {
+    async fn litellm_settings(&self) -> Result<Option<JsonData>, StoreError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.value.lock().expect("store lock").clone())
+    }
+
+    async fn save_litellm_settings(&self, value: JsonData) -> Result<(), StoreError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        *self.value.lock().expect("store lock") = Some(value);
+        Ok(())
+    }
+}
+
+fn admin() -> Caller {
+    Caller {
+        user_role: Some(UserRole::ProxyAdmin),
+        user_id: Some(String::from("admin-user")),
+    }
+}
+
+fn service(store: &Arc<MemoryStore>, store_model_in_db: bool) -> ModelPublicSettings {
+    ModelPublicSettings::new(
+        Arc::<MemoryStore>::clone(store),
+        Memory::default(),
+        store_model_in_db,
+    )
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+fn groups(values: &[&str]) -> JsonData {
+    JsonData::Array(
+        values
+            .iter()
+            .map(|value| JsonData::String((*value).to_owned()))
+            .collect(),
+    )
+}
+
+fn link(raw: &str) -> UsefulLinkValue {
+    serde_json::from_str(raw).expect("link json")
+}
+
+#[tokio::test]
+async fn public_groups_update() {
+    let store = Arc::new(MemoryStore::seeded(r#"{"num_retries": 2}"#));
+    let settings = service(&store, true);
+    let response = settings
+        .update_public_groups(&admin(), strings(&["gpt-4o", "claude-3"]))
+        .await
+        .expect("the update succeeds");
+    assert_eq!(
+        response,
+        PublicGroupsResponse {
+            message: "Successfully updated public model groups",
+            public_model_groups: strings(&["gpt-4o", "claude-3"]),
+            updated_by: Some(String::from("admin-user")),
+        }
+    );
+    assert_eq!(
+        settings.memory().public_model_groups,
+        Some(strings(&["gpt-4o", "claude-3"])),
+        "LiteLLM sets the in-memory value after the save"
+    );
+    let section = store.stored_section();
+    assert_eq!(
+        section.get(PUBLIC_MODEL_GROUPS),
+        Some(&groups(&["gpt-4o", "claude-3"]))
+    );
+    assert_eq!(
+        section.get("num_retries"),
+        Some(&JsonData::Number(serde_json::Number::from(2_u64))),
+        "the other litellm_settings entries survive the save"
+    );
+}
+
+#[tokio::test]
+async fn unknown_model_group() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, true);
+    // LiteLLM never checks the names against the router, so a group nobody deployed is stored as sent
+    let response = settings
+        .update_public_groups(&admin(), strings(&["not-a-deployed-model"]))
+        .await
+        .expect("an unknown name is not an error");
+    assert_eq!(
+        response.public_model_groups,
+        strings(&["not-a-deployed-model"])
+    );
+    assert_eq!(
+        store.stored_section().get(PUBLIC_MODEL_GROUPS),
+        Some(&groups(&["not-a-deployed-model"]))
+    );
+    // an empty list clears the public set and is kept as given
+    settings
+        .update_public_groups(&admin(), Vec::new())
+        .await
+        .expect("the empty list is accepted");
+    assert_eq!(
+        store.stored_section().get(PUBLIC_MODEL_GROUPS),
+        Some(&groups(&[]))
+    );
+}
+
+#[tokio::test]
+async fn useful_links_update() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, false);
+    let links = IndexMap::from([
+        (
+            String::from("Docs"),
+            link(r#""https://docs.example.invalid""#),
+        ),
+        (
+            String::from("Status"),
+            link(r#"{"url":"https://status.example.invalid","index":0,"label":"Service status"}"#),
+        ),
+    ]);
+    // update_useful_links has no STORE_MODEL_IN_DB guard in LiteLLM, so the flag stays false here
+    let response = settings
+        .update_useful_links(&admin(), links.clone())
+        .await
+        .expect("the update succeeds");
+    assert_eq!(
+        response,
+        UsefulLinksResponse {
+            message: "Successfully updated useful links",
+            useful_links: links.clone(),
+            updated_by: Some(String::from("admin-user")),
+        }
+    );
+    assert_eq!(
+        settings.memory().useful_links,
+        links,
+        "LiteLLM sets litellm.public_model_groups_links after the save"
+    );
+    let stored = store.stored_section();
+    match stored.get(PUBLIC_MODEL_GROUPS_LINKS) {
+        Some(JsonData::Object(entries)) => {
+            assert_eq!(
+                entries.get("Docs"),
+                Some(&JsonData::String(String::from(
+                    "https://docs.example.invalid"
+                )))
+            );
+            assert!(matches!(entries.get("Status"), Some(JsonData::Object(_))));
+        }
+        other => panic!("the links were not stored as an object: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn non_admin_denied() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, true);
+    let internal_user = Caller {
+        user_role: Some(UserRole::InternalUser),
+        user_id: Some(String::from("plain-user")),
+    };
+    let denied = settings
+        .update_public_groups(&internal_user, strings(&["gpt-4o"]))
+        .await
+        .expect_err("an internal user may not publish groups");
+    assert!(matches!(
+        denied,
+        UpdateError::Forbidden { ref role } if role == "internal_user"
+    ));
+    assert_eq!(
+        denied.to_string(),
+        "Only proxy admins can update public model groups. Your role=internal_user"
+    );
+    // a proxy admin viewer is not a proxy admin
+    let viewer = Caller {
+        user_role: Some(UserRole::ProxyAdminViewer),
+        user_id: None,
+    };
+    let refused = settings
+        .update_useful_links(&viewer, IndexMap::new())
+        .await
+        .expect_err("a viewer may not update links");
+    assert!(matches!(
+        refused,
+        UpdateError::Forbidden { ref role } if role == "proxy_admin_viewer"
+    ));
+    // a keyless caller prints None, as LiteLLM's f-string does
+    let keyless = Caller {
+        user_role: None,
+        user_id: None,
+    };
+    let anonymous = settings
+        .update_public_groups(&keyless, strings(&["gpt-4o"]))
+        .await
+        .expect_err("a keyless caller may not publish groups");
+    assert!(matches!(
+        anonymous,
+        UpdateError::Forbidden { ref role } if role == "None"
+    ));
+    assert_eq!(
+        store.reads(),
+        0,
+        "LiteLLM checks the role before any config read"
+    );
+    assert_eq!(store.writes(), 0);
+}
+
+#[tokio::test]
+async fn link_not_fetched() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, false);
+    let unreachable = link(r#""http://127.0.0.1:1/never-fetched""#);
+    let not_a_url = link(r#""this is rendered data, not a URL""#);
+    let links = IndexMap::from([
+        (String::from("Unreachable"), unreachable),
+        (String::from("NotAUrl"), not_a_url),
+    ]);
+    settings
+        .update_useful_links(&admin(), links)
+        .await
+        .expect("a dead URL is stored without being fetched");
+    match store.stored_section().get(PUBLIC_MODEL_GROUPS_LINKS) {
+        Some(JsonData::Object(entries)) => {
+            assert_eq!(
+                entries.get("Unreachable"),
+                Some(&JsonData::String(String::from(
+                    "http://127.0.0.1:1/never-fetched"
+                )))
+            );
+            assert_eq!(
+                entries.get("NotAUrl"),
+                Some(&JsonData::String(String::from(
+                    "this is rendered data, not a URL"
+                )))
+            );
+        }
+        other => panic!("the links were not stored as an object: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn config_persistence() {
+    let store = Arc::new(MemoryStore::seeded(r#"{"num_retries": 2}"#));
+    let settings = service(&store, true);
+    settings
+        .update_public_groups(&admin(), strings(&["gpt-4o"]))
+        .await
+        .expect("the groups save");
+    settings
+        .update_useful_links(
+            &admin(),
+            IndexMap::from([(
+                String::from("Docs"),
+                link(r#""https://docs.example.invalid""#),
+            )]),
+        )
+        .await
+        .expect("the links save");
+    let section = store.stored_section();
+    assert_eq!(
+        section.get("num_retries"),
+        Some(&JsonData::Number(serde_json::Number::from(2_u64))),
+        "the unrelated setting survives both saves"
+    );
+    assert_eq!(
+        section.get(PUBLIC_MODEL_GROUPS),
+        Some(&groups(&["gpt-4o"])),
+        "the second save keeps the groups the first one wrote"
+    );
+    assert!(matches!(
+        section.get(PUBLIC_MODEL_GROUPS_LINKS),
+        Some(JsonData::Object(_))
+    ));
+    let memory = settings.memory();
+    assert_eq!(memory.public_model_groups, Some(strings(&["gpt-4o"])));
+    assert_eq!(memory.useful_links.len(), 1);
+    assert_eq!(store.writes(), 2);
+}
+
+#[tokio::test]
+async fn public_groups_need_store_model_in_db() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, false);
+    let refused = settings
+        .update_public_groups(&admin(), strings(&["gpt-4o"]))
+        .await
+        .expect_err("the feature is off without STORE_MODEL_IN_DB");
+    assert_eq!(
+        refused.to_string(),
+        "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature."
+    );
+    assert!(matches!(&refused, UpdateError::StoreModelInDbDisabled));
+    assert_eq!(
+        store.reads(),
+        0,
+        "the flag is checked before the config read"
+    );
+    assert_eq!(store.writes(), 0);
+}
+
+#[tokio::test]
+async fn a_null_section_starts_empty_and_a_scalar_section_fails() {
+    let null_store = Arc::new(MemoryStore::seeded("null"));
+    let settings = service(&null_store, true);
+    settings
+        .update_public_groups(&admin(), strings(&["gpt-4o"]))
+        .await
+        .expect("a null section starts as an empty object");
+    assert_eq!(
+        null_store.stored_section().get(PUBLIC_MODEL_GROUPS),
+        Some(&groups(&["gpt-4o"]))
+    );
+    let scalar_store = Arc::new(MemoryStore::seeded(r#"[1, 2]"#));
+    let failing = service(&scalar_store, true);
+    let error = failing
+        .update_public_groups(&admin(), strings(&["gpt-4o"]))
+        .await
+        .expect_err("a list is not a settings object");
+    assert!(matches!(error, UpdateError::SectionNotObject));
+    assert_eq!(scalar_store.writes(), 0);
+}
