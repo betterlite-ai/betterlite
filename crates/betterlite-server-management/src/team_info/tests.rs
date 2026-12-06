@@ -151,6 +151,31 @@ async fn lookup_failure_404(#[case] fails: bool) {
     assert_eq!(exception.code, "404");
 }
 
+#[tokio::test]
+async fn undecodable_team_row_is_400() {
+    let caller = auth(ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let store = FakeStore::new(Some(data("[]")));
+    let error = run(
+        Some(&store),
+        Some("t1"),
+        None,
+        &caller,
+        &team_access,
+        &general_settings,
+    )
+    .await
+    .expect_err("a stored row that is not a team object is not the missing-row 404");
+    assert_eq!(error.failure().status, 400);
+    assert_eq!(
+        error.failure().message,
+        "Authentication Error, the stored team row is not a JSON object"
+    );
+    assert_eq!(store.calls(), vec![StoreCall::Team(String::from("t1"))]);
+}
+
 #[derive(Clone, Copy)]
 enum ExpectedAccess {
     Allowed,
