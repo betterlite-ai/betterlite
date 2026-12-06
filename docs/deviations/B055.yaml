@@ -9,4 +9,16 @@ deviations:
   - what: A NaN or Infinity literal in the request body is rejected while Python's json parser accepts it and LiteLLM's max_budget check answers the 400 detail.
     why: betterlite parses bodies as standard JSON, so the non-finite branch is reachable only by the budget guard itself, which keeps the exact message and status.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2056-L2060
+  - what: A configured user_custom_key_generate hook never runs because both routes pass no loaded hook.
+    why: B1224 owns loading the hook from litellm_settings.custom_key_generate; the flow's hook enforcement runs only when a hook is supplied.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2063-L2074
+  - what: The key-generated event is logged at debug and dropped instead of running LiteLLM's key event hooks.
+    why: B773's GeneratedDelivery port has no production sink in this tree yet; the route schedules the event through it at the same position as LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1552-L1560
+  - what: The management wrapper sends no success alert and no OTEL span for these routes.
+    why: The tree has no production alert or span transport, and the auth object's parent span is not reachable from the route; B865's wrapper still runs the cache step.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L772-L786
+  - what: Key creation validates and persists MCP object permissions against an empty MCP server registry.
+    why: The boot registry arrives with B9997; the route supplies the empty registry the create effects require until then.
+    link: ""
 kept_bugs: []
