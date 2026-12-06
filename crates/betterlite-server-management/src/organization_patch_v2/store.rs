@@ -83,29 +83,18 @@ async fn apply_postgres(
         update_budget(&transaction, &write.budget_id, budget_write).await?;
     }
     let organization = update_organization(&transaction, write).await?;
-    let members = load_rows(
-        &transaction,
-        MEMBERS_BY_ORGANIZATION_SQL,
-        &write.organization_id,
-    )
-    .await?;
-    let teams = load_rows(
-        &transaction,
-        TEAMS_BY_ORGANIZATION_SQL,
-        &write.organization_id,
-    )
-    .await?;
-    let budget = match transaction
+    let organization_id = &write.organization_id;
+    let members = load_rows(&transaction, MEMBERS_BY_ORGANIZATION_SQL, organization_id).await?;
+    let teams = load_rows(&transaction, TEAMS_BY_ORGANIZATION_SQL, organization_id).await?;
+    let budget = transaction
         .query_opt(BUDGET_BY_ID_SQL, &[&write.budget_id])
         .await
         .map_err(backend)?
-    {
-        Some(row) => {
+        .map(|row| -> Result<JsonData, PatchError> {
             let text: String = row.try_get(0).map_err(backend)?;
-            Some(serde_json::from_str(&text)?)
-        }
-        None => None,
-    };
+            Ok(serde_json::from_str(&text)?)
+        })
+        .transpose()?;
     transaction.commit().await.map_err(backend)?;
     Ok(RawUpdate {
         organization,

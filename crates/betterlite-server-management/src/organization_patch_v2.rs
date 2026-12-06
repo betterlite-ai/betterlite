@@ -18,6 +18,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
+use betterlite_db::postgres_store::session::PostgresStore;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 
@@ -25,13 +26,13 @@ use crate::member_request_contracts::organization::{
     OrganizationTableWithMembers, OrganizationUpdateRequestV2,
 };
 // ast-grep-ignore: no-long-names
-use crate::object_permissions::prepare::prepare_object_permission_upsert;
+use crate::object_permissions::prepare::{PreparedUpsert, prepare_object_permission_upsert};
 
 use self::error::PatchError;
 use self::projection::{PermissionChange, project};
 use self::request::validate;
 use self::state::OrganizationPatchState;
-use self::store::{PatchWrite, find_organization};
+use self::store::{ExistingOrganization, PatchWrite, find_organization};
 
 // LiteLLM's update_organization_v2: validate, authorize, prepare, then three writes in one transaction
 pub async fn update_organization_v2(
@@ -55,25 +56,7 @@ pub async fn update_organization_v2(
             organization_id: organization_id.to_owned(),
         })?;
     let projection = project(request)?;
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    let prepared = match &projection.permission {
-        PermissionChange::Upsert(fields) => Some(
-            // ast-grep-ignore: no-long-names
-            prepare_object_permission_upsert(
-                fields,
-                existing.object_permission_id.as_deref(),
-                prisma,
-                &[],
-            )
-            .await?,
-        ),
-        PermissionChange::Unchanged | PermissionChange::Cleared => None,
-    };
+    let prepared = prepare_permission(&projection.permission, &existing, store).await?;
     let organization_write = organization_write(
         projection.organization_updates,
         &projection.permission,
@@ -92,6 +75,32 @@ pub async fn update_organization_v2(
     };
     let raw = state.writes.apply(store, &write).await?;
     response::assemble(raw)
+}
+
+// B816's read-and-merge runs before the transaction, so a rolled-back patch leaves no permission change
+async fn prepare_permission(
+    permission: &PermissionChange,
+    existing: &ExistingOrganization,
+    store: &PostgresStore,
+) -> Result<Option<PreparedUpsert>, PatchError> {
+    let PermissionChange::Upsert(fields) = permission else {
+        return Ok(None);
+    };
+    let availability = Availability::default();
+    let prisma = PrismaClient {
+        writer: store,
+        reader: store,
+        availability: &availability,
+    };
+    // ast-grep-ignore: no-long-names
+    let prepared = prepare_object_permission_upsert(
+        fields,
+        existing.object_permission_id.as_deref(),
+        prisma,
+        &[],
+    )
+    .await?;
+    Ok(Some(prepared))
 }
 
 // jsonify_object runs over the org columns, the permission link and the actor, exactly as LiteLLM writes them
