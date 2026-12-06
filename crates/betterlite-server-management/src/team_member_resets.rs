@@ -6,5 +6,4 @@ pub mod request;
 pub mod service;
 pub mod value;
 
-#[cfg(test)]
 mod tests;

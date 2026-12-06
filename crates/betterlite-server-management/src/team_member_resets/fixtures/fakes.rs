@@ -159,12 +159,7 @@ impl ResetMembershipDb for FakeDb {
         _team_id: &str,
         spend: Decimal,
     ) -> Result<(), ResetDatabaseError> {
-        self.written()?;
-        lock(&self.spend_writes).push(spend);
-        if let Some(row) = lock(&self.membership).as_mut() {
-            row.spend = Counter(Some(spend));
-        }
-        Ok(())
+        self.record(MemberWrite::Spend(spend))
     }
 
     async fn set_budget_id(
@@ -173,12 +168,7 @@ impl ResetMembershipDb for FakeDb {
         _team_id: &str,
         budget_id: Option<&str>,
     ) -> Result<(), ResetDatabaseError> {
-        self.written()?;
-        lock(&self.budget_writes).push(budget_id.map(str::to_owned));
-        if let Some(row) = lock(&self.membership).as_mut() {
-            row.budget_id = budget_id.map(str::to_owned);
-        }
-        Ok(())
+        self.record(MemberWrite::Budget(budget_id))
     }
 
     async fn budget_exists(&self, budget_id: &str) -> Result<bool, ResetDatabaseError> {
@@ -262,6 +252,33 @@ impl ResetInvalidation for FakeInvalidation {
             return Err(InvalidationError::SpendResetUnavailable(Box::new(
                 RedisCacheValuesError::TtlOutOfRange { seconds: 60.0_f64 },
             )));
+        }
+        Ok(())
+    }
+}
+
+// The membership write both trait methods share; the gate runs once, then the row and the log change.
+enum MemberWrite<'a> {
+    Spend(Decimal),
+    Budget(Option<&'a str>),
+}
+
+impl FakeDb {
+    fn record(&self, write: MemberWrite<'_>) -> Result<(), ResetDatabaseError> {
+        self.written()?;
+        match write {
+            MemberWrite::Spend(spend) => {
+                lock(&self.spend_writes).push(spend);
+                if let Some(row) = lock(&self.membership).as_mut() {
+                    row.spend = Counter(Some(spend));
+                }
+            }
+            MemberWrite::Budget(budget_id) => {
+                lock(&self.budget_writes).push(budget_id.map(str::to_owned));
+                if let Some(row) = lock(&self.membership).as_mut() {
+                    row.budget_id = budget_id.map(str::to_owned);
+                }
+            }
         }
         Ok(())
     }

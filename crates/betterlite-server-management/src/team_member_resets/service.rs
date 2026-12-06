@@ -91,7 +91,7 @@ impl MemberResets<'_> {
         let database = self.database.ok_or(ResetError::NoDatabase)?;
         let team = self.team_with_access(caller, team_id).await?;
         let membership = membership(database, user_id, team_id, false).await?;
-        let budget_id = existing_team_default_budget_id(self.defaults, database, &team).await?;
+        let budget_id = existing_default_budget_id(self.defaults, database, &team).await?;
         database
             .set_budget_id(user_id, team_id, budget_id.as_deref())
             .await
@@ -127,7 +127,7 @@ impl MemberResets<'_> {
 }
 
 // _existing_team_default_budget_id: the metadata's id only when its row exists
-async fn existing_team_default_budget_id(
+async fn existing_default_budget_id(
     defaults: &dyn ResetTeamDefaults,
     database: &dyn ResetMembershipDb,
     team: &LiteLLMTeamTableCachedObj,

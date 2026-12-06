@@ -1,6 +1,5 @@
 from fastapi import HTTPException
 from litellm.proxy._types import ResetSpendRequest
-from litellm.proxy.management_endpoints import team_endpoints
 from pydantic import JsonValue, ValidationError
 
 from .tables import (
@@ -12,7 +11,17 @@ from .tables import (
     membership_row,
     proxy_module,
 )
-from .types import BUDGET_RESULT, CALL, COUNTER_KEY, JSON, SPEND, Answer, Call
+from .types import (
+    BUDGET_RESULT,
+    CALL,
+    COUNTER_KEY,
+    JSON,
+    SPEND,
+    Answer,
+    BudgetResetFunction,
+    Call,
+    SpendResetFunction,
+)
 
 
 def result(  # noqa: E501, PLR0913  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3880-L4130
@@ -58,7 +67,7 @@ def validation_issues(error: ValidationError) -> list[JsonValue]:
     return issues
 
 
-async def spend_answer(input_value: dict[str, JsonValue]) -> Answer:
+async def spend_answer(input_value: dict[str, JsonValue], reset: SpendResetFunction) -> Answer:
     call = CALL.validate_python(input_value)
     try:
         data = ResetSpendRequest.model_validate(call.get("body"))
@@ -69,7 +78,7 @@ async def spend_answer(input_value: dict[str, JsonValue]) -> Answer:
     counters = Counters()
     proxy_module(call, table, budgets, counters)
     try:
-        response = await team_endpoints.reset_team_member_spend_fn(  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3970-L4033
+        response = await reset(
             team_id=call["team_id"],
             user_id=call["user_id"],
             data=data,
@@ -79,17 +88,17 @@ async def spend_answer(input_value: dict[str, JsonValue]) -> Answer:
         return result(
             call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
         )
-    return result(call, 200, JSON.validate_python(response), table, budgets, counters)  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4032
+    return result(call, 200, JSON.validate_python(response), table, budgets, counters)
 
 
-async def budget_answer(input_value: dict[str, JsonValue]) -> Answer:
+async def budget_answer(input_value: dict[str, JsonValue], reset: BudgetResetFunction) -> Answer:
     call = CALL.validate_python(input_value)
     table = MembershipTable(membership_row(call))
     budgets = BudgetTable(budget_ids(call))
     counters = Counters()
     proxy_module(call, table, budgets, counters)
     try:
-        response = await team_endpoints.reset_team_member_budget_fn(  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4069-L4123
+        response = await reset(
             team_id=call["team_id"],
             user_id=call["user_id"],
             user_api_key_dict=caller_auth(call["caller"]),
@@ -98,7 +107,7 @@ async def budget_answer(input_value: dict[str, JsonValue]) -> Answer:
         return result(
             call, error.status_code, JSON.validate_python(error.detail), table, budgets, counters
         )
-    validated = BUDGET_RESULT.validate_python(response)  # noqa: E501  # type: ignore[misc]  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4871-L4876
+    validated = BUDGET_RESULT.validate_python(response)
     return result(
         call, 200, JSON.validate_json(validated.model_dump_json()), table, budgets, counters
     )

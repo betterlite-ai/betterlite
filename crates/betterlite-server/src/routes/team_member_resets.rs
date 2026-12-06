@@ -31,7 +31,6 @@ use crate::state::ServerState;
 mod adapter;
 mod error;
 
-#[cfg(test)]
 mod tests;
 
 use self::adapter::{BudgetDefaults, GatewaySpendReset, LookupAccess, MISSING_TEAMS};

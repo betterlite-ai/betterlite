@@ -24,6 +24,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
+use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 
 use super::error::ResetDatabaseError;
@@ -37,6 +38,9 @@ const NO_LIMIT: Option<i64> = None;
 // B737's cadence bound and the throttle window the writer read always passes
 const CADENCE_MAX_SIZE: usize = 100;
 const NO_THROTTLE: i32 = 0;
+
+type MemberLookup = Result<Option<LiteLLMTeamMembership>, ResetDatabaseError>;
+type WriteResult = Result<(), ResetDatabaseError>;
 
 // The production membership table, the budget row and B737's writer team read over one store.
 pub struct PostgresMemberResets {
@@ -96,7 +100,7 @@ impl PostgresMemberResets {
         user_id: &str,
         team_id: &str,
         with_budget: bool,
-    ) -> Result<Option<LiteLLMTeamMembership>, ResetDatabaseError> {
+    ) -> MemberLookup {
         let filter = MembershipFilter {
             user_id: user_id.to_owned(),
             team_id: team_id.to_owned(),
@@ -121,6 +125,19 @@ impl PostgresMemberResets {
             .map(Some)
             .map_err(|error| ResetDatabaseError::new(&error))
     }
+
+    async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> WriteResult {
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(|error| ResetDatabaseError::new(&error))?;
+        client
+            .execute(sql, params)
+            .await
+            .map(drop)
+            .map_err(|error| ResetDatabaseError::new(&error))
+    }
 }
 
 #[async_trait]
@@ -140,52 +157,20 @@ impl ResetTeams for PostgresMemberResets {
 
 #[async_trait]
 impl ResetMembershipDb for PostgresMemberResets {
-    async fn membership(
-        &self,
-        user_id: &str,
-        team_id: &str,
-        with_budget: bool,
-    ) -> Result<Option<LiteLLMTeamMembership>, ResetDatabaseError> {
+    async fn membership(&self, user_id: &str, team_id: &str, with_budget: bool) -> MemberLookup {
         self.read_membership(user_id, team_id, with_budget).await
     }
 
-    async fn set_spend(
-        &self,
-        user_id: &str,
-        team_id: &str,
-        spend: Decimal,
-    ) -> Result<(), ResetDatabaseError> {
+    async fn set_spend(&self, user_id: &str, team_id: &str, spend: Decimal) -> WriteResult {
         let amount = spend.to_f64().ok_or_else(|| ResetDatabaseError {
             message: format!("the reset spend {spend} has no float form"),
         })?;
-        let client = self
-            .store
-            .session()
+        self.execute(SPEND_SQL, &[&user_id, &team_id, &amount])
             .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        client
-            .execute(SPEND_SQL, &[&user_id, &team_id, &amount])
-            .await
-            .map(drop)
-            .map_err(|error| ResetDatabaseError::new(&error))
     }
 
-    async fn set_budget_id(
-        &self,
-        user_id: &str,
-        team_id: &str,
-        budget_id: Option<&str>,
-    ) -> Result<(), ResetDatabaseError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(|error| ResetDatabaseError::new(&error))?;
-        client
-            .execute(BUDGET_SQL, &[&user_id, &team_id, &budget_id])
-            .await
-            .map(drop)
-            .map_err(|error| ResetDatabaseError::new(&error))
+    async fn set_budget_id(&self, user_id: &str, team_id: &str, link: Option<&str>) -> WriteResult {
+        self.execute(BUDGET_SQL, &[&user_id, &team_id, &link]).await
     }
 
     async fn budget_exists(&self, budget_id: &str) -> Result<bool, ResetDatabaseError> {

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::body::Bytes;
 use rust_decimal::Decimal;
 

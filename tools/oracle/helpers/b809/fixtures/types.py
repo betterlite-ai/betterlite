@@ -1,7 +1,8 @@
-from typing import Final, Literal, NotRequired, TypedDict
+from collections.abc import Awaitable
+from typing import Final, Literal, NotRequired, Protocol, TypedDict
 
 from litellm.models.team import LiteLLM_TeamTable
-from litellm.proxy._types import TeamMemberResetBudgetResponse, UserAPIKeyAuth
+from litellm.proxy._types import ResetSpendRequest, TeamMemberResetBudgetResponse, UserAPIKeyAuth
 from pydantic import JsonValue, TypeAdapter
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
@@ -15,6 +16,27 @@ BUDGET_RESULT: Final[TypeAdapter[TeamMemberResetBudgetResponse]] = TypeAdapter(
 )
 SPEND: Final[TypeAdapter[float]] = TypeAdapter(float)
 TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
+
+
+class SpendResetFunction(Protocol):
+    def __call__(
+        self,
+        *,
+        team_id: str,
+        user_id: str,
+        data: ResetSpendRequest,
+        user_api_key_dict: UserAPIKeyAuth,
+    ) -> Awaitable[JsonValue]: ...
+
+
+class BudgetResetFunction(Protocol):
+    def __call__(
+        self,
+        *,
+        team_id: str,
+        user_id: str,
+        user_api_key_dict: UserAPIKeyAuth,
+    ) -> Awaitable[JsonValue]: ...
 
 
 class CallerSeed(TypedDict):

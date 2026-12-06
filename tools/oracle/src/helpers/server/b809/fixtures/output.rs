@@ -15,9 +15,6 @@ use betterlite_server_management::team_member_resets::fixtures::rows::{
     membership_object, team_object,
 };
 use betterlite_server_management::team_member_resets::request::reset_spend_target;
-use betterlite_server_management::team_member_resets::service::{
-    BudgetResetResponse, SpendResetResponse,
-};
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::Serialize;
 use serde_json::json;
@@ -42,32 +39,31 @@ async fn dispatch(input: &Input) -> Result<Answer, Box<HelperError>> {
 }
 
 async fn spend(input: &Input) -> Result<Answer, Box<HelperError>> {
-    // FastAPI validates ResetSpendRequest before the handler runs, so a contract failure never
-    // reaches the database or team checks.
+    // FastAPI validates ResetSpendRequest first; a contract failure never reaches the checks.
     let target = match reset_spend_target(&input.body) {
         Ok(target) => target,
         Err(error) => return Ok(Answer::from_error(&error, None)),
     };
     let harness = build_harness(input)?;
     let caller = team_caller(input);
-    match harness
-        .spend(&caller, &input.team_id, &input.user_id, target)
-        .await
-    {
-        Ok(response) => Answer::from_spend(&response, &harness),
-        Err(error) => Ok(Answer::from_error(&error, Some(&harness))),
-    }
+    let reset = harness.spend(&caller, &input.team_id, &input.user_id, target);
+    answer_of(reset.await, &harness)
 }
 
 async fn budget(input: &Input) -> Result<Answer, Box<HelperError>> {
     let harness = build_harness(input)?;
     let caller = team_caller(input);
-    match harness
-        .budget(&caller, &input.team_id, &input.user_id)
-        .await
-    {
-        Ok(response) => Answer::from_budget(&response, &harness),
-        Err(error) => Ok(Answer::from_error(&error, Some(&harness))),
+    let reset = harness.budget(&caller, &input.team_id, &input.user_id);
+    answer_of(reset.await, &harness)
+}
+
+fn answer_of<T: Serialize>(
+    result: Result<T, ResetError>,
+    harness: &Harness,
+) -> Result<Answer, Box<HelperError>> {
+    match result {
+        Ok(response) => Ok(Answer::rendered(serde_json::to_value(response)?, harness)),
+        Err(error) => Ok(Answer::from_error(&error, Some(harness))),
     }
 }
 
@@ -154,26 +150,12 @@ struct Answer {
 }
 
 impl Answer {
-    fn from_spend(
-        response: &SpendResetResponse,
-        harness: &Harness,
-    ) -> Result<Self, Box<HelperError>> {
-        Ok(Self {
+    fn rendered(detail: JsonValue, harness: &Harness) -> Self {
+        Self {
             status: 200_u16,
-            detail: serde_json::to_value(response)?,
+            detail,
             effects: Effects::of(harness),
-        })
-    }
-
-    fn from_budget(
-        response: &BudgetResetResponse,
-        harness: &Harness,
-    ) -> Result<Self, Box<HelperError>> {
-        Ok(Self {
-            status: 200_u16,
-            detail: serde_json::to_value(response)?,
-            effects: Effects::of(harness),
-        })
+        }
     }
 
     // FastAPI renders HTTPException.detail unchanged; the request validator sends its issues.

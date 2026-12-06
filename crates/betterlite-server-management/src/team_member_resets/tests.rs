@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_auth::user_roles::UserRole;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use rust_decimal::Decimal;

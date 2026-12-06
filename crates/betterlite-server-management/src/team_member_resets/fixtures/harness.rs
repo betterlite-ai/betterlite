@@ -19,6 +19,9 @@ pub struct Harness {
     pub database: bool,
 }
 
+type SpendReset = Result<SpendResetResponse, ResetError>;
+type BudgetReset = Result<BudgetResetResponse, ResetError>;
+
 impl Harness {
     #[must_use]
     pub fn new(
@@ -35,38 +38,30 @@ impl Harness {
         }
     }
 
+    fn resets(&self) -> MemberResets<'_> {
+        let database: Option<&dyn ResetMembershipDb> = self.database.then_some(&self.db);
+        MemberResets {
+            database,
+            teams: &self.teams,
+            access: &self.access,
+            defaults: &self.defaults,
+            invalidation: &self.invalidation,
+        }
+    }
+
     pub async fn spend(
         &self,
         caller: &TeamCaller,
         team_id: &str,
         user_id: &str,
         target: ResetTarget,
-    ) -> Result<SpendResetResponse, ResetError> {
-        let database: Option<&dyn ResetMembershipDb> = self.database.then_some(&self.db);
-        let resets = MemberResets {
-            database,
-            teams: &self.teams,
-            access: &self.access,
-            defaults: &self.defaults,
-            invalidation: &self.invalidation,
-        };
-        resets.reset_spend(caller, team_id, user_id, target).await
+    ) -> SpendReset {
+        self.resets()
+            .reset_spend(caller, team_id, user_id, target)
+            .await
     }
 
-    pub async fn budget(
-        &self,
-        caller: &TeamCaller,
-        team_id: &str,
-        user_id: &str,
-    ) -> Result<BudgetResetResponse, ResetError> {
-        let database: Option<&dyn ResetMembershipDb> = self.database.then_some(&self.db);
-        let resets = MemberResets {
-            database,
-            teams: &self.teams,
-            access: &self.access,
-            defaults: &self.defaults,
-            invalidation: &self.invalidation,
-        };
-        resets.reset_budget(caller, team_id, user_id).await
+    pub async fn budget(&self, caller: &TeamCaller, team_id: &str, user_id: &str) -> BudgetReset {
+        self.resets().reset_budget(caller, team_id, user_id).await
     }
 }
