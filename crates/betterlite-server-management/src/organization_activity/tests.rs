@@ -259,6 +259,17 @@ async fn query_defaults_and_passthrough() {
 
     let raw = "organization_ids=org-a&exclude_organization_ids=org-b&start_date=2025-01-02&end_date=2025-01-03&model=gpt-4o&api_key=sk-test&page=7&page_size=3";
     let query = decode(Some(raw)).unwrap();
+    // pydantic's int parsing: underscores, a sign, and a zero fraction are ints; a heavy fraction, a
+    // dangling underscore or an empty fraction is an int_parsing error
+    assert_eq!(decode(Some("page=007")).unwrap().page, 7);
+    assert_eq!(decode(Some("page=-7")).unwrap().page, -7);
+    assert_eq!(decode(Some("page=%2B7")).unwrap().page, 7);
+    assert_eq!(decode(Some("page=1_0")).unwrap().page, 10);
+    assert_eq!(decode(Some("page=7.0")).unwrap().page, 7);
+    assert!(decode(Some("page=7.5")).is_err());
+    assert!(decode(Some("page=7.")).is_err());
+    assert!(decode(Some("page=_7")).is_err());
+    assert!(decode(Some("page=7_")).is_err());
     assert_eq!(query.organization_ids.as_deref(), Some("org-a"));
     assert_eq!(query.exclude_organization_ids.as_deref(), Some("org-b"));
     assert_eq!(query.start_date.as_deref(), Some("2025-01-02"));
@@ -469,8 +480,9 @@ async fn metadata_alias_null_and_missing_row() {
 
 #[tokio::test]
 async fn activity_table_entity_exclusions_and_pagination() {
+    // the caller administers org-b too, so the explicit tuple, not the membership tuple, is the scope
     let store = FakeStore::new()
-        .with_memberships(&[("org-a", Some("org_admin"))])
+        .with_memberships(&[("org-a", Some("org_admin")), ("org-b", Some("org_admin"))])
         .with_organizations(&[("org-a", Some("One"))]);
     let mut query = default_query();
     query.organization_ids = Some("org-a".to_owned());
