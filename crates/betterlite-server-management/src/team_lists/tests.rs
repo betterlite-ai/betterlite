@@ -4,12 +4,13 @@ mod support;
 
 use std::sync::Arc;
 
+use std::collections::BTreeMap;
+
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::auth_user_lookup::store::UserStore;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::team_rows::member::MemberRole;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_db::team_repository::decoder::TeamRecord;
 
 use crate::team_list_query::conditions::TeamIdSearchMatch;
 use crate::team_list_query::{TeamListQueryError, TeamListRejection};
@@ -62,9 +63,12 @@ fn legacy_ids(rows: &[TeamListResponseObject]) -> Vec<String> {
         .collect()
 }
 
-fn ui_ids(rows: &[LiteLLMTeamTable]) -> Vec<String> {
+fn ui_ids(rows: &[TeamRecord]) -> Vec<String> {
     rows.iter()
-        .map(|row| row.fields.base.team_id.clone())
+        .map(|row| match row.fields.get("team_id") {
+            Some(JsonData::String(team_id)) => team_id.clone(),
+            Some(_) | None => panic!("a stored team row carries a string team_id"),
+        })
         .collect()
 }
 
@@ -734,24 +738,68 @@ async fn ui_defaults_and_and_search() {
             .unwrap()
             .is_empty()
     );
-    // the response model reads every stored row: an empty roster object becomes []
+    // the row is the generated Prisma model: the stored empty roster object stays an object,
+    // the relations the query did not include are null, and Float columns serialize as floats
     let empty = UiParams {
         team_id: Some("empty".to_owned()),
         ..UiParams::default()
     };
     let rows = ui_view_teams(fixture.client(), &empty).await.unwrap();
-    assert!(rows[0].fields.base.members_with_roles.is_empty());
-    // and a stored member keeps its identity while the model supplies the missing email
+    assert_eq!(
+        rows[0].fields.get("members_with_roles"),
+        Some(&JsonData::Object(BTreeMap::new()))
+    );
+    for relation in [
+        "litellm_organization_table",
+        "litellm_model_table",
+        "object_permission",
+        "projects",
+    ] {
+        assert_eq!(rows[0].fields.get(relation), Some(&JsonData::Null));
+    }
+    // a NULL required list is the empty list in the Prisma model FastAPI serializes
+    for list_field in [
+        "admins",
+        "members",
+        "models",
+        "team_member_permissions",
+        "access_group_ids",
+        "policies",
+        "default_team_member_models",
+    ] {
+        assert_eq!(
+            rows[0].fields.get(list_field),
+            Some(&JsonData::Array(Vec::new())),
+            "{list_field}"
+        );
+    }
+    assert!(
+        serde_json::to_string(&rows[0])
+            .unwrap()
+            .contains("\"spend\":0.0")
+    );
+    // and a stored member comes back as stored, without a field the database never wrote
     let raw = UiParams {
         team_id: Some("raw".to_owned()),
         ..UiParams::default()
     };
     let rows = ui_view_teams(fixture.client(), &raw).await.unwrap();
-    let members = &rows[0].fields.base.members_with_roles;
+    let Some(JsonData::Array(members)) = rows[0].fields.get("members_with_roles") else {
+        panic!("a stored roster is a list");
+    };
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].base.user_id.as_deref(), Some("u7"));
-    assert!(members[0].base.user_email.is_none());
-    assert_eq!(members[0].role, MemberRole::User);
+    let JsonData::Object(member) = &members[0] else {
+        panic!("a stored member is an object");
+    };
+    assert_eq!(
+        member.get("user_id"),
+        Some(&JsonData::String("u7".to_owned()))
+    );
+    assert_eq!(
+        member.get("role"),
+        Some(&JsonData::String("user".to_owned()))
+    );
+    assert!(!member.contains_key("user_email"));
     fixture.close().await;
 }
 
