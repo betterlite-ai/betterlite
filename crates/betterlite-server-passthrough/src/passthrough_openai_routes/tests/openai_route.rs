@@ -184,6 +184,26 @@ async fn openai_route_partial_upgrade_headers_stay_http() {
 }
 
 #[tokio::test]
+async fn openai_route_post_with_upgrade_headers_stays_http() {
+    let harness = harness(
+        &[("OPENAI_API_KEY", "sk-test")],
+        Settings {
+            enable_websocket_passthrough: true,
+        },
+        idle_socket(),
+    );
+    let response = harness
+        .router
+        .clone()
+        .oneshot(upgrade("POST", "/openai/v1/models"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(harness.handler.routes().len(), 1);
+    assert!(harness.serve.seen().is_empty());
+}
+
+#[tokio::test]
 async fn openai_route_upgrade_serves_the_socket() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "model=x", None));
     let harness = harness(
