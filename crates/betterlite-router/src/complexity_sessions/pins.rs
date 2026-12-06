@@ -18,8 +18,8 @@ use crate::tier_definitions::model::{TierSet, label_for};
 
 use super::error::SessionError;
 
-pub const SESSION_AFFINITY_CACHE_PREFIX: &str = "complexity_router_session_affinity:v1";
-pub const CLASSIFIER_CIRCUIT_OPEN_SIGNAL: &str = "classifier-circuit-open";
+pub(super) const SESSION_AFFINITY_CACHE_PREFIX: &str = "complexity_router_session_affinity:v1";
+pub(super) const CLASSIFIER_CIRCUIT_OPEN_SIGNAL: &str = "classifier-circuit-open";
 
 const UNSCOPED_CALLER: &str = "unscoped";
 const USER_API_KEY_HASH: &str = "user_api_key_hash";
@@ -44,14 +44,14 @@ const NOT_PINNABLE_CAUSES: [&str; 7] = [
 
 // _SessionAffinityPin: the model a session holds and the tier it was decided for
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionPin {
+pub(super) struct SessionPin {
     pub model: String,
     pub tier: Option<Tier>,
 }
 
 impl SessionPin {
     // the pin _pin_model_for_tier receives on a replay
-    pub fn retained(&self) -> RetainedPin {
+    pub(super) fn retained(&self) -> RetainedPin {
         RetainedPin {
             model: self.model.clone(),
             tier: self.tier.as_ref().map(|tier| tier.name().to_owned()),
@@ -61,7 +61,10 @@ impl SessionPin {
 
 // _parse_session_affinity_pin: a bare model string, or a model/tier pair; an unknown tier rejects the pin
 #[must_use]
-pub fn parse_session_affinity_pin(value: &Json, active_tiers: &[&str]) -> Option<SessionPin> {
+pub(super) fn parse_session_affinity_pin(
+    value: &Json,
+    active_tiers: &[&str],
+) -> Option<SessionPin> {
     match value {
         Json::Text(model) => Some(SessionPin {
             model: model.clone(),
@@ -103,7 +106,7 @@ fn parse_pin_parts(
 
 // _session_affinity_cache_value: the cache stores the model and the tier name, null when it holds none
 #[must_use]
-pub fn session_affinity_cache_value(model: &str, tier: Option<&str>) -> Json {
+pub(super) fn session_affinity_cache_value(model: &str, tier: Option<&str>) -> Json {
     let mut fields = JsonMap::with_capacity(2);
     fields.insert(MODEL.to_owned(), Json::Text(model.to_owned()));
     fields.insert(
@@ -141,7 +144,7 @@ fn user_api_key_hash(request_kwargs: &JsonMap) -> Result<Option<String>, Affinit
 }
 
 // _get_session_affinity_cache_key: one key per model, caller and session, so callers cannot poison each other
-pub fn session_affinity_cache_key(
+pub(super) fn session_affinity_cache_key(
     model_name: &str,
     session_id: &str,
     request_kwargs: &JsonMap,
@@ -154,7 +157,7 @@ pub fn session_affinity_cache_key(
 
 // _decision_is_pinnable: a transient cause, a context escalation or an open circuit is not a session decision
 #[must_use]
-pub fn decision_is_pinnable(decision: Option<&RoutingDecision>) -> bool {
+pub(super) fn decision_is_pinnable(decision: Option<&RoutingDecision>) -> bool {
     let Some(found) = decision else {
         return true;
     };
@@ -177,7 +180,7 @@ pub fn decision_is_pinnable(decision: Option<&RoutingDecision>) -> bool {
 
 // the tier a classified decision pinned the request on, when it names one
 #[must_use]
-pub fn decision_tier(decision: Option<&RoutingDecision>) -> Option<&str> {
+pub(super) fn decision_tier(decision: Option<&RoutingDecision>) -> Option<&str> {
     match decision?.get(TIER) {
         Some(Json::Text(tier)) => Some(tier.as_str()),
         None
@@ -189,7 +192,7 @@ pub fn decision_tier(decision: Option<&RoutingDecision>) -> Option<&str> {
 
 // _tier_for_model: the most-severe configured built-in tier whose pool contains the model
 #[must_use]
-pub fn tier_for_model(set: &TierSet, model: &str) -> Option<ComplexityTier> {
+pub(super) fn tier_for_model(set: &TierSet, model: &str) -> Option<ComplexityTier> {
     let order = set.tier_names();
     set.pools
         .iter()
@@ -204,7 +207,7 @@ pub fn tier_for_model(set: &TierSet, model: &str) -> Option<ComplexityTier> {
 }
 
 // _escalate_tier: the next configured tier above, and a custom tier set has no ladder to climb
-pub fn escalate_tier(set: &TierSet, tier: &Tier) -> Result<Tier, TurnOverrideError> {
+pub(super) fn escalate_tier(set: &TierSet, tier: &Tier) -> Result<Tier, TurnOverrideError> {
     if set.definitions.is_some() {
         return Ok(tier.clone());
     }
@@ -214,12 +217,12 @@ pub fn escalate_tier(set: &TierSet, tier: &Tier) -> Result<Tier, TurnOverrideErr
         .iter()
         .skip(current.saturating_add(1))
         .find(|name| set.pools.contains_key(**name))
-        .and_then(|name| ComplexityTier::built_in(*name));
+        .and_then(|name| ComplexityTier::built_in(name));
     Ok(higher.map_or_else(|| tier.clone(), Tier::BuiltIn))
 }
 
 // _escalated_pin: a keyword moves a session one tier up, or replays it where it already is at the top
-pub fn escalated_pin<R>(
+pub(super) fn escalated_pin<R>(
     placement: &TierPlacement<'_>,
     pinned_model: &str,
     tier: Option<&Tier>,
@@ -255,10 +258,9 @@ pub(super) fn newest_turn_ask_of(
     resolved: Option<&[ChatMessage]>,
     markers: &[MarkerPair<'_>],
 ) -> Result<Option<ExtractedAsk>, ClassifierTextError> {
-    match resolved.filter(|messages| !messages.is_empty()) {
-        Some(messages) => newest_turn_ask(messages, markers),
-        None => Ok(None),
-    }
+    resolved
+        .filter(|messages| !messages.is_empty())
+        .map_or(Ok(None), |messages| newest_turn_ask(messages, markers))
 }
 
 // the direct _pin_model_for_tier call an escalated pin makes: a fixed model over the tier's own pool
