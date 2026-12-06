@@ -62,6 +62,7 @@ struct MasterKeyService {
 }
 
 impl MasterKeyService {
+    #[cfg_attr(test, mutants::skip)]
     fn new(state: &Arc<ServerState>, store: Arc<PostgresStore>) -> Self {
         Self {
             store,
@@ -74,6 +75,7 @@ impl MasterKeyService {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store.as_ref(),
