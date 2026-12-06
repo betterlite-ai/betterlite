@@ -1,33 +1,84 @@
+use betterlite::collector::{
+    Cli, CollectorBootstrap, CollectorLifecycle, Invocation, PendingHandler, PendingLifecycle,
+    environment_log_level, init_logging, invocation, missing_config_error, run_collector,
+    stop_signal,
+};
+use betterlite_config::loader::startup::process_environment;
 use betterlite_server::server::component::{Startup, startup};
 use betterlite_server::server::run;
+use betterlite_server_ops::collector::server::SpendEventHandler;
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
-#[derive(Parser)]
-#[command(version)]
-struct Cli {
-    #[arg(short, long)]
-    config: PathBuf,
-    #[arg(long, env = "HOST", default_value = "0.0.0.0")]
-    host: String,
-    #[arg(long, env = "PORT", default_value_t = 4000)]
-    port: u16,
-}
-fn main() -> ExitCode {
-    let cli = Cli::parse();
+use std::sync::Arc;
+use tokio::runtime::Builder;
+
+#[cfg_attr(test, mutants::skip)]
+fn serve(config: &Path, host: &str, port: u16) -> ExitCode {
     let Some(Startup {
         runtime,
-        config,
+        config: server_config,
         chat,
-    }) = startup(&cli.config)
+    }) = startup(config)
     else {
         return ExitCode::FAILURE;
     };
-    match runtime.block_on(run(config, chat, &cli.host, cli.port)) {
+    match runtime.block_on(run(server_config, chat, host, port)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(error = ?error, "server stopped with an error");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn collector_command<L>(
+    address: Option<String>,
+    lifecycle: &mut L,
+    handler: Arc<dyn SpendEventHandler>,
+) -> ExitCode
+where
+    L: CollectorLifecycle,
+{
+    let environment = process_environment();
+    init_logging(environment_log_level(&environment));
+    let bootstrap = match CollectorBootstrap::load(&environment, address.as_deref()) {
+        Ok(bootstrap) => bootstrap,
+        Err(error) => {
+            tracing::error!(%error, "the collector settings could not be loaded");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            tracing::error!(%error, "the collector runtime could not be built");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = async {
+        if let Err(error) = stop_signal().await {
+            tracing::error!(%error, "the collector stop signals could not be registered");
+        }
+    };
+    match runtime.block_on(run_collector(lifecycle, handler, &bootstrap, stop)) {
+        Ok(_report) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "collector stopped with an error");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn main() -> ExitCode {
+    match invocation(Cli::parse()) {
+        Invocation::Serve { config, host, port } => serve(&config, &host, port),
+        Invocation::Collector { address } => {
+            let handler: Arc<dyn SpendEventHandler> = Arc::new(PendingHandler);
+            collector_command(address, &mut PendingLifecycle, handler)
+        }
+        Invocation::MissingConfig => missing_config_error().exit(),
     }
 }

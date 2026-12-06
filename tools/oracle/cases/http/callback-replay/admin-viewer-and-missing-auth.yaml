@@ -1,0 +1,38 @@
+kind: http_scenario
+name: callback-replay-admin-viewer-and-missing-auth
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+setup:
+  users:
+    - user_id: viewer-user
+  keys:
+    - token: sk-viewer
+      user_id: viewer-user
+      role: proxy_admin_viewer
+steps:
+  - name: admin-viewer-is-forbidden
+    request:
+      method: POST
+      path: /v1/rust_control_plane/logs
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-viewer
+      body:
+        records: []
+    compare:
+      body: whole
+  - name: missing-credentials-are-unauthenticated
+    request:
+      method: POST
+      path: /v1/rust_control_plane/logs
+      headers:
+        content-type: application/json
+      body:
+        records: []
+    compare:
+      ignore:
+        - pointer: ""
+          why: the auth error envelope belongs to B052, whose own cases compare it
