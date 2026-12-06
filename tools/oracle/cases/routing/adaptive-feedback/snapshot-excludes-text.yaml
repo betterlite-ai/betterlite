@@ -1,0 +1,31 @@
+kind: probe
+name: adaptive-feedback-snapshot-excludes-text
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "hello there"}
+              - {role: tool, content: "ok"}
+            response:
+              content: done
+              tool_calls:
+                - id: call_1
+                  type: function
+                  function: {name: read_file, arguments: "path=main.py"}
+          - kind: failure
+            at_millis: 1000000000001
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "forget it"}
+              - {role: tool, content: "boom", is_error: true}
+            response: null
+            response_status: 429
+compare: {ignore: []}
