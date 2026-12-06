@@ -170,7 +170,7 @@ async fn internal_users_query_only_their_own_rows(#[case] path: &str, #[case] me
 #[tokio::test]
 async fn the_view_only_internal_role_also_queries_its_own_rows() {
     let store = all_routes();
-    let holder = key_principal(r#"{"user_id":"u1","user_role":"internal_user_view_only"}"#);
+    let holder = key_principal(r#"{"user_id":"u1","user_role":"internal_user_viewer"}"#);
     let reply = call(
         &format!("{ACTIVITY}{DATES}"),
         Some(&holder),

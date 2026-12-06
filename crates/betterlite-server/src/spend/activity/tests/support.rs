@@ -104,7 +104,7 @@ fn describe(name: &str, scope: &ActivityScope, window: &ActivityWindow) -> Strin
         ActivityScope::User(user_id) => format!("user({user_id})"),
     };
     format!(
-        "{name}({scope_text}@{},@{})",
+        "{name}({scope_text}@{},{})",
         window.start.to_rfc3339(),
         window.end.to_rfc3339()
     )
