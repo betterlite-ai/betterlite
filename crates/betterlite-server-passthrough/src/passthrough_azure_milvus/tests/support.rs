@@ -465,6 +465,7 @@ impl RequestBodyPort for FakeBody {
     async fn request_body(&self, _request: &mut Request) -> Result<JsonObject, BodyError> {
         let mut reads = lock(&self.reads);
         *reads = reads.saturating_add(1);
+        drop(reads);
         self.body.clone()
     }
 
