@@ -131,8 +131,8 @@ pub async fn read_team_user_spend(
     for team_id in team_ids {
         params.push(team_id);
     }
-    if let Some(user_id) = own_user_id {
-        params.push(&user_id);
+    if let Some(user_id) = &own_user_id {
+        params.push(user_id);
     }
     let rows = session
         .query(sql.as_str(), &params)
