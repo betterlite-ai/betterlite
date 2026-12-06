@@ -43,23 +43,19 @@ impl AccessGroupBudgetRequest {
     }
 }
 
-// FastAPI answers an absent, empty or null body with 422 missing at ["body"], and any other non-object with model_attributes_type.
+// FastAPI answers an absent body with 422 missing at ["body"]; a null or any other non-object body is model_attributes_type.
 pub fn decode_access_group_budget(
     bytes: &[u8],
 ) -> Result<AccessGroupBudgetRequest, BudgetRouteError> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
+    if bytes.is_empty() {
         return Err(invalid(vec![missing_body_issue()]));
     }
     let value: Json = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(_error) => return Err(invalid(vec![decode_issue()])),
     };
-    let object = match value {
-        Json::Object(object) => object,
-        Json::Null => return Err(invalid(vec![missing_body_issue()])),
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-            return Err(invalid(vec![model_attributes_issue()]));
-        }
+    let Json::Object(object) = value else {
+        return Err(invalid(vec![model_attributes_issue()]));
     };
     decode_object(&object)
 }
