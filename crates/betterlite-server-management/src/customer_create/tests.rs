@@ -10,8 +10,10 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::Region;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use rust_decimal::Decimal;
@@ -24,7 +26,9 @@ use self::support::{
 use super::budget::new_budget_request;
 use super::cache::end_user_cache_keys;
 use super::error::{BlockError, CustomerCreateError};
-use super::permissions::{ObjectPermissionUpdates, handle_customer_object_permission_update};
+use super::permissions::{
+    DbObjectPermissionUpdates, ObjectPermissionUpdates, handle_customer_object_permission_update,
+};
 use super::service::{block_customers, unblock_error_message};
 use super::store::PostgresCustomerStore;
 use crate::object_permissions::error::ObjectPermissionError;
@@ -111,6 +115,7 @@ async fn postgres_customer_rows() {
     assert_eq!(supplied.alias.as_deref(), Some("Alias"));
     assert!(supplied.blocked.0);
     assert_eq!(supplied.allowed_model_region, Some(Region::Eu));
+    assert_eq!(supplied.spend, Decimal::new(15, 1));
     let table = supplied
         .litellm_budget_table
         .as_ref()
@@ -169,6 +174,22 @@ async fn postgres_customer_rows() {
     assert_eq!(
         database.budget_actor(&fallback_id).await,
         ("default_user_id".to_owned(), "default_user_id".to_owned())
+    );
+
+    let permitted = create(
+        &request(r#"{"user_id": "cust-permitted", "object_permission": {"models": ["gpt-4"]}}"#),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    assert!(permitted.object_permission_id.is_some());
+    assert!(
+        permitted.object_permission.is_some(),
+        "the created permission row is included on the response"
     );
 
     let ids = ["one".to_owned(), "two".to_owned(), "one".to_owned()];
@@ -384,6 +405,26 @@ async fn permission_result_none() {
         .unwrap();
     assert!(!idle.called(), "an absent key never reaches B816");
     assert!(update.is_empty());
+}
+
+#[tokio::test]
+async fn permission_updates_need_a_prisma_client() {
+    let updates = DbObjectPermissionUpdates {
+        client: None,
+        registry: &[],
+    };
+    let mut values = object(r#"{"object_permission": {"models": ["gpt-4"]}}"#);
+    let error = updates
+        .update_object_permission(&mut values, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ObjectPermissionError::PrismaClientMissing));
+}
+
+#[test]
+fn store_errors_expose_the_database_error() {
+    let error = StoreError::Table(TableError::Database(DbError::NoDbConnected));
+    assert!(error.database_error().is_some());
 }
 
 #[test]
