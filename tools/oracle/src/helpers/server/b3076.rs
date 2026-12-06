@@ -107,14 +107,6 @@ impl CloudZeroBackend for FakeCloudZero {
     }
 }
 
-fn settings_of(settings: &Settings) -> CloudZeroSettings {
-    CloudZeroSettings {
-        api_key: settings.api_key.as_deref().map(SecretString::from),
-        connection_id: settings.connection_id.clone(),
-        timezone: settings.timezone.clone(),
-    }
-}
-
 fn roles_for(role: &str) -> Result<Vec<Role>, ScenarioError> {
     match role {
         "proxy_admin" => Ok(vec![Role::PlatformAdmin]),
@@ -195,7 +187,14 @@ fn request_of(
 }
 
 async fn answer_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
-    let settings = scenario.settings.as_ref().map(settings_of);
+    let settings = scenario
+        .settings
+        .as_ref()
+        .map(|settings| CloudZeroSettings {
+            api_key: settings.api_key.as_deref().map(SecretString::from),
+            connection_id: settings.connection_id.clone(),
+            timezone: settings.timezone.clone(),
+        });
     let backend: Option<Arc<dyn CloudZeroBackend>> = if scenario.connected {
         Some(Arc::new(FakeCloudZero { settings }))
     } else {
