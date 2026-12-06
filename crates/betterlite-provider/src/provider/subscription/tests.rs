@@ -430,14 +430,17 @@ fn experimental_bodies_carry_the_router_retries(#[case] experimental: bool) {
         assert!(!body.contains("max_retries"), "{body}");
     }
     built.max_retries = Some(2);
-    let prepared = Subscription::GithubCopilot
+    let retried = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
-    let body = body_text(subscription_prepared(&prepared));
+        .expect("a prepared copilot chat with retries");
+    let retried_body = body_text(subscription_prepared(&retried));
     if experimental {
-        assert!(body.contains(r#""max_retries":2"#), "{body}");
+        assert!(
+            retried_body.contains(r#""max_retries":2"#),
+            "{retried_body}"
+        );
     } else {
-        assert!(!body.contains("max_retries"), "{body}");
+        assert!(!retried_body.contains("max_retries"), "{retried_body}");
     }
 }
 
