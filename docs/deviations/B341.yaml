@@ -1,0 +1,12 @@
+task: B341
+deviations:
+  - what: Each adaptive state and session aggregator holds at most 1024 distinct keys. An existing key still coalesces at the cap; a new key flushes the pending batch once, then is warned and dropped even when the flush succeeded.
+    why: The pinned aggregators are unbounded dicts, so a bounded key space keeps memory finite while the 10-second cadence and per-row failure recovery stay the same. tools/oracle/cases/routing/adaptive-persistence/queue-full-warning.yaml asserts both sides at the step pointers, with reference 1025 pending and zero writes against 0 pending and 1024 written.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L41-L96
+  - what: A persisted state row whose alpha or beta is not finite is warned and skipped, so its cell keeps the cold-start prior. A delta that is not finite is refused rather than aggregated.
+    why: LiteLLM assigns alpha plus row.alpha straight into the cell, so a NaN or infinite row makes get_state_snapshot raise and leaves every later Thompson draw for that cell unusable. The oracle cannot express this difference because the reference probe itself raises while snapshotting the broken cell, so crates/betterlite-router/src/adaptive_persistence/tests.rs covers it with the rstest scenarios nonfinite_deltas_are_refused and infinities_stay_out_of_the_loaded_cells.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L126-L165
+  - what: Shutdown cancels the periodic flusher, drains both aggregators, and gives the drain the 5-second CACHE_WRITE_FLUSH_TIMEOUT before warning and discarding whatever is left.
+    why: The pinned proxy only cancels its flusher task when the process stops, so rows still in the aggregators are lost silently. The probe models ticks, not process shutdown, so the oracle cannot express this difference; crates/betterlite-router/src/adaptive_persistence/tests.rs covers it with the rstest scenarios shutdown_drains_the_pending_batch and shutdown_gives_up_after_five_seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4469-L4500
+kept_bugs: []
