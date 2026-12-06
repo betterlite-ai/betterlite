@@ -1,0 +1,36 @@
+task: B3628
+deviations:
+  - what: A missing OPENAI_API_KEY on the HTTP route gives HTTP 500 with the message in the proxy's JSON error envelope, where LiteLLM raises a bare Exception and its unhandled-error path renders the response.
+    why: betterlite has one error mapper. The status matches and the native test reads the message, not the envelope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2963-L2964
+  - what: The shared OpenAI handler reaches the pass-through factory through the PassThroughRoutePort trait with RouteParams and RouteCall records, where LiteLLM calls create_pass_through_route and the handler it returns with the B3613 handler Arc.
+    why: betterlite-server depends on betterlite-server-passthrough, so the passthrough crate cannot name B3613's PassThroughHandler or B3615's factory without a dependency cycle. The port carries the same endpoint, target, headers, streaming flag, provider string, request, response and key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3265-L3284
+  - what: The OpenAI and Deepgram WebSocket routes read the socket through the RouteSocket trait and the relay through WebSocketRelayPort, and take the already authenticated key as an argument; with no key the OpenAI route closes 1011 with the provider-key message.
+    why: Python gets these from FastAPI dependencies. Rust needs seams for tests, and the real adapters come later. The SocketServePort contract runs B052's auth first and only calls the route with a key, so the no-key arm is unreachable in production.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3107-L3116
+  - what: LiteLLM's _OpenAIWebsocketRefusal, the two error TypedDicts, the model-allowlist Protocol and the relay Protocol become plain Rust records and ports.
+    why: Same shapes; Rust needs closed types. The error frame carries the same typed keys and values, and the test compares it as parsed JSON rather than raw text, since json.dumps adds spaces.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3013-L3061
+  - what: An OPENAI_API_BASE that is not a URL closes the WebSocket with 1011 and the text `the pass-through base URL is not a valid URL`, and answers the HTTP route with betterlite's JSON 500 carrying that text, where LiteLLM lets httpx.InvalidURL reach FastAPI as a plain 500 or its own 1011 close.
+    why: betterlite names the bad setting instead of an unhandled exception; the status and the close code match what FastAPI does with the exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3143
+  - what: The NVIDIA route reads the router's model list, the request body and the router-model relay through the ModelListPort, RequestBodyPort and NvidiaRelayPort traits, and rebuilds RelayRejection as a typed body, where LiteLLM calls llm_router.get_model_list(), get_request_body() and _relay_router_model directly.
+    why: betterlite-router's router type and betterlite-server's helpers cannot be named from betterlite-server-passthrough without a dependency cycle. The ports carry the same deployments, body and relay call, and the rejection body keeps the exact `detail.error` text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2104-L2131
+  - what: A body-read error on the NVIDIA route answers betterlite's JSON 500 with the error text, where LiteLLM's get_request_body raises and FastAPI answers a plain 500.
+    why: The status is the same 500; betterlite keeps one JSON error shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2099
+  - what: The NVIDIA keepalive interval reaches the route as NvidiaRouteDeps.ping_interval_seconds, where LiteLLM reads the litellm.sse_keepalive_ping_interval_seconds global at call time.
+    why: B002's setting is passed into the route deps; the value used for a streaming call is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2120-L2130
+  - what: The Deepgram API base is read from the pass-through router's environment lookup instead of B8500's get_secret_str("DEEPGRAM_API_BASE"), so an os.environ/-prefixed name or a managed secret is not resolved here.
+    why: The router carries an EnvironmentLookup rather than the raw environment map get_secret_str needs, and betterlite-secret-managers is not a dependency of the passthrough crate. A plain DEEPGRAM_API_BASE value behaves the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3212-L3215
+  - what: An error from B1542's Deepgram target builder closes the WebSocket with 1011 and the text `the Deepgram listen target could not be built`, where LiteLLM lets the exception escape the handler.
+    why: B1542 returns a typed error instead of raising. The route has to close the accepted socket with a reason, and 1011 matches Starlette's unhandled-error close.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3212
+  - what: A request that reaches the OpenAI or NVIDIA router without an authenticated key answers betterlite's JSON 500 `the request was not authenticated`, where FastAPI's user_api_key_auth dependency rejects it before the handler with its own auth error.
+    why: These routers take the key from request extensions. B8606 mounts them behind B052's auth, so this arm guards a misconfigured mount and is not the user-facing auth result.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L648-L707
+kept_bugs: []
