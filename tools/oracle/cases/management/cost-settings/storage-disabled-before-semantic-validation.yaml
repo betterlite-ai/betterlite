@@ -1,0 +1,54 @@
+kind: helper
+name: storage-disabled-before-semantic-validation
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: false
+        block_unpriced: false
+        content_type: application/json
+        body: {not_a_provider: 2}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: false
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: -1}
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: false
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: true}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: false
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: 0.5}
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: false
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: true}
+        stored: {}
+      - method: GET
+        path: /config/cost_margin_config
+        database_connected: false
+        store_model_in_db: true
+        block_unpriced: false
+        stored: {litellm_settings: {cost_margin_config: {global: 0.05}}}
+env: {}
+compare:
+  ignore: []

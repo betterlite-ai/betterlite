@@ -1,0 +1,34 @@
+kind: helper
+name: switch-get-does-not-require-database
+call:
+  b1650:
+    calls:
+      - method: GET
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: false
+        store_model_in_db: false
+        block_unpriced: true
+      - method: GET
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: false
+        store_model_in_db: true
+        block_unpriced: false
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: true}
+        stored: {litellm_settings: {num_retries: 2}}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: true
+        content_type: application/json
+        body: {enabled: "false"}
+        stored: {}
+env: {}
+compare:
+  ignore: []
