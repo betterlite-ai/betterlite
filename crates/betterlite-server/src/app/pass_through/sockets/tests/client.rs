@@ -359,7 +359,11 @@ async fn client_accept_fails_when_the_upgrade_never_completes() {
         .await
         .err()
         .expect("accept fails");
-    assert!(error.message.contains("did not complete the upgrade"));
+    assert!(
+        error
+            .message
+            .contains("did not complete the WebSocket upgrade")
+    );
     assert_eq!(
         RelaySocket::client_state(&socket),
         WebSocketState::Connecting
