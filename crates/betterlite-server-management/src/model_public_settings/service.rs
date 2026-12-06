@@ -23,14 +23,14 @@ pub struct Caller {
     pub user_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicGroupsResponse {
     pub message: &'static str,
     pub public_model_groups: Vec<String>,
     pub updated_by: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UsefulLinksResponse {
     pub message: &'static str,
     pub useful_links: IndexMap<String, UsefulLinkValue>,
@@ -38,7 +38,7 @@ pub struct UsefulLinksResponse {
 }
 
 // The in-memory litellm.public_model_groups and litellm.public_model_groups_links values the proxy reads
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Memory {
     pub public_model_groups: Option<Vec<String>>,
     pub useful_links: IndexMap<String, UsefulLinkValue>,
@@ -92,7 +92,7 @@ impl ModelPublicSettings {
         self.save_key(PUBLIC_MODEL_GROUPS_LINKS, links_data(&links))
             .await?;
         let mut guard = self.memory.write().unwrap_or_else(PoisonError::into_inner);
-        guard.useful_links = links.clone();
+        guard.useful_links.clone_from(&links);
         drop(guard);
         Ok(UsefulLinksResponse {
             message: USEFUL_LINKS_MESSAGE,
@@ -163,7 +163,7 @@ fn json_data(value: &JsonValue) -> JsonData {
         JsonValue::Object(fields) => JsonData::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), json_data(value)))
+                .map(|(name, entry)| (name.clone(), json_data(entry)))
                 .collect(),
         ),
     }

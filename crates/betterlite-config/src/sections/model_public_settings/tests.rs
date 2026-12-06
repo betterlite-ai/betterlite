@@ -25,10 +25,13 @@ fn load(source: &str) -> Result<crate::sections::model_public_settings::Settings
 }
 
 #[rstest]
-#[case::one_group("litellm_settings:\n  public_model_groups:\n    - gpt-4o\n", Some(vec!["gpt-4o"]))]
+#[case::one_group(
+    "litellm_settings:\n  public_model_groups:\n    - gpt-4o\n",
+    Some(vec![String::from("gpt-4o")])
+)]
 #[case::several_groups(
     "litellm_settings:\n  public_model_groups: [gpt-4o, claude-3]\n",
-    Some(vec!["gpt-4o", "claude-3"])
+    Some(vec![String::from("gpt-4o"), String::from("claude-3")])
 )]
 #[case::empty_list("litellm_settings:\n  public_model_groups: []\n", Some(Vec::new()))]
 #[case::absent("litellm_settings:\n  num_retries: 2\n", None)]

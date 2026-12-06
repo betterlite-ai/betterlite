@@ -48,10 +48,10 @@ impl MemoryStore {
     }
 
     fn stored_section(&self) -> BTreeMap<String, JsonData> {
-        match self.stored().expect("a saved section") {
-            JsonData::Object(fields) => fields,
-            other => panic!("the section is not an object: {other:?}"),
-        }
+        let Some(JsonData::Object(fields)) = self.stored().expect("a saved section") else {
+            panic!("the section is not an object");
+        };
+        fields
     }
 }
 
@@ -99,6 +99,35 @@ fn groups(values: &[&str]) -> JsonData {
 
 fn link(raw: &str) -> UsefulLinkValue {
     serde_json::from_str(raw).expect("link json")
+}
+
+fn useful_links() -> IndexMap<String, UsefulLinkValue> {
+    IndexMap::from([
+        (
+            String::from("Docs"),
+            link(r#""https://docs.example.invalid""#),
+        ),
+        (
+            String::from("Status"),
+            link(r#"{"url":"https://status.example.invalid","index":0,"label":"Service status"}"#),
+        ),
+    ])
+}
+
+fn assert_stored_useful_links(store: &MemoryStore) {
+    let stored = store.stored_section();
+    match stored.get(PUBLIC_MODEL_GROUPS_LINKS) {
+        Some(JsonData::Object(entries)) => {
+            assert_eq!(
+                entries.get("Docs"),
+                Some(&JsonData::String(String::from(
+                    "https://docs.example.invalid"
+                )))
+            );
+            assert!(matches!(entries.get("Status"), Some(JsonData::Object(_))));
+        }
+        other => panic!("the links were not stored as an object: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -171,16 +200,7 @@ async fn unknown_model_group() {
 async fn useful_links_update() {
     let store = Arc::new(MemoryStore::default());
     let settings = service(&store, false);
-    let links = IndexMap::from([
-        (
-            String::from("Docs"),
-            link(r#""https://docs.example.invalid""#),
-        ),
-        (
-            String::from("Status"),
-            link(r#"{"url":"https://status.example.invalid","index":0,"label":"Service status"}"#),
-        ),
-    ]);
+    let links = useful_links();
     // update_useful_links has no STORE_MODEL_IN_DB guard in LiteLLM, so the flag stays false here
     let response = settings
         .update_useful_links(&admin(), links.clone())
@@ -203,19 +223,7 @@ async fn useful_links_update() {
         memory.useful_links, links,
         "LiteLLM sets litellm.public_model_groups_links after the save"
     );
-    let stored = store.stored_section();
-    match stored.get(PUBLIC_MODEL_GROUPS_LINKS) {
-        Some(JsonData::Object(entries)) => {
-            assert_eq!(
-                entries.get("Docs"),
-                Some(&JsonData::String(String::from(
-                    "https://docs.example.invalid"
-                )))
-            );
-            assert!(matches!(entries.get("Status"), Some(JsonData::Object(_))));
-        }
-        other => panic!("the links were not stored as an object: {other:?}"),
-    }
+    assert_stored_useful_links(&store);
 }
 
 #[tokio::test]
@@ -231,14 +239,25 @@ async fn non_admin_denied() {
         .await
         .expect_err("an internal user may not publish groups");
     assert!(matches!(
-        denied,
-        UpdateError::Forbidden { ref role } if role == "internal_user"
+        &denied,
+        UpdateError::Forbidden { role } if role == "internal_user"
     ));
     assert_eq!(
         denied.to_string(),
         "Only proxy admins can update public model groups. Your role=internal_user"
     );
-    // a proxy admin viewer is not a proxy admin
+    assert_eq!(
+        store.reads(),
+        0,
+        "LiteLLM checks the role before any config read"
+    );
+    assert_eq!(store.writes(), 0);
+}
+
+#[tokio::test]
+async fn proxy_admin_viewer_is_not_a_proxy_admin() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, true);
     let viewer = Caller {
         user_role: Some(String::from("proxy_admin_viewer")),
         user_id: None,
@@ -248,10 +267,15 @@ async fn non_admin_denied() {
         .await
         .expect_err("a viewer may not update links");
     assert!(matches!(
-        refused,
-        UpdateError::Forbidden { ref role } if role == "proxy_admin_viewer"
+        &refused,
+        UpdateError::Forbidden { role } if role == "proxy_admin_viewer"
     ));
-    // a keyless caller prints None, as LiteLLM's f-string does
+}
+
+#[tokio::test]
+async fn keyless_caller_is_denied() {
+    let store = Arc::new(MemoryStore::default());
+    let settings = service(&store, true);
     let keyless = Caller {
         user_role: None,
         user_id: None,
@@ -261,15 +285,9 @@ async fn non_admin_denied() {
         .await
         .expect_err("a keyless caller may not publish groups");
     assert!(matches!(
-        anonymous,
-        UpdateError::Forbidden { ref role } if role == "None"
+        &anonymous,
+        UpdateError::Forbidden { role } if role == "None"
     ));
-    assert_eq!(
-        store.reads(),
-        0,
-        "LiteLLM checks the role before any config read"
-    );
-    assert_eq!(store.writes(), 0);
 }
 
 #[tokio::test]
@@ -313,14 +331,9 @@ async fn config_persistence() {
         .update_public_groups(&admin(), strings(&["gpt-4o"]))
         .await
         .expect("the groups save");
+    let links = useful_links();
     settings
-        .update_useful_links(
-            &admin(),
-            IndexMap::from([(
-                String::from("Docs"),
-                link(r#""https://docs.example.invalid""#),
-            )]),
-        )
+        .update_useful_links(&admin(), links.clone())
         .await
         .expect("the links save");
     let section = store.stored_section();
@@ -344,7 +357,7 @@ async fn config_persistence() {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!(memory.public_model_groups, Some(strings(&["gpt-4o"])));
-    assert_eq!(memory.useful_links.len(), 1);
+    assert_eq!(memory.useful_links, links);
     assert_eq!(store.writes(), 2);
 }
 
@@ -381,7 +394,7 @@ async fn a_null_section_starts_empty_and_a_scalar_section_fails() {
         null_store.stored_section().get(PUBLIC_MODEL_GROUPS),
         Some(&groups(&["gpt-4o"]))
     );
-    let scalar_store = Arc::new(MemoryStore::seeded(r#"[1, 2]"#));
+    let scalar_store = Arc::new(MemoryStore::seeded("[1, 2]"));
     let failing = service(&scalar_store, true);
     let error = failing
         .update_public_groups(&admin(), strings(&["gpt-4o"]))

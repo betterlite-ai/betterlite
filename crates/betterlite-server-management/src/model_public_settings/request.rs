@@ -16,7 +16,7 @@ pub struct UpdateUsefulLinksRequest {
 }
 
 // dict[str, str | dict[str, Any]]: a bare string is a URL, an object is kept exactly as written
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum UsefulLinkValue {
     Url(String),
