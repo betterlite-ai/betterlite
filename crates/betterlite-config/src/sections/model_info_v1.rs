@@ -50,21 +50,29 @@ impl Section for Raw {
     }
 }
 
-// LiteLLM reads the setting with `if infer_model_from_keys:`, so only the YAML boolean true turns it on; an os.environ/ reference is read as the flag it names.
+// LiteLLM reads the setting with `if infer_model_from_keys:`, so only the YAML boolean true turns it on; an os.environ/ reference is read as the flag it names and any other scalar is rejected.
 fn infer_model_from_keys<L>(value: Option<RawSetting>, lookup: &L) -> Result<bool, ConfigError>
 where
     L: EnvironmentLookup,
 {
+    let Some(value) = value else {
+        return Ok(false);
+    };
     match value {
-        None | Some(RawSetting::Other(_)) => Ok(false),
-        Some(RawSetting::Boolean(enabled)) => Ok(enabled),
-        Some(RawSetting::Text(text)) => {
-            let variable = text.strip_prefix("os.environ/").map(str::to_owned);
-            let resolved = resolve_string(text, INFER_MODEL_FROM_KEYS_PATH, lookup)?;
-            let Some(name) = variable else {
-                return Ok(false);
+        RawSetting::Boolean(enabled) => Ok(enabled),
+        RawSetting::Text(text) => {
+            let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
+                return Err(ConfigError::InvalidScalar {
+                    path: INFER_MODEL_FROM_KEYS_PATH.to_owned(),
+                    value: false,
+                });
             };
+            let resolved = resolve_string(text, INFER_MODEL_FROM_KEYS_PATH, lookup)?;
             Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
         }
+        RawSetting::Other(_) => Err(ConfigError::InvalidScalar {
+            path: INFER_MODEL_FROM_KEYS_PATH.to_owned(),
+            value: false,
+        }),
     }
 }

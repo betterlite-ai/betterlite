@@ -33,16 +33,27 @@ fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<bool, Confi
 #[case::absent("model_list: []\n", false)]
 #[case::true_value("general_settings:\n  infer_model_from_keys: true\n", true)]
 #[case::false_value("general_settings:\n  infer_model_from_keys: false\n", false)]
-#[case::quoted_true("general_settings:\n  infer_model_from_keys: \"true\"\n", false)]
-#[case::number("general_settings:\n  infer_model_from_keys: 1\n", false)]
 #[case::null("general_settings:\n  infer_model_from_keys: null\n", false)]
-#[case::list("general_settings:\n  infer_model_from_keys: [true]\n", false)]
 #[case::other_general_settings(
     "general_settings:\n  background_health_checks: true\n  infer_model_from_keys: true\n",
     true
 )]
 fn loads_infer_model_from_keys(#[case] source: &str, #[case] expected: bool) {
     assert_eq!(loaded(source), expected);
+}
+
+#[rstest]
+#[case::quoted_true("general_settings:\n  infer_model_from_keys: \"true\"\n")]
+#[case::number("general_settings:\n  infer_model_from_keys: 1\n")]
+#[case::list("general_settings:\n  infer_model_from_keys: [true]\n")]
+#[case::map("general_settings:\n  infer_model_from_keys: {enabled: true}\n")]
+fn rejects_values_outside_the_declared_boolean(#[case] source: &str) {
+    let error = loaded_from(source, &[]).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::InvalidScalar { path, .. }
+            if path == "general_settings.infer_model_from_keys"
+    ));
 }
 
 #[test]
