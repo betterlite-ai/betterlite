@@ -287,45 +287,61 @@ async fn logout_flow(world: &World) {
     assert_eq!(*world.eviction.evicted.lock().unwrap(), ["logout"]);
 }
 
-async fn logout_archive_failure(world: &World) {
-    world
-        .harness
-        .exec(
-            INSERT_SESSION,
-            &[&"logout2", &"u1", &UI_TEAM, &SESSION_METADATA],
-        )
-        .await;
-    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout2"));
+// The stage's own work runs before the injected failure: the archive insert, the delete, or the cache eviction.
+async fn failing_logout(
+    world: &World,
+    token: &str,
+    table: Option<&str>,
+    fail_eviction: bool,
+) -> UiSessionError {
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some(token));
+    let failing_cache = FakeEviction {
+        fail: true,
+        // ast-grep-ignore: no-default-struct-update - the fixture names only the field this case reads
+        ..FakeEviction::default()
+    };
+    let eviction: &FakeEviction = if fail_eviction {
+        &failing_cache
+    } else {
+        &world.eviction
+    };
     let closing = Logout {
         sessions: Some(&world.sessions),
         archive: Some(&world.sessions),
-        eviction: Some(&world.eviction),
+        eviction: Some(eviction),
     };
-    world
-        .harness
-        .exec(INSERT_FAILURE, &[&"archive", &INJECTED_FAILURE, &false])
-        .await;
-    logout(&closing, &caller).await.unwrap_err();
+    if let Some(name) = table {
+        world
+            .harness
+            .exec(INSERT_FAILURE, &[&name, &INJECTED_FAILURE, &false])
+            .await;
+    }
+    let error = logout(&closing, &caller).await.unwrap_err();
     world.harness.exec(CLEAR_FAILURES, &[]).await;
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
+    error
+}
+
+async fn logout_archive_failure(world: &World) {
+    insert_session(&world.harness, "logout2").await;
+    let archived_before = world.harness.count(COUNT_ARCHIVED).await;
+    let error = failing_logout(world, "logout2", Some("archive"), false).await;
+    assert_eq!(error.status_code(), 500);
+    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, archived_before);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
 }
 
 async fn logout_delete_failure(world: &World) {
-    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout2"));
-    let closing = Logout {
-        sessions: Some(&world.sessions),
-        archive: Some(&world.sessions),
-        eviction: Some(&world.eviction),
-    };
-    world
-        .harness
-        .exec(INSERT_FAILURE, &[&"delete", &INJECTED_FAILURE, &false])
-        .await;
-    logout(&closing, &caller).await.unwrap_err();
-    world.harness.exec(CLEAR_FAILURES, &[]).await;
+    let error = failing_logout(world, "logout2", Some("delete"), false).await;
+    assert!(
+        error.unavailable().is_none(),
+        "the archive round trip failed at the delete stage"
+    );
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
-    assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
+    let tokens = world.harness.text(SELECT_TOKENS).await;
+    assert!(
+        tokens.contains("logout2"),
+        "the live row survives a failed delete"
+    );
 }
 
 async fn logout_non_ui_denied(world: &World) {
@@ -343,27 +359,13 @@ async fn logout_non_ui_denied(world: &World) {
 }
 
 async fn logout_cache_failure(world: &World) {
-    world
-        .harness
-        .exec(
-            INSERT_SESSION,
-            &[&"logout3", &"u1", &UI_TEAM, &SESSION_METADATA],
-        )
-        .await;
-    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout3"));
-    let failing_cache = FakeEviction {
-        fail: true,
-        // ast-grep-ignore: no-default-struct-update - the fixture names only the field this case reads
-        ..FakeEviction::default()
-    };
-    let failing = Logout {
-        sessions: Some(&world.sessions),
-        archive: Some(&world.sessions),
-        eviction: Some(&failing_cache),
-    };
-    logout(&failing, &caller).await.unwrap_err();
-    assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 6);
-    assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout3"));
+    insert_session(&world.harness, "logout3").await;
+    let error = failing_logout(world, "logout3", None, true).await;
+    assert!(matches!(error, UiSessionError::Store(_)));
+    let archived = world.harness.count(COUNT_ARCHIVED).await;
+    let tokens = world.harness.text(SELECT_TOKENS).await;
+    assert_eq!(archived, 6);
+    assert!(!tokens.contains("logout3"));
 }
 
 // LiteLLM's is_database_service_unavailable_error: a native transport SQLSTATE, an outage word in the server message or the stale prepared plan is the 503; a missing table stays a 500.
