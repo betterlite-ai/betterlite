@@ -3,7 +3,6 @@ use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
 use betterlite_config::sections::key_access::KeyGeneration;
 use betterlite_config::sections::org_admin_keys::Settings as OrgAdminKeySettings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::identity_rows::Payload;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_error::proxy_exception::ProxyException;
@@ -27,6 +26,8 @@ use super::caller::KeyCaller;
 use super::effects::KeyManagementEffects;
 use super::error::{CaughtFailure, DetailValue};
 use super::hooks::enforce_key_generate_hook;
+
+mod service;
 
 pub const DATABASE_MESSAGE: &str = "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys";
 
@@ -119,10 +120,10 @@ where
     check_allowed_routes(data, caller)?;
     check_passthrough(data, principal)?;
     validate_service_account_team(team_id(data), teams).await?;
-    stamp_service_account_id(data);
+    service::stamp_service_account_id(data);
     tracing::debug!("entered /key/generate");
     enforce_key_generate_hook(settings.hook, data).await?;
-    let team = lookup_team_service(effects, data, caller).await;
+    let team = service::lookup_team(effects, data, caller).await;
     if let Some(found) = &team {
         effects.team_limits(found, data).await?;
     }
@@ -244,62 +245,6 @@ where
             ))
         }
     }
-}
-
-// A service account create never fails on its team read, so a non-admin caller with an unknown team continues with team=None.
-async fn lookup_team_service<E>(
-    effects: &E,
-    data: &GenerateKeyRequest,
-    caller: &KeyCaller,
-) -> Option<LiteLLMTeamTableCachedObj>
-where
-    E: KeyManagementEffects + ?Sized,
-{
-    let team_id = team_id(data)?;
-    match effects
-        .lookup_team(team_id, caller.parent_otel_span.as_ref())
-        .await
-    {
-        Ok(team) => Some(team),
-        Err(error) => {
-            tracing::debug!("Error getting team object in `/key/generate`: {error}");
-            None
-        }
-    }
-}
-
-// The stamp runs only when metadata or its service_account_id is null, and keeps any non-null id as it was.
-fn stamp_service_account_id(data: &mut GenerateKeyRequest) {
-    let existing = data
-        .base
-        .base
-        .metadata
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(|payload| payload.0.clone())
-        .unwrap_or_default();
-    let stamped = existing
-        .get("service_account_id")
-        .is_some_and(|value| !matches!(value, JsonData::Null));
-    if stamped {
-        return;
-    }
-    let alias = data
-        .base
-        .base
-        .key_alias
-        .as_ref()
-        .and_then(Option::as_ref)
-        .filter(|alias| !alias.is_empty());
-    let service_account_id = alias
-        .cloned()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let mut metadata = existing;
-    metadata.insert(
-        "service_account_id".to_owned(),
-        JsonData::String(service_account_id),
-    );
-    data.base.base.metadata = Some(Some(Payload(metadata)));
 }
 
 fn team_id(data: &GenerateKeyRequest) -> Option<&str> {
