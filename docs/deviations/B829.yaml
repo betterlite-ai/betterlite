@@ -1,0 +1,56 @@
+task: B829
+deviations:
+  - what: >-
+      All six /budget routes answer 404 on the production router. betterlite's route admission does
+      not list /budget/new, /budget/update, /budget/info, /budget/delete, /budget/settings or
+      /budget/list, so the route-match gate refuses each request before authentication. The handlers
+      are mounted through routes/budget_api.rs, and the native tests call them through that router.
+    why: >-
+      crates/betterlite-server/src/auth/route_match.rs and
+      crates/betterlite-auth/src/management_routes.rs are outside this task's scope; they belong to
+      the tasks that own route admission. The six paths cannot be listed there from here, and no
+      oracle case can compare a 404 with LiteLLM's answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L35-L362
+  - what: >-
+      A body carrying the JSON literals NaN, Infinity or -Infinity is refused with 422 before the
+      budget checks run. LiteLLM's json.loads accepts those literals, and the handler then answers
+      400 "max_budget must be a non-negative finite number. Received: nan".
+    why: >-
+      betterlite reads request bodies with serde_json, which accepts no non-finite number literals,
+      so the value never becomes a request field. The typed validate_amounts boundary keeps rejecting
+      them below HTTP (reject_nonfinite_max and reject_nonfinite_soft).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L69-L78
+  - what: >-
+      A negative max_budget or soft_budget is refused with the Decimal text of the value
+      ("Received: -1"); LiteLLM prints the Python float ("Received: -1.0"). Both answer 400 with the
+      same field check.
+    why: >-
+      betterlite holds monetary values as Decimal, and docs/compatibility.md ends parity at Python's
+      repr of a value. The behavior tests pin the betterlite text, and the oracle cases ignore this
+      diagnostic while still comparing the 400 and the envelope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L69-L78
+  - what: >-
+      An invalid budget_duration is refused with "invalid budget_duration: use a format like '1h',
+      '24h', '7d', or '30d'". LiteLLM answers "Invalid budget_duration '<value>'. Use a format like
+      '1h', '24h', '7d', or '30d'."
+    why: >-
+      B861 owns the shared duration validation whose wording every other management route already
+      uses, and the task text hands duration validation to it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/timezone_utils.py#L102-L103
+  - what: >-
+      A nonempty model_max_budget map is validated and stored without an enterprise license. LiteLLM
+      refuses every such map with 400 "You must have an enterprise license to set model_max_budget."
+      before it validates the map, unless premium_user is set.
+    why: >-
+      B1224 owns validate_model_max_budget and records the same deviation; the MIT build has no
+      license state to consult, so the map is held to the BudgetConfig validation itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7824-L7827
+  - what: >-
+      A request that fails betterlite's own request validation (a malformed JSON body, a value of the
+      wrong type, or a missing budget_id query parameter) answers 422 with one detail string.
+      FastAPI answers 422 with its list of error objects.
+    why: >-
+      betterlite decodes bodies through serde and the shared request contracts, whose diagnostic text
+      is its own; the status and the field named in the message are kept.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L239-L251
+kept_bugs: []
