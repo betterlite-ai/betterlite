@@ -45,9 +45,9 @@ pub struct TeamInfoTeamBase {
     pub tpm_limit: Option<i64>,
     pub rpm_limit: Option<i64>,
     pub tpd_limit: Option<i64>,
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub max_budget: Option<Decimal>,
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub soft_budget: Option<Decimal>,
     pub budget_duration: Option<String>,
     pub budget_limits: Option<Vec<BudgetLimitEntry>>,
@@ -93,7 +93,7 @@ impl TeamInfoTeamBase {
 // The remaining team columns plus the eight TeamInfoResponseObjectTeamTable fields, flattened.
 #[derive(Debug, Clone, Serialize)]
 pub struct TeamInfoTeamExtra {
-    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize")]
+    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub spend: Option<Decimal>,
     pub max_parallel_requests: Option<i64>,
     pub budget_reset_at: Option<Timestamp>,
