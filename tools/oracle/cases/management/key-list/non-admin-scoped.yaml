@@ -46,6 +46,6 @@ call:
         search: null
         team_id: null
         total_count: 2
-        alias_rows: [x, y]
+        alias_rows: ["x", "y"]
 env: {}
 compare: {ignore: []}
