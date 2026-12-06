@@ -165,7 +165,7 @@ def install_database() -> None:
 def stored_value(settings: StoredSettings) -> str:
     fields: dict[str, str] = {}
     if settings["api_key"] is not None:
-        fields["api_key"] = cast(str, encrypt_value_helper(settings["api_key"]))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/encrypt_decrypt_utils.py#L126
+        fields["api_key"] = encrypt_value_helper(settings["api_key"])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/encrypt_decrypt_utils.py#L126
     if settings["connection_id"] is not None:
         fields["connection_id"] = settings["connection_id"]
     if settings["timezone"] is not None:
