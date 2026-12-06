@@ -22,11 +22,11 @@ use betterlite_db::database_urls::settings::{
 use betterlite_server_ops::collector::server::{
     CollectorError, CollectorReport, SpendEventConsumer, SpendEventError, SpendEventHandler,
 };
-use clap::{CommandFactory as _, ErrorKind, Parser, Subcommand};
+use clap::{CommandFactory as _, Parser, Subcommand, error::ErrorKind};
 use futures_util::future::select;
 use secrecy::SecretString;
 use thiserror::Error;
-use tracing::LevelFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};

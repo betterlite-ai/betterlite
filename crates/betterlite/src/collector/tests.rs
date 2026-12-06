@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::time::timeout;
-use tracing::LevelFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 use super::{
     BootstrapError, Cli, CollectorBootstrap, CollectorLifecycle, CollectorRunError, Invocation,
@@ -81,10 +81,7 @@ impl RecordingLifecycle {
         failure: Option<LifecycleError>,
     ) -> Result<(), LifecycleError> {
         self.recorder.calls.lock().unwrap().push(call);
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -105,11 +102,18 @@ impl CollectorLifecycle for RecordingLifecycle {
     }
 }
 
-fn recorder(fail_startup: bool, fail_shutdown: bool) -> (RecordingLifecycle, Arc<Recorder>) {
+#[derive(Clone, Copy)]
+enum Failure {
+    Nothing,
+    Startup,
+    Shutdown,
+}
+
+fn recorder(failure: Failure) -> (RecordingLifecycle, Arc<Recorder>) {
     let recorder = Arc::new(Recorder {
         calls: Mutex::new(Vec::new()),
-        fail_startup,
-        fail_shutdown,
+        fail_startup: matches!(failure, Failure::Startup),
+        fail_shutdown: matches!(failure, Failure::Shutdown),
     });
     (
         RecordingLifecycle {
@@ -401,7 +405,7 @@ fn the_configured_pool_is_carried_with_its_ignored_settings() {
 async fn startup_runs_before_the_listen_and_shutdown_after_the_drain() {
     let directory = TempDir::new().unwrap();
     let bootstrap = bootstrap_for(&[], &socket_in(&directory));
-    let (mut lifecycle, recorder) = recorder(false, false);
+    let (mut lifecycle, recorder) = recorder(Failure::Nothing);
     let report = run_collector(&mut lifecycle, handler(), &bootstrap, async {})
         .await
         .unwrap();
@@ -422,7 +426,7 @@ async fn startup_runs_before_the_listen_and_shutdown_after_the_drain() {
 async fn a_startup_failure_prevents_the_listener_binding() {
     let directory = TempDir::new().unwrap();
     let bootstrap = bootstrap_for(&[], &socket_in(&directory));
-    let (mut lifecycle, recorder) = recorder(true, false);
+    let (mut lifecycle, recorder) = recorder(Failure::Startup);
     let error = run_collector(&mut lifecycle, handler(), &bootstrap, async {})
         .await
         .unwrap_err();
@@ -441,7 +445,7 @@ async fn the_shutdown_runs_when_the_listener_cannot_bind() {
     write(&blocker, b"x").unwrap();
     let address = format!("unix://{}/socket", blocker.display());
     let bootstrap = bootstrap_for(&[], &address);
-    let (mut lifecycle, recorder) = recorder(false, false);
+    let (mut lifecycle, recorder) = recorder(Failure::Nothing);
     let error = run_collector(&mut lifecycle, handler(), &bootstrap, async {})
         .await
         .unwrap_err();
@@ -453,7 +457,7 @@ async fn the_shutdown_runs_when_the_listener_cannot_bind() {
 async fn a_shutdown_failure_is_returned_after_a_served_run() {
     let directory = TempDir::new().unwrap();
     let bootstrap = bootstrap_for(&[], &socket_in(&directory));
-    let (mut lifecycle, recorder) = recorder(false, true);
+    let (mut lifecycle, recorder) = recorder(Failure::Shutdown);
     let error = run_collector(&mut lifecycle, handler(), &bootstrap, async {})
         .await
         .unwrap_err();
@@ -478,7 +482,7 @@ async fn a_complete_line_reaches_the_handler_and_is_counted() {
         handler.received.notified().await;
     };
     let served: Arc<dyn SpendEventHandler> = Arc::<RecordingHandler>::clone(&handler);
-    let (mut lifecycle, recorder) = recorder(false, false);
+    let (mut lifecycle, recorder) = recorder(Failure::Nothing);
     let report = run_collector(&mut lifecycle, served, &bootstrap, stop)
         .await
         .unwrap();

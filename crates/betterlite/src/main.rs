@@ -43,19 +43,19 @@ where
 {
     let environment = process_environment();
     init_logging(environment_log_level(&environment));
-    let bootstrap = match CollectorBootstrap::load(&environment, address) {
-        Ok(bootstrap) => bootstrap,
-        Err(error) => {
-            tracing::error!(%error, "the collector settings could not be loaded");
-            return ExitCode::FAILURE;
-        }
+    let Ok(bootstrap) = CollectorBootstrap::load(&environment, address).inspect_err(|error| {
+        tracing::error!(%error, "the collector settings could not be loaded");
+    }) else {
+        return ExitCode::FAILURE;
     };
-    let runtime = match Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
+    let Ok(runtime) = Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .inspect_err(|error| {
             tracing::error!(%error, "the collector runtime could not be built");
-            return ExitCode::FAILURE;
-        }
+        })
+    else {
+        return ExitCode::FAILURE;
     };
     let stop = async {
         if let Err(error) = stop_signal().await {

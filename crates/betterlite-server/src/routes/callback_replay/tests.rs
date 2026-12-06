@@ -91,18 +91,21 @@ fn state() -> Arc<CallbackReplayer> {
 }
 
 async fn reply(caller: Option<AuthContext>, body: &str) -> (StatusCode, Bytes) {
-    let response = ingest(
+    let response = Box::pin(ingest(
         State(Some(state())),
         caller.map(Extension),
         Bytes::from(body.to_owned()),
-    )
+    ))
     .await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, bytes)
 }
 
-fn decode<T: DeserializeOwned>(bytes: &Bytes) -> T {
+fn decode<T>(bytes: &Bytes) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_slice(bytes).unwrap()
 }
 
@@ -156,7 +159,7 @@ async fn an_unknown_status_names_the_record_field() {
 
 #[tokio::test]
 async fn a_batch_over_the_cap_is_rejected() {
-    let records: Vec<String> = (0..1001_i32)
+    let records: Vec<String> = (0_i32..1001_i32)
         .map(|index| {
             format!(
                 r#"{{"status":"success","standard_logging_payload":{{"id":"record-{index}"}}}}"#
