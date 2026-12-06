@@ -59,6 +59,7 @@ rstest = "=0.27.0"
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 
 [lints]
