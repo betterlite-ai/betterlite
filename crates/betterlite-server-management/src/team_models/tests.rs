@@ -6,6 +6,7 @@ use betterlite_db::team_repository::decoder::TeamRecord;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
 
+use crate::team_models::decode::{LocSegment, decode_request};
 use crate::team_models::error::TeamModelsError;
 use crate::team_models::request::TeamModelsRequest;
 use crate::team_models::service::{team_model_add, team_model_delete};
@@ -393,4 +394,58 @@ async fn a_missing_delete_write_is_not_found() {
         cache.seen().is_none(),
         "a failed write never reaches the cache"
     );
+}
+
+#[test]
+fn invalid_bodies_answer_fastapi_issues() {
+    let empty = decode_request(b"").unwrap_err();
+    assert_eq!(empty.len(), 1_usize);
+    assert_eq!(empty[0].kind, "missing");
+    assert!(matches!(empty[0].loc[0], LocSegment::Field("body")));
+
+    let not_json = decode_request(b"not json").unwrap_err();
+    assert_eq!(not_json[0].kind, "json_invalid");
+
+    let not_an_object = decode_request(b"[]").unwrap_err();
+    assert_eq!(not_an_object[0].kind, "model_attributes_type");
+
+    let both_missing = decode_request(b"{}").unwrap_err();
+    assert_eq!(both_missing.len(), 2_usize);
+    assert_eq!(both_missing[0].kind, "missing");
+    assert!(matches!(
+        both_missing[0].loc[1],
+        LocSegment::Field("team_id")
+    ));
+    assert_eq!(both_missing[1].kind, "missing");
+    assert!(matches!(
+        both_missing[1].loc[1],
+        LocSegment::Field("models")
+    ));
+
+    let team_id_type = decode_request(br#"{"team_id":5,"models":[]}"#).unwrap_err();
+    assert_eq!(team_id_type[0].kind, "string_type");
+    assert!(matches!(
+        team_id_type[0].loc[1],
+        LocSegment::Field("team_id")
+    ));
+
+    let models_type = decode_request(br#"{"team_id":"team-1","models":"gpt-4"}"#).unwrap_err();
+    assert_eq!(models_type[0].kind, "list_type");
+    assert!(matches!(models_type[0].loc[1], LocSegment::Field("models")));
+
+    let element_type = decode_request(br#"{"team_id":"team-1","models":[1]}"#).unwrap_err();
+    assert_eq!(element_type[0].kind, "string_type");
+    assert!(matches!(element_type[0].loc[2], LocSegment::Index(0)));
+}
+
+#[test]
+fn a_valid_body_decodes() {
+    let Ok(decoded) = decode_request(br#"{"team_id":"team-1","models":["gpt-4"]}"#) else {
+        panic!("the valid body decodes");
+    };
+    assert_eq!(decoded, request(&["gpt-4"]));
+    let Ok(empty) = decode_request(br#"{"team_id":"team-1","models":[]}"#) else {
+        panic!("an empty allowlist decodes");
+    };
+    assert!(empty.models.is_empty(), "an empty allowlist is valid");
 }
