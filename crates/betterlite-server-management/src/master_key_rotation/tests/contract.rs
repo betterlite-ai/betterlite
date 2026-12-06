@@ -57,6 +57,20 @@ const INTERNAL: &str =
 const BAD_BOOL: &str = r#"{"detail":[{"type":"bool_parsing","loc":["query","dry_run"],"msg":"Input should be a valid boolean, unable to interpret input"}]}"#;
 
 #[tokio::test]
+async fn migration_missing_auth_401() {
+    let router: Router = route::routes::<FakeService>(None);
+    let (status, text) = support::call(router, Method::POST, MIGRATE_PATH, None, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        text,
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
+    );
+    let router: Router = route::routes::<FakeService>(None);
+    let (status, _) = support::call(router, Method::GET, CHECK_PATH, None, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn migration_admin_only() {
     let service = Arc::new(FakeService::new(vec![support::healthy()]));
     let (status, text) = support::call(
