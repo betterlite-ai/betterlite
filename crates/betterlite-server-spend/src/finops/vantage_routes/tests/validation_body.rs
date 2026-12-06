@@ -181,15 +181,31 @@ async fn validation_update_rejects_broken_json() {
 
 #[tokio::test]
 async fn validation_rejects_a_non_object_body() {
+    for body in ["[]", "null", "\"abc\"", "5", "true", "[\"a\",\"b\",\"c\"]"] {
+        let app = app(
+            Some(configured_store()),
+            loggers_with(VantageCallbackList::Success),
+        );
+        let reply = call(app, with_caller(update_request(body), Some(&admin()))).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let issue = single_issue(&reply);
+        assert_eq!(issue.kind, "model_attributes_type");
+        assert_eq!(loc_names(&issue), vec!["body"]);
+    }
+}
+
+#[tokio::test]
+async fn validation_rejects_broken_non_object_json() {
     let app = app(
         Some(configured_store()),
         loggers_with(VantageCallbackList::Success),
     );
-    let reply = call(app, with_caller(update_request("[]"), Some(&admin()))).await;
+    let reply = call(app, with_caller(update_request("}"), Some(&admin()))).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let issue = single_issue(&reply);
-    assert_eq!(issue.kind, "model_attributes_type");
+    assert_eq!(issue.kind, "json_invalid");
     assert_eq!(loc_names(&issue), vec!["body"]);
+    assert_eq!(issue.msg, "JSON decode error");
 }
 
 #[tokio::test]

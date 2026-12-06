@@ -34,7 +34,7 @@ async fn mask_keeps_the_first_and_last_four_characters() {
     assert_eq!(view.api_key_masked.as_deref(), Some("1234*6789"));
     assert_eq!(
         view.integration_token_masked.as_deref(),
-        Some("abcd****ghij")
+        Some("abcd****ijkl")
     );
 }
 

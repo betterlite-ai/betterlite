@@ -22,8 +22,8 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 pub enum VantageStoreError {
     #[error(transparent)]
     Settings(#[from] SettingsRowError),
-    #[error("the Vantage settings row cannot be deleted")]
-    Delete(#[source] TableError),
+    #[error(transparent)]
+    Delete(#[from] TableError),
 }
 
 // The Vantage settings rows the routes read, write and delete, as one seam the route tests can replace.

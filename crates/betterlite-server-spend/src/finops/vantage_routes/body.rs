@@ -2,6 +2,7 @@ use betterlite_models::vantage_endpoints::VantageInitRequest;
 use betterlite_models::vantage_endpoints::VantageSettingsUpdate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::de::IgnoredAny;
 use serde_json::{Deserializer, error::Category};
 use serde_path_to_error::Segment;
 
@@ -21,6 +22,8 @@ pub(super) enum VantageBodyError {
     Missing,
     #[error("the request body is not valid JSON")]
     InvalidJson,
+    #[error("the request body is not a JSON object")]
+    NotAnObject,
     #[error("the request body does not decode")]
     Body(Box<serde_path_to_error::Error<serde_json::Error>>),
 }
@@ -46,6 +49,17 @@ where
 {
     if body.is_empty() {
         return Err(VantageBodyError::Missing);
+    }
+    // A JSON document that does not open an object is pydantic's model_attributes_type, never a decoded model
+    let object = body
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        .is_some_and(|byte| byte == b'{');
+    if !object {
+        serde_json::from_slice::<IgnoredAny>(body)
+            .map_err(|_error| VantageBodyError::InvalidJson)?;
+        return Err(VantageBodyError::NotAnObject);
     }
     let mut deserializer = Deserializer::from_slice(body);
     let value = serde_path_to_error::deserialize(&mut deserializer)
@@ -74,6 +88,7 @@ impl VantageBodyError {
         match self {
             Self::Missing => missing_body_issue(),
             Self::InvalidJson => json_invalid_issue(),
+            Self::NotAnObject => model_attributes_issue(),
             Self::Body(source) => body_issue(source),
         }
     }
@@ -92,6 +107,14 @@ fn json_invalid_issue() -> Issue {
         kind: "json_invalid",
         loc: vec![LocPart::Field("body".to_owned())],
         msg: JSON_DECODE_ERROR.to_owned(),
+    }
+}
+
+fn model_attributes_issue() -> Issue {
+    Issue {
+        kind: "model_attributes_type",
+        loc: vec![LocPart::Field("body".to_owned())],
+        msg: MODEL_ATTRIBUTES_MESSAGE.to_owned(),
     }
 }
 
@@ -126,15 +149,10 @@ fn field_message_issue(message: &str) -> Option<Issue> {
 fn value_issue(source: &serde_path_to_error::Error<serde_json::Error>, message: &str) -> Issue {
     let loc = body_loc(source.path());
     if message.starts_with("invalid type") {
-        let (kind, detail) = if loc.len() == 1 {
-            ("model_attributes_type", MODEL_ATTRIBUTES_MESSAGE)
-        } else {
-            ("string_type", STRING_TYPE_MESSAGE)
-        };
         return Issue {
-            kind,
+            kind: "string_type",
             loc,
-            msg: detail.to_owned(),
+            msg: STRING_TYPE_MESSAGE.to_owned(),
         };
     }
     Issue {
