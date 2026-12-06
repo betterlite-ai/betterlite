@@ -31,8 +31,7 @@ pub enum CloudZeroStoreError {
 pub enum CloudZeroRunError {
     #[error("{}", CommonProxyErrors::DbNotConnectedError.as_str())]
     DatabaseMissing,
-    // Boxed: a flat source error would dwarf the other variants, which the workspace's
-    // variant_size_differences lint rejects.
+    // Boxed: a flat source error would dwarf the other variants, which variant_size_differences rejects.
     #[error(transparent)]
     Settings(#[from] Box<CloudZeroSettingsError>),
     #[error(transparent)]
