@@ -1,19 +1,24 @@
 import asyncio
 import copy
+import json
+import sys
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from types import ModuleType
 from typing import Final, TypedDict
-from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
-from litellm.proxy import proxy_server
 from litellm.proxy._types import UserAPIKeyAuth
-from litellm.proxy.config_resolvers.settings_rules import JsonValue
 from litellm.proxy.config_resolvers.settings_store import SettingsStore
 from litellm.proxy.ui_crud_endpoints import proxy_setting_endpoints
-from pydantic import JsonValue as Json, TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
+from starlette.routing import BaseRoute
+from typing_extensions import override
 
-ALLOWED_IP_PATHS = frozenset(("/get/allowed_ips", "/add/allowed_ip", "/delete/allowed_ip"))
-JSON: Final[TypeAdapter[Json]] = TypeAdapter(Json)
+ALLOWED_IP_PATHS = frozenset({"/get/allowed_ips", "/add/allowed_ip", "/delete/allowed_ip"})
+PROXY_MODULE = "litellm.proxy.proxy_server"
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
 class Input(TypedDict):
@@ -29,8 +34,8 @@ class Input(TypedDict):
 
 class AuditRecord(TypedDict):
     action: str
-    before: object
-    after: object
+    before: JsonValue
+    after: JsonValue
 
 
 class RouteView(TypedDict):
@@ -43,9 +48,9 @@ class RouteView(TypedDict):
 
 class Answer(TypedDict):
     status: int
-    body: object
-    runtime: object
-    saved: object
+    body: JsonValue
+    runtime: JsonValue
+    saved: JsonValue
     audit: list[AuditRecord]
     routes: list[RouteView]
 
@@ -54,28 +59,47 @@ class FakePrisma:
     pass
 
 
-class FakeProxyConfig:
+class ProxyConfigSource(ABC):
+    @abstractmethod
+    async def get_config(self, config_file_path: str | None = None) -> dict[str, JsonValue]:
+        ...
+
+    @abstractmethod
+    async def save_config(
+        self, new_config: Mapping[str, JsonValue], include_env_vars: bool = False
+    ) -> None:
+        ...
+
+
+class FakeProxyConfig(ProxyConfigSource):
     def __init__(self, config: dict[str, JsonValue]) -> None:
-        self.config = config
-        self.saved: dict[str, JsonValue] | None = None
+        super().__init__()
+        self.input_config = config
+        self.saved: JsonValue = None
 
-    async def get_config(self) -> dict[str, JsonValue]:
-        return copy.deepcopy(self.config)
+    @override
+    async def get_config(self, config_file_path: str | None = None) -> dict[str, JsonValue]:
+        del config_file_path
+        return copy.deepcopy(self.input_config)
 
-    async def save_config(self, new_config: dict[str, JsonValue]) -> None:
-        self.saved = new_config
+    @override
+    async def save_config(
+        self, new_config: Mapping[str, JsonValue], include_env_vars: bool = False
+    ) -> None:
+        del include_env_vars
+        self.saved = JSON.validate_python(dict(new_config))
 
 
 class AuditRecorder:
     def __init__(self) -> None:
         self.records: list[AuditRecord] = []
 
-    async def create_config_audit_log(
+    async def __call__(
         self,
         param_name: str,
         action: str,
-        before_value: object,
-        after_value: object,
+        before_value: JsonValue,
+        after_value: JsonValue,
         user_api_key_dict: UserAPIKeyAuth,
     ) -> None:
         del param_name, user_api_key_dict
@@ -88,7 +112,15 @@ class AuditRecorder:
         )
 
 
-def empty_answer(status: int, body: object) -> Answer:
+class FakeModule(ModuleType):
+    general_settings: SettingsStore | None = None
+    proxy_config: FakeProxyConfig | None = None
+    prisma_client: FakePrisma | None = None
+    store_model_in_db: bool = False
+    create_config_audit_log: AuditRecorder | None = None
+
+
+def empty_answer(status: int, body: JsonValue) -> Answer:
     return {
         "status": status,
         "body": body,
@@ -109,24 +141,29 @@ def decode_answer(body: str) -> Answer:
 
 def routes_answer() -> Answer:
     views: list[RouteView] = []
-    # FastAPI keeps included routers in app.routes as lazy entries, so the module's own router is the route table
+    # the module router is the route table; app.routes holds only lazy included entries
     for route in proxy_setting_endpoints.router.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        if route.path not in ALLOWED_IP_PATHS:
-            continue
-        methods = sorted(route.methods or ())
-        if len(methods) != 1:
-            continue
-        views.append(
-            {
-                "path": route.path,
-                "method": methods[0],
-                "tags": [str(tag) for tag in route.tags],
-                "documented": route.include_in_schema,
-                "authenticated": len(route.dependant.dependencies) > 0,
-            }
-        )
+        match route:
+            case APIRoute():
+                if route.path not in ALLOWED_IP_PATHS:
+                    continue
+                methods = route.methods
+                if methods is None:
+                    continue
+                ordered = sorted(methods)
+                if len(ordered) != 1:
+                    continue
+                views.append(
+                    {
+                        "path": route.path,
+                        "method": ordered[0],
+                        "tags": [str(tag) for tag in route.tags],
+                        "documented": route.include_in_schema,
+                        "authenticated": len(route.dependant.dependencies) > 0,
+                    }
+                )
+            case BaseRoute():
+                continue
     return {
         "status": 200,
         "body": None,
@@ -137,20 +174,26 @@ def routes_answer() -> Answer:
     }
 
 
-async def invoke_endpoint(input_value: Input) -> tuple[int, object]:
+async def invoke_endpoint(input_value: Input) -> tuple[int, JsonValue]:
     user = UserAPIKeyAuth(user_id=input_value["user_id"])
     try:
         if input_value["operation"] == "get":
-            result: object = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())
+            result = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())
         else:
-            model = proxy_setting_endpoints.IPAddress.model_validate_json(input_value["body"].encode())
+            model = proxy_setting_endpoints.IPAddress.model_validate_json(
+                input_value["body"].encode()
+            )
             if input_value["operation"] == "add":
-                result = JSON.validate_python(await proxy_setting_endpoints.add_allowed_ip(model, user))
+                result = JSON.validate_python(
+                    await proxy_setting_endpoints.add_allowed_ip(model, user)
+                )
             else:
-                result = JSON.validate_python(await proxy_setting_endpoints.delete_allowed_ip(model, user))
+                result = JSON.validate_python(
+                    await proxy_setting_endpoints.delete_allowed_ip(model, user)
+                )
     except HTTPException as error:
         # LiteLLM answers through FastAPI's http_exception_handler, which wraps the detail
-        return error.status_code, {"detail": JSON.validate_python(error.detail)}
+        return error.status_code, {"detail": JSON.validate_json(json.dumps(error.detail))}
     # the handler schedules create_config_audit_log as a task; one ready step lets it record
     await asyncio.sleep(0)
     return 200, result
@@ -164,18 +207,14 @@ def observe(input_value: Input) -> Answer:
         store.apply_db_row("general_settings", database_row)
     proxy_config = FakeProxyConfig(input_value["config"])
     recorder = AuditRecorder()
-    with (
-        patch.object(proxy_server, "general_settings", store),
-        patch.object(proxy_server, "proxy_config", proxy_config),
-        patch.object(
-            proxy_server,
-            "prisma_client",
-            FakePrisma() if input_value["database_connected"] else None,
-        ),
-        patch.object(proxy_server, "store_model_in_db", input_value["store_model_in_db"]),
-        patch.object(proxy_server, "create_config_audit_log", recorder.create_config_audit_log),
-    ):
-        status, body = asyncio.run(invoke_endpoint(input_value))
+    proxy = FakeModule(PROXY_MODULE)
+    proxy.general_settings = store
+    proxy.proxy_config = proxy_config
+    proxy.prisma_client = FakePrisma() if input_value["database_connected"] else None
+    proxy.store_model_in_db = input_value["store_model_in_db"]
+    proxy.create_config_audit_log = recorder
+    sys.modules[PROXY_MODULE] = proxy
+    status, body = asyncio.run(invoke_endpoint(input_value))
     return {
         "status": status,
         "body": body,
