@@ -24,6 +24,7 @@ use super::daily_activity;
 use super::organization_metadata;
 use super::pages_failure;
 use super::query;
+use crate::auth::auth_identity::AuthContext;
 use crate::auth_context::testing::master_caller;
 
 async fn body_text(response: Response) -> String {
@@ -31,9 +32,24 @@ async fn body_text(response: Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+// the handler's future is large, so the tests box it here once instead of at every call site
+async fn call(
+    database: Option<Arc<PostgresStore>>,
+    caller: Option<AuthContext>,
+    raw_query: Option<&str>,
+) -> Response {
+    let caller_extension = caller.map(Extension);
+    Box::pin(daily_activity(
+        State(database),
+        caller_extension,
+        RawQuery(raw_query.map(str::to_owned)),
+    ))
+    .await
+}
+
 #[tokio::test]
 async fn an_unauthenticated_caller_is_refused_before_the_query_is_read() {
-    let response = daily_activity(State(None), None, RawQuery(Some("page=seven".to_owned()))).await;
+    let response = call(None, None, Some("page=seven")).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = body_text(response).await;
     assert!(body.contains("\"type\":\"auth_error\""));
@@ -41,12 +57,7 @@ async fn an_unauthenticated_caller_is_refused_before_the_query_is_read() {
 
 #[tokio::test]
 async fn an_invalid_page_answers_int_parsing_422() {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some("page=seven".to_owned())),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), Some("page=seven")).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_text(response).await;
     assert!(body.contains("\"type\":\"int_parsing\""));
@@ -58,10 +69,10 @@ async fn an_invalid_page_answers_int_parsing_422() {
 
 #[tokio::test]
 async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some("page_size=eight&page=seven".to_owned())),
+    let response = call(
+        None,
+        Some(master_caller()),
+        Some("page_size=eight&page=seven"),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -81,12 +92,7 @@ async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
 #[case::size_zero_fraction("page_size=7.0")]
 #[tokio::test]
 async fn pydantic_integer_forms_reach_the_pagination_parameters(#[case] raw_query: &str) {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some(raw_query.to_owned())),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), Some(raw_query)).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;
     assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
@@ -102,12 +108,7 @@ async fn pydantic_integer_forms_reach_the_pagination_parameters(#[case] raw_quer
 #[case::exponent("page=1e3")]
 #[tokio::test]
 async fn forms_pydantic_refuses_answer_int_parsing(#[case] raw_query: &str) {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some(raw_query.to_owned())),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), Some(raw_query)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_text(response).await;
     assert!(body.contains("\"loc\":[\"query\",\"page\"]"));
@@ -122,12 +123,7 @@ async fn pagination_outside_the_64_bit_range_answers_int_parsing(
     #[case] raw_query: &str,
     #[case] location: &str,
 ) {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some(raw_query.to_owned())),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), Some(raw_query)).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_text(response).await;
     assert!(body.contains(location));
@@ -139,12 +135,7 @@ async fn pagination_outside_the_64_bit_range_answers_int_parsing(
 #[case::page_size_max("page_size=9223372036854775807")]
 #[tokio::test]
 async fn the_signed_64_bit_edges_are_accepted(#[case] raw_query: &str) {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(Some(raw_query.to_owned())),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), Some(raw_query)).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;
     assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
@@ -163,12 +154,7 @@ fn a_repeated_parameter_keeps_its_last_value() {
 
 #[tokio::test]
 async fn a_missing_database_answers_500() {
-    let response = daily_activity(
-        State(None),
-        Some(Extension(master_caller())),
-        RawQuery(None),
-    )
-    .await;
+    let response = call(None, Some(master_caller()), None).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;
     assert!(body.contains(CommonProxyErrors::DbNotConnectedError.as_str()));
@@ -177,12 +163,7 @@ async fn a_missing_database_answers_500() {
 #[tokio::test]
 async fn a_pool_less_database_answers_500_from_the_handler() {
     let database = Arc::new(PostgresStore { pool: None });
-    let response = daily_activity(
-        State(Some(database)),
-        Some(Extension(master_caller())),
-        RawQuery(None),
-    )
-    .await;
+    let response = call(Some(database), Some(master_caller()), None).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;
     assert!(body.contains("\"type\":\"internal_server_error\""));
@@ -247,11 +228,11 @@ async fn organization_metadata_carries_the_alias_and_a_null() {
     metadata.insert("org-a".to_owned(), Some("Alpha".to_owned()));
     metadata.insert("org-b".to_owned(), None);
     let entity_metadata = organization_metadata(&metadata);
-    let alpha = entity_metadata.get("org-a").unwrap();
+    let alpha = &entity_metadata["org-a"];
     assert_eq!(
         alpha.get("organization_alias"),
         Some(&DecisionJson::Text("Alpha".to_owned()))
     );
-    let beta = entity_metadata.get("org-b").unwrap();
+    let beta = &entity_metadata["org-b"];
     assert_eq!(beta.get("organization_alias"), Some(&DecisionJson::Null));
 }

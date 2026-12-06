@@ -78,7 +78,7 @@ impl Helper for Op {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            steps.push(step_answer(answer, events)?);
+            steps.push(step_answer(answer, &events)?);
         }
         Ok(json!({"steps": steps}))
     }
@@ -142,7 +142,7 @@ impl OrganizationActivityStore for Script {
         };
         let mut unique: Vec<&str> = Vec::new();
         for organization_id in ids {
-            if !unique.iter().any(|seen| *seen == organization_id.as_str()) {
+            if !unique.contains(&organization_id.as_str()) {
                 unique.push(organization_id);
             }
         }
@@ -156,7 +156,7 @@ impl OrganizationActivityStore for Script {
             .filter(|row| {
                 row.organization_id
                     .as_deref()
-                    .is_some_and(|id| unique.iter().any(|wanted| *wanted == id))
+                    .is_some_and(|id| unique.contains(&id))
             })
             .cloned()
             .collect()))
@@ -165,7 +165,7 @@ impl OrganizationActivityStore for Script {
 
 fn step_answer(
     answer: Result<OrganizationDailyActivityScope, OrganizationActivityError>,
-    events: Vec<String>,
+    events: &[String],
 ) -> Result<Value, Box<HelperError>> {
     match answer {
         Ok(scope) => Ok(json!({
