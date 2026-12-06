@@ -146,7 +146,7 @@ type Detached<'future> =
 async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let completion = Arc::new(Completion::new(payload.replies.clone()));
     let clock = Arc::new(AtomicU64::new(0));
-    let service = service(payload, Arc::clone(&completion), &clock)?;
+    let service = service(payload, Arc::clone(&completion), Arc::clone(&clock))?;
     let messages = if payload.inline_image {
         vec![image_message()?]
     } else {
