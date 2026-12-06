@@ -49,8 +49,8 @@ async fn gateway_org_cache_org_round_trip() {
     assert_eq!(read.organization_alias.as_deref(), Some("acme"));
     assert_eq!(read.budget_id, "b1");
     assert_eq!(
-        cache.management_ttl(),
-        60.0_f64,
+        cache.management_ttl().to_bits(),
+        60.0_f64.to_bits(),
         "the fallback TTL is the management TTL while no memory TTL is set"
     );
 }

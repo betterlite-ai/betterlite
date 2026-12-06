@@ -108,8 +108,8 @@ impl CentralPolicyChecks for ProductionPolicy {
         let context = ModelContext {
             route: request.route,
             body: request.body,
-            headers: None,
-            query: None,
+            headers: Some(&self.stage.headers),
+            query: Some(&self.stage.query),
             dispatch: DispatchContext {
                 endpoint_marker: None,
                 path_params: &path_params,

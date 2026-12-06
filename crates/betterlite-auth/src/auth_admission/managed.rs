@@ -28,8 +28,8 @@ pub async fn admit_actor(
     if auth.view.token.agent_id.is_none() {
         return Ok(());
     }
-    let port = require_port(port)?;
-    match port.admit(auth).await {
+    let admission = require_port(port)?;
+    match admission.admit(auth).await {
         Ok(()) => Ok(()),
         Err(error) => Err(Box::new(http_failure(error.detail, error.status))),
     }
@@ -110,8 +110,9 @@ pub async fn prepare_invocation(
     billable: bool,
     port: Option<&dyn ManagedAdmission>,
 ) -> Result<(), Box<AuthFailure>> {
-    let port = require_port(port)?;
-    port.prepare(auth, target_name, billable)
+    let admission = require_port(port)?;
+    admission
+        .prepare(auth, target_name, billable)
         .await
         .map_err(|error| Box::new(http_failure(error.detail, error.status)))
 }
@@ -120,11 +121,10 @@ pub async fn prepare_invocation(
 fn require_port(
     port: Option<&dyn ManagedAdmission>,
 ) -> Result<&dyn ManagedAdmission, Box<AuthFailure>> {
-    match port {
-        Some(port) => Ok(port),
-        None => Err(Box::new(http_failure(
+    port.ok_or_else(|| {
+        Box::new(http_failure(
             MANAGED_POLICY_NO_DATABASE.to_owned(),
             POLICY_UNAVAILABLE_STATUS,
-        ))),
-    }
+        ))
+    })
 }

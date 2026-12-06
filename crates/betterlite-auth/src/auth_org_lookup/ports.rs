@@ -38,7 +38,7 @@ pub trait OrgCache: Send + Sync {
     fn management_ttl(&self) -> f64;
 }
 
-fn write_options(ttl: f64) -> WriteOptions {
+const fn write_options(ttl: f64) -> WriteOptions {
     WriteOptions {
         ttl: Some(WriteTtl { seconds: ttl }),
         local_only: false,

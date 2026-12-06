@@ -591,8 +591,7 @@ impl Fixture {
             root_path: String::new(),
             registrations: Vec::new(),
         };
-        let managed: Option<&dyn ManagedAdmission> =
-            if self.managed_port { Some(world) } else { None };
+        let managed: Option<&dyn ManagedAdmission> = self.managed_port.then_some(world);
         let deps = AdmissionDeps {
             registry: &registry,
             names: world,
