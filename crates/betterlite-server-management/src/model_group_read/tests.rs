@@ -91,14 +91,14 @@ impl ScriptedDatabase {
     fn deployments_read(&self) -> Result<Vec<DeploymentRow>, GroupDataError> {
         let mut state = self.state.lock().expect("scripted database");
         state.reads.push(Read::Deployments);
-        outcome(&state.deployment_failure, state.deployments.clone())
+        outcome(state.deployment_failure.as_ref(), state.deployments.clone())
     }
 
     fn budgets_read(&self, include: BudgetInclude) -> Result<Vec<GroupBudgetRow>, GroupDataError> {
         let mut state = self.state.lock().expect("scripted database");
         state.reads.push(Read::Budgets);
         outcome(
-            &state.budget_failure,
+            state.budget_failure.as_ref(),
             with_include_all(&state.budgets, include),
         )
     }
@@ -114,7 +114,7 @@ impl ScriptedDatabase {
         let found = with_include_all(&state.budgets, include)
             .into_iter()
             .find(|row| row.access_group_name == access_group);
-        outcome(&state.budget_failure, found)
+        outcome(state.budget_failure.as_ref(), found)
     }
 }
 
@@ -130,7 +130,7 @@ fn with_include_all(rows: &[GroupBudgetRow], include: BudgetInclude) -> Vec<Grou
     rows.iter().map(|row| with_include(row, include)).collect()
 }
 
-fn outcome<T>(failure: &Option<Failure>, rows: T) -> Result<T, GroupDataError> {
+fn outcome<T>(failure: Option<&Failure>, rows: T) -> Result<T, GroupDataError> {
     match failure {
         Some(failure) => Err(failure.error()),
         None => Ok(rows),
