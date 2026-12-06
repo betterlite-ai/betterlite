@@ -69,6 +69,7 @@ async fn each_chatgpt_login_reads_the_auth_file_again() {
     let runtime = subscription_runtime(root.path());
     let auth_file = root.path().join("chatgpt/auth.json");
 
+    fs::create_dir_all(root.path().join("chatgpt")).expect("the ChatGPT token dir");
     fs::write(&auth_file, auth_record("first-chatgpt-token")).expect("the first auth file");
     let mut login = runtime.chatgpt_login().expect("the first login");
     let token = login.get_access_token().await.expect("the first token");
@@ -89,6 +90,7 @@ async fn each_copilot_authenticator_reads_the_api_key_file_again() {
     let runtime = subscription_runtime(root.path());
     let api_key_file = root.path().join("copilot/api-key.json");
 
+    fs::create_dir_all(root.path().join("copilot")).expect("the Copilot token dir");
     fs::write(&api_key_file, api_key_record("first-copilot-token")).expect("the first key file");
     let mut authenticator = runtime
         .copilot_authenticator()
