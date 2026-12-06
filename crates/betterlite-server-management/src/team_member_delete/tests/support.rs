@@ -183,10 +183,12 @@ impl MemberDeleteTables for MemoryTables {
     ) -> Result<Vec<LiteLLMVerificationToken>, MemberDeleteError> {
         self.exec(format!("tokens:{}", user_ids.join(",")));
         let state = self.state();
-        let found = matching_token_keys(&state, team_id, user_ids)
-            .iter()
-            .filter_map(|key| state.tokens.get(key).cloned())
-            .collect();
+        let mut found = Vec::new();
+        for key in matching_token_keys(&state, team_id, user_ids) {
+            if let Some(token) = state.tokens.get(&key) {
+                found.push(token.clone());
+            }
+        }
         Ok(found)
     }
 
