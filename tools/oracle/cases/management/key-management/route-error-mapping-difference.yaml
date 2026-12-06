@@ -1,0 +1,45 @@
+kind: http_scenario
+name: route-error-mapping-difference
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+env: {}
+setup:
+  users:
+    - user_id: user-1
+  keys:
+    - token: sk-internal-user
+      user_id: user-1
+      role: internal_user
+steps:
+  - name: normal-route-wraps-the-http-exception
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        max_budget: -1
+    compare: {ignore: []}
+  - name: service-route-keeps-the-fastapi-detail
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {}
+    compare: {ignore: []}
+  - name: nonadmin-team-failure-is-wrapped-too
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-internal-user
+        content-type: application/json
+      body:
+        team_id: ghost-team
+    compare: {ignore: []}

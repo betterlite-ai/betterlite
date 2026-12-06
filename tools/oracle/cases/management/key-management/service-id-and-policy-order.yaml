@@ -1,0 +1,70 @@
+kind: http_scenario
+name: service-id-and-policy-order
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+  litellm_settings:
+    key_generation_settings:
+      team_key_generation:
+        required_params: [key_alias]
+env: {}
+setup:
+  teams:
+    - team_id: team-a
+      team_alias: Team A
+steps:
+  - name: service-account-needs-a-team
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {}
+    compare: {ignore: []}
+  - name: service-account-team-must-exist
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: ghost-team
+    compare: {ignore: []}
+  - name: service-account-stamps-the-key-alias
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+        key_alias: service-alias
+    compare: {ignore: []}
+  - name: service-account-keeps-an-existing-falsey-id
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+        key_alias: service-falsey
+        metadata:
+          service_account_id: ""
+    compare: {ignore: []}
+  - name: required-param-policy-runs-after-the-team-read
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+    compare: {ignore: []}

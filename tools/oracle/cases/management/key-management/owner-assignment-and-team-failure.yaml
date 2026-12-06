@@ -1,0 +1,46 @@
+kind: http_scenario
+name: owner-assignment-and-team-failure
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+env: {}
+setup:
+  users:
+    - user_id: user-1
+  keys:
+    - token: sk-internal-user
+      user_id: user-1
+      role: internal_user
+steps:
+  - name: internal-user-gets-its-own-key
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-internal-user
+        content-type: application/json
+      body: {}
+    compare: {ignore: []}
+  - name: internal-user-with-an-unknown-team
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-internal-user
+        content-type: application/json
+      body:
+        team_id: ghost-team
+    compare: {ignore: []}
+  - name: proxy-admin-continues-without-the-team
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: ghost-team
+        key_alias: admin-ghost-team
+    compare: {ignore: []}

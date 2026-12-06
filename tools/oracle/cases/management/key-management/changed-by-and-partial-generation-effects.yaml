@@ -1,0 +1,48 @@
+kind: http_scenario
+name: changed-by-and-partial-generation-effects
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+env: {}
+setup:
+  teams:
+    - team_id: team-a
+      team_alias: Team A
+steps:
+  - name: changed-by-header-is-accepted
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        litellm-changed-by: ops@example.com
+      body:
+        team_id: team-a
+        key_alias: changed-by-key
+    compare: {ignore: []}
+  - name: duplicate-alias-on-the-normal-route
+    request:
+      method: POST
+      path: /key/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        litellm-changed-by: ops@example.com
+      body:
+        team_id: team-a
+        key_alias: changed-by-key
+    compare: {ignore: []}
+  - name: duplicate-alias-on-the-service-route
+    request:
+      method: POST
+      path: /key/service-account/generate
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        team_id: team-a
+        key_alias: changed-by-key
+    compare: {ignore: []}
