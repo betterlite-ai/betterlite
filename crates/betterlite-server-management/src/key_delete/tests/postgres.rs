@@ -314,17 +314,17 @@ pub(super) async fn postgres_failure_effects() {
     insert_key(&pool, "sk-fail", Some("owner"), None, None).await;
     let token = hashed("sk-fail");
     set_failure(&pool, Some("archive")).await;
-    let error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
+    let archive_error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
         .await
         .expect_err("the archive insert is refused");
-    assert!(matches!(error, KeyDeleteError::Archive(_)));
+    assert!(matches!(archive_error, KeyDeleteError::Archive(_)));
     assert!(live_exists(&pool, &token).await);
     assert_eq!(archived_count(&pool).await, 0);
     set_failure(&pool, Some("key-delete")).await;
-    let error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
+    let delete_error = delete_via_postgres(&store, &keys(&["sk-fail"]), &admin(), None)
         .await
         .expect_err("the delete statement is refused");
-    assert!(matches!(error, KeyDeleteError::Database(_)));
+    assert!(matches!(delete_error, KeyDeleteError::Database(_)));
     assert!(live_exists(&pool, &token).await);
     assert_eq!(archived_count(&pool).await, 1);
     pool.close();
