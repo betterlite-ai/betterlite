@@ -66,19 +66,19 @@ async fn postgres_customer_rows() {
     let database = TestDatabase::start().await;
     let store = PostgresCustomerStore::new(database.store());
     let fixture = ContextFixture::new();
-    let cache = RecordingCache::default();
 
-    insert_defaults(&database, &store, &cache, &fixture).await;
+    // each case gets its own recorder, so one create's eviction never reads as another's
+    insert_defaults(&database, &store, &RecordingCache::default(), &fixture).await;
 
-    insert_supplied_budget(&database, &store, &cache, &fixture).await;
+    insert_supplied_budget(&database, &store, &RecordingCache::default(), &fixture).await;
 
-    insert_generated_budget(&database, &store, &cache, &fixture).await;
+    insert_generated_budget(&database, &store, &RecordingCache::default(), &fixture).await;
 
-    insert_fallback_budget(&database, &store, &cache, &fixture).await;
+    insert_fallback_budget(&database, &store, &RecordingCache::default(), &fixture).await;
 
-    insert_with_permission(&store, &cache, &fixture).await;
+    insert_with_permission(&store, &RecordingCache::default(), &fixture).await;
 
-    block_round_trip(&store, &cache).await;
+    block_round_trip(&store, &RecordingCache::default()).await;
 
     database.close().await;
 }
