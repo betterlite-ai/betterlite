@@ -6,7 +6,6 @@ use axum::body::Bytes;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
@@ -74,7 +73,7 @@ async fn post_route(
         Ok(parsed) => parsed,
         Err(issues) => return validation(issues),
     };
-    let caller = match authenticated(context) {
+    let caller = match caller_auth(context).map_err(detail) {
         Ok(caller) => caller,
         Err(response) => return response,
     };
@@ -98,7 +97,7 @@ async fn get_route(
                 Ok(paging) => paging,
                 Err(issues) => return validation(issues),
             };
-            let caller = match authenticated(context) {
+            let caller = match caller_auth(context).map_err(detail) {
                 Ok(caller) => caller,
                 Err(response) => return response,
             };
@@ -112,7 +111,7 @@ async fn get_route(
                     message: "Field required".to_owned(),
                 }]);
             };
-            let caller = match authenticated(context) {
+            let caller = match caller_auth(context).map_err(detail) {
                 Ok(caller) => caller,
                 Err(response) => return response,
             };
@@ -136,10 +135,6 @@ fn parse_write(
             .map(ParsedWrite::Delete)
             .map_err(|error| vec![field_issue(&error)]),
     }
-}
-
-fn authenticated(context: &AuthContext) -> Result<UserAPIKeyAuth, Response> {
-    caller_auth(context).map_err(detail)
 }
 
 fn respond<T: Serialize>(result: Result<T, JwtMappingFailure>) -> Response {
