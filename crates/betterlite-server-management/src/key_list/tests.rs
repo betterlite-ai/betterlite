@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::sync::Mutex;
+
 use crate::key_list::aliases::run_aliases;
 use crate::key_list::list::run_list;
 use crate::key_list::query::{
@@ -181,8 +183,10 @@ async fn list_scope_selectors() {
 #[tokio::test]
 async fn list_sort_error() {
     let source = FakeSource {
+        total: 0,
         page_fault: Some(SourceFault::Sort),
-        ..FakeSource::default()
+        count_fault: None,
+        plans: Mutex::new(Vec::new()),
     };
     let error = run_list(
         Some(&source),
@@ -202,8 +206,10 @@ async fn list_sort_error() {
 #[tokio::test]
 async fn list_query_database_error() {
     let source = FakeSource {
+        total: 0,
         page_fault: Some(SourceFault::Database),
-        ..FakeSource::default()
+        count_fault: None,
+        plans: Mutex::new(Vec::new()),
     };
     let error = run_list(
         Some(&source),
@@ -257,7 +263,13 @@ async fn list_validation_before_scope() {
     let source = FakeSource::default();
     let scope = FakeScope {
         fault: Some(ScopeFault::Denied),
-        ..FakeScope::default()
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
+        admin: Vec::new(),
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut params = defaults();
     params.status = Some(String::from("bogus"));
@@ -322,10 +334,14 @@ async fn list_team_fetch_once() {
 async fn list_creator_member_scope() {
     let source = FakeSource::default();
     let scope = FakeScope {
+        fault: None,
         user: true,
+        teams: Vec::new(),
         member: vec![String::from("team-member")],
         admin: vec![String::from("team-admin")],
-        ..FakeScope::default()
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut params = defaults();
     params.include_created_by_keys = KeyFlag(true);
@@ -354,9 +370,14 @@ async fn list_creator_member_scope() {
 async fn list_permission_team_union() {
     let source = FakeSource::default();
     let scope = FakeScope {
+        fault: None,
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
         admin: vec![String::from("team-admin")],
         permitted: vec![String::from("team-permitted"), String::from("team-admin")],
-        ..FakeScope::default()
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut params = defaults();
     params.include_team_keys = KeyFlag(true);
@@ -371,8 +392,14 @@ async fn list_permission_team_union() {
     ));
     let plain = FakeSource::default();
     let only_admin = FakeScope {
+        fault: None,
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
         admin: vec![String::from("team-admin")],
-        ..FakeScope::default()
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let mut params = defaults();
     params.include_team_keys = KeyFlag(true);
@@ -526,7 +553,13 @@ async fn list_scope_error_shape() {
     let source = FakeSource::default();
     let scope = FakeScope {
         fault: Some(ScopeFault::Denied),
-        ..FakeScope::default()
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
+        admin: Vec::new(),
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let error = run_list(
         Some(&source),
@@ -552,7 +585,13 @@ async fn list_filter_error_shape() {
     let source = FakeSource::default();
     let scope = FakeScope {
         fault: Some(ScopeFault::Forbidden),
-        ..FakeScope::default()
+        user: false,
+        teams: Vec::new(),
+        member: Vec::new(),
+        admin: Vec::new(),
+        permitted: Vec::new(),
+        calls: Mutex::new(Vec::new()),
+        selectors: Mutex::new(Vec::new()),
     };
     let error = run_list(
         Some(&source),
@@ -593,7 +632,9 @@ async fn aliases_defaults() {
     let store = FakeAliasStore {
         total: Some(2),
         rows: vec![String::from("alpha"), String::from("beta")],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(
@@ -636,12 +677,15 @@ async fn aliases_ui_session_exclusion() {
     let store = FakeAliasStore {
         total: Some(1),
         rows: vec![String::from("mine")],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope {
         params: vec![String::from("alice"), String::from("team-a")],
         where_parts: vec![String::from("(user_id = $2 OR team_id IN ($3))")],
-        ..FakeAliasScope::default()
+        fail: false,
+        calls: Mutex::new(Vec::new()),
     };
     let response = run_aliases(
         Some(&store),
@@ -678,7 +722,9 @@ async fn aliases_duplicate_rows_count() {
             String::from("dup"),
             String::from("other"),
         ],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(
@@ -738,7 +784,9 @@ async fn aliases_team_intersection() {
     let store = FakeAliasStore {
         total: Some(1),
         rows: vec![String::from("team-alias")],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let params = AliasesParams {
@@ -785,7 +833,9 @@ async fn aliases_out_of_range_page() {
     let store = FakeAliasStore {
         total: Some(2),
         rows: Vec::new(),
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(
@@ -816,8 +866,11 @@ async fn aliases_database_error() {
     assert!(error.message.starts_with("Authentication Error, "));
     assert!(scope.calls.lock().unwrap().is_empty());
     let failing = FakeAliasStore {
+        total: None,
+        rows: Vec::new(),
         fail: true,
-        ..FakeAliasStore::default()
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let error = run_aliases(
         Some(&failing),
@@ -837,7 +890,9 @@ async fn aliases_concurrent_change() {
     let store = FakeAliasStore {
         total: Some(0),
         rows: vec![String::from("late")],
-        ..FakeAliasStore::default()
+        fail: false,
+        count_queries: Mutex::new(Vec::new()),
+        page_queries: Mutex::new(Vec::new()),
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(

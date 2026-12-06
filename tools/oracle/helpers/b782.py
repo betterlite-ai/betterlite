@@ -1,7 +1,6 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Final, TypedDict, cast
+from typing import Final, Protocol, TypedDict, cast
 
 import litellm
 from litellm.models.user import LiteLLM_UserTable
@@ -50,14 +49,27 @@ class AliasesAnswer(TypedDict):
     size: int
 
 
+class AliasesEndpoint(Protocol):
+    async def __call__(
+        self,
+        *,
+        user_api_key_dict: UserAPIKeyAuth,
+        page: int = 1,
+        size: int = 50,
+        search: str | None = None,
+        team_id: str | None = None,
+    ) -> AliasesAnswer:
+        ...
+
+
 class RecordedQuery(TypedDict):
     sql: str
     params: list[JsonValue]
 
 
 # management_endpoint_wrapper is untyped, so the decorated endpoint needs its shape declared
-KEY_ALIASES: Final[Callable[..., Awaitable[AliasesAnswer]]] = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L755-L763
-    Callable[..., Awaitable[AliasesAnswer]],
+KEY_ALIASES: Final[AliasesEndpoint] = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L755-L763
+    AliasesEndpoint,
     key_aliases,
 )
 
