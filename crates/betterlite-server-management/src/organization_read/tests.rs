@@ -102,6 +102,39 @@ impl OrgAccessCheck for ScriptedAccess {
     }
 }
 
+struct FailingStore;
+
+#[async_trait]
+impl OrganizationReadStore for FailingStore {
+    async fn membership_organization_ids(
+        &self,
+        _user_id: Option<&str>,
+    ) -> Result<Vec<String>, OrganizationReadError> {
+        Err(OrganizationReadError::AccessUnavailable)
+    }
+
+    async fn find_organizations(
+        &self,
+        _query: &OrganizationQuery,
+    ) -> Result<Vec<OrganizationTableWithMembers>, OrganizationReadError> {
+        Err(OrganizationReadError::AccessUnavailable)
+    }
+
+    async fn find_organization(
+        &self,
+        _organization_id: &str,
+    ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
+        Err(OrganizationReadError::AccessUnavailable)
+    }
+
+    async fn find_organizations_by_ids(
+        &self,
+        _organization_ids: &[String],
+    ) -> Result<Vec<RawOrganization>, OrganizationReadError> {
+        Err(OrganizationReadError::AccessUnavailable)
+    }
+}
+
 fn caller(user_id: Option<&str>, admin_view: bool) -> OrganizationCaller {
     OrganizationCaller {
         user_id: user_id.map(str::to_owned),
@@ -348,6 +381,20 @@ async fn no_database_500_all_routes() {
         expected
     );
     assert!(access.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn store_failure_returns_internal_500() {
+    let store = FailingStore;
+    let caller = caller(Some("u1"), true);
+    let (status, body) = answer(list_response(Some(&store), Some(&caller), None).await).await;
+    assert_eq!(status, 500);
+    assert_eq!(
+        body,
+        json_object(
+            r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+        )
+    );
 }
 
 #[tokio::test]
