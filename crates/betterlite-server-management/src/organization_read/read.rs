@@ -58,8 +58,12 @@ pub async fn list_organizations(
     filter: &ListFilter,
 ) -> Result<Vec<OrganizationTableWithMembers>, OrganizationReadError> {
     let mut rows = if caller.admin_view {
+        let scope = match filter.organization_id.as_deref() {
+            Some(organization_id) => OrganizationScope::Exact(organization_id.to_owned()),
+            None => OrganizationScope::All,
+        };
         let query = OrganizationQuery {
-            scope: OrganizationScope::All,
+            scope,
             alias: filter.organization_alias.clone(),
         };
         store.find_organizations(&query).await?
