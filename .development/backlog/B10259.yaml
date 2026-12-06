@@ -1,0 +1,13 @@
+id: B10259
+milestone: R2 bug fixes
+title: The proxy router builds its catalog through set_model_list, so it registers deployment pricing and skips a provider LiteLLM can't resolve
+status: todo
+depends_on: [B8611, B10248, B016, B401, B9710, B2225, B174]
+file: tasks/B10259-proxy-router-construction.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
