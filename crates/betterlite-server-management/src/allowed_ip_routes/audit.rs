@@ -45,7 +45,7 @@ pub struct AllowedIpAudit<'entry> {
 }
 
 // proxy_server.py's create_config_audit_log with param general_settings and the allowed_ips block on each side
-pub fn submit_allowed_ip_audit(audit: &dyn ConfigAudit, entry: AllowedIpAudit<'_>) {
+pub fn submit_allowed_ip_audit(audit: &dyn ConfigAudit, entry: &AllowedIpAudit<'_>) {
     let before = allowed_ips_block(entry.before);
     let after = allowed_ips_block(entry.after);
     let record = AuditLogRecord {

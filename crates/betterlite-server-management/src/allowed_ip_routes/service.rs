@@ -112,7 +112,7 @@ fn submit_audit(
 ) {
     submit_allowed_ip_audit(
         state.audit.as_ref(),
-        AllowedIpAudit {
+        &AllowedIpAudit {
             action,
             before,
             after,
