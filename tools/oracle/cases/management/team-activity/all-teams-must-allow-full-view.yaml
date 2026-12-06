@@ -1,0 +1,38 @@
+name: team-activity-all-teams-must-allow-full-view
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-all-teams-must-allow-full-view}
+request:
+  method: GET
+  path: "/team/daily/activity?start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer sk-carol-token
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: carol}, {user_id: alice}]
+    keys:
+      - {token: sk-carol-token, user_id: carol, team_id: team-red}
+      - {token: sk-alice-token, user_id: alice, team_id: team-red}
+    teams:
+      - {team_id: team-red, team_alias: Red}
+      - {team_id: team-blue, team_alias: Blue}
+    dashboard:
+      logs: []
+    scim:
+      users:
+        - {user_id: carol, teams: [team-red, team-blue], user_role: internal_user}
+      teams:
+        - {team_id: team-red, members_with_roles: [{user_id: carol, role: admin}]}
+        - {team_id: team-blue, members_with_roles: [{user_id: carol, role: user}]}
+    daily_usage:
+      - {table: team, id: dt-red-alice, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue-alice, entity_id: team-blue, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-carol, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 3.0, api_requests: 1, successful_requests: 1}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

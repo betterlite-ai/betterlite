@@ -1,0 +1,24 @@
+name: team-activity-dates-before-team-scope
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-dates-before-team-scope}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-red"
+  headers:
+    Authorization: Bearer sk-ghost-token
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: ghost}]
+    keys: [{token: sk-ghost-token, user_id: ghost}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

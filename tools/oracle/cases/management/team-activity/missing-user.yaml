@@ -1,0 +1,26 @@
+name: team-activity-missing-user
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-missing-user}
+request:
+  method: GET
+  path: "/team/daily/activity?start_date=2024-01-01&end_date=2024-01-02"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: ghost}]
+    keys: [{token: sk-ghost-token, user_id: ghost}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs: []
+    daily_usage:
+      - {table: team, id: dt-red-01, entity_id: team-red, model: gpt-4o, date: "2024-01-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

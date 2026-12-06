@@ -1,0 +1,6 @@
+task: B815
+deviations:
+  - what: A team daily-activity or per-user-spend caller whose user row is missing answers 404 with the detail.error envelope, where LiteLLM's resolve_team_daily_activity_scope receives a raised UserNotFoundError from get_user_object and the proxy answers it with an unhandled 500.
+    why: The task text requires the 404 envelope, and an unhandled ValueError is a bug no working setup can rely on; callers get the same detail.error body as the resolver's other 404s.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2720
+kept_bugs: []
