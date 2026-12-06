@@ -15,6 +15,8 @@ use betterlite_server_management::team_models::error::TeamModelsError;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
 use rstest::rstest;
 
+use crate::auth::route_match::admit;
+
 use super::error::RouteError;
 use super::{ADD_PATH, DELETE_PATH, Operation, TeamModelsState, run, team_model_handler};
 
@@ -47,6 +49,13 @@ fn paths_select_their_operation() {
         Operation::for_path(DELETE_PATH),
         Operation::Delete
     ));
+}
+
+#[test]
+fn the_route_match_stage_admits_both_writes() {
+    admit(ADD_PATH, "POST").unwrap();
+    admit(DELETE_PATH, "POST").unwrap();
+    admit("/team/model/add/extra", "POST").unwrap_err();
 }
 
 #[tokio::test]
