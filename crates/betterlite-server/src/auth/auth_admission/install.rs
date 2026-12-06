@@ -376,7 +376,7 @@ async fn path_models(request: &mut Request<Body>) -> PathModels {
     };
     if let Some(raw) = params {
         for (name, value) in &raw {
-            match name {
+            match name.as_str() {
                 "model" => found.model = Some(value.to_owned()),
                 "model_name" => found.name = Some(value.to_owned()),
                 _ => {}
