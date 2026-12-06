@@ -1,4 +1,6 @@
+use axum::Json;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::{Serialize, Serializer};
 
 // LiteLLM's HTTPException(detail={"error": message}); FastAPI renders it as {"detail": {"error": message}}
@@ -64,6 +66,12 @@ impl Serialize for TeamStateError {
         S: Serializer,
     {
         self.body.serialize(serializer)
+    }
+}
+
+impl IntoResponse for TeamStateError {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.body)).into_response()
     }
 }
 
