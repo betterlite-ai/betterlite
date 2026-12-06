@@ -145,8 +145,8 @@ pub(super) fn classifier_call(
 ) -> Result<ClassifierCall, ClassifierError> {
     let native = match request.encrypted_task {
         Some(task) => {
-            let format = serde_json::to_value(request.response_format)?;
-            let format: Json = serde_json::from_value(format)?;
+            let response_format_json = serde_json::to_value(request.response_format)?;
+            let format: Json = serde_json::from_value(response_format_json)?;
             Some(native_payload(&NativeRequest {
                 messages: request.messages,
                 response_format: &format,

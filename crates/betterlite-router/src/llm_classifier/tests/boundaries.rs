@@ -15,7 +15,7 @@ use crate::llm_classifier::circuit::ClassifierCircuit;
 use crate::llm_classifier::error::ClassifierError;
 use crate::llm_classifier::service::ClassifierRequest;
 
-use super::{Fixture, Reply, classified, clock_fn, harness, request};
+use super::{Fixture, NEUTRAL, Reply, classified, clock_fn, harness, request};
 
 #[derive(Clone, Copy)]
 enum Boundary {

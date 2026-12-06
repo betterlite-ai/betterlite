@@ -43,7 +43,7 @@ fn llm_classifier_settings() {
 
     let rubric = Fixture::new(section::ClassifierType::Llm).with_rubric(section::Rubric::Agentic);
     let (with_rubric, _rubric_scorer) = fixture(&rubric);
-    let expected = built_in_tier_prompt(
+    let expected_agentic = built_in_tier_prompt(
         None,
         window,
         &tiers.labeled_tiers(),
@@ -56,13 +56,13 @@ fn llm_classifier_settings() {
             .llm
             .as_ref()
             .map(|llm| llm.system_prompt.as_str()),
-        Some(expected.as_str())
+        Some(expected_agentic.as_str())
     );
 
     let custom = Fixture::new(section::ClassifierType::Llm).with_fallback_tier("PREMIUM");
     let (with_custom, _custom_scorer) = fixture(&custom);
     let definitions = build_tiers(Some("PREMIUM"));
-    let expected = custom_tier_prompt(
+    let expected_custom = custom_tier_prompt(
         definitions.definitions.as_deref().unwrap_or_default(),
         None,
         window,
@@ -74,7 +74,7 @@ fn llm_classifier_settings() {
             .llm
             .as_ref()
             .map(|llm| llm.system_prompt.as_str()),
-        Some(expected.as_str())
+        Some(expected_custom.as_str())
     );
 
     let effort = Fixture::new(section::ClassifierType::Llm)

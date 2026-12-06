@@ -13,7 +13,6 @@ use betterlite_openai::chat::{ChatMessage, ContentPart, MessageContent, Role};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tokio::time::timeout;
 
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::call::RequestKwargs;
@@ -21,12 +20,9 @@ use crate::complexity_scoring::classify::Scorer;
 use crate::complexity_scoring::config as scoring_config;
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
-use crate::tier_definitions::checks::ClassifierFallback;
 use crate::tier_definitions::model::{TierDefinition, TierSet};
 
 use super::call::{ClassifierCall, ClassifierCallError, ClassifierCompletion, ClassifierReply};
-use super::circuit::ClassifierCircuit;
-use super::error::ClassifierError;
 use super::outcome::{Classification, ClassifierOutcome};
 use super::service::{ClassifierRequest, ClassifierService};
 use super::settings::{Settings, SettingsInputs};
@@ -316,7 +312,8 @@ fn harness(
 ) -> (ClassifierService, Arc<ScriptedCompletion>, Arc<AtomicU64>) {
     let (settings, scorer) = fixture(f);
     let completion = Arc::new(ScriptedCompletion::new(replies));
-    let completion_port: Arc<dyn ClassifierCompletion> = Arc::clone(&completion);
+    let completion_port: Arc<dyn ClassifierCompletion> =
+        Arc::<ScriptedCompletion>::clone(&completion);
     let clock = Arc::new(AtomicU64::new(0));
     let service = ClassifierService::new(
         settings,
@@ -477,7 +474,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(call.model, "judge-model");
             assert_eq!(
                 call.timeout,
-                Duration::from_millis(section::DEFAULT_TIMEOUT_MS)
+                Duration::from_millis(u64::try_from(section::DEFAULT_TIMEOUT_MS).unwrap_or(0))
             );
             assert_eq!(call.messages.len(), 2);
             assert_eq!(call.messages[0].role, Role::System);
