@@ -97,8 +97,7 @@ async fn delete_member(
     }
 }
 
-// LiteLLM's user_api_key_auth hands the endpoint the token it resolved; the dev-mode token carries
-// no user, and the endpoint's own access check is what answers it
+// LiteLLM hands the endpoint the token its auth dependency resolved; the dev-mode token carries no user
 fn source_key_of(
     caller: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,

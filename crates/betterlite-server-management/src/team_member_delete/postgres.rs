@@ -40,8 +40,7 @@ const DELETE_MEMBERSHIP_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1 AND "user_id" = $2"#;
 const DELETE_KEYS_SQL: &str = r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "team_id" = $1 AND "user_id" = ANY($2::TEXT[])"#;
 
-// the team lists the pinned schema declares nullable without a default; the generated Prisma client
-// hands LiteLLM an empty list for a NULL, so the decoder must see one too
+// Prisma hands LiteLLM an empty list for a NULL admins, members or models column, so the decoder sees one too
 const PRISMA_TEAM_LISTS: [&str; 3] = ["admins", "members", "models"];
 
 pub(super) fn fill_prisma_team_lists(record: &mut TeamRecord) {
