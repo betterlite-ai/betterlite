@@ -1,7 +1,9 @@
 name: team-member-delete-unrelated-user-forbidden
 config: |
-  general_settings:
-    master_key: oracle-master
+  # no master key in the file: LiteLLM reads oracle-master from LITELLM_MASTER_KEY and resolves
+  # sk-unrelated from the seeded row, while betterlite takes its no-master branch and hands the
+  # endpoint the presented key; either way the endpoint's TEAM_OR_ORG_ADMIN check answers 403
+  general_settings: {}
 env: {}
 request:
   method: POST
