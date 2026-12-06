@@ -228,6 +228,13 @@ impl FakeGuard {
             .replace(Ok((url.to_owned(), host.to_owned())));
     }
 
+    fn refuse(&self, detail: &str) {
+        self.answer
+            .lock()
+            .expect("the guard answer lock")
+            .replace(Err(detail.to_owned()));
+    }
+
     fn call_log(&self) -> Vec<String> {
         self.calls.lock().expect("the guard calls lock").clone()
     }
@@ -650,6 +657,29 @@ async fn route_answers_400_for_a_dynamic_host_without_credentials() {
 }
 
 #[tokio::test]
+async fn route_treats_an_empty_dynamic_host_as_supplied() {
+    let mut harness = Harness::default();
+    harness
+        .logging
+        .set(HashMap::from([("langfuse_host".to_owned(), String::new())]));
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        "{\"detail\":{\"error\":\"Dynamic Langfuse hosts must include dynamic Langfuse credentials\"}}"
+    );
+}
+
+#[tokio::test]
 async fn route_answers_400_for_a_path_that_is_not_utf8() {
     let harness = Harness::default();
     let authorization = basic("pk-lf:sk-lf");
@@ -685,6 +715,28 @@ async fn route_answers_400_for_an_unsafe_path() {
 }
 
 #[tokio::test]
+async fn route_answers_400_for_a_guard_refusal() {
+    let harness = dynamic_harness();
+    harness.guard.refuse("the address is blocked");
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        "{\"detail\":{\"error\":\"Invalid Langfuse host: the address is blocked\"}}"
+    );
+    assert!(harness.relay.relay_calls().is_empty());
+}
+
+#[tokio::test]
 async fn route_answers_400_for_an_invalid_host() {
     let mut harness = Harness::default();
     harness.environment = BTreeMap::from([(
@@ -706,6 +758,24 @@ async fn route_answers_400_for_an_invalid_host() {
         body,
         "{\"detail\":{\"error\":\"Langfuse host must not include credentials\"}}"
     );
+}
+
+#[tokio::test]
+async fn route_answers_400_for_a_host_that_does_not_parse() {
+    let mut harness = Harness::default();
+    harness.environment = BTreeMap::from([("LANGFUSE_HOST".to_owned(), "http://[".to_owned())]);
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.starts_with("{\"detail\":{\"error\":\"Invalid Langfuse host: "));
 }
 
 #[tokio::test]

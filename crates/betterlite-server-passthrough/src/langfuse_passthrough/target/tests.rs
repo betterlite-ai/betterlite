@@ -119,27 +119,30 @@ fn base_url_keeps_the_hosts_path() {
 #[case::user_only("https://user@langfuse.internal")]
 fn base_url_rejects_embedded_credentials(#[case] base: &str) {
     let error = normalize_base(base).expect_err("credentials are refused");
-    assert!(matches!(error, TargetError::Credentials));
+    assert_eq!(
+        error.to_string(),
+        "Langfuse host must not include credentials"
+    );
 }
 
 #[test]
 fn base_url_rejects_a_bad_scheme() {
     let parsed = Url::parse("ftp://langfuse.internal").expect("the URL parses");
     let error = accept_base(parsed).expect_err("the scheme is refused");
-    assert!(matches!(error, TargetError::InvalidHost));
+    assert_eq!(error.to_string(), "Invalid Langfuse host");
 }
 
 #[test]
 fn base_url_rejects_a_url_without_a_host() {
     let parsed = Url::parse("mailto:person@langfuse.internal").expect("the URL parses");
     let error = accept_base(parsed).expect_err("the host is missing");
-    assert!(matches!(error, TargetError::InvalidHost));
+    assert_eq!(error.to_string(), "Invalid Langfuse host");
 }
 
 #[test]
 fn base_url_reports_a_parse_error() {
     let error = normalize_base("http://[").expect_err("the host does not parse");
-    assert!(matches!(error, TargetError::Parse { .. }));
+    assert!(error.to_string().starts_with("Invalid Langfuse host: "));
 }
 
 #[test]
@@ -275,8 +278,9 @@ fn target_reports_a_guard_refusal() {
         &guard,
     )
     .expect_err("the guard refuses");
-    assert!(
-        matches!(error, TargetError::Rejected { detail } if detail == "the address is blocked")
+    assert_eq!(
+        error.to_string(),
+        "Invalid Langfuse host: the address is blocked"
     );
 }
 
