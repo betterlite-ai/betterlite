@@ -216,8 +216,12 @@ fn recorded(result: Result<ClassifierOutcome, ClassifierError>) -> Result<Outcom
     match result {
         Ok(outcome) => Ok(outcome_of(&outcome)),
         Err(ClassifierError::Cancelled) => Ok(Outcome {
+            tier: None,
+            score: None,
+            signals: Vec::new(),
+            cause: None,
+            cost: None,
             cancelled: true,
-            ..Outcome::default()
         }),
         Err(error) => Err(invalid(&error)),
     }
