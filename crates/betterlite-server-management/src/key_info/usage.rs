@@ -117,7 +117,9 @@ fn usage_entry(current: Decimal) -> Result<JsonData, UsageError> {
     let rounded = current.round_dp(SPEND_DECIMAL_PLACES);
     let text = rounded.to_string();
     let number = Number::from_str(&text).map_err(|_error| UsageError::Amount { value: text })?;
-    Ok(JsonData::Number(number))
+    let mut entry = BTreeMap::new();
+    entry.insert(String::from("current_spend"), JsonData::Number(number));
+    Ok(JsonData::Object(entry))
 }
 
 // the row's model_max_budget_usage, read when the row carries a budget and a token hash

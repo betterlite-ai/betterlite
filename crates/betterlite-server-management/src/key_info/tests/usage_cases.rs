@@ -88,7 +88,7 @@ async fn window_counter_arguments() {
     .unwrap();
     let (duration, entry) = usage.unwrap();
     assert_eq!(duration, "1h");
-    assert_eq!(entry, json("1.5"));
+    assert_eq!(entry, json(r#"{"current_spend":1.5}"#));
     let requests = spend.requests.lock().unwrap();
     assert_eq!(
         *requests,
@@ -121,7 +121,7 @@ async fn window_usage_rounding() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(usage.get("1h"), Some(&json("1.2346")));
+    assert_eq!(usage.get("1h"), Some(&json(r#"{"current_spend":1.2346}"#)));
 }
 
 #[tokio::test]
@@ -178,6 +178,35 @@ async fn window_duplicate_duration_last() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(usage.get("1h"), Some(&json("0.2")));
+    assert_eq!(usage.get("1h"), Some(&json(r#"{"current_spend":0.2}"#)));
     assert_eq!(spend.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn budget_limits_usage_attached() {
+    let source = FakeSource::default();
+    *source.live.lock().unwrap() = Some(row(
+        r#"{"token":"hash-limits","user_id":"owner-1","budget_limits":[{"budget_duration":"1h","max_budget":10}]}"#,
+    ));
+    let spend = FakeSpend::default();
+    spend.windows.lock().unwrap().insert(
+        String::from("spend:key:hash-limits:window:1h"),
+        Decimal::new(15, 1),
+    );
+    let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
+    let durations = Hours;
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        Some("hash-limits"),
+        &context(&no_teams(), now(), &durations),
+    )
+    .await
+    .unwrap();
+    let info = info_fields(&response);
+    assert_eq!(
+        info.get("budget_limits_usage"),
+        Some(&json(r#"{"1h":{"current_spend":1.5}}"#))
+    );
 }
