@@ -27,6 +27,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
+      body: whole
       ignore: []
   - request:
       method: GET
