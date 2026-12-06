@@ -1,10 +1,11 @@
 mod engine;
+mod respond;
+mod tests;
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -15,7 +16,6 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -28,7 +28,7 @@ use betterlite_server_management::team_member_delete::audit::{
     DeletedKeyAudit, KeyEventDeletedAudit,
 };
 use betterlite_server_management::team_member_delete::error::{
-    FailureStatus, MemberDeleteError, MemberDeleteRejection,
+    MemberDeleteError, MemberDeleteRejection,
 };
 use betterlite_server_management::team_member_delete::membership::MembershipAudit;
 use betterlite_server_management::team_member_delete::postgres::PostgresMemberDelete;
@@ -36,37 +36,22 @@ use betterlite_server_management::team_member_delete::request::MemberDeleteInput
 use betterlite_server_management::team_member_delete::service::{
     TeamMemberDelete, TeamMemberDeleteResult,
 };
-use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::error_body::{json_error, unauthenticated};
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::{
-    ManagementCall, ManagementFailure, NoEffects, SystemClock, default_management_auth,
+    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
 
 use self::engine::Engine;
+use self::respond::{facts, internal_error, rejection_response, respond_error, unprocessable};
 
 const TEAM_MEMBER_DELETE_PATH: &str = "/team/member_delete";
 const FUNCTION_NAME: &str = "team_member_delete";
 
 static ARCHIVE_CLOCK: SystemArchiveClock = SystemArchiveClock;
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
-}
-
-#[derive(Serialize)]
-struct ErrorDetail {
-    error: String,
-}
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -231,86 +216,5 @@ fn service_for<'deps>(
             settings: &engine.labels,
             end_user_settings: EndUserCostTrackingSettings::default(),
         },
-    }
-}
-
-fn unprocessable(error: &MemberContractError) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
-            detail: error.to_string(),
-        }),
-    )
-        .into_response()
-}
-
-fn respond_error(error: &MemberDeleteError) -> Response {
-    match error {
-        MemberDeleteError::Rejection(rejection) => rejection_response(rejection),
-        other => {
-            tracing::error!(error = %other, "the team member delete failed");
-            internal_error()
-        }
-    }
-}
-
-fn rejection_response(rejection: &MemberDeleteRejection) -> Response {
-    let status = match rejection.status() {
-        FailureStatus::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-        FailureStatus::BadRequest => StatusCode::BAD_REQUEST,
-        FailureStatus::Forbidden => StatusCode::FORBIDDEN,
-    };
-    (
-        status,
-        Json(DetailBody {
-            detail: ErrorDetail {
-                error: rejection.to_string(),
-            },
-        }),
-    )
-        .into_response()
-}
-
-fn internal_error() -> Response {
-    json_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Internal Server Error",
-        "internal_server_error",
-        "500",
-    )
-}
-
-fn facts(error: &MemberDeleteError) -> ExceptionFacts {
-    let (class_name, status) = match error {
-        MemberDeleteError::Rejection(rejection) => {
-            ("HTTPException", status_code(rejection.status()))
-        }
-        MemberDeleteError::Caller(_)
-        | MemberDeleteError::Access(_)
-        | MemberDeleteError::Team(_)
-        | MemberDeleteError::Database(_)
-        | MemberDeleteError::UserRecord(_)
-        | MemberDeleteError::KeyRecord(_)
-        | MemberDeleteError::Jwt(_)
-        | MemberDeleteError::Archive(_)
-        | MemberDeleteError::Audit(_)
-        | MemberDeleteError::Membership(_)
-        | MemberDeleteError::Encode(_)
-        | MemberDeleteError::MissingRow
-        | MemberDeleteError::Timeout { .. } => ("InternalServerError", 500),
-    };
-    ExceptionFacts {
-        class_name: class_name.to_owned(),
-        message: Some(error.to_string()),
-        status_code: Some(status),
-        ..ExceptionFacts::default()
-    }
-}
-
-fn status_code(status: FailureStatus) -> u16 {
-    match status {
-        FailureStatus::Internal => 500,
-        FailureStatus::BadRequest => 400,
-        FailureStatus::Forbidden => 403,
     }
 }

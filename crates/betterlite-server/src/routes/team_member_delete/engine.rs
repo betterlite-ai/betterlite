@@ -39,6 +39,8 @@ use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::team_access::access::TeamAccess;
 
+mod tests;
+
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
