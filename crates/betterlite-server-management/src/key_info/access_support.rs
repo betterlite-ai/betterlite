@@ -90,13 +90,12 @@ impl ObjectPermissionStore for NoCaches {
 }
 
 // the writer read user_belongs_to_keys_team performs, with no cache in front of it
-pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64) -> TeamLookup {
+pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64, tasks: TaskTracker) -> TeamLookup {
     let availability = Arc::new(Availability::default());
     let tracker = Arc::new(DbLookupStallTracker {
         clock: SystemClock,
         last_hit: Mutex::new(None),
     });
-    let tasks = TaskTracker::new();
     let rows = DatabaseTeamStore {
         reader: store.clone(),
         writer: store.clone(),
@@ -106,10 +105,10 @@ pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64) -> TeamLookup {
         tasks,
     };
     let caches = Arc::new(NoCaches);
-    let cache: Arc<dyn TeamCache> = Arc::clone(&caches);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&caches);
-    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(&caches);
-    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(&caches);
+    let cache: Arc<dyn TeamCache> = Arc::<NoCaches>::clone(&caches);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<NoCaches>::clone(&caches);
+    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::<NoCaches>::clone(&caches);
+    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::<NoCaches>::clone(&caches);
     TeamLookup {
         cache,
         permission_cache,
@@ -127,8 +126,8 @@ pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64) -> TeamLookup {
 // the same empty caches with no database behind them, for a caller whose key has no team row to read
 pub fn empty_team_lookup() -> TeamLookup {
     let caches = Arc::new(NoCaches);
-    let cache: Arc<dyn TeamCache> = Arc::clone(&caches);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&caches);
+    let cache: Arc<dyn TeamCache> = Arc::<NoCaches>::clone(&caches);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<NoCaches>::clone(&caches);
     TeamLookup {
         cache,
         permission_cache,

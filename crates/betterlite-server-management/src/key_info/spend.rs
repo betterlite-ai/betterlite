@@ -100,10 +100,11 @@ pub struct DatabaseSpend {
     store: PostgresStore,
     cache: Arc<DualCache<LocalMemoryOps>>,
     pub durations: Arc<dyn DurationParser + Send + Sync>,
+    tasks: TaskTracker,
 }
 
 impl DatabaseSpend {
-    pub fn new(store: PostgresStore) -> Result<Self, KeySpendError> {
+    pub fn new(store: PostgresStore, tasks: TaskTracker) -> Result<Self, KeySpendError> {
         let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -128,6 +129,7 @@ impl DatabaseSpend {
             durations: Arc::new(OwnedDurations {
                 zones: TimeZoneDatabase::from_env(),
             }),
+            tasks,
         })
     }
 }
@@ -182,7 +184,7 @@ async fn window_spend(
 }
 
 // the reseed a window read runs with: the shared spend cache, locks and deadline
-fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed {
+fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed<SqlSpendCounterRows> {
     SpendCounterReseed {
         rows: Some(Arc::new(SqlSpendCounterRows::from(spend.store.clone()))),
         locks: LockRegistry::from(RESEED_LOCKS),
@@ -190,7 +192,7 @@ fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed {
             started: Instant::now(),
         }),
         durations: Arc::clone(&spend.durations),
-        tasks: TaskTracker::new(),
+        tasks: spend.tasks.clone(),
         gate: Arc::new(LoopBoundSemaphore {
             value: RESEED_GATE_SLOTS,
             slot: Mutex::new(None),

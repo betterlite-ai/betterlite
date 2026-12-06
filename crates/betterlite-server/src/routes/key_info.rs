@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::messages_token_route::DetailBody;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
@@ -19,6 +20,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
 use serde::Deserialize;
+use tokio_util::task::TaskTracker;
 
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
@@ -49,33 +51,15 @@ const NO_DATABASE: &str = "Database not connected. Connect a database to your pr
 struct RouteState {
     server: Arc<ServerState>,
     database: Option<Arc<PostgresStore>>,
-    teams: Option<Arc<TeamLookup>>,
-    spend: Option<Arc<DatabaseSpend>>,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let database = cli_writer_store(state);
-    let teams = database
-        .as_ref()
-        .map(|store| Arc::new(team_lookup(store.as_ref(), 5.0_f64)));
-    let spend =
-        database
-            .as_ref()
-            .and_then(|store| match DatabaseSpend::new(store.as_ref().clone()) {
-                Ok(spend) => Some(Arc::new(spend)),
-                Err(error) => {
-                    tracing::error!(%error, "the key info spend cache cannot be built");
-                    None
-                }
-            });
     Router::new()
         .route(GET_PATH, get(get_info))
         .route(V2_PATH, post(post_info_v2))
         .with_state(RouteState {
             server: Arc::clone(state),
-            database,
-            teams,
-            spend,
+            database: cli_writer_store(state),
         })
 }
 
@@ -89,6 +73,7 @@ struct KeyInfoQuery {
 async fn get_info(
     State(state): State<RouteState>,
     caller: Option<Extension<AuthContext>>,
+    Extension(tasks): Extension<TaskTracker>,
     Query(query): Query<KeyInfoQuery>,
 ) -> Response {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
@@ -104,8 +89,6 @@ async fn get_info(
     let call = management_call(source_key.as_ref());
     let server = Arc::clone(&state.server);
     let database = state.database.clone();
-    let teams = state.teams.clone();
-    let spend = state.spend.clone();
     let key = query.key;
     let result = management_endpoint_wrapper::<
         KeyInfoResponse,
@@ -115,7 +98,7 @@ async fn get_info(
         NoEffects,
         NoEffects,
     >(call, deps, async move {
-        match get_outcome(database, teams, spend, &auth, key.as_deref()).await {
+        match get_outcome(database, &tasks, &auth, key.as_deref()).await {
             Ok(response) => Ok(response),
             Err(error) => Err(failure(&server, error)),
         }
@@ -139,20 +122,36 @@ fn management_call(source_key: Option<&UserAPIKeyAuth>) -> ManagementCall<'_> {
     }
 }
 
-async fn get_outcome(
-    database: Option<Arc<PostgresStore>>,
-    teams: Option<Arc<TeamLookup>>,
-    spend: Option<Arc<DatabaseSpend>>,
-    auth: &UserAPIKeyAuth,
-    key: Option<&str>,
-) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (Some(store), Some(team_lookup), Some(spend_reads)) =
-        (database.as_ref(), teams.as_ref(), spend.as_ref())
-    else {
+// the database handle, team lookup and spend read, built with the tracker the server drains at shutdown
+fn request_sources(
+    database: &Option<Arc<PostgresStore>>,
+    tasks: &TaskTracker,
+) -> Result<(Arc<PostgresStore>, TeamLookup, DatabaseSpend), KeyInfoError> {
+    let Some(store) = database.as_ref() else {
         return Err(KeyInfoError::Unavailable {
             message: String::from(NO_DATABASE),
         });
     };
+    let teams = team_lookup(store.as_ref(), 5.0_f64, tasks.clone());
+    let spend = match DatabaseSpend::new(store.as_ref().clone(), tasks.clone()) {
+        Ok(spend) => spend,
+        Err(error) => {
+            tracing::error!(%error, "the key info spend cache cannot be built");
+            return Err(KeyInfoError::Unavailable {
+                message: String::from(NO_DATABASE),
+            });
+        }
+    };
+    Ok((Arc::clone(store), teams, spend))
+}
+
+async fn get_outcome(
+    database: Option<Arc<PostgresStore>>,
+    tasks: &TaskTracker,
+    auth: &UserAPIKeyAuth,
+    key: Option<&str>,
+) -> Result<KeyInfoResponse, KeyInfoError> {
+    let (store, teams, spend) = request_sources(&database, tasks)?;
     let availability = Availability::default();
     let client = PrismaClient {
         writer: store.as_ref(),
@@ -160,11 +159,11 @@ async fn get_outcome(
         availability: &availability,
     };
     let context = KeyInfoContext {
-        teams: team_lookup.as_ref(),
+        teams: &teams,
         now: Utc::now(),
-        durations: spend_reads.durations.as_ref(),
+        durations: spend.durations.as_ref(),
     };
-    info(&client, spend_reads.as_ref(), auth, key, &context).await
+    info(&client, &spend, auth, key, &context).await
 }
 
 fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Response> {
@@ -206,6 +205,7 @@ fn failure(server: &ServerState, error: KeyInfoError) -> ManagementFailure<Respo
 async fn post_info_v2(
     State(state): State<RouteState>,
     caller: Option<Extension<AuthContext>>,
+    Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
     let value: JsonData = if body.is_empty() {
@@ -217,7 +217,7 @@ async fn post_info_v2(
         }
     };
     match &value {
-        JsonData::Null => return malformed_body(),
+        JsonData::Null => return denial_response(&malformed_request_exception()),
         JsonData::Object(_) => {}
         JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
             return validation_error("the request body is not a JSON object");
@@ -238,26 +238,19 @@ async fn post_info_v2(
         Ok(auth) => auth,
         Err(error) => return validation_error(&error.to_string()),
     };
-    match v2_outcome(&state, &auth, &request).await {
+    match v2_outcome(state.database.clone(), &tasks, &auth, &request).await {
         Ok(response) => Json(response).into_response(),
         Err(error) => failure(&state.server, error).error,
     }
 }
 
 async fn v2_outcome(
-    state: &RouteState,
+    database: Option<Arc<PostgresStore>>,
+    tasks: &TaskTracker,
     auth: &UserAPIKeyAuth,
     request: &KeyRequest,
 ) -> Result<KeyInfoResponse, KeyInfoError> {
-    let (Some(store), Some(teams), Some(spend)) = (
-        state.database.as_ref(),
-        state.teams.as_ref(),
-        state.spend.as_ref(),
-    ) else {
-        return Err(KeyInfoError::Unavailable {
-            message: String::from(NO_DATABASE),
-        });
-    };
+    let (store, teams, spend) = request_sources(&database, tasks)?;
     let availability = Availability::default();
     let client = PrismaClient {
         writer: store.as_ref(),
@@ -265,32 +258,17 @@ async fn v2_outcome(
         availability: &availability,
     };
     let context = KeyInfoContext {
-        teams: teams.as_ref(),
+        teams: &teams,
         now: Utc::now(),
         durations: spend.durations.as_ref(),
     };
-    info_v2(&client, spend.as_ref(), auth, request, &context).await
+    info_v2(&client, &spend, auth, request, &context).await
 }
 
 // FastAPI's RequestValidationError carries a list under detail; betterlite reports the one message.
 fn validation_error(detail: &str) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(serde_json::json!({ "detail": detail })),
-    )
-        .into_response()
-}
-
-// info_key_fn_v2's explicit 422 is caught by the route's except block and becomes the 500-shaped error.
-fn malformed_body() -> Response {
-    let exception = malformed_request_exception();
-    let body = serde_json::json!({
-        "error": {
-            "message": exception.message,
-            "type": exception.error_type,
-            "param": exception.param,
-            "code": exception.code,
-        }
-    });
+    let body = DetailBody {
+        detail: detail.to_owned(),
+    };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
