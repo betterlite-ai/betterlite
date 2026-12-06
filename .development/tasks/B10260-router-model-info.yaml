@@ -1,0 +1,109 @@
+id: B10260
+title: The proxy router answers litellm.get_model_info with supported_openai_params for /model/info and the group info
+description: >-
+  LiteLLM's /model/info enriches every row through _enrich_model_info_with_litellm_data (proxy_server.py L14540-L14610): get_litellm_model_info (L10108-L10119) and two more passes call litellm.get_model_info, which reads litellm.model_cost with every deployment the Router registered at boot, and _build_model_info (utils.py L6380-L6404) adds supported_openai_params from litellm.get_supported_openai_params. B849's enrich_model_info (crates/betterlite-server/src/model_info_search/enrich.rs) takes that lookup as a ModelInfoCatalog and the router's client name and discovered limits as a RouterSource, and nothing in production implements either, so B851's branch wrote a second catalog over the bundled prices. The group info has the same hole: cached_group_info in crates/betterlite-server/src/proxy_router/source.rs passes NoParameters, so a deployment without a cost map entry reports no supported_openai_params (row 5 of docs/deviations/B8611.yaml). B10259 registers every deployment and leaves the registered entries in the router's cost map; this task gives the router's reads the real parameter source and implements B849's two ports over the router, so B851 and B850 call them instead of writing their own.
+
+
+  One parameter source. B8598's supported_openai_params in crates/betterlite-server/src/utility_routes/supported_params.rs, with is_openai_model, config_tag, openai_capabilities, entry_capabilities, capability_entries and provider_matches, is litellm.get_supported_openai_params for the chat call type: an openai model gets B175's list for its family with the capabilities its cost map entry declares, and every other provider gets None, because B175's supported_parameters answers Absent for any provider but openai. Move those functions into crates/betterlite-router-ports/src/proxy_router/parameters.rs as OpenAiParameters, declared with `pub mod parameters;` in crates/betterlite-router-ports/src/proxy_router.rs, a SupportedParameterSource (crates/betterlite-models/src/full_model_metadata/parameters.rs) over a ResolutionContext, the bundled model catalog and the cost map entries, with the same answers. supported_params.rs keeps its route, lookup and could_not_map and calls OpenAiParameters with MetadataState's values. router-ports gains betterlite-openai as a dependency for model_family and CompletionCatalog; it already depends on betterlite-bedrock for name_normalizers.
+
+
+  The router's model info. B10259's RouterModelInfo in crates/betterlite-router-ports/src/proxy_router/model_info.rs answers through B2225's get_model_info with NoParameters; give it OpenAiParameters over the router's resolution context, catalog and cost map instead. Add `ProxyRouter::model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject>` in the same file: litellm.get_model_info, the full record B2225 builds with supported_openai_params, or None where LiteLLM raises because the model isn't mapped. In source.rs, cached_group_info passes OpenAiParameters instead of NoParameters, so the group info lists the openai parameters for a deployment the cost map doesn't know, as Router.get_model_group_info does (router.py L10994-L11007).
+
+
+  The deployment reads take the same full record. Router.get_deployment_model_info calls litellm.get_model_info(model=model_name), and litellm.get_model_info(model=base_model) for a base_model (router.py L10830-L10875), so a group info row with a model_info id carries the supported_openai_params _build_model_info adds (utils.py L6380-L6404, called from get_model_info at L6493-L6497). source.rs's deployment_model_info and model_group_info pass HelperModelMetadata (crates/betterlite-router/src/deployment_model_info/metadata.rs) instead. It calls get_model_info_helper_cached only, and the aggregate (crates/betterlite-router/src/model_group_info/aggregate.rs) asks the parameter source only when that read finds nothing, so a mapped deployment's row lists no parameters. Put the full read in one function in model_info.rs, B2225's get_model_info with OpenAiParameters over the cost map entries it is given (the bundled ones while B10259's construction runs, the router's cost_map after) and the router's caches, and call it from RouterModelInfo, ProxyRouter::model_info and a new `RouterModelMetadata<'router>` in the same file that implements betterlite-router's ModelMetadataSource with custom_llm_provider None. source.rs passes RouterModelMetadata in both places instead of HelperModelMetadata. There is no second copy of the composition, and HelperModelMetadata stays as it is for its other callers.
+
+
+  B849's ports. In source.rs, implement enrich.rs's ModelInfoCatalog and RouterSource for a pub(crate) `ProxyRouterModelInfo` that holds an `Arc<ProxyRouter>`. model_info calls ProxyRouter::model_info. discovered_model_info is get_discovered_model_info (crates/betterlite-router/src/deployment_model_info/discovery.rs) over the router's catalog snapshot and DiscoveryCache, Router.get_discovered_model_info (router.py L10413-L10421). async_client_name answers None, so the debug field reads "None": LiteLLM puts str() of a cached Python client there, an object repr with a memory address, which docs/compatibility.md leaves out of the contract. B851's /model/info and B850's /v2/model/info build an EnrichContext with the router's registry and these two ports.
+
+
+  Deviations and tests. Rewrite row 5 of docs/deviations/B8611.yaml so it covers only providers other than openai, whose supported_openai_params betterlite doesn't list anywhere yet, with the same link. Tests in proxy_router::tests::model_info (crates/betterlite-router-ports/src/proxy_router/tests/model_info.rs): mapped_model_lists_parameters (gpt-4o-mini with openai), o_series_parameters (o3-mini), unmapped_model_is_none, registered_deployment_answers (a router built with openai/first-backend and model_info id id-first answers model_info for openai/first-backend with the openai list), and other_provider_has_no_parameters (claude-sonnet-4-5 with anthropic: the record without supported_openai_params). Tests in proxy_router::parameters::tests: one rstest per family (gpt, o-series, gpt-5, unknown model) and a model whose cost map entry declares function calling. In betterlite-server's proxy_router::tests: model_info_ports_answer (the catalog port answers ProxyRouter::model_info, the router port answers a discovered limit for a cached id and nothing for an unknown id, and async_client_name is None) group_info_lists_parameters (the group info of an unmapped openai deployment lists the openai parameters) and group_info_lists_parameters_for_a_mapped_deployment (an openai/gpt-4o-mini deployment with a model_info id: its group info row lists frequency_penalty). The utility_routes tests keep passing.
+
+
+  The helper cases compare litellm.get_model_info. The b10260 operation takes a model, an optional custom_llm_provider and an optional model_list; the Python side builds `litellm.Router(model_list=..., ignore_invalid_deployments=True)` when a list is given, then answers litellm.get_model_info(model, custom_llm_provider) as a dict, or null when it raises; the Rust side builds a ProxyRouter from the same list (an empty one otherwise) and answers ProxyRouter::model_info. The Rust side is tools/oracle/src/helpers/server/b10260.rs in the betterlite-oracle-server group, which replaces the plan's not_built stub and uses the betterlite-router-ports dependency B10259 adds there; the Python side is tools/oracle/helpers/b10260.py.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+    - crates/betterlite-router-ports/src/proxy_router/parameters/**
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info/**
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+    - crates/betterlite-router-ports/Cargo.toml
+    - crates/betterlite-server/src/proxy_router/source.rs
+    - crates/betterlite-server/src/proxy_router/tests.rs
+    - crates/betterlite-server/src/proxy_router/tests/**
+    - crates/betterlite-server/src/utility_routes/supported_params.rs
+    - docs/deviations/B8611.yaml
+    - tools/oracle/cases/helpers/router-model-info/**
+    - tools/oracle/src/helpers/server/b10260.rs
+    - tools/oracle/src/helpers/server/b10260/**
+    - tools/oracle/helpers/b10260.py
+    - tools/oracle/helpers/b10260/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14540-L14610
+    why: _enrich_model_info_with_litellm_data, the three model info passes and the discovered limits B849 merges.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10108-L10119
+    why: get_litellm_model_info and its base_model branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6380-L6416
+    why: _build_model_info puts supported_openai_params into every get_model_info answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10413-L10421
+    why: get_discovered_model_info, the RouterSource's discovered limits.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11002-L11007
+    why: The group info asks get_supported_openai_params for a model get_model_info doesn't find.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10830-L10875
+    why: get_deployment_model_info reads the full litellm.get_model_info record, so a group info row with a model_info id carries supported_openai_params.
+dod:
+  - text: litellm.get_supported_openai_params has one composition, OpenAiParameters in router-ports, and the supported params route calls it with the answers it gave before.
+    proof: [parameter-tests, utility-regressions]
+  - text: ProxyRouter::model_info answers litellm.get_model_info from the registered cost map with supported_openai_params, and None for an unmapped model.
+    proof: [model-info-tests, oracle, helper-python]
+  - text: The group info lists the openai parameters for every openai deployment, a mapped one with a model_info id through the same full get_model_info read as ProxyRouter::model_info and an unmapped one through OpenAiParameters, and row 5 of docs/deviations/B8611.yaml covers only the other providers.
+    proof: [server-tests, deviation-row]
+  - text: B849's ModelInfoCatalog and RouterSource are implemented over the proxy router for B851 and B850.
+    proof: [server-tests]
+checks:
+  optional:
+    - mutants
+  commands:
+    - id: parameter-tests
+      why: The supported-parameter source is missing from router-ports or answers a family differently.
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::parameters::tests::/)'
+    - id: model-info-tests
+      why: The router's get_model_info is missing, drops supported_openai_params or misses a registered deployment.
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::model_info::/)'
+    - id: server-tests
+      why: B849's ports aren't implemented over the router, or the group info still lists no parameters.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::tests::(model_info_ports_answer|group_info_lists_parameters|group_info_lists_parameters_for_a_mapped_deployment)$/)'
+    - id: utility-regressions
+      why: Moving the parameter source changed what the utility routes answer, or a second copy stayed behind.
+      run: test -z "$(grep -n 'fn openai_capabilities' crates/betterlite-server/src/utility_routes/supported_params.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/) | test(/^proxy_router::/)'
+    - id: deviation-row
+      why: Row 5 of B8611's deviations still says every unmapped deployment lists no parameters.
+      run: grep -q 'router.py#L11002-L11007' docs/deviations/B8611.yaml && test -z "$(grep -n 'NoParameters, answers empty' docs/deviations/B8611.yaml)"
+    - id: helper-python
+      why: The oracle adapter is untouched or fails strict Python checks.
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10260.py tools/oracle/helpers/b10260)" && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+oracle_cases:
+  - tools/oracle/cases/helpers/router-model-info/gpt-4o-mini-openai.yaml
+  - tools/oracle/cases/helpers/router-model-info/prefixed-openai-model.yaml
+  - tools/oracle/cases/helpers/router-model-info/o-series-model.yaml
+  - tools/oracle/cases/helpers/router-model-info/gpt-5-model.yaml
+  - tools/oracle/cases/helpers/router-model-info/unmapped-model.yaml
+  - tools/oracle/cases/helpers/router-model-info/registered-deployment.yaml
+deviations: []
+out_of_scope:
+  - "supported_openai_params for providers other than openai: B175's supported_parameters answers Absent for them, and the per-provider lists belong to their provider tasks."
+  - "GatewayParameters in crates/betterlite-server/src/routes/anthropic_messages/gateway/policies.rs composes ProviderParameterSource with no capabilities; that file is B8634's."
+  - "The /model/info and /v2/model/info routes that build an EnrichContext from these ports: B851 and B850."
+  - "Registering the deployments and the cost map the reads use: B10259."
+pitfalls:
+  - "get_model_info strips the provider prefix before it asks for parameters, so openai/first-backend asks for first-backend with provider openai, and an unknown openai model takes the UnknownModel family list, which adds reasoning_effort."
+  - "OpenAiParameters reads capabilities from the bundled entries; a deployment's registered entry carries no supports_* field the typed config can set, so the answer is the same as LiteLLM's read of litellm.model_cost."
+  - "B2225's get_model_info caches whole records; ProxyRouter::model_info must read through the router's ModelInfoCache so a registered deployment never meets a record cached before build finished."
+  - "source.rs has 147 lines; the two port impls fit there under the 300-line limit, and crates/betterlite-server/src/proxy_router.rs (B8611's parent module) stays untouched."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
