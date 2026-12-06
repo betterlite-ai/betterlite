@@ -6,7 +6,7 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
-use betterlite_db::table_ops::TableOpsError;
+use betterlite_db::table_ops::{TableOpsError, rows::RowError};
 use betterlite_db::team_rows::decoder::TeamRowError as StoredTeamRowError;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -96,6 +96,8 @@ pub enum TeamInfoStoreError {
     Database(#[from] DbError),
     #[error("a stored row cannot be decoded")]
     Decode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Budget(#[from] RowError),
 }
 
 // The reads team_info performs against the database, in the order the endpoint makes them.

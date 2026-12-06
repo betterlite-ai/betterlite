@@ -18,10 +18,9 @@ use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
-use betterlite_db::table_ops::reads::keys::KeyReads as _;
 use betterlite_db::table_ops::{
     ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
-    TableOps, TablePorts, TableSettings,
+    TableOps, TablePorts, TableSettings, reads::keys::KeyReads as _, rows::RowDecoder as _,
 };
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::tool_spend::RetryPause;
@@ -111,7 +110,7 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
         let Some(text) = self.optional_json(BUDGET_SQL, budget_id).await? else {
             return Ok(None);
         };
-        Ok(Some(serde_json::from_str(&text)?))
+        Ok(Some(LiteLLMBudgetTableFull::decode_row(&text)?))
     }
 
     async fn users(&self, user_ids: &[String]) -> Result<Vec<UserRow>, TeamInfoStoreError> {
