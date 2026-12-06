@@ -215,7 +215,7 @@ async fn service_owner_cleared_only_after_policy() {
         &DetailValue::Text("user other is not a member of team team-1".to_owned())
     );
     assert_eq!(data.base.base.user_id, Some(Some("other".to_owned())));
-    assert_eq!(fake.steps(), vec!["team_lookup:team-1"]);
+    assert_eq!(fake.steps(), vec!["team_lookup:team-1", "team_limits"]);
 
     let fake = Fake::default()
         .with_team(team(roster))

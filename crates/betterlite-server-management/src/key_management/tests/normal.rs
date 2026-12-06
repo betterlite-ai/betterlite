@@ -56,11 +56,12 @@ async fn org_scope_before_hook() {
         hook: Some(&hook),
     };
     let fake = Fake::default().with_generation(generated("sk-1"));
+    let org_admin = caller(Some(UserRole::OrgAdmin), Some("org-admin"));
     let mut data = request("{}");
     let error = generate_key(
         &fake,
         &mut data,
-        &route_with(&admin(), &principal(true), settings.clone(), None),
+        &route_with(&org_admin, &principal(true), settings.clone(), None),
     )
     .await
     .err()
@@ -80,7 +81,7 @@ async fn org_scope_before_hook() {
         &fake,
         Some(&Teams { exists: true }),
         &mut data,
-        &route_with(&admin(), &principal(true), settings, None),
+        &route_with(&org_admin, &principal(true), settings, None),
     )
     .await
     .err()
@@ -306,7 +307,7 @@ async fn hook_decision_falsey_and_default_message() {
 
     let deny_custom = load(&workspace, "deny_custom").await;
     let fake = Fake::default();
-    let mut data = request("{}");
+    let mut data = request(r#"{"team_id":"team-1"}"#);
     let failure = fake
         .service(
             Some(&Teams { exists: true }),
