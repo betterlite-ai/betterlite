@@ -1,0 +1,58 @@
+kind: probe
+name: adaptive-feedback-context-expiry-and-cap
+compare:
+  expected_difference:
+    - pointer: /output/adaptive_feedback/steps/3/sessions/0/turn_count
+      reference: 2
+      rust: 1
+      why: LiteLLM keeps every live session state and only sweeps expired ones at its 1024 threshold, so s0 survives 1025 bulk inserts and its turn count reaches 2; betterlite's hard cap of 1024 records evicted s0 as the least recently used state, so the same turn starts a fresh state and reaches 1
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L322-L347
+    - pointer: /output/adaptive_feedback/steps/3/sessions/0/last_processed_turn
+      reference: 2
+      rust: 1
+      why: last_processed_turn follows turn_count after the advance, so the evicted state reports 1 where LiteLLM reports 2
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L476-L486
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s0}}
+            messages:
+              - {role: user, content: "alpha beta"}
+            response: {content: "one two"}
+          - kind: success
+            at_millis: 1000000000001
+            litellm_params: {metadata: {adaptive_router_chosen_model: smart, session_id: s1}}
+            messages:
+              - {role: user, content: "gamma delta"}
+            response: {content: "three four"}
+          - kind: bulk
+            at_millis: 1000001000000
+            prefix: b
+            count: 1025
+            model_name: fast
+            request_type: general
+          - kind: success
+            at_millis: 1000001200000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s0}}
+            messages:
+              - {role: user, content: "continue please"}
+            response: {content: "alpha beta"}
+          - kind: success
+            at_millis: 1000080000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s2}}
+            messages:
+              - {role: user, content: "hello there"}
+            response: {content: "hi"}
+          - kind: success
+            at_millis: 1000166400000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s2}}
+            messages:
+              - {role: user, content: "forget it"}
+            response: {content: "ok"}
