@@ -188,7 +188,10 @@ class App(FastAPI):
 
 
 def environment_snapshot() -> dict[str, str | None]:
-    return {name: os.environ.get(name) for name in ENVIRONMENT_NAMES}
+    snapshot: dict[str, str | None] = {}
+    for name in ENVIRONMENT_NAMES:
+        snapshot[name] = os.environ.get(name)
+    return snapshot
 
 
 def apply_environment(values: dict[str, str]) -> None:

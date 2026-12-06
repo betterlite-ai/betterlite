@@ -42,7 +42,8 @@ struct PartSpan {
 
 impl PartSpan {
     fn at(body: &[u8], delimiter: &str, closing: &str, cursor: usize) -> Result<Self, ThemeError> {
-        let headers_start = part_headers_start(body, delimiter.as_bytes(), cursor)?;
+        let headers_start =
+            boundary_position(body, delimiter.as_bytes(), cursor, BoundaryKind::Part)?;
         let empty_headers = body
             .get(headers_start..)
             .is_some_and(|rest| rest.starts_with(b"\r\n"));
@@ -55,7 +56,12 @@ impl PartSpan {
         if headers_end.saturating_sub(headers_start) > MAX_HEADER_BYTES {
             return Err(ThemeError::Multipart);
         }
-        let content_end = part_content_end(body, closing.as_bytes(), content_start)?;
+        let content_end = boundary_position(
+            body,
+            closing.as_bytes(),
+            content_start,
+            BoundaryKind::Closing,
+        )?;
         let next_cursor = content_end
             .saturating_add(2)
             .saturating_add(delimiter.len())
@@ -86,13 +92,13 @@ pub fn decode_logo_upload<'body>(
         let headers = body
             .get(part.headers_start..part.headers_end)
             .ok_or(ThemeError::Multipart)?;
-        if let Some(filename) = file_part_filename(headers) {
+        if let Some(file) = file_part(headers) {
             let content = body
                 .get(part.content_start..part.content_end)
                 .ok_or(ThemeError::Multipart)?;
             let capped = content.get(..MAX_LOGO_READ).unwrap_or(content);
             return Ok(LogoUpload {
-                filename,
+                filename: file.filename,
                 content: capped,
             });
         }
@@ -113,33 +119,40 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 }
 
 // a boundary only counts at a line start and when a CRLF or the final "--" follows it
-fn part_headers_start(body: &[u8], delimiter: &[u8], from: usize) -> Result<usize, ThemeError> {
-    let mut search = from;
-    loop {
-        let position = find(body, delimiter, search).ok_or(ThemeError::Multipart)?;
-        let after = position.saturating_add(delimiter.len());
-        let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
-        if rest.starts_with(b"--") {
-            return Err(ThemeError::Multipart);
-        }
-        if rest.starts_with(b"\r\n") {
-            return Ok(after.saturating_add(2));
-        }
-        search = after;
-    }
+enum BoundaryKind {
+    Part,
+    Closing,
 }
 
-fn part_content_end(body: &[u8], closing: &[u8], from: usize) -> Result<usize, ThemeError> {
+fn boundary_position(
+    body: &[u8],
+    needle: &[u8],
+    from: usize,
+    kind: BoundaryKind,
+) -> Result<usize, ThemeError> {
     let mut search = from;
-    while let Some(position) = find(body, closing, search) {
-        let after = position.saturating_add(closing.len());
+    loop {
+        let position = find(body, needle, search).ok_or(ThemeError::Multipart)?;
+        let after = position.saturating_add(needle.len());
         let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
-        if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
-            return Ok(position);
+        match kind {
+            BoundaryKind::Part => {
+                if rest.starts_with(b"--") {
+                    return Err(ThemeError::Multipart);
+                }
+                if rest.starts_with(b"\r\n") {
+                    return Ok(after.saturating_add(2));
+                }
+                search = after;
+            }
+            BoundaryKind::Closing => {
+                if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
+                    return Ok(position);
+                }
+                search = position.saturating_add(1);
+            }
         }
-        search = position.saturating_add(1);
     }
-    Err(ThemeError::Multipart)
 }
 
 fn boundary_parameter(content_type: &str) -> Option<&str> {
@@ -152,11 +165,11 @@ fn boundary_parameter(content_type: &str) -> Option<&str> {
         return None;
     }
     segments.find_map(|segment| {
-        let (key, value) = segment.split_once('=')?;
+        let (key, raw) = segment.split_once('=')?;
         if !key.trim().eq_ignore_ascii_case("boundary") {
             return None;
         }
-        let value = value.trim();
+        let value = raw.trim();
         let boundary = value
             .strip_prefix('"')
             .and_then(|rest| rest.strip_suffix('"'))
@@ -168,42 +181,48 @@ fn boundary_parameter(content_type: &str) -> Option<&str> {
     })
 }
 
-// the part's filename when the part is named file, "" when the filename is absent, None for any other part
-fn file_part_filename(headers: &[u8]) -> Option<Option<&str>> {
+struct FilePart<'headers> {
+    filename: Option<&'headers str>,
+}
+
+// the part when it is named file, with the filename absent allowed
+fn file_part(headers: &[u8]) -> Option<FilePart<'_>> {
     let text = std::str::from_utf8(headers).ok()?;
-    let disposition = header_value(text, "content-disposition")?;
-    if parameter(disposition, "name")? != "file" {
-        return None;
-    }
-    Some(parameter(disposition, "filename"))
-}
-
-fn header_value<'headers>(headers: &'headers str, name: &str) -> Option<&'headers str> {
-    headers.split("\r\n").find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.trim()
-            .eq_ignore_ascii_case(name)
-            .then_some(value.trim())
-    })
-}
-
-fn parameter<'value>(disposition: &'value str, name: &str) -> Option<&'value str> {
-    for segment in disposition.split(';').skip(1) {
-        let Some((key, value)) = segment.split_once('=') else {
+    let mut found_disposition = None;
+    for line in text.split("\r\n") {
+        let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        if !key.trim().eq_ignore_ascii_case(name) {
-            continue;
+        if name.trim().eq_ignore_ascii_case("content-disposition") {
+            found_disposition = Some(value.trim());
+            break;
         }
-        let value = value.trim();
-        return Some(
-            value
-                .strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'))
-                .unwrap_or(value),
-        );
     }
-    None
+    let disposition = found_disposition?;
+    let mut part_name = None;
+    let mut part_filename = None;
+    for segment in disposition.split(';').skip(1) {
+        let Some((name, value)) = segment.split_once('=') else {
+            continue;
+        };
+        let trimmed = value.trim();
+        let cleaned = trimmed
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        if name.trim().eq_ignore_ascii_case("name") && part_name.is_none() {
+            part_name = Some(cleaned);
+        }
+        if name.trim().eq_ignore_ascii_case("filename") && part_filename.is_none() {
+            part_filename = Some(cleaned);
+        }
+    }
+    if part_name != Some("file") {
+        return None;
+    }
+    Some(FilePart {
+        filename: part_filename,
+    })
 }
 
 // Path(filename).suffix.lower(): the final component's extension including its dot

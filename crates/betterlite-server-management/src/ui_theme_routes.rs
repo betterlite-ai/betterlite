@@ -99,8 +99,8 @@ pub fn fuzz_ui_theme_input(input: &[u8]) {
             let Some(position) = rest.iter().position(|byte| *byte == b'\n') else {
                 return;
             };
-            let (content_type, body) = rest.split_at(position);
-            let body = body.get(1..).unwrap_or_default();
+            let (content_type, remainder) = rest.split_at(position);
+            let body = remainder.get(1..).unwrap_or_default();
             let Ok(content_type) = std::str::from_utf8(content_type) else {
                 return;
             };

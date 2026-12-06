@@ -251,9 +251,7 @@ fn with_role(mut request: Request<Body>, role: Option<&str>) -> Request<Body> {
 }
 
 pub(super) fn patch_theme(body: &str, role: Option<&str>) -> Request<Body> {
-    let request = Request::builder()
-        .method("PATCH")
-        .uri("/update/ui_theme_settings")
+    let request = Request::patch("/update/ui_theme_settings")
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("a PATCH request");
