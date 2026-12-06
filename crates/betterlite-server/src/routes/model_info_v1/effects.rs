@@ -22,7 +22,7 @@ use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
 use betterlite_server_management::model_info_v1::pipeline::{Effects, Loaded};
 
 use super::world::World;
-use crate::api::proxy_endpoint_support::{RedactError, redact_deployment};
+use crate::api::proxy_endpoint_support::redact_deployment;
 use crate::model_info_search::enrich::{EnrichContext, ModelInfoCatalog, enrich_model_info};
 use crate::model_team_scope::caller_scope::{
     byok_row_outside_caller_teams, get_caller_byok_team_scope,
@@ -33,13 +33,11 @@ use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
 
-impl World {
-    // The teams the caller's BYOK rows may name; a caller without a database or a key resolves none.
-    async fn caller_team_scope(&self, caller: &UserAPIKeyAuth) -> Option<BTreeSet<String>> {
-        let reads = self.team_reads();
-        let team_caller = TeamCaller::try_from(caller).ok();
-        get_caller_byok_team_scope(team_caller.as_ref(), reads.as_ref()).await
-    }
+// The teams the caller's BYOK rows may name; a caller without a database or a key resolves none.
+async fn caller_team_scope(world: &World, caller: &UserAPIKeyAuth) -> Option<BTreeSet<String>> {
+    let reads = world.team_reads();
+    let team_caller = TeamCaller::try_from(caller).ok();
+    get_caller_byok_team_scope(team_caller.as_ref(), reads.as_ref()).await
 }
 
 // LiteLLM drops a BYOK row owned by a team outside the caller's scope; a row without a team stays.
@@ -167,7 +165,7 @@ impl Effects for World {
     ) -> Result<Vec<JsonObject>, ModelInfoError> {
         Ok(keep_byok_rows(
             models,
-            self.caller_team_scope(caller).await.as_ref(),
+            caller_team_scope(self, caller).await.as_ref(),
         ))
     }
 
@@ -218,11 +216,9 @@ impl Effects for World {
     }
 
     async fn redact(&self, deployment: JsonObject) -> Result<JsonObject, ModelInfoError> {
-        redact_deployment(deployment, &[CREDENTIAL_NAME_KEY.to_owned()]).map_err(
-            |error: RedactError| {
-                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-            },
-        )
+        redact_deployment(deployment, &[CREDENTIAL_NAME_KEY.to_owned()]).map_err(|error| {
+            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        })
     }
 
     fn database_connected(&self) -> bool {
