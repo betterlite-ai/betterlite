@@ -588,7 +588,7 @@ fn legacy_scope_seed() -> String {
 async fn legacy_explicit_self_scope() {
     let fixture = database(&legacy_scope_seed()).await;
     let users = user_lookup(&fixture.store);
-    assert_legacy_scope(&users, &fixture).await;
+    Box::pin(assert_legacy_scope(&users, &fixture)).await;
     fixture.close().await;
 }
 

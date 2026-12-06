@@ -48,7 +48,7 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
     );
     params.sort_by = values.get("sort_by").cloned();
     if let Some(sort_order) = values.get("sort_order") {
-        params.sort_order = sort_order.clone();
+        params.sort_order.clone_from(sort_order);
     }
     params.status = values.get("status").cloned();
     if !issues.is_empty() {

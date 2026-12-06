@@ -6,6 +6,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
 use betterlite_server_management::team_list_query::{TeamListQueryError, TeamListRejection};
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -14,10 +15,22 @@ use super::query::{decode_legacy_query, decode_ui_query, decode_v2_query, query_
 use super::wrapper::{managed_route, management_failure};
 use super::*;
 use crate::routes::tests::{empty_config, state_for};
+use crate::tracing_routes::router::ValidationBody;
+
+// the decode helpers' error body carries no Debug, so a failed decode reports its serialized JSON
+fn decoded<T>(result: Result<T, ValidationBody>) -> T {
+    match result {
+        Ok(params) => params,
+        Err(body) => panic!(
+            "the query should decode: {}",
+            serde_json::to_string(&body).expect("the validation body serializes")
+        ),
+    }
+}
 
 #[test]
 fn v2_query_binds_defaults() {
-    let defaults = decode_v2_query(None).unwrap();
+    let defaults = decoded(decode_v2_query(None));
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 10);
     assert_eq!(defaults.search_team_id_match, TeamIdSearchMatch::Exact);
@@ -34,10 +47,9 @@ fn v2_query_binds_defaults() {
 #[test]
 fn v2_query_binds_the_last_value() {
     // Starlette reads the last value of a repeated query parameter
-    let bound = decode_v2_query(Some(
+    let bound = decoded(decode_v2_query(Some(
         "page=2&page=3&page_size=25&sort_order=desc&status=deleted&search=abc&user_id=u1&team_id=t1&team_alias=alpha&organization_id=org-1",
-    ))
-    .unwrap();
+    )));
     assert_eq!(bound.page, 3);
     assert_eq!(bound.page_size, 25);
     assert_eq!(bound.sort_order, "desc");
@@ -51,14 +63,14 @@ fn v2_query_binds_the_last_value() {
 
 #[test]
 fn v2_query_accepts_each_search_match_and_the_page_bounds() {
-    let exact = decode_v2_query(Some("search_team_id_match=exact")).unwrap();
+    let exact = decoded(decode_v2_query(Some("search_team_id_match=exact")));
     assert_eq!(exact.search_team_id_match, TeamIdSearchMatch::Exact);
-    let prefix = decode_v2_query(Some("search_team_id_match=prefix")).unwrap();
+    let prefix = decoded(decode_v2_query(Some("search_team_id_match=prefix")));
     assert_eq!(prefix.search_team_id_match, TeamIdSearchMatch::Prefix);
-    let lowest = decode_v2_query(Some("page=1&page_size=1")).unwrap();
+    let lowest = decoded(decode_v2_query(Some("page=1&page_size=1")));
     assert_eq!(lowest.page, 1);
     assert_eq!(lowest.page_size, 1);
-    let highest = decode_v2_query(Some("page_size=100")).unwrap();
+    let highest = decoded(decode_v2_query(Some("page_size=100")));
     assert_eq!(highest.page_size, 100);
 }
 
@@ -100,7 +112,7 @@ fn v2_query_reports_every_pydantic_issue() {
 
 #[test]
 fn ui_query_reports_its_bounds() {
-    let defaults = decode_ui_query(None).unwrap();
+    let defaults = decoded(decode_ui_query(None));
     assert_eq!(defaults.page, 1);
     assert_eq!(defaults.page_size, 50);
     let body = decode_ui_query(Some("page=-1&page_size=0")).unwrap_err();
@@ -129,12 +141,14 @@ fn ui_query_reports_its_bounds() {
 
 #[test]
 fn ui_query_binds_filters_and_accepts_its_bounds() {
-    let bound = decode_ui_query(Some("team_id=ALP&team_alias=team&page=1&page_size=1")).unwrap();
+    let bound = decoded(decode_ui_query(Some(
+        "team_id=ALP&team_alias=team&page=1&page_size=1",
+    )));
     assert_eq!(bound.team_id.as_deref(), Some("ALP"));
     assert_eq!(bound.team_alias.as_deref(), Some("team"));
     assert_eq!(bound.page, 1);
     assert_eq!(bound.page_size, 1);
-    let highest = decode_ui_query(Some("page_size=100")).unwrap();
+    let highest = decoded(decode_ui_query(Some("page_size=100")));
     assert_eq!(highest.page_size, 100);
 }
 

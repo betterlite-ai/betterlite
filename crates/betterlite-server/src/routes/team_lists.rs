@@ -84,7 +84,6 @@ struct InternalMessage {
     error_type: &'static str,
 }
 
-#[must_use]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let lookup = state.auth_key_validation.user_lookup(state, None);
@@ -190,7 +189,10 @@ async fn ui_list(state: &TeamListState, params: &UiParams) -> Response {
     }
 }
 
-fn teams_response<T: Serialize>(result: Result<T, TeamListError>) -> Response {
+fn teams_response<T>(result: Result<T, TeamListError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(response) => Json(response).into_response(),
         Err(error) => route_failure(&error),
