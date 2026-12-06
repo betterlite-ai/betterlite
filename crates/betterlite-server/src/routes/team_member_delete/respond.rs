@@ -95,7 +95,7 @@ pub(super) fn facts(error: &MemberDeleteError) -> ExceptionFacts {
     failure_facts(class_name, error.to_string(), Some(status))
 }
 
-fn status_code(status: FailureStatus) -> u16 {
+const fn status_code(status: FailureStatus) -> u16 {
     match status {
         FailureStatus::Internal => 500,
         FailureStatus::BadRequest => 400,

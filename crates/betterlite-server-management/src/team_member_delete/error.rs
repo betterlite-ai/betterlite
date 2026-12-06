@@ -42,7 +42,7 @@ pub enum MemberDeleteRejection {
 
 impl MemberDeleteRejection {
     #[must_use]
-    pub fn status(&self) -> FailureStatus {
+    pub const fn status(&self) -> FailureStatus {
         match self {
             Self::NoDatabase => FailureStatus::Internal,
             Self::MissingTeamId

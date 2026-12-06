@@ -154,7 +154,7 @@ fn stale_users_in(users: &[LiteLLMUserTable], team_id: &str) -> Vec<LiteLLMUserT
         .collect()
 }
 
-fn users_to_clean<'users>(
+const fn users_to_clean<'users>(
     cleanup: &MemberCleanup,
     users: &'users [LiteLLMUserTable],
     stale_users: &'users [LiteLLMUserTable],

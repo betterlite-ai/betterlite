@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -243,12 +244,13 @@ impl MemberDeleteTables for MemoryTables {
         self.exec(format!("delete-keys:{}", user_ids.join(",")));
         let mut state = self.state();
         let mut kept = BTreeMap::new();
-        for (key, token) in std::mem::take(&mut state.tokens) {
+        for (key, token) in take(&mut state.tokens) {
             if !token_matches(&token, team_id, user_ids) {
                 kept.insert(key, token);
             }
         }
         state.tokens = kept;
+        drop(state);
         Ok(())
     }
 }

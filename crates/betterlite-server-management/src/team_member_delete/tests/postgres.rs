@@ -453,9 +453,9 @@ async fn two_removals_keep_each_others_members() {
     let second_input = member_input("team-1", "u2");
     let first = run(&fixture, &removal, &first_input);
     let second = run(&fixture, &removal, &second_input);
-    let (first, second) = tokio::join!(first, second);
-    first.unwrap();
-    second.unwrap();
+    let (first_result, second_result) = tokio::join!(first, second);
+    first_result.unwrap();
+    second_result.unwrap();
     assert_roster(&harness, "team-1", &["u3"]).await;
     harness.close().await;
 }
@@ -589,12 +589,10 @@ async fn vanished_team() {
     };
     let input = member_input("team-1", "u1");
     let error = run(&fixture, &vanishing, &input).await.unwrap_err();
-    match error {
-        MemberDeleteError::Rejection(rejection) => {
-            assert_eq!(rejection.to_string(), "Team id=team-1 does not exist in db");
-        }
-        other => panic!("a vanished team is a rejection, got {other:?}"),
-    }
+    let MemberDeleteError::Rejection(rejection) = &error else {
+        panic!("a vanished team is a rejection, got {error:?}");
+    };
+    assert_eq!(rejection.to_string(), "Team id=team-1 does not exist in db");
     assert!(!harness.team_exists("team-1").await);
     harness.close().await;
 }

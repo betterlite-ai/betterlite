@@ -23,10 +23,10 @@ async fn delete(
 }
 
 fn rejection(error: MemberDeleteError) -> MemberDeleteRejection {
-    match error {
-        MemberDeleteError::Rejection(rejection) => rejection,
-        other => panic!("expected a rejection, got {other:?}"),
-    }
+    let MemberDeleteError::Rejection(rejection) = &error else {
+        panic!("expected a rejection, got {error:?}");
+    };
+    rejection.clone()
 }
 
 #[tokio::test]
@@ -196,16 +196,16 @@ async fn id_or_email_matches() {
     assert_eq!(cleanup.removed, vec![by_id.clone(), by_email.clone()]);
     assert_eq!(cleanup.kept, vec![neither.clone(), anonymous.clone()]);
     let id_only = support::input(Some("team-1"), Some("u1"), None).address();
-    let cleanup = cleanup_members_with_roles(&members, &id_only);
-    assert_eq!(cleanup.removed, vec![by_id.clone()]);
+    let id_only_cleanup = cleanup_members_with_roles(&members, &id_only);
+    assert_eq!(id_only_cleanup.removed, vec![by_id.clone()]);
     assert_eq!(
-        cleanup.kept,
+        id_only_cleanup.kept,
         vec![by_email.clone(), neither.clone(), anonymous.clone()]
     );
     let email_only = support::input(Some("team-1"), None, Some("b@example.com")).address();
-    let cleanup = cleanup_members_with_roles(&members, &email_only);
-    assert_eq!(cleanup.removed, vec![by_email]);
-    assert_eq!(cleanup.kept, vec![by_id, neither, anonymous]);
+    let email_only_cleanup = cleanup_members_with_roles(&members, &email_only);
+    assert_eq!(email_only_cleanup.removed, vec![by_email]);
+    assert_eq!(email_only_cleanup.kept, vec![by_id, neither, anonymous]);
 }
 
 #[tokio::test]
