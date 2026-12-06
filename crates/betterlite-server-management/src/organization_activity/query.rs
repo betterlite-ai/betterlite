@@ -1,6 +1,7 @@
 use super::OrganizationActivityQuery;
 
 // Starlette keeps a scalar's last value; page and page_size go through pydantic's int parsing
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidInteger {
     pub parameter: &'static str,
 }

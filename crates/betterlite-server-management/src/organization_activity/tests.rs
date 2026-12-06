@@ -37,7 +37,7 @@ struct FakeStore {
     calls: Mutex<Vec<StoreCall>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum StoreCall {
     Memberships(String),
     Organizations(Option<Vec<String>>),
