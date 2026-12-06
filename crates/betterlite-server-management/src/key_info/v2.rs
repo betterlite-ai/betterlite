@@ -11,11 +11,11 @@ use crate::proxy_request_contracts::key::KeyRequest;
 
 use super::access::can_user_query_key_info;
 use super::info::{
-    KeyInfoContext, KeyInfoError, KeyInfoResponse, decode_live, resolved_model_max_budget,
+    KeyInfoContext, KeyInfoError, KeyInfoResponse, attach_budget_limits_usage,
+    attach_model_max_budget_usage, decode_live,
 };
-use super::source::KeyInfoSource;
+use super::source::{KeyInfoRow, KeyInfoSource};
 use super::spend::KeySpend;
-use super::usage::build_budget_limits_usage;
 
 pub const MALFORMED_REQUEST: &str = "Malformed request. No keys passed in.";
 
@@ -45,28 +45,7 @@ where
     S: KeyInfoSource,
     W: KeySpend,
 {
-    let mut tokens = request.keys.clone().unwrap_or_default();
-    if let Some(aliases) = &request.key_aliases
-        && !aliases.is_empty()
-    {
-        for row in source.find_by_aliases(aliases).await? {
-            let token = decode_live(row)?;
-            if let Some(secret) = token.token.as_ref() {
-                let text = secret.expose_secret().to_owned();
-                if !text.is_empty() {
-                    tokens.push(text);
-                }
-            }
-        }
-    }
-    let key = request.keys.clone().map_or(JsonData::Null, |keys| {
-        JsonData::Array(keys.into_iter().map(JsonData::String).collect())
-    });
-    // get_data's find_all hashes the sk- tokens in its list and leaves stored hashes alone
-    let hashed_tokens: Vec<String> = tokens
-        .iter()
-        .map(|token| hash_token_if_needed(token))
-        .collect();
+    let (key, hashed_tokens) = requested_tokens(source, request).await?;
     if hashed_tokens.is_empty() {
         return Ok(KeyInfoResponse {
             key,
@@ -82,44 +61,80 @@ where
     }
     let mut projected = Vec::with_capacity(rows.len());
     for row in rows {
-        let token = decode_live(row.clone())?;
-        let access_key = token
-            .token
-            .as_ref()
-            .map(|secret| secret.expose_secret().to_owned());
-        let access = can_user_query_key_info(caller, access_key.as_deref(), &token, context.teams)
-            .await
-            .map_err(KeyInfoError::Teams)?;
-        if !access {
-            continue;
+        if let Some(value) = project_row(spend, caller, row, context).await? {
+            projected.push(value);
         }
-        let mut value = dump_or_row(&token, row);
-        let stored_hash = access_key;
-        let _ = value.remove("token");
-        let model_max_budget = resolved_model_max_budget(&value)?;
-        if let (Some(budgets), Some(hash)) = (&model_max_budget, stored_hash.as_deref())
-            && !budgets.is_empty()
-        {
-            let usage = spend.model_spend(hash, budgets).await?;
-            let text = serde_json::to_string(&usage).map_err(KeyInfoError::Row)?;
-            let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
-            value.insert(String::from("model_max_budget_usage"), usage_json);
-        }
-        if let Some(hash) = stored_hash.as_deref() {
-            let limits = value.get("budget_limits");
-            if let Some(usage) =
-                build_budget_limits_usage(spend, limits, hash, context.now, context.durations)
-                    .await?
-            {
-                value.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
-            }
-        }
-        projected.push(JsonData::Object(value));
     }
     Ok(KeyInfoResponse {
         key,
         info: JsonData::Array(projected),
     })
+}
+
+// the request's keys plus the tokens behind its aliases, with the key field echoed as sent
+async fn requested_tokens<S>(
+    source: &S,
+    request: &KeyRequest,
+) -> Result<(JsonData, Vec<String>), KeyInfoError>
+where
+    S: KeyInfoSource,
+{
+    let mut tokens = request.keys.clone().unwrap_or_default();
+    if let Some(aliases) = &request.key_aliases
+        && !aliases.is_empty()
+    {
+        for row in source.find_by_aliases(aliases).await? {
+            let token = decode_live(row)?;
+            if let Some(secret) = token.token.as_ref() {
+                let text = secret.expose_secret().to_owned();
+                if !text.is_empty() {
+                    tokens.push(text);
+                }
+            }
+        }
+    }
+    // get_data's find_all hashes the sk- tokens in its list and leaves stored hashes alone
+    let hashed_tokens = tokens
+        .iter()
+        .map(|token| hash_token_if_needed(token))
+        .collect();
+    Ok((key_echo(request), hashed_tokens))
+}
+
+fn key_echo(request: &KeyRequest) -> JsonData {
+    request.keys.clone().map_or(JsonData::Null, |keys| {
+        JsonData::Array(keys.into_iter().map(JsonData::String).collect())
+    })
+}
+
+// one row's projection: the typed dump, the token stripped, and the usage fields the route attaches
+async fn project_row<W>(
+    spend: &W,
+    caller: &UserAPIKeyAuth,
+    row: KeyInfoRow,
+    context: &KeyInfoContext<'_>,
+) -> Result<Option<JsonData>, KeyInfoError>
+where
+    W: KeySpend,
+{
+    let token = decode_live(row.clone())?;
+    let access_key = token
+        .token
+        .as_ref()
+        .map(|secret| secret.expose_secret().to_owned());
+    let access = can_user_query_key_info(caller, access_key.as_deref(), &token, context.teams)
+        .await
+        .map_err(KeyInfoError::Teams)?;
+    if !access {
+        return Ok(None);
+    }
+    let mut value = dump_or_row(&token, row);
+    let _ = value.remove("token");
+    attach_model_max_budget_usage(spend, &mut value, access_key.as_deref()).await?;
+    if let Some(hash) = access_key.as_deref() {
+        attach_budget_limits_usage(spend, &mut value, hash, context).await?;
+    }
+    Ok(Some(JsonData::Object(value)))
 }
 
 // k.model_dump(), falling back to k.dict() when the typed projection cannot be written

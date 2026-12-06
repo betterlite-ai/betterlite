@@ -120,66 +120,120 @@ where
     S: KeyInfoSource,
     W: KeySpend,
 {
-    let fields: CallerFields = serde_json::to_value(caller)
+    let fields = caller_fields(caller)?;
+    let selected = selected_key(query_key, &fields);
+    let stored = stored_key(source, selected.as_deref()).await?;
+    let mut info = authorized_info(&stored, caller, selected.as_deref(), &fields, context).await?;
+    let key_hash = token_hash(&stored);
+    attach_model_max_budget_usage(spend, &mut info, key_hash.as_deref()).await?;
+    attach_budget_limits_usage(
+        spend,
+        &mut info,
+        key_hash.as_deref().unwrap_or("None"),
+        context,
+    )
+    .await?;
+    source.attach_object_permission(&mut info).await?;
+    Ok(KeyInfoResponse {
+        key: selected.map_or(JsonData::Null, JsonData::String),
+        info: JsonData::Object(info),
+    })
+}
+
+fn caller_fields(caller: &UserAPIKeyAuth) -> Result<CallerFields, KeyInfoError> {
+    serde_json::to_value(caller)
         .and_then(serde_json::from_value::<CallerFields>)
-        .map_err(KeyInfoError::Caller)?;
-    // key = key or user_api_key_dict.api_key; the query key echoes exactly as requested
-    let selected = match query_key {
+        .map_err(KeyInfoError::Caller)
+}
+
+// key = key or user_api_key_dict.api_key; the query key echoes exactly as requested
+fn selected_key(query_key: Option<&str>, fields: &CallerFields) -> Option<String> {
+    match query_key {
         Some(key) if !key.is_empty() => Some(key.to_owned()),
         Some(_) | None => fields
             .api_key
             .as_ref()
             .map(|secret| secret.expose_secret().to_owned()),
-    };
-    let hashed_key = selected.as_deref().map(hash_token_if_needed);
-    let live = match hashed_key.as_deref() {
-        Some(hash) => source.find_live(hash).await?,
-        None => None,
-    };
-    let stored = match live {
-        Some(row) => StoredKey::Live(decode_live(row)?),
-        None => {
-            let deleted = find_deleted_key_info(source, hashed_key.as_deref())
-                .await?
-                .ok_or(KeyInfoError::NotFound)?;
-            StoredKey::Archived(Box::new(deleted))
-        }
-    };
-    let archived = matches!(stored, StoredKey::Archived(_));
-    let access =
-        can_user_query_key_info(caller, selected.as_deref(), stored.token(), context.teams)
-            .await
-            .map_err(KeyInfoError::Teams)?;
+    }
+}
+
+async fn stored_key<S>(source: &S, chosen: Option<&str>) -> Result<StoredKey, KeyInfoError>
+where
+    S: KeyInfoSource,
+{
+    let hashed_key = chosen.map(hash_token_if_needed);
+    if let Some(hash) = hashed_key.as_deref()
+        && let Some(row) = source.find_live(hash).await?
+    {
+        return Ok(StoredKey::Live(decode_live(row)?));
+    }
+    let deleted = find_deleted_key_info(source, hashed_key.as_deref())
+        .await?
+        .ok_or(KeyInfoError::NotFound)?;
+    Ok(StoredKey::Archived(Box::new(deleted)))
+}
+
+async fn authorized_info(
+    stored: &StoredKey,
+    caller: &UserAPIKeyAuth,
+    chosen: Option<&str>,
+    fields: &CallerFields,
+    context: &KeyInfoContext<'_>,
+) -> Result<BTreeMap<String, JsonData>, KeyInfoError> {
+    let access = can_user_query_key_info(caller, chosen, stored.token(), context.teams)
+        .await
+        .map_err(KeyInfoError::Teams)?;
     if !access {
         return Err(KeyInfoError::Forbidden {
-            role: fields.user_role.unwrap_or_else(|| String::from("None")),
+            role: fields
+                .user_role
+                .clone()
+                .unwrap_or_else(|| String::from("None")),
         });
     }
     let JsonData::Object(mut info) = stored.as_json()? else {
         return Err(KeyInfoError::RowObject);
     };
-    let token_hash: Option<String> = stored
+    let _ = info.remove("token");
+    let status = if matches!(stored, StoredKey::Archived(_)) {
+        String::from("deleted")
+    } else {
+        String::from(status_text(key_status(stored, context.now)?))
+    };
+    info.insert(String::from("status"), JsonData::String(status));
+    Ok(info)
+}
+
+fn key_status(stored: &StoredKey, now: DateTime<Utc>) -> Result<KeyStatus, KeyInfoError> {
+    derive_key_status(
+        &KeyStatusSource {
+            blocked: stored.token().blocked.as_ref().map(|flag| flag.0),
+            expires: stored.token().expires.clone(),
+        },
+        now,
+    )
+    .map_err(KeyInfoError::Status)
+}
+
+fn token_hash(stored: &StoredKey) -> Option<String> {
+    stored
         .token()
         .token
         .as_ref()
-        .map(|secret| secret.expose_secret().to_owned());
-    let _ = info.remove("token");
-    let status = if archived {
-        String::from("deleted")
-    } else {
-        let key_status = derive_key_status(
-            &KeyStatusSource {
-                blocked: stored.token().blocked.as_ref().map(|flag| flag.0),
-                expires: stored.token().expires.clone(),
-            },
-            context.now,
-        )
-        .map_err(KeyInfoError::Status)?;
-        String::from(status_text(key_status))
-    };
-    info.insert(String::from("status"), JsonData::String(status));
-    let model_max_budget = resolved_model_max_budget(&info)?;
-    if let (Some(budgets), Some(hash)) = (&model_max_budget, token_hash.as_deref())
+        .map(|secret| secret.expose_secret().to_owned())
+}
+
+// the row's model_max_budget_usage, read when the row carries a budget and a token hash
+pub(super) async fn attach_model_max_budget_usage<W>(
+    spend: &W,
+    info: &mut BTreeMap<String, JsonData>,
+    api_key_hash: Option<&str>,
+) -> Result<(), KeyInfoError>
+where
+    W: KeySpend,
+{
+    let model_max_budget = resolved_model_max_budget(info)?;
+    if let (Some(budgets), Some(hash)) = (&model_max_budget, api_key_hash)
         && !budgets.is_empty()
     {
         let usage = spend.model_spend(hash, budgets).await?;
@@ -187,20 +241,27 @@ where
         let usage_json = serde_json::from_str(&text).map_err(KeyInfoError::Row)?;
         info.insert(String::from("model_max_budget_usage"), usage_json);
     }
-    // GET asks the window helper even when the row carries no token
-    let window_hash = token_hash.as_deref().unwrap_or("None");
+    Ok(())
+}
+
+// the row's budget_limits_usage, one counter read per stored window
+pub(super) async fn attach_budget_limits_usage<W>(
+    spend: &W,
+    info: &mut BTreeMap<String, JsonData>,
+    api_key_hash: &str,
+    context: &KeyInfoContext<'_>,
+) -> Result<(), KeyInfoError>
+where
+    W: KeySpend,
+{
     let limits = info.get("budget_limits");
     if let Some(usage) =
-        build_budget_limits_usage(spend, limits, window_hash, context.now, context.durations)
+        build_budget_limits_usage(spend, limits, api_key_hash, context.now, context.durations)
             .await?
     {
         info.insert(String::from("budget_limits_usage"), JsonData::Object(usage));
     }
-    source.attach_object_permission(&mut info).await?;
-    Ok(KeyInfoResponse {
-        key: selected.map_or(JsonData::Null, JsonData::String),
-        info: JsonData::Object(info),
-    })
+    Ok(())
 }
 
 pub(super) fn decode_live(row: KeyInfoRow) -> Result<LiteLLMVerificationToken, KeyInfoError> {

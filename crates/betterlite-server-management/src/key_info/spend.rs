@@ -155,25 +155,7 @@ async fn window_spend(
     request: WindowSpendRequest<'_>,
 ) -> Result<Decimal, KeySpendError> {
     let batch = NoSpendBatch;
-    let durations: Arc<dyn DurationParser + Send + Sync> = Arc::clone(&spend.durations);
-    let reseed = SpendCounterReseed {
-        rows: Some(Arc::new(SqlSpendCounterRows::from(spend.store.clone()))),
-        locks: LockRegistry::from(RESEED_LOCKS),
-        clock: Box::new(BudgetSystemClock {
-            started: Instant::now(),
-        }),
-        durations,
-        tasks: TaskTracker::new(),
-        gate: Arc::new(LoopBoundSemaphore {
-            value: RESEED_GATE_SLOTS,
-            slot: Mutex::new(None),
-        }),
-        stall_tracker: Arc::new(DbLookupStallTracker {
-            clock: GateSystemClock,
-            last_hit: Mutex::new(None),
-        }),
-        deadline_seconds: RESEED_DEADLINE_SECONDS,
-    };
+    let reseed = reseed_plan(spend);
     let current = CurrentSpend {
         cache: spend.cache.as_ref(),
         batch: &batch,
@@ -197,6 +179,28 @@ async fn window_spend(
         .get_current_spend(&query)
         .await
         .map_err(KeySpendError::Current)
+}
+
+// the reseed a window read runs with: the shared spend cache, locks and deadline
+fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed {
+    SpendCounterReseed {
+        rows: Some(Arc::new(SqlSpendCounterRows::from(spend.store.clone()))),
+        locks: LockRegistry::from(RESEED_LOCKS),
+        clock: Box::new(BudgetSystemClock {
+            started: Instant::now(),
+        }),
+        durations: Arc::clone(&spend.durations),
+        tasks: TaskTracker::new(),
+        gate: Arc::new(LoopBoundSemaphore {
+            value: RESEED_GATE_SLOTS,
+            slot: Mutex::new(None),
+        }),
+        stall_tracker: Arc::new(DbLookupStallTracker {
+            clock: GateSystemClock,
+            last_hit: Mutex::new(None),
+        }),
+        deadline_seconds: RESEED_DEADLINE_SECONDS,
+    }
 }
 
 async fn read_model_usage(
