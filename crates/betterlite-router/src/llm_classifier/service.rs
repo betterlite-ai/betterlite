@@ -92,7 +92,6 @@ impl ClassifierService {
         }
     }
 
-    // aclassify's last check: a kind that names the classifier without its config scores locally
     // _llm_classifier_outcome: permit, bounded call, success or the configured fallback
     pub(super) async fn with_llm(
         &self,
@@ -105,7 +104,8 @@ impl ClassifierService {
             ));
         };
         let Some(circuit) = self.circuit.as_ref() else {
-            return self.classify_with_llm(request, llm, scored).await;
+            let attempt = self.attempt(request, llm).await;
+            return self.attempted(attempt, request, scored);
         };
         let Some(permit) = circuit.acquire_permit() else {
             return self.failure_outcome(request, scored, Some(CIRCUIT_OPEN_SIGNAL));
@@ -127,17 +127,6 @@ impl ClassifierService {
                 self.failure_outcome(request, scored, None)
             }
         }
-    }
-
-    // the same call with no breaker between it and the completion
-    async fn classify_with_llm(
-        &self,
-        request: &ClassifierRequest<'_>,
-        llm: &LlmSettings,
-        scored: Option<Classification>,
-    ) -> Result<ClassifierOutcome, ClassifierError> {
-        let attempt = self.attempt(request, llm).await;
-        self.attempted(attempt, request, scored)
     }
 
     // the verdict of one attempt, or the fallback outcome that replaces it
