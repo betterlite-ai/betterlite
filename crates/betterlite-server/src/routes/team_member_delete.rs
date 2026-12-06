@@ -105,8 +105,8 @@ fn source_key_of(
     if let Some(Extension(context)) = caller {
         return Some(context.principal.source_key);
     }
-    let Extension(token) = token?;
-    Some(SourceKey(Some(token)))
+    let Extension(resolved) = token?;
+    Some(SourceKey(Some(resolved)))
 }
 
 fn prepare(source_key: SourceKey, body: &[u8]) -> Result<PreparedCall, Box<Response>> {
