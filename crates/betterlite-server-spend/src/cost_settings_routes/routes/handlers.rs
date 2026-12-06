@@ -1,11 +1,14 @@
+use std::future::{Future, ready};
+
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::Extension;
+use axum::extract::FromRequestParts;
 use axum::extract::OriginalUri;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::auth_context::AuthContext;
@@ -64,28 +67,39 @@ const MARGIN: Adjustments = Adjustments {
     label: "cost margin",
 };
 
+// a caller the cost settings routes require before they read or change a setting
+struct Authorized;
+
+impl FromRequestParts<CostSettingsState> for Authorized {
+    type Rejection = Response;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &CostSettingsState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        if parts.extensions.get::<AuthContext>().is_some() {
+            ready(Ok(Self))
+        } else {
+            ready(Err(unauthenticated()))
+        }
+    }
+}
+
 pub(super) async fn get_cost_adjustment(
     State(state): State<CostSettingsState>,
     OriginalUri(uri): OriginalUri,
-    caller: Option<Extension<AuthContext>>,
+    _authorized: Authorized,
 ) -> Response {
-    let Some(Extension(_caller)) = caller else {
-        return unauthenticated();
-    };
-    let settings = adjustments_for(uri.path());
-    get_adjustment_config(&state, settings.key, settings.label).await
+    get_adjustment_config(&state, uri.path()).await
 }
 
 pub(super) async fn cost_adjustment(
     State(state): State<CostSettingsState>,
     OriginalUri(uri): OriginalUri,
-    caller: Option<Extension<AuthContext>>,
+    _authorized: Authorized,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(_caller)) = caller else {
-        return unauthenticated();
-    };
     let settings = adjustments_for(uri.path());
     update_adjustment(&state, settings, &headers, &body).await
 }
@@ -100,11 +114,8 @@ fn adjustments_for(path: &str) -> Adjustments {
 
 pub(super) async fn get_unpriced_switch(
     State(state): State<CostSettingsState>,
-    caller: Option<Extension<AuthContext>>,
+    _authorized: Authorized,
 ) -> Response {
-    let Some(Extension(_caller)) = caller else {
-        return unauthenticated();
-    };
     (
         StatusCode::OK,
         Json(SwitchReply {
@@ -116,13 +127,10 @@ pub(super) async fn get_unpriced_switch(
 
 pub(super) async fn update_unpriced_switch(
     State(state): State<CostSettingsState>,
-    caller: Option<Extension<AuthContext>>,
+    _authorized: Authorized,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(Extension(_caller)) = caller else {
-        return unauthenticated();
-    };
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
@@ -212,14 +220,15 @@ async fn store_map(
         .into_response()
 }
 
-async fn get_adjustment_config(state: &CostSettingsState, key: &str, label: &str) -> Response {
+async fn get_adjustment_config(state: &CostSettingsState, path: &str) -> Response {
+    let settings = adjustments_for(path);
     if !state.port.database_connected() {
         return configuration_failure(NO_DATABASE);
     }
     let snapshot = match state.port.reload_config().await {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            tracing::error!("Error fetching {label} config: {error}");
+            tracing::error!("Error fetching {} config: {error}", settings.label);
             return (
                 StatusCode::OK,
                 Json(ValuesReply {
@@ -232,7 +241,7 @@ async fn get_adjustment_config(state: &CostSettingsState, key: &str, label: &str
     (
         StatusCode::OK,
         Json(ValuesReply {
-            values: map_value(&snapshot, key),
+            values: map_value(&snapshot, settings.key),
         }),
     )
         .into_response()

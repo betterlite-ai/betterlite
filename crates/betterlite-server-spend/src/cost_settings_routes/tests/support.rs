@@ -27,33 +27,22 @@ pub(crate) async fn send(
     body: Option<JsonValue>,
     authorized: bool,
 ) -> (StatusCode, JsonValue) {
-    match body {
-        Some(value) => {
-            send_bytes(
-                port,
-                method,
-                path,
-                value.to_string().as_bytes(),
-                Some("application/json"),
-                authorized,
-            )
-            .await
-        }
-        None => send_bytes(port, method, path, b"", None, authorized).await,
-    }
+    let (bytes, content_type) = match body {
+        Some(value) => (value.to_string(), Some("application/json")),
+        None => (String::new(), None),
+    };
+    send_bytes(
+        port,
+        method,
+        path,
+        bytes.as_bytes(),
+        content_type,
+        authorized,
+    )
+    .await
 }
 
-pub(crate) async fn send_raw(
-    port: &Arc<FakeOverlayPort>,
-    method: Method,
-    path: &str,
-    body: &[u8],
-    content_type: Option<&str>,
-) -> (StatusCode, JsonValue) {
-    send_bytes(port, method, path, body, content_type, true).await
-}
-
-async fn send_bytes(
+pub(crate) async fn send_bytes(
     port: &Arc<FakeOverlayPort>,
     method: Method,
     path: &str,

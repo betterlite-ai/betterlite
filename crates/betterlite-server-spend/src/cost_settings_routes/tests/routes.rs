@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 
 use super::support::litellm_settings;
 use super::support::send;
-use super::support::send_raw;
+use super::support::send_bytes;
 use super::support::snapshot;
 use crate::cost_settings_routes::port::ConfigOverlayPortError;
 use crate::cost_settings_routes::port::ConfigSnapshot;
@@ -44,12 +44,13 @@ async fn adjustment_get_ignores_a_body_larger_than_the_request_limit() {
         "cost_discount_config": {"openai": 0.5}
     }))));
     let oversized = vec![b'{'; 2 * 1024 * 1024 + 1];
-    let (status, body) = send_raw(
+    let (status, body) = send_bytes(
         &port,
         Method::GET,
         DISCOUNT_PATH,
         &oversized,
         Some("application/json"),
+        true,
     )
     .await;
     assert_eq!(
@@ -343,12 +344,13 @@ async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
 #[tokio::test]
 async fn only_json_content_types_reach_the_body_decoder() {
     let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
-    let (status, body) = send_raw(
+    let (status, body) = send_bytes(
         &port,
         Method::PATCH,
         DISCOUNT_PATH,
         br#"{"openai": 0.5}"#,
         Some("text/plain"),
+        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -356,12 +358,13 @@ async fn only_json_content_types_reach_the_body_decoder() {
         body,
         serde_json::json!({"detail": [{"type": "dict_type", "loc": ["body"], "msg": "Input should be a valid dictionary"}]})
     );
-    let (status, body) = send_raw(
+    let (status, body) = send_bytes(
         &port,
         Method::PATCH,
         DISCOUNT_PATH,
         br#"{"openai": 0.5}"#,
         None,
+        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -369,22 +372,24 @@ async fn only_json_content_types_reach_the_body_decoder() {
         body["detail"][0]["type"], "dict_type",
         "FastAPI's strict content type leaves an untyped body to Pydantic as raw bytes"
     );
-    let (status, body) = send_raw(
+    let (status, body) = send_bytes(
         &port,
         Method::PATCH,
         DISCOUNT_PATH,
         b"null",
         Some("application/json"),
+        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "dict_type");
-    let (status, body) = send_raw(
+    let (status, body) = send_bytes(
         &port,
         Method::PATCH,
         SWITCH_PATH,
         b"null",
         Some("application/json"),
+        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
