@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "jwt_mapping_api"
+path = "fuzz_targets/jwt_mapping_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "key_policy_json_column"
 path = "fuzz_targets/key_policy_json_column.rs"
 test = false
