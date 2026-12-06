@@ -106,7 +106,24 @@ impl IntoResponse for UiSettingsRouteError {
                 };
                 (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
             }
-            Self::Table(error) => table_response(error),
+            Self::Table(error) => {
+                if let TableError::Database(source) = error
+                    && is_native_transport_error(source)
+                {
+                    // B1217's projection, whose status is the 503 constant
+                    let unavailable = service_unavailable_error(&Chain::default());
+                    let body = ErrorResponse {
+                        error: ErrorObject {
+                            message: unavailable.message,
+                            error_type: WireField::Text(unavailable.error_type.to_owned()),
+                            param: WireField::Text(unavailable.param.to_owned()),
+                            code: WireField::Text(unavailable.code.to_owned()),
+                        },
+                    };
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+                }
+                unhandled(error, "the UI settings row failed")
+            }
             Self::Stored(_) | Self::Record(_) | Self::Encode(_) | Self::Caller(_) => {
                 unhandled(&self.to_string(), "the UI settings request failed")
             }
@@ -119,25 +136,6 @@ fn detail_error(status: StatusCode, message: &str) -> Response {
         detail: ErrorDetail { error: message },
     };
     (status, Json(body)).into_response()
-}
-
-fn table_response(error: &TableError) -> Response {
-    if let TableError::Database(source) = error {
-        if is_native_transport_error(source) {
-            // B1217's projection, whose status is the 503 constant
-            let unavailable = service_unavailable_error(&Chain::default());
-            let body = ErrorResponse {
-                error: ErrorObject {
-                    message: unavailable.message,
-                    error_type: WireField::Text(unavailable.error_type.to_owned()),
-                    param: WireField::Text(unavailable.param.to_owned()),
-                    code: WireField::Text(unavailable.code.to_owned()),
-                },
-            };
-            return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
-        }
-    }
-    unhandled(error, "the UI settings row failed")
 }
 
 fn unhandled(error: &dyn Display, context: &'static str) -> Response {
