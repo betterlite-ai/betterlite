@@ -1,0 +1,27 @@
+task: B045
+deviations:
+  - what: >-
+      A github_copilot or chatgpt chat request's extra_headers apply to the upstream call under both values of
+      EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER.
+    why: >-
+      main.py copies the Copilot defaults updated with extra_headers into optional_params only when the
+      experimental handler is off, so the experimental handler never sends the caller's body extra_headers.
+      The task requires the merged map under both handler values, and chat_headers already places supplied
+      headers per handler. B004's documented 400 for body extra_headers keeps the value off this route for now.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2648-L2651"
+  - what: >-
+      A buffered chatgpt chat body carries "stream": false under both handler values.
+    why: >-
+      ChatGPTConfig.map_openai_params sets stream to false when the caller leaves it out, and betterlite writes
+      that into the body it posts. LiteLLM's default OpenAI path pops stream before building the request, so its
+      default handler sends no stream key; its experimental handler sends the same false betterlite does.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L673-L675"
+  - what: >-
+      A streamed chatgpt or github_copilot request that leaves stream_options out carries
+      "stream_options": {"include_usage": true} upstream.
+    why: >-
+      betterlite's shared chat body builder (B024's chat_fields) adds stream_options include_usage true to every
+      stream. LiteLLM adds that default only when the call has no api_base or an api.openai.com base, so a
+      subscription deployment with its own base sends no stream_options.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197"
+kept_bugs: []
