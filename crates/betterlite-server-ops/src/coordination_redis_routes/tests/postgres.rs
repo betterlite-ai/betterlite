@@ -100,10 +100,11 @@ async fn a_second_write_replaces_the_coordination_redis_block() {
 async fn a_non_object_config_value_is_reported_as_not_an_object() {
     let fixture = Fixture::start().await;
     let client = fixture.pool.get().await.expect("a fixture connection");
+    // LiteLLM re-decodes a stored JSON string too, so a number is the row that reaches this check.
     client
         .execute(
             "INSERT INTO \"LiteLLM_Config\" (\"param_name\", \"param_value\") VALUES ($1, $2::text::jsonb)",
-            &[&"general_settings", &"\"text\""],
+            &[&"general_settings", &"42"],
         )
         .await
         .expect("the config row commits");

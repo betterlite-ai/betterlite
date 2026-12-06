@@ -58,10 +58,14 @@ async fn a_failed_ping_is_an_unhealthy_200_with_the_credential_scrubbed() {
     let mut parts = healthy_parts();
     parts.probe = ProbePlan::PingError("auth failed for secret-1".to_owned());
     let harness = Harness::start(parts);
+    // The route scrubs the merged settings, so the marker restores the saved password first.
     let (status, body) = test(
         &harness,
         admin(),
-        Some(&save_body(json!({"host": "redis-a"}))),
+        Some(&save_body(json_object([
+            ("host", JsonValue::from("redis-a")),
+            ("password", JsonValue::from(REDACTED)),
+        ]))),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -82,7 +86,10 @@ async fn a_client_build_failure_is_an_unhealthy_200_and_disconnects_nothing() {
     let (status, body) = test(
         &harness,
         admin(),
-        Some(&save_body(json!({"host": "redis-a"}))),
+        Some(&save_body(json_object([
+            ("host", JsonValue::from("redis-a")),
+            ("password", JsonValue::from(REDACTED)),
+        ]))),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
