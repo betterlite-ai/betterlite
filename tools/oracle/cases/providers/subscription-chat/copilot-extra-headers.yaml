@@ -32,3 +32,5 @@ compare:
     - {pointer: /id, why: response ids may be generated independently}
     - {pointer: /created, why: response timestamps may be generated independently}
     - {pointer: /choices/0/message/provider_specific_fields, why: betterlite writes the refusal holder that LiteLLM writes only when the reply carries a refusal}
+    - {pointer: /upstream/0/headers/content-type, why: "LiteLLM hands the Copilot defaults to the OpenAI SDK as extra_headers, and the aiohttp transport joins the SDK's Content-Type with the defaults' lowercase content-type into one comma-separated value; betterlite sends the one value, as docs/deviations/B045.yaml records"}
+    - {pointer: /upstream/0/headers/user-agent, why: "the same merge joins the SDK's User-Agent with the Copilot default's lowercase user-agent; betterlite sends the Copilot value alone, as docs/deviations/B045.yaml records"}

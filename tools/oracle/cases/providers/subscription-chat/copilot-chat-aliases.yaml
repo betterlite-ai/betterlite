@@ -37,7 +37,9 @@ steps:
     compare:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type, copilot-integration-id, editor-version, editor-plugin-version, user-agent, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
       ignore:
         - {pointer: /id, why: response ids may be generated independently}
         - {pointer: /created, why: response timestamps may be generated independently}
@@ -50,7 +52,9 @@ steps:
     compare:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type, copilot-integration-id, editor-version, editor-plugin-version, user-agent, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
       ignore:
         - {pointer: /id, why: response ids may be generated independently}
         - {pointer: /created, why: response timestamps may be generated independently}
@@ -63,7 +67,9 @@ steps:
     compare:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type, copilot-integration-id, editor-version, editor-plugin-version, user-agent, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
       ignore:
         - {pointer: /id, why: response ids may be generated independently}
         - {pointer: /created, why: response timestamps may be generated independently}
@@ -76,7 +82,9 @@ steps:
     compare:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type, copilot-integration-id, editor-version, editor-plugin-version, user-agent, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      # content-type and user-agent are not compared: LiteLLM's aiohttp transport joins the OpenAI SDK's
+      # values with the Copilot defaults, betterlite sends one value of each (docs/deviations/B045.yaml)
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
       ignore:
         - {pointer: /id, why: response ids may be generated independently}
         - {pointer: /created, why: response timestamps may be generated independently}

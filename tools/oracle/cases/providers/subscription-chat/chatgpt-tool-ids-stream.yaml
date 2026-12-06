@@ -51,5 +51,7 @@ compare:
       why: LiteLLM repeats its generated stream id.
     - pointer: /1/created
       why: LiteLLM timestamps stream chunks.
+    - pointer: /2/created
+      why: each proxy timestamps the final chunk its stream wrapper synthesizes when the source ends.
     - pointer: /1/choices/0/delta/tool_calls
       why: betterlite drops a tool call whose id it already sent in the same stream, and LiteLLM repeats call_1; the provider tests prove both streams keep one call_1.
