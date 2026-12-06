@@ -352,6 +352,14 @@ fn expiry_iso_datetime_naive_equal_and_masked_or_empty_param() {
         "Authentication Error - Expired Key. Key Expiry time 2026-05-01 00:00:00+00:00 and current time 2026-06-01 12:00:00+00:00"
     );
 
+    let fractional = Expiry::Text("2026-05-01T00:00:00.123456+00:00".to_owned());
+    let failure = check_expiry(Some(&fractional), None, 16, now()).unwrap_err();
+    let exception = wire(&failure);
+    assert_eq!(
+        exception.message,
+        "Authentication Error - Expired Key. Key Expiry time 2026-05-01 00:00:00.123456+00:00 and current time 2026-06-01 12:00:00+00:00"
+    );
+
     let equal = Expiry::Text("2026-06-01T12:00:00+00:00".to_owned());
     check_expiry(Some(&equal), None, 16, now()).unwrap();
 

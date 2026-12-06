@@ -565,9 +565,10 @@ async fn key_model_budget_without_database() {
         "{logs:?}"
     );
 
+    // construct hashes an api_key into the token field, so only a token with neither stays null
     let without_token = Rig::new();
     without_token.reply(Some("gpt-4"));
-    let token = token(r#"{"api_key":"sk-test-key-1234567890","model_max_budget":{"gpt-4":5.0}}"#);
+    let token = token(r#"{"user_id":"u1","model_max_budget":{"gpt-4":5.0}}"#);
     run_post_custom_checks(
         token,
         &mut JsonObject::new(),
@@ -586,9 +587,10 @@ async fn key_model_budget_without_database() {
 
 #[tokio::test]
 async fn fallback_recomputed_for_later_checks() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     rig.reply(Some("cheap"));
     rig.reply(Some("expensive"));
+    rig.user_budget.answer = Some(model_budget(&[("expensive", 3)]));
     let token = token(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","model_max_budget":{"cheap":5.0}}"#,
     );
@@ -605,6 +607,7 @@ async fn fallback_recomputed_for_later_checks() {
         seen(&rig.log),
         vec![
             "model".to_owned(),
+            "zero_cost".to_owned(),
             "key_budget:cheap".to_owned(),
             "model".to_owned(),
             "user_budget:u1".to_owned(),
@@ -674,8 +677,9 @@ async fn failed_user_lookup_overwrites_custom_budget_null() {
 
 #[tokio::test]
 async fn user_then_end_user_model_checks() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     rig.reply(Some("gpt-4"));
+    rig.user_budget.answer = Some(model_budget(&[("gpt-4", 2)]));
     let token = token(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
     );
@@ -693,6 +697,7 @@ async fn user_then_end_user_model_checks() {
         vec![
             "end_user:eu-1".to_owned(),
             "model".to_owned(),
+            "zero_cost".to_owned(),
             "user_budget:u1".to_owned(),
             "user_model:u1:gpt-4".to_owned(),
             "end_user_model:eu-1:gpt-4".to_owned(),
@@ -793,6 +798,7 @@ async fn no_common_gate_or_reservation_here() {
         seen(&rig.log),
         vec![
             "model".to_owned(),
+            "zero_cost".to_owned(),
             "key_budget:gpt-4".to_owned(),
             "model".to_owned(),
             "user_budget:u1".to_owned(),
@@ -803,8 +809,9 @@ async fn no_common_gate_or_reservation_here() {
 #[tokio::test]
 async fn expired_token_rejected_with_hashed_key_param() {
     let rig = Rig::new();
+    // construct replaces the token field with the api_key hash, so the abbreviation is the hash's tail
     let token = token(
-        r#"{"api_key":"sk-test-key-1234567890","token":"sk-abcdefghijklmnopqrstuvwx","user_id":"u1","expires":"2020-01-01T00:00:00+00:00"}"#,
+        r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","expires":"2020-01-01T00:00:00+00:00"}"#,
     );
     let failure = run_post_custom_checks(
         token,
@@ -818,7 +825,7 @@ async fn expired_token_rejected_with_hashed_key_param() {
     let exception = wire(&failure);
     assert_eq!(exception.error_type, "expired_key");
     assert_eq!(exception.code, "401");
-    assert_eq!(exception.param.as_deref(), Some("sk-...uvwx"));
+    assert_eq!(exception.param.as_deref(), Some("sk-...7bc1"));
 }
 
 #[tokio::test]
@@ -896,10 +903,68 @@ async fn empty_models_skip_key_budget() {
     )
     .await
     .unwrap();
+    // an empty model list must not enforce, and its recompute must not ask for the model again
+    assert_eq!(
+        seen(&rig.log),
+        vec!["model".to_owned(), "user_budget:none".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn no_router_never_probes_zero_cost() {
+    let mut rig = Rig::new();
+    rig.zero.zero = true;
+    rig.reply(Some("gpt-4"));
+    let token = token(
+        r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
+    );
+    let mut settings = checks(false);
+    settings.has_router = false;
+    run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &settings,
+        &rig.ports(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        seen(&rig.log),
+        vec![
+            "model".to_owned(),
+            "key_budget:gpt-4".to_owned(),
+            "model".to_owned(),
+            "user_budget:none".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn common_checks_skip_immediate_end_user_budget() {
+    let mut rig = Rig::new();
+    rig.end_users.row = Some(end_user_row());
+    rig.end_user_budget.failure = Some(budget_failure(422));
+    let token =
+        token(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","user_id":"u1"}"#);
+    run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(true),
+        &rig.ports(),
+    )
+    .await
+    .unwrap();
     let logs = seen(&rig.log);
-    assert!(logs.iter().any(|entry| entry == "model"), "{logs:?}");
     assert!(
-        !logs.iter().any(|entry| entry.starts_with("key_budget:")),
+        logs.iter().any(|entry| entry == "end_user:eu-1"),
+        "{logs:?}"
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|entry| entry.starts_with("end_user_budget:")),
         "{logs:?}"
     );
 }

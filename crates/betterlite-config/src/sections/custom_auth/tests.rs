@@ -78,6 +78,35 @@ fn invalid_bool_rejected(#[case] source: &str) {
     assert_eq!(path, "general_settings.custom_auth_run_common_checks");
 }
 
+#[test]
+fn environment_flag_reads_the_reference() {
+    let source = "general_settings:\n  custom_auth_run_common_checks: os.environ/CUSTOM_AUTH_RUN_COMMON_CHECKS";
+    let enabled = ConfigLoader {
+        lookup: BTreeMap::from([(
+            "CUSTOM_AUTH_RUN_COMMON_CHECKS".to_owned(),
+            "true".to_owned(),
+        )]),
+    }
+    .load(source)
+    .unwrap();
+    assert!(enabled.sections.custom_auth.run_common_checks);
+    let disabled = ConfigLoader {
+        lookup: BTreeMap::from([(
+            "CUSTOM_AUTH_RUN_COMMON_CHECKS".to_owned(),
+            "false".to_owned(),
+        )]),
+    }
+    .load(source)
+    .unwrap();
+    assert!(!disabled.sections.custom_auth.run_common_checks);
+    let unset = ConfigLoader {
+        lookup: BTreeMap::from([("CUSTOM_AUTH_RUN_COMMON_CHECKS".to_owned(), String::new())]),
+    }
+    .load(source)
+    .unwrap();
+    assert!(!unset.sections.custom_auth.run_common_checks);
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(#[files("fuzz/corpus/config_yaml/custom-auth-*")] path: PathBuf) {
