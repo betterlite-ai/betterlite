@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
@@ -101,7 +101,8 @@ async fn get_info(
         .await
         .map_err(|error| failure(state.server.as_ref(), &error))
     };
-    match management_endpoint_wrapper(call, deps, handler).await {
+    // the wrapper future is past clippy's 16 KiB limit, so it lives on the heap here
+    match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,
     }
