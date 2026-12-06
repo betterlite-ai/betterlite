@@ -1,0 +1,93 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::team_limits::AVAILABLE_TEAMS_PATH;
+use crate::sections::team_state::Settings;
+
+fn load_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    config.sections.team_state
+}
+
+fn failed(source: &str) -> ConfigError {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap_err()
+}
+
+fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+// the production loader resolves an os.environ/ value in the record before the section reads it
+#[test]
+fn loads_available_teams() {
+    let settings = load_with(
+        "\
+litellm_settings:
+  default_internal_user_params:
+    user_role: os.environ/B1208_USER_ROLE
+    available_teams:
+      - team-alpha
+      - team-beta
+",
+        environment(&[("B1208_USER_ROLE", "internal_user")]),
+    );
+    assert_eq!(
+        settings.available_teams,
+        Some(vec!["team-alpha".to_owned(), "team-beta".to_owned()])
+    );
+}
+
+// an absent key and an absent record both keep the pinned default of None, which returns [] without a user read
+#[test]
+fn absent_available_teams() {
+    let without_key = load_with(
+        "litellm_settings:\n  default_internal_user_params:\n    user_role: internal_user\n",
+        BTreeMap::new(),
+    );
+    assert_eq!(without_key.available_teams, None);
+    let without_record = load_with("litellm_settings: {}\n", BTreeMap::new());
+    assert_eq!(without_record.available_teams, None);
+    let null_record = load_with(
+        "litellm_settings:\n  default_internal_user_params: null\n",
+        BTreeMap::new(),
+    );
+    assert_eq!(null_record.available_teams, None);
+    let null_value = load_with(
+        "litellm_settings:\n  default_internal_user_params:\n    available_teams: null\n",
+        BTreeMap::new(),
+    );
+    assert_eq!(null_value.available_teams, None);
+}
+
+// an empty list is a configured value: it still makes the route check the caller, and a non-list fails startup
+#[test]
+fn empty_available_teams() {
+    let settings = load_with(
+        "litellm_settings:\n  default_internal_user_params:\n    available_teams: []\n",
+        BTreeMap::new(),
+    );
+    assert_eq!(settings.available_teams, Some(Vec::new()));
+    let error = failed(
+        "litellm_settings:\n  default_internal_user_params:\n    available_teams: everywhere\n",
+    );
+    let ConfigError::Yaml { source } = error else {
+        panic!("a non-list available_teams fails the production config load");
+    };
+    assert!(source.to_string().contains(AVAILABLE_TEAMS_PATH));
+    let entry = failed(
+        "litellm_settings:\n  default_internal_user_params:\n    available_teams:\n      - team-alpha\n      - 7\n",
+    );
+    let ConfigError::Yaml { source } = entry else {
+        panic!("a non-string entry fails the production config load");
+    };
+    assert!(source.to_string().contains(AVAILABLE_TEAMS_PATH));
+}
