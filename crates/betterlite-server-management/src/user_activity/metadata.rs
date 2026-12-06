@@ -23,11 +23,11 @@ pub enum UserRowsError {
     Lookup(DbError<RowDecodeError>),
 }
 
+pub type UserRowsFuture<'rows> =
+    Pin<Box<dyn Future<Output = Result<Vec<LiteLLMUserTable>, UserRowsError>> + Send + 'rows>>;
+
 pub trait UserRows: Send + Sync {
-    fn users_by_id(
-        &self,
-        ids: &[String],
-    ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, UserRowsError>> + Send;
+    fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_>;
 }
 
 pub struct PostgresUserRows {
@@ -35,13 +35,10 @@ pub struct PostgresUserRows {
 }
 
 impl UserRows for PostgresUserRows {
-    fn users_by_id(
-        &self,
-        ids: &[String],
-    ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, UserRowsError>> + Send {
+    fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_> {
         let store = self.store.clone();
         let ids = ids.to_vec();
-        async move {
+        Box::pin(async move {
             let client = store.session().await?;
             Repository {
                 client: Some(&client),
@@ -50,7 +47,7 @@ impl UserRows for PostgresUserRows {
             .find_many_in(KeyColumn::Id, ids)
             .await
             .map_err(UserRowsError::Lookup)
-        }
+        })
     }
 }
 

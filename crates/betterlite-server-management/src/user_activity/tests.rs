@@ -13,7 +13,6 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
@@ -32,7 +31,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use super::error::UserActivityError;
 use super::get_user_daily_activity;
 use super::metadata::{
-    PostgresUserRows, UserMetadata, UserMetadataResolver, UserRows, UserRowsError,
+    PostgresUserRows, UserMetadata, UserMetadataResolver, UserRows, UserRowsFuture,
 };
 use super::pages::{PageFailure, UserActivityPageRequest, UserActivityPages};
 use super::query::{self, QueryIssue, UserActivityQuery};
@@ -88,10 +87,7 @@ impl FakeRows {
 }
 
 impl UserRows for FakeRows {
-    fn users_by_id(
-        &self,
-        ids: &[String],
-    ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, UserRowsError>> + Send {
+    fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_> {
         let selected = self
             .users
             .iter()
@@ -100,13 +96,13 @@ impl UserRows for FakeRows {
             .collect::<Vec<_>>();
         let requested = Arc::clone(&self.requested);
         let ids = ids.to_vec();
-        async move {
+        Box::pin(async move {
             requested
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(ids);
             Ok(selected)
-        }
+        })
     }
 }
 

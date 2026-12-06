@@ -100,7 +100,8 @@ fn decode_bounds(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>
             "page_size",
             "Input should be greater than or equal to 1",
         ));
-    } else if page_size > PAGE_SIZE_LIMIT {
+    }
+    if page_size > PAGE_SIZE_LIMIT {
         issues.push(issue(
             "less_than_equal",
             "page_size",
