@@ -10,8 +10,9 @@ from litellm.proxy._types import (
     UserAPIKeyAuth,
 )
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-from litellm.proxy.management_endpoints import team_endpoints
+from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.management.teams.access import TeamAccess
+from litellm.proxy.management_endpoints import team_endpoints
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
@@ -53,13 +54,6 @@ class Input(TypedDict):
     calls: list[JsonValue]
 
 
-class CacheState(TypedDict):
-    team_id: str
-    models: list[str]
-    litellm_model_table: bool
-    object_permission: bool
-
-
 JSON: Final = TypeAdapter(JsonValue)
 MUTATION_CALL: Final = TypeAdapter(MutationCall)
 MODELS: Final = TypeAdapter(list[str])
@@ -83,7 +77,7 @@ class FakeRow:
         if team is None:
             raise LookupError("the team row is absent")
         admin = team.get("team_admin")
-        members: list[dict[str, str]] = (
+        members: list[JsonValue] = (
             [] if admin is None else [{"user_id": admin, "role": "admin"}]
         )
         models = self.table.models
@@ -95,19 +89,18 @@ class FakeRow:
         permission: JsonValue = (
             {"object_permission_id": "op-1"} if team.get("object_permission") else None
         )
-        return JSON.validate_python(
-            {
-                "team_id": team["team_id"],
-                "team_alias": None,
-                "organization_id": team.get("organization_id"),
-                "admins": [],
-                "members": [],
-                "members_with_roles": members,
-                "models": [] if models is None else list(models),
-                "litellm_model_table": model_table,
-                "object_permission": permission,
-            }
-        )
+        row: dict[str, JsonValue] = {
+            "team_id": team["team_id"],
+            "team_alias": None,
+            "organization_id": team.get("organization_id"),
+            "admins": [],
+            "members": [],
+            "members_with_roles": members,
+            "models": [] if models is None else list[JsonValue](models),
+            "litellm_model_table": model_table,
+            "object_permission": permission,
+        }
+        return JSON.validate_python(row)
 
 
 class FakeTeamTable:
@@ -152,9 +145,7 @@ class FakeTeamTable:
         return FakeRow(self)
 
 
-class FakeDatabase:
-    litellm_teamtable: FakeTeamTable
-
+class FakeDatabase(PrismaWrapper):
     def __init__(self, teams: FakeTeamTable) -> None:
         self.litellm_teamtable = teams
 
@@ -176,7 +167,9 @@ class FakeOrgRoles:
         self.admin_user = caller.get("user_id") if caller.get("org_admin") else None
 
     async def is_org_admin(self, user_id: str, organization_id: str) -> bool:
-        return bool(organization_id) and self.admin_user == user_id
+        if not organization_id:
+            return False
+        return self.admin_user == user_id
 
 
 class FixedAccess:
@@ -195,19 +188,20 @@ def user_auth(caller: CallerInput) -> UserAPIKeyAuth:
     return UserAPIKeyAuth(user_id=caller.get("user_id"), user_role=role)
 
 
-def cache_state(cache: UserApiKeyCache, team_id: str) -> CacheState | None:
+def cache_state(cache: UserApiKeyCache, team_id: str) -> JsonValue:
     cached = cache.get_cache(
         key=f"team_id:{team_id}",
         model_type=LiteLLM_TeamTableCachedObj,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L104-L127
     )
     if cached is None:
         return None
-    return CacheState(
-        team_id=cached.team_id,
-        models=list(cached.models),
-        litellm_model_table=cached.litellm_model_table is not None,
-        object_permission=cached.object_permission is not None,
-    )
+    state: dict[str, JsonValue] = {
+        "team_id": cached.team_id,
+        "models": list[JsonValue](cached.models),
+        "litellm_model_table": cached.litellm_model_table is not None,
+        "object_permission": cached.object_permission is not None,
+    }
+    return state
 
 
 def mutation_answer(call: MutationCall, *, delete: bool) -> JsonValue:
@@ -217,14 +211,15 @@ def mutation_answer(call: MutationCall, *, delete: bool) -> JsonValue:
     database = FakePrismaClient(FakeDatabase(table)) if call["has_database"] else None
     proxy_server.prisma_client = database
     access = TeamAccess(org_roles=FakeOrgRoles(call["caller"]))
-    team_endpoints.get_team_access = FixedAccess(access)  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management/teams/dependencies.py#L7-L9
+    team_endpoints.get_team_access = FixedAccess(access)  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType, reportPrivateImportUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management/teams/dependencies.py#L7-L9
     request = call["request"]
     caller = user_auth(call["caller"])
+    headers: list[tuple[bytes, bytes]] = []
     scope: Scope = {
         "type": "http",
         "method": "POST",
         "path": "/team/model/add",
-        "headers": [],
+        "headers": headers,
         "query_string": b"",
     }
     http_request = Request(scope)
@@ -233,7 +228,7 @@ def mutation_answer(call: MutationCall, *, delete: bool) -> JsonValue:
     error: JsonValue
     try:
         if delete:
-            asyncio.run(team_endpoints.team_model_delete(  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6173-L6247
+            asyncio.run(team_endpoints.team_model_delete(  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6173-L6247
                 data=TeamModelDeleteRequest(
                     team_id=request["team_id"], models=request["models"]
                 ),
@@ -241,7 +236,7 @@ def mutation_answer(call: MutationCall, *, delete: bool) -> JsonValue:
                 user_api_key_dict=caller,
             ))
         else:
-            asyncio.run(team_endpoints.team_model_add(  # type: ignore[misc]  # noqa: E501  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6057-L6112
+            asyncio.run(team_endpoints.team_model_add(  # type: ignore[misc]  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6057-L6112
                 data=TeamModelAddRequest(
                     team_id=request["team_id"], models=request["models"]
                 ),
@@ -255,14 +250,13 @@ def mutation_answer(call: MutationCall, *, delete: bool) -> JsonValue:
         ok = False
         status = exception.status_code
         error = JSON.validate_python(exception.detail)
-    return JSON.validate_python(
-        {
-            "ok": ok,
-            "status": status,
-            "error": error,
-            "cache": cache_state(cache, request["team_id"]),
-        }
-    )
+    outcome: dict[str, JsonValue] = {
+        "ok": ok,
+        "status": status,
+        "error": error,
+        "cache": cache_state(cache, request["team_id"]),
+    }
+    return JSON.validate_python(outcome)
 
 
 def answer(call: JsonValue) -> JsonValue:
@@ -272,4 +266,5 @@ def answer(call: JsonValue) -> JsonValue:
 
 def run(input_value: Input) -> JsonValue:
     answers: list[JsonValue] = [answer(call) for call in input_value["calls"]]
-    return JSON.validate_python({"calls": answers})
+    payload: dict[str, JsonValue] = {"calls": answers}
+    return JSON.validate_python(payload)
