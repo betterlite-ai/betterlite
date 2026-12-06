@@ -263,6 +263,22 @@ async fn the_audit_action_is_created_when_the_saved_block_is_not_a_dictionary() 
 }
 
 #[tokio::test]
+async fn a_non_object_general_settings_row_is_a_500_read_failure() {
+    let mut parts = HarnessParts::default();
+    parts.database = Some(database_holding(json!("text")));
+    let harness = Harness::start(parts);
+    let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["detail"],
+        "Error reading coordination Redis settings: the general_settings row is not a JSON object"
+    );
+    assert_eq!(events(&harness.timeline), vec!["read"]);
+    assert!(harness.database.as_ref().unwrap().written().is_empty());
+    assert!(harness.audit.taken().is_empty());
+}
+
+#[tokio::test]
 async fn a_save_never_builds_or_disconnects_a_probe_client() {
     let harness = Harness::start(HarnessParts::default());
     let (status, _body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
