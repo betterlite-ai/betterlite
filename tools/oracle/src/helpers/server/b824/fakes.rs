@@ -66,7 +66,6 @@ impl FakeDatabase {
     }
     pub(super) fn effects(&self) -> Value {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
         let deployments: Vec<Value> = state
             .deployments
             .iter()
@@ -78,15 +77,18 @@ impl FakeDatabase {
                 })
             })
             .collect();
-        let budget_groups: Vec<&str> = state
+        let budget_groups: Vec<String> = state
             .budget_rows
             .iter()
-            .map(|row| row.access_group_name.as_str())
+            .map(|row| row.access_group_name.clone())
             .collect();
+        let budgets = state.budgets.clone();
+        drop(state);
+        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
         json!({
             "deployments": deployments,
             "budget_groups": budget_groups,
-            "budgets": state.budgets,
+            "budgets": budgets,
             "operations": journal.clone(),
         })
     }
@@ -154,6 +156,7 @@ impl GroupDatabase for FakeDatabase {
                 });
             };
             row.model_info = Some(value);
+            drop(state);
             Ok(())
         });
         ready(result)
@@ -190,6 +193,7 @@ impl GroupDatabase for FakeDatabase {
             .iter()
             .position(|row| row.access_group_name == access_group);
         let removed = position.map(|index| state.budget_rows.remove(index));
+        drop(state);
         ready(Ok(removed))
     }
 }

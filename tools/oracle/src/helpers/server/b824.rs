@@ -16,6 +16,7 @@ use betterlite_server_management::model_group_write::update::update_access_group
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::runtime::Builder;
 pub(crate) struct Op;
 #[derive(Debug, Deserialize)]
@@ -63,7 +64,7 @@ impl Helper for Op {
 async fn answer(call: &Call) -> HelperResult {
     let database = FakeDatabase::from_call(call);
     let cache = FakeCache {
-        journal: database.journal.clone(),
+        journal: Arc::clone(&database.journal),
     };
     let names_source = call.router_model_names.clone().map(RouterNames);
     let names = NameCheck {
@@ -73,7 +74,7 @@ async fn answer(call: &Call) -> HelperResult {
         read_through: None,
     };
     let reload = FakeReload {
-        journal: database.journal.clone(),
+        journal: Arc::clone(&database.journal),
         router_present: call.router_model_names.is_some(),
         database_present: call.database,
         before: call.live_before.iter().cloned().collect(),
@@ -123,19 +124,20 @@ async fn answer_write(
         }
     }
 }
-fn answered<Body: Serialize>(
-    result: Result<Body, WriteFailure>,
-) -> Result<(u16, Value), Box<HelperError>> {
+fn answered<Body>(result: Result<Body, WriteFailure>) -> Result<(u16, Value), Box<HelperError>>
+where
+    Body: Serialize,
+{
     match result {
         Ok(body) => Ok((200_u16, serde_json::to_value(body)?)),
         Err(WriteFailure::Answer(answer)) => Ok((
             answer.status.as_u16(),
             json!({"detail": {"error": answer.message}}),
         )),
-        Err(WriteFailure::Escaped(error)) => Err(escaped(error)),
+        Err(WriteFailure::Escaped(error)) => Err(escaped(&error)),
     }
 }
-fn escaped(error: GroupDataError) -> Box<HelperError> {
+fn escaped(error: &GroupDataError) -> Box<HelperError> {
     Box::new(HelperError {
         class: "Escaped".to_owned(),
         status: None,
