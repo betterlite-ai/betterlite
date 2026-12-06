@@ -202,19 +202,6 @@ async fn assert_status_rejections(users: &UserLookup, fixture: &Fixture) {
     ));
 }
 
-async fn assert_own_scope_before_status(users: &UserLookup, fixture: &Fixture) {
-    // the caller's own id passes the scope and then meets the status literal
-    let mut own = v2_params();
-    own.user_id = Some("u1".to_owned());
-    own.status = Some("active".to_owned());
-    assert!(matches!(
-        list_team_v2(users, &regular("u1"), fixture.client(), &own)
-            .await
-            .unwrap_err(),
-        TeamListError::InvalidStatus
-    ));
-}
-
 async fn assert_foreign_before_status(users: &UserLookup, fixture: &Fixture) {
     // another user's id is refused before the status literal is read
     let mut foreign = v2_params();
@@ -259,7 +246,16 @@ async fn scope_before_status() {
     .await;
     let users = user_lookup(&fixture.store);
     assert_status_rejections(&users, &fixture).await;
-    assert_own_scope_before_status(&users, &fixture).await;
+    // the caller's own id passes the scope and then meets the status literal
+    let mut own = v2_params();
+    own.user_id = Some("u1".to_owned());
+    own.status = Some("active".to_owned());
+    assert!(matches!(
+        list_team_v2(&users, &regular("u1"), fixture.client(), &own)
+            .await
+            .unwrap_err(),
+        TeamListError::InvalidStatus
+    ));
     assert_foreign_before_status(&users, &fixture).await;
     assert_lookup_failure_before_status(&fixture).await;
     let seen = list_team_v2(&users, &viewer(), fixture.client(), &V2Params::default())
@@ -494,86 +490,65 @@ async fn page_beyond_total() {
     fixture.close().await;
 }
 
-async fn assert_org_admin_scope(users: &UserLookup, fixture: &Fixture) {
-    // an org admin without a user filter sees the administered organization's teams
-    let rows = list_team(
-        users,
-        &regular("u1"),
-        fixture.client(),
-        &LegacyParams::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(legacy_ids(&rows), vec!["shared".to_owned()]);
+enum LegacyScopeCase {
+    Teams(Vec<&'static str>),
+    Refused,
 }
 
-async fn assert_own_query_scope(users: &UserLookup, fixture: &Fixture) {
-    // the caller's own query reads every team, then keeps the roster hits
-    let own = LegacyParams {
-        user_id: Some("u1".to_owned()),
+// the legacy scope rules, one case per caller and query
+async fn assert_legacy_scope(users: &UserLookup, fixture: &Fixture) {
+    let cases = [
+        (regular("u1"), None, LegacyScopeCase::Teams(vec!["shared"])),
+        (
+            regular("u1"),
+            Some("u1"),
+            LegacyScopeCase::Teams(vec!["outside"]),
+        ),
+        (
+            admin(),
+            Some(""),
+            LegacyScopeCase::Teams(vec!["outside", "shared"]),
+        ),
+        (regular("u3"), Some("u1"), LegacyScopeCase::Refused),
+        (regular("u3"), Some("u3"), LegacyScopeCase::Teams(vec![])),
+        (regular("u3"), None, LegacyScopeCase::Refused),
+        (
+            viewer(),
+            None,
+            LegacyScopeCase::Teams(vec!["outside", "shared"]),
+        ),
+    ];
+    for (caller, user_id, outcome) in cases {
+        run_legacy_scope_case(users, fixture, &caller, user_id, outcome).await;
+    }
+}
+
+async fn run_legacy_scope_case(
+    users: &UserLookup,
+    fixture: &Fixture,
+    caller: &UserAPIKeyAuth,
+    user_id: Option<&str>,
+    outcome: LegacyScopeCase,
+) {
+    let params = LegacyParams {
+        user_id: user_id.map(str::to_owned),
         organization_id: None,
     };
-    let rows = list_team(users, &regular("u1"), fixture.client(), &own)
-        .await
-        .unwrap();
-    assert_eq!(legacy_ids(&rows), vec!["outside".to_owned()]);
-}
-
-async fn assert_blank_user_unrestricted(users: &UserLookup, fixture: &Fixture) {
-    // an empty user id is falsy and adds no roster restriction
-    let blank = LegacyParams {
-        user_id: Some(String::new()),
-        organization_id: None,
-    };
-    let rows = list_team(users, &admin(), fixture.client(), &blank)
-        .await
-        .unwrap();
-    assert_eq!(
-        legacy_ids(&rows),
-        vec!["outside".to_owned(), "shared".to_owned()]
-    );
-}
-
-async fn assert_foreign_user_refused(users: &UserLookup, fixture: &Fixture) {
-    // an ordinary user naming another user gets no explicit scope
-    let foreign = LegacyParams {
-        user_id: Some("u1".to_owned()),
-        organization_id: None,
-    };
-    let denied = list_team(users, &regular("u3"), fixture.client(), &foreign)
-        .await
-        .unwrap_err();
-    assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
-}
-
-async fn assert_plain_own_query(users: &UserLookup, fixture: &Fixture) {
-    // a plain user without an org admin role may still read their own query
-    let own = LegacyParams {
-        user_id: Some("u3".to_owned()),
-        organization_id: None,
-    };
-    assert!(
-        list_team(users, &regular("u3"), fixture.client(), &own)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-async fn assert_plain_refused_without_filter(users: &UserLookup, fixture: &Fixture) {
-    // without a user filter the ordinary user is refused outright
-    let refused = list_team(
-        users,
-        &regular("u3"),
-        fixture.client(),
-        &LegacyParams::default(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        refused.rejection(),
-        Some(TeamListRejection::OtherTeams { .. })
-    ));
+    match outcome {
+        LegacyScopeCase::Teams(expected) => {
+            let rows = list_team(users, caller, fixture.client(), &params)
+                .await
+                .unwrap();
+            let wanted: Vec<String> = expected.iter().map(|id| (*id).to_owned()).collect();
+            assert_eq!(legacy_ids(&rows), wanted);
+        }
+        LegacyScopeCase::Refused => {
+            let error = list_team(users, caller, fixture.client(), &params)
+                .await
+                .unwrap_err();
+            assert_eq!(error.rejection().map(TeamListRejection::status), Some(401));
+        }
+    }
 }
 
 fn legacy_scope_seed() -> String {
@@ -601,27 +576,11 @@ fn legacy_scope_seed() -> String {
     .concat()
 }
 
-async fn assert_viewer_sees_all(users: &UserLookup, fixture: &Fixture) {
-    let rows = list_team(users, &viewer(), fixture.client(), &LegacyParams::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        legacy_ids(&rows),
-        vec!["outside".to_owned(), "shared".to_owned()]
-    );
-}
-
 #[tokio::test]
 async fn legacy_explicit_self_scope() {
     let fixture = database(&legacy_scope_seed()).await;
     let users = user_lookup(&fixture.store);
-    assert_org_admin_scope(&users, &fixture).await;
-    assert_own_query_scope(&users, &fixture).await;
-    assert_blank_user_unrestricted(&users, &fixture).await;
-    assert_foreign_user_refused(&users, &fixture).await;
-    assert_plain_own_query(&users, &fixture).await;
-    assert_plain_refused_without_filter(&users, &fixture).await;
-    assert_viewer_sees_all(&users, &fixture).await;
+    assert_legacy_scope(&users, &fixture).await;
     fixture.close().await;
 }
 
@@ -817,32 +776,22 @@ async fn assert_ui_and_search(fixture: &Fixture) {
     );
 }
 
-fn assert_ui_null_relations(row: &TeamRecord) {
-    for name in [
-        "litellm_organization_table",
-        "litellm_model_table",
-        "object_permission",
-        "projects",
-    ] {
-        assert_eq!(row.fields.get(name), Some(&JsonData::Null), "{name}");
-    }
-}
-
-fn assert_ui_empty_lists(row: &TeamRecord) {
-    for name in [
-        "admins",
-        "members",
-        "models",
-        "team_member_permissions",
-        "access_group_ids",
-        "policies",
-        "default_team_member_models",
-    ] {
-        assert_eq!(
-            row.fields.get(name),
-            Some(&JsonData::Array(Vec::new())),
-            "{name}"
-        );
+fn assert_prisma_defaults(row: &TeamRecord) {
+    let fields = [
+        ("litellm_organization_table", JsonData::Null),
+        ("litellm_model_table", JsonData::Null),
+        ("object_permission", JsonData::Null),
+        ("projects", JsonData::Null),
+        ("admins", JsonData::Array(Vec::new())),
+        ("members", JsonData::Array(Vec::new())),
+        ("models", JsonData::Array(Vec::new())),
+        ("team_member_permissions", JsonData::Array(Vec::new())),
+        ("access_group_ids", JsonData::Array(Vec::new())),
+        ("policies", JsonData::Array(Vec::new())),
+        ("default_team_member_models", JsonData::Array(Vec::new())),
+    ];
+    for (name, expected) in fields {
+        assert_eq!(row.fields.get(name), Some(&expected), "{name}");
     }
 }
 
@@ -855,8 +804,7 @@ async fn assert_prisma_row_shape(fixture: &Fixture) {
         rows[0].fields.get("members_with_roles"),
         Some(&JsonData::Object(BTreeMap::new()))
     );
-    assert_ui_null_relations(&rows[0]);
-    assert_ui_empty_lists(&rows[0]);
+    assert_prisma_defaults(&rows[0]);
     assert!(
         serde_json::to_string(&rows[0].fields)
             .unwrap()
