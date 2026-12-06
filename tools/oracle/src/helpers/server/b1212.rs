@@ -194,7 +194,7 @@ impl OrgUserLookup for ScenarioAccess {
         Ok(self.user.clone())
     }
 }
-fn access_failure(error: &OrgAccessError) -> OrganizationAccessFailure {
+const fn access_failure(error: &OrgAccessError) -> OrganizationAccessFailure {
     match error {
         OrgAccessError::Denied => OrganizationAccessFailure::Denied,
         OrgAccessError::DatabaseNotConnected
