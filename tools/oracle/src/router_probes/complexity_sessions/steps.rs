@@ -18,6 +18,7 @@ use betterlite_router::complexity_sessions::ports::SessionRequest;
 use betterlite_router::complexity_turn_overrides::settings::Settings as TurnSettings;
 use betterlite_router::context_placement::ContextPlacement;
 use betterlite_router::context_placement::request::OutOfBand;
+use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_router::tier_definitions::model::TierSet;
 use indexmap::IndexMap;
@@ -112,12 +113,10 @@ impl Probe<'_> {
             deployment_pin: self.session.uses_deployment_pin(),
             session_affinity_ttl_seconds: self.session.session_affinity_ttl_seconds,
         };
+        let fixtures = (&placement, &cache, &classifier);
         let mut steps = Vec::with_capacity(self.input.steps.len());
         for step in &self.input.steps {
-            steps.push(
-                self.step(&placement, &cache, &classifier, step, random)
-                    .await?,
-            );
+            steps.push(self.step(fixtures, step, random).await?);
         }
         Ok(Output {
             steps,
@@ -128,9 +127,7 @@ impl Probe<'_> {
 
     async fn step(
         &self,
-        placement: &TierPlacement<'_>,
-        cache: &ProbeCache,
-        classifier: &ProbeClassifier,
+        (placement, cache, classifier): (&TierPlacement<'_>, &ProbeCache, &ProbeClassifier),
         step: &StepInput,
         random: &mut InjectedRandom<'_>,
     ) -> Result<StepOutput, OperationError> {
@@ -138,7 +135,7 @@ impl Probe<'_> {
         *classifier
             .response
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = canned(step.classified.as_ref());
+            .unwrap_or_else(PoisonError::into_inner) = step.classified.as_ref().map(canned);
         let service = SessionRouting {
             placement,
             session: &self.session,
@@ -150,57 +147,71 @@ impl Probe<'_> {
             adaptive: false,
         };
         let mut request_kwargs = step.request_kwargs.clone();
-        let resolved = step
-            .messages
-            .iter()
-            .map(chat_message)
-            .collect::<Result<Vec<ChatMessage>, OperationError>>()?;
+        let resolved = resolved_messages(step)?;
         let outcome = service
-            .pre_route(
-                SessionRequest {
-                    model: MODEL_NAME,
-                    request_kwargs: &mut request_kwargs,
-                    messages: None,
-                    resolved: Some(&resolved),
-                    input: None,
-                    specific_deployment: false,
-                    out_of_band: OutOfBand::default(),
-                    compaction_pending: false,
-                },
-                random,
-            )
+            .pre_route(session_request(&mut request_kwargs, &resolved), random)
             .await;
-        let (response, error) = match outcome {
-            Ok(response) => (response, None),
-            Err(SessionError::Cache(SessionCacheError::WriteCancelled)) => {
-                (None, Some(WRITE_CANCELLED.to_owned()))
-            }
-            Err(other) => return Err(invalid(other)),
-        };
-        Ok(StepOutput {
-            model: response.as_ref().map(|found| found.model.clone()),
-            decision: response
-                .as_ref()
-                .and_then(|found| found.routing_decision.clone()),
-            session_affinity_ttl_seconds: response
-                .as_ref()
-                .and_then(|found| found.session_affinity_ttl_seconds),
-            litellm_params: response
-                .as_ref()
-                .and_then(|found| found.litellm_params.clone()),
-            writes: mem::take(&mut *cache.writes.lock().unwrap_or_else(PoisonError::into_inner)),
-            error,
-        })
+        step_output(cache, outcome)
     }
 }
 
-fn canned(classified: Option<&ClassifiedInput>) -> Option<PreRoutingResponse> {
-    classified.map(|found| PreRoutingResponse {
+fn canned(found: &ClassifiedInput) -> PreRoutingResponse {
+    PreRoutingResponse {
         model: found.model.clone(),
         messages: None,
         routing_decision: Some(found.decision.clone()),
         session_affinity_ttl_seconds: None,
         litellm_params: None,
+    }
+}
+
+fn resolved_messages(step: &StepInput) -> Result<Vec<ChatMessage>, OperationError> {
+    step.messages
+        .iter()
+        .map(chat_message)
+        .collect::<Result<Vec<ChatMessage>, OperationError>>()
+}
+
+fn session_request<'request>(
+    request_kwargs: &'request mut JsonMap,
+    resolved: &'request [ChatMessage],
+) -> SessionRequest<'request> {
+    SessionRequest {
+        model: MODEL_NAME,
+        request_kwargs,
+        messages: None,
+        resolved: Some(resolved),
+        input: None,
+        specific_deployment: false,
+        out_of_band: OutOfBand::default(),
+        compaction_pending: false,
+    }
+}
+
+fn step_output(
+    cache: &ProbeCache,
+    outcome: Result<Option<PreRoutingResponse>, SessionError>,
+) -> Result<StepOutput, OperationError> {
+    let (response, error) = match outcome {
+        Ok(response) => (response, None),
+        Err(SessionError::Cache(SessionCacheError::WriteCancelled)) => {
+            (None, Some(WRITE_CANCELLED.to_owned()))
+        }
+        Err(other) => return Err(invalid(other)),
+    };
+    Ok(StepOutput {
+        model: response.as_ref().map(|found| found.model.clone()),
+        decision: response
+            .as_ref()
+            .and_then(|found| found.routing_decision.clone()),
+        session_affinity_ttl_seconds: response
+            .as_ref()
+            .and_then(|found| found.session_affinity_ttl_seconds),
+        litellm_params: response
+            .as_ref()
+            .and_then(|found| found.litellm_params.clone()),
+        writes: mem::take(&mut *cache.writes.lock().unwrap_or_else(PoisonError::into_inner)),
+        error,
     })
 }
 
@@ -222,7 +233,10 @@ fn chat_message(message: &MessageInput) -> Result<ChatMessage, OperationError> {
     })
 }
 
-fn invalid<E: Display>(error: E) -> OperationError {
+fn invalid<E>(error: E) -> OperationError
+where
+    E: Display,
+{
     OperationError::InvalidRequest {
         message: error.to_string(),
     }
