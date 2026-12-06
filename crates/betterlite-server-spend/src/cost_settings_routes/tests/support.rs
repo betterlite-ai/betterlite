@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::body::to_bytes;
 use axum::http::Method;
 use axum::http::Request;
 use axum::http::StatusCode;
@@ -30,16 +31,15 @@ pub(crate) async fn send(
     body: Option<JsonValue>,
     authorized: bool,
 ) -> (StatusCode, JsonValue) {
-    let (bytes, content_type) = match body {
-        Some(value) => (value.to_string(), Some("application/json")),
-        None => (String::new(), None),
-    };
-    send_bytes(
+    let (bytes, content_type) = body.map_or_else(
+        || (String::new(), None),
+        |value| (value.to_string(), Some("application/json")),
+    );
+    dispatch(
         port,
         method,
         path,
-        bytes.as_bytes(),
-        content_type,
+        (bytes.as_bytes(), content_type),
         authorized,
     )
     .await
@@ -51,23 +51,31 @@ pub(crate) async fn send_bytes(
     path: &str,
     body: &[u8],
     content_type: Option<&str>,
+) -> (StatusCode, JsonValue) {
+    dispatch(port, method, path, (body, content_type), true).await
+}
+
+async fn dispatch(
+    port: &Arc<FakeOverlayPort>,
+    method: Method,
+    path: &str,
+    payload: (&[u8], Option<&str>),
     authorized: bool,
 ) -> (StatusCode, JsonValue) {
-    let mut request = Request::builder().method(method).uri(path);
+    let (body, content_type) = payload;
+    let mut builder = Request::builder().method(method).uri(path);
     if authorized {
-        request = request.extension(master_caller());
+        builder = builder.extension(master_caller());
     }
     if let Some(value) = content_type {
-        request = request.header("content-type", value);
+        builder = builder.header("content-type", value);
     }
-    let request = request.body(Body::from(body.to_vec())).unwrap();
+    let request = builder.body(Body::from(body.to_vec())).unwrap();
     let shared = Arc::clone(port);
     let overlay: Arc<dyn ConfigOverlayPort> = shared;
     let response = router(overlay).oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value = serde_json::from_slice::<JsonValue>(&bytes).unwrap();
     (status, value)
 }

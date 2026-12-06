@@ -38,14 +38,19 @@ pub(crate) struct Input {
     calls: Vec<Call>,
 }
 
+// A bool in a scripted cost-settings call; the newtype keeps struct_excessive_bools off the three switches
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct CallFlag(bool);
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
     method: String,
     path: String,
-    database_connected: bool,
-    store_model_in_db: bool,
-    block_unpriced: bool,
+    database_connected: CallFlag,
+    store_model_in_db: CallFlag,
+    block_unpriced: CallFlag,
     #[serde(default)]
     body: Option<JsonValue>,
     #[serde(default)]
@@ -82,25 +87,7 @@ impl Helper for Op {
 // one cost-settings request through the routes with a scripted port: the handler's reply plus what was saved and published
 async fn answer(call: &Call) -> HelperResult {
     let key = setting_key(&call.path).map_err(|error| failure(error.to_string()))?;
-    let snapshot = match &call.stored {
-        Some(values) => ConfigSnapshot {
-            values: values.clone(),
-            baseline: None,
-        },
-        None => ConfigSnapshot::default(),
-    };
-    let mut port = FakeOverlayPort::new(snapshot).with_block_unpriced(call.block_unpriced);
-    port.database_connected = call.database_connected;
-    port.store_model_in_db = call.store_model_in_db;
-    port.reload_error = call
-        .reload_failure
-        .as_ref()
-        .map(|_| ConfigOverlayPortError::Reload);
-    port.save_error = call
-        .save_failure
-        .as_ref()
-        .map(|_| ConfigOverlayPortError::Save);
-    let port = Arc::new(port);
+    let port = port_for(call);
     let overlay: Arc<dyn ConfigOverlayPort> = Arc::clone(&port);
     let response = router(overlay)
         .oneshot(request_for(call)?)
@@ -120,6 +107,28 @@ async fn answer(call: &Call) -> HelperResult {
     }))
 }
 
+fn port_for(call: &Call) -> Arc<FakeOverlayPort> {
+    let snapshot = call
+        .stored
+        .as_ref()
+        .map_or_else(ConfigSnapshot::default, |values| ConfigSnapshot {
+            values: values.clone(),
+            baseline: None,
+        });
+    let mut fake = FakeOverlayPort::new(snapshot).with_block_unpriced(call.block_unpriced.0);
+    fake.database_connected = call.database_connected.0;
+    fake.store_model_in_db = call.store_model_in_db.0;
+    fake.reload_error = call
+        .reload_failure
+        .as_ref()
+        .map(|_| ConfigOverlayPortError::Reload);
+    fake.save_error = call
+        .save_failure
+        .as_ref()
+        .map(|_| ConfigOverlayPortError::Save);
+    Arc::new(fake)
+}
+
 fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {
     let mut builder = Request::builder()
         .method(call.method.as_str())
@@ -137,13 +146,11 @@ fn payload_for(call: &Call) -> Result<Body, Box<HelperError>> {
     if let Some(raw) = &call.raw_body {
         return Ok(Body::from(raw.clone()));
     }
-    match &call.body {
-        Some(body) => {
-            let bytes = serde_json::to_vec(body).map_err(|error| failure(error.to_string()))?;
-            Ok(Body::from(bytes))
-        }
-        None => Ok(Body::empty()),
-    }
+    let Some(body) = &call.body else {
+        return Ok(Body::empty());
+    };
+    let bytes = serde_json::to_vec(body).map_err(|error| failure(error.to_string()))?;
+    Ok(Body::from(bytes))
 }
 
 // the runtime value the Python side reads from litellm after the call: the last published map or the switch flag

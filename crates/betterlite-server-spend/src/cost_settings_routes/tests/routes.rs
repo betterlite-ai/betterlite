@@ -50,7 +50,6 @@ async fn adjustment_get_ignores_a_body_larger_than_the_request_limit() {
         DISCOUNT_PATH,
         &oversized,
         Some("application/json"),
-        true,
     )
     .await;
     assert_eq!(
@@ -72,9 +71,10 @@ async fn switch_get_reads_runtime_without_a_database() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({"enabled": true}));
     let disabled = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_database());
-    let (status, body) = send(&disabled, Method::GET, SWITCH_PATH, None, true).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({"enabled": false}));
+    let (disabled_status, disabled_body) =
+        send(&disabled, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(disabled_status, StatusCode::OK);
+    assert_eq!(disabled_body, serde_json::json!({"enabled": false}));
 }
 
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn discount_validation_returns_the_litellm_bodies() {
         body,
         serde_json::json!({"detail": "Discount for openai must be between 0 and 1 (0% to 100%)"})
     );
-    let (status, body) = send(
+    let (provider_status, provider_body) = send(
         &port,
         Method::PATCH,
         DISCOUNT_PATH,
@@ -242,9 +242,9 @@ async fn discount_validation_returns_the_litellm_bodies() {
         true,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(provider_status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        body,
+        provider_body,
         serde_json::json!({"detail": {"error": "Invalid provider(s): not-a-provider. Must be valid LiteLLM providers. See https://docs.litellm.ai/docs/providers for the full list."}})
     );
     assert!(port.saved.lock().unwrap().is_empty());
@@ -266,7 +266,7 @@ async fn margin_validation_returns_the_litellm_bodies() {
         body,
         serde_json::json!({"detail": "Margin config for openai cannot be empty. Must include 'percentage' and/or 'fixed_amount'"})
     );
-    let (status, body) = send(
+    let (high_status, high_body) = send(
         &port,
         Method::PATCH,
         MARGIN_PATH,
@@ -274,9 +274,9 @@ async fn margin_validation_returns_the_litellm_bodies() {
         true,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(high_status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        body,
+        high_body,
         serde_json::json!({"detail": "Margin percentage for openai must be between 0 and 10 (0% to 1000%)"})
     );
 }
@@ -344,13 +344,19 @@ async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
 #[tokio::test]
 async fn only_json_content_types_reach_the_body_decoder() {
     let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    assert_text_plain_body_is_untyped(&port).await;
+    assert_untyped_body_is_untyped(&port).await;
+    assert_null_bodies_follow_their_models(&port).await;
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+async fn assert_text_plain_body_is_untyped(port: &Arc<FakeOverlayPort>) {
     let (status, body) = send_bytes(
-        &port,
+        port,
         Method::PATCH,
         DISCOUNT_PATH,
         br#"{"openai": 0.5}"#,
         Some("text/plain"),
-        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -358,13 +364,15 @@ async fn only_json_content_types_reach_the_body_decoder() {
         body,
         serde_json::json!({"detail": [{"type": "dict_type", "loc": ["body"], "msg": "Input should be a valid dictionary"}]})
     );
+}
+
+async fn assert_untyped_body_is_untyped(port: &Arc<FakeOverlayPort>) {
     let (status, body) = send_bytes(
-        &port,
+        port,
         Method::PATCH,
         DISCOUNT_PATH,
         br#"{"openai": 0.5}"#,
         None,
-        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -372,29 +380,29 @@ async fn only_json_content_types_reach_the_body_decoder() {
         body["detail"][0]["type"], "dict_type",
         "FastAPI's strict content type leaves an untyped body to Pydantic as raw bytes"
     );
+}
+
+async fn assert_null_bodies_follow_their_models(port: &Arc<FakeOverlayPort>) {
     let (status, body) = send_bytes(
-        &port,
+        port,
         Method::PATCH,
         DISCOUNT_PATH,
         b"null",
         Some("application/json"),
-        true,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "dict_type");
-    let (status, body) = send_bytes(
-        &port,
+    let (switch_status, switch_body) = send_bytes(
+        port,
         Method::PATCH,
         SWITCH_PATH,
         b"null",
         Some("application/json"),
-        true,
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["detail"][0]["type"], "model_attributes_type");
-    assert!(port.saved.lock().unwrap().is_empty());
+    assert_eq!(switch_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(switch_body["detail"][0]["type"], "model_attributes_type");
 }
 
 #[tokio::test]
@@ -403,7 +411,7 @@ async fn unauthenticated_requests_change_nothing() {
     let (status, body) = send(&port, Method::GET, DISCOUNT_PATH, None, false).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(body.get("error").is_some());
-    let (status, _body) = send(
+    let (patch_status, _body) = send(
         &port,
         Method::PATCH,
         SWITCH_PATH,
@@ -411,7 +419,7 @@ async fn unauthenticated_requests_change_nothing() {
         false,
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(patch_status, StatusCode::UNAUTHORIZED);
     assert!(port.saved.lock().unwrap().is_empty());
     assert!(port.published.lock().unwrap().is_empty());
 }

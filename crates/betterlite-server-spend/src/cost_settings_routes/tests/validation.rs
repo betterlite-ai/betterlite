@@ -101,6 +101,11 @@ fn margin_rejects_unknown_providers_but_keeps_global() {
 
 #[test]
 fn margin_checks_object_fields_and_their_priority() {
+    assert_empty_and_negative_fields_are_rejected();
+    assert_percentage_checks_come_before_fixed_amount();
+}
+
+fn assert_empty_and_negative_fields_are_rejected() {
     let empty = BTreeMap::from([("openai".to_owned(), MarginAmount::Fields(BTreeMap::new()))]);
     assert_eq!(
         validate_margin(&empty),
@@ -130,6 +135,9 @@ fn margin_checks_object_fields_and_their_priority() {
         Ok(()),
         "LiteLLM rejects only a negative fixed amount"
     );
+}
+
+fn assert_percentage_checks_come_before_fixed_amount() {
     let percentage_first = BTreeMap::from([(
         "openai".to_owned(),
         MarginAmount::Fields(BTreeMap::from([

@@ -134,6 +134,11 @@ fn nonfinite_and_unrepresentable_amounts_are_rejected_before_validation() {
 
 #[test]
 fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
+    assert_invalid_body_positions();
+    assert_missing_and_null_bodies();
+}
+
+fn assert_invalid_body_positions() {
     let malformed = decode_cost_management_body(b"{bad", Discount);
     assert_eq!(
         malformed,
@@ -163,6 +168,9 @@ fn malformed_and_missing_bodies_use_the_fastapi_envelopes() {
         }])),
         "a later line adds the bytes of every line before it"
     );
+}
+
+fn assert_missing_and_null_bodies() {
     let missing = decode_cost_management_body(b"", Discount);
     assert_eq!(
         missing,
@@ -409,6 +417,11 @@ fn switch_rejects_missing_and_unparsable_values() {
 
 #[test]
 fn switch_reports_pydantic_number_error_kinds() {
+    assert_integral_numbers_take_the_boolean_parser();
+    assert_fractional_and_huge_numbers_are_type_errors();
+}
+
+fn assert_integral_numbers_take_the_boolean_parser() {
     let integral = decode(&serde_json::json!({"enabled": 2}), BlockUnpriced);
     assert_eq!(
         integral,
@@ -418,6 +431,19 @@ fn switch_reports_pydantic_number_error_kinds() {
             "Input should be a valid boolean, unable to interpret input"
         )]))
     );
+    assert_switch(&serde_json::json!({"enabled": 1.0}), true);
+    let integral_float = decode(&serde_json::json!({"enabled": 2.0}), BlockUnpriced);
+    assert_eq!(
+        integral_float,
+        Err(DecodeError::Validation(vec![issue(
+            "bool_parsing",
+            &["body", "enabled"],
+            "Input should be a valid boolean, unable to interpret input"
+        )]))
+    );
+}
+
+fn assert_fractional_and_huge_numbers_are_type_errors() {
     let fractional = decode(&serde_json::json!({"enabled": 1.5}), BlockUnpriced);
     assert_eq!(
         fractional,
@@ -438,16 +464,6 @@ fn switch_reports_pydantic_number_error_kinds() {
             "Input should be a valid boolean"
         )])),
         "an integer beyond i64 never reaches Pydantic's integer branch"
-    );
-    assert_switch(&serde_json::json!({"enabled": 1.0}), true);
-    let integral_float = decode(&serde_json::json!({"enabled": 2.0}), BlockUnpriced);
-    assert_eq!(
-        integral_float,
-        Err(DecodeError::Validation(vec![issue(
-            "bool_parsing",
-            &["body", "enabled"],
-            "Input should be a valid boolean, unable to interpret input"
-        )]))
     );
 }
 

@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 
 use rstest::rstest;
@@ -10,7 +11,7 @@ use crate::cost_settings_routes::validate::validate_margin;
 
 #[rstest]
 fn replays_the_cost_management_corpus(#[files("fuzz/corpus/cost_management/*")] path: PathBuf) {
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = fs::read(&path).unwrap();
     for kind in [
         CostManagementKind::Discount,
         CostManagementKind::Margin,
