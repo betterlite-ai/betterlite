@@ -11,6 +11,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
 
@@ -69,7 +70,7 @@ const MARGIN: Adjustments = Adjustments {
 };
 
 // a caller the cost settings routes require before they read or change a setting
-struct Authorized;
+pub(crate) struct Authorized;
 
 impl FromRequestParts<CostSettingsState> for Authorized {
     type Rejection = Response;
@@ -180,10 +181,11 @@ async fn read_adjustment(state: &CostSettingsState, settings: Adjustments) -> Re
         Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::error!("Error fetching {} config: {error}", settings.label);
+            // an empty typed map becomes the wire document, since json!({}) names the banned Map type
             return (
                 StatusCode::OK,
                 Json(ValuesReply {
-                    values: serde_json::json!({}),
+                    values: serde_json::json!(JsonObject::new()),
                 }),
             )
                 .into_response();

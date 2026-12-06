@@ -61,7 +61,8 @@ pub(crate) async fn send_bytes(
         request = request.header("content-type", value);
     }
     let request = request.body(Body::from(body.to_vec())).unwrap();
-    let overlay: Arc<dyn ConfigOverlayPort> = Arc::clone(port);
+    let shared = Arc::clone(port);
+    let overlay: Arc<dyn ConfigOverlayPort> = shared;
     let response = router(overlay).oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)

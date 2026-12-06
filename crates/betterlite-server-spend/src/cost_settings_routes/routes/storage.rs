@@ -1,5 +1,6 @@
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::model_registration::JsonObject;
 
 use super::super::port::ConfigOverlayPort;
 use super::super::port::ConfigSnapshot;
@@ -32,7 +33,8 @@ pub(super) async fn persist(
         Ok(snapshot) => snapshot,
         Err(error) => return Some(save_failure(prefix, &error.to_string())),
     };
-    let absent = serde_json::json!({});
+    // an empty typed map becomes the wire document, since json!({}) names the banned Map type
+    let absent = serde_json::json!(JsonObject::new());
     let section = snapshot
         .values
         .entry(LITELLM_SETTINGS.to_owned())
@@ -53,10 +55,9 @@ pub(super) async fn persist(
 
 pub(super) fn map_value(snapshot: &ConfigSnapshot, key: &str) -> JsonValue {
     let Some(JsonValue::Object(settings)) = snapshot.values.get(LITELLM_SETTINGS) else {
-        return serde_json::json!({});
+        return serde_json::json!(JsonObject::new());
     };
-    match settings.get(key) {
-        Some(value) => value.clone(),
-        None => serde_json::json!({}),
-    }
+    settings
+        .get(key)
+        .map_or_else(|| serde_json::json!(JsonObject::new()), Clone::clone)
 }

@@ -21,7 +21,7 @@ pub enum ConfigOverlayPortError {
 }
 
 // LiteLLM's litellm.<setting> assignment after a successful save.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LitellmSettingUpdate {
     pub key: &'static str,
     pub value: JsonValue,

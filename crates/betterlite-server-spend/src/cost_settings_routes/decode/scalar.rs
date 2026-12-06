@@ -18,10 +18,8 @@ pub(super) fn scalar_decimal(
 ) -> Result<Decimal, DecodeError> {
     match entry {
         JsonValue::Bool(flag) => Ok(if *flag { Decimal::ONE } else { Decimal::ZERO }),
-        JsonValue::Number(number) => match parse_decimal_lexeme(&number.to_string()) {
-            Ok(amount) => Ok(amount),
-            Err(_) => Err(unrepresentable(label, provider)),
-        },
+        JsonValue::Number(number) => parse_decimal_lexeme(&number.to_string())
+            .map_or_else(|_| Err(unrepresentable(label, provider)), Ok),
         JsonValue::String(text) => numeric_text(label, provider, loc, text),
         JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => {
             Err(DecodeError::Validation(vec![ValidationIssue {
@@ -61,11 +59,11 @@ fn numeric_text(
 // Python's float() accepts one underscore between digits, so Pydantic's numeric strings do too.
 fn strip_digit_separators(text: &str) -> Option<String> {
     let mut stripped = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
     let mut previous_is_digit = false;
-    for (index, character) in text.char_indices() {
+    while let Some(character) = characters.next() {
         if character == '_' {
-            let next = text[index + 1..].chars().next();
-            if !previous_is_digit || !next.is_some_and(|next| next.is_ascii_digit()) {
+            if !previous_is_digit || !characters.peek().is_some_and(char::is_ascii_digit) {
                 return None;
             }
             continue;

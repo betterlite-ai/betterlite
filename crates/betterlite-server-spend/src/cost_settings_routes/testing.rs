@@ -26,7 +26,7 @@ pub struct FakeOverlayPort {
 
 impl FakeOverlayPort {
     #[must_use]
-    pub fn new(snapshot: ConfigSnapshot) -> Self {
+    pub const fn new(snapshot: ConfigSnapshot) -> Self {
         Self {
             database_connected: true,
             store_model_in_db: true,
@@ -40,19 +40,19 @@ impl FakeOverlayPort {
     }
 
     #[must_use]
-    pub fn without_database(mut self) -> Self {
+    pub const fn without_database(mut self) -> Self {
         self.database_connected = false;
         self
     }
 
     #[must_use]
-    pub fn without_storage(mut self) -> Self {
+    pub const fn without_storage(mut self) -> Self {
         self.store_model_in_db = false;
         self
     }
 
     #[must_use]
-    pub fn with_block_unpriced(mut self, enabled: bool) -> Self {
+    pub const fn with_block_unpriced(mut self, enabled: bool) -> Self {
         self.block_unpriced = AtomicBool::new(enabled);
         self
     }
@@ -73,26 +73,26 @@ impl ConfigOverlayPort for FakeOverlayPort {
     }
 
     async fn reload_config(&self) -> Result<ConfigSnapshot, ConfigOverlayPortError> {
-        match self.reload_error {
-            Some(error) => Err(error),
-            None => Ok(self.snapshot.clone()),
-        }
+        self.reload_error
+            .map_or_else(|| Ok(self.snapshot.clone()), Err)
     }
 
     async fn save_config(&self, config: &mut ConfigSnapshot) -> Result<(), ConfigOverlayPortError> {
         if let Some(error) = self.save_error {
             return Err(error);
         }
-        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
-        saved.push(config.clone());
+        self.saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(config.clone());
         Ok(())
     }
 
     fn publish_setting(&self, update: LitellmSettingUpdate) {
-        if update.key == BLOCK_UNPRICED {
-            if let JsonValue::Bool(enabled) = &update.value {
-                self.block_unpriced.store(*enabled, Ordering::SeqCst);
-            }
+        if update.key == BLOCK_UNPRICED
+            && let JsonValue::Bool(enabled) = &update.value
+        {
+            self.block_unpriced.store(*enabled, Ordering::SeqCst);
         }
         let mut published = self
             .published

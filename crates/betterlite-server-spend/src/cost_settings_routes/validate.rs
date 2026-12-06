@@ -99,12 +99,12 @@ fn fields_range(
     if let Some(percentage) = fields.get(PERCENTAGE) {
         percentage_range(provider, *percentage)?;
     }
-    if let Some(fixed_amount) = fields.get(FIXED_AMOUNT) {
-        if *fixed_amount < Decimal::ZERO {
-            return Err(ValidationFailure::FixedAmountNegative {
-                provider: provider.to_owned(),
-            });
-        }
+    if let Some(fixed_amount) = fields.get(FIXED_AMOUNT)
+        && *fixed_amount < Decimal::ZERO
+    {
+        return Err(ValidationFailure::FixedAmountNegative {
+            provider: provider.to_owned(),
+        });
     }
     Ok(())
 }

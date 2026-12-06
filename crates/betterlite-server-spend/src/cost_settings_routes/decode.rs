@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 
 use betterlite_config::sections::settings::JsonValue;
 use rust_decimal::Decimal;
@@ -32,7 +33,7 @@ pub enum CostManagementKind {
     BlockUnpriced,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CostManagementBody {
     Discount(BTreeMap<String, Decimal>),
     Margin(BTreeMap<String, MarginAmount>),
@@ -101,7 +102,7 @@ pub fn decode_cost_management_body(
     bytes: &[u8],
     kind: CostManagementKind,
 ) -> Result<CostManagementBody, DecodeError> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Ok(text) = from_utf8(bytes) else {
         return Err(json_invalid(0));
     };
     if text.is_empty() {
@@ -180,10 +181,9 @@ fn decode_block(value: JsonValue) -> Result<bool, DecodeError> {
             None if bool_number_is_parsing(&enabled) => Err(bool_parsing_issue(loc)),
             None => Err(bool_type_issue(loc)),
         },
-        JsonValue::String(_) => match bool_scalar(&enabled) {
-            Some(flag) => Ok(flag),
-            None => Err(bool_parsing_issue(loc)),
-        },
+        JsonValue::String(_) => {
+            bool_scalar(&enabled).map_or_else(|| Err(bool_parsing_issue(loc)), Ok)
+        }
         JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => Err(bool_type_issue(loc)),
     }
 }

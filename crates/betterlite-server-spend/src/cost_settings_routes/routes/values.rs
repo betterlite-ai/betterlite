@@ -61,10 +61,12 @@ fn to_values<T>(values: T) -> Result<JsonValue, DecodeError>
 where
     T: Serialize,
 {
-    match serde_json::to_value(values) {
-        Ok(value) => Ok(value),
-        Err(_) => Err(DecodeError::Unrepresentable {
-            message: "the amounts cannot be stored as JSON".to_owned(),
-        }),
-    }
+    serde_json::to_value(values).map_or_else(
+        |_| {
+            Err(DecodeError::Unrepresentable {
+                message: "the amounts cannot be stored as JSON".to_owned(),
+            })
+        },
+        Ok,
+    )
 }
