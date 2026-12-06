@@ -114,6 +114,11 @@ async fn page_selection_orders_by_created_at_desc_then_budget_id() {
     assert_eq!(ids, vec!["alpha"]);
     assert_eq!(rows[0].created_at, at(1, 9, 30, 125_000));
 
+    let null_last = plan("sort=-max_budget");
+    let null_rows = budgets.find_many(&null_last).await.unwrap();
+    let null_ids: Vec<&str> = null_rows.iter().map(|row| row.budget_id.as_str()).collect();
+    assert_eq!(null_ids, vec!["team-a", "alpha", "team-b"]);
+
     let past_end = plan("page=5&page_size=2");
     assert!(budgets.find_many(&past_end).await.unwrap().is_empty());
     store.pool.as_ref().expect("a pool").close();

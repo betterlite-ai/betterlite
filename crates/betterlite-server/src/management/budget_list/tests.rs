@@ -476,6 +476,7 @@ async fn duration_sort_is_rejected_with_the_sortable_fields() {
 #[tokio::test]
 async fn bare_equality_is_rejected_on_every_declared_filter() {
     for (field, allowed) in [
+        ("created_at", vec!["gte", "lte"]),
         ("max_budget", vec!["gte", "is_null", "lte"]),
         ("budget_duration", vec!["in", "is_null"]),
     ] {
