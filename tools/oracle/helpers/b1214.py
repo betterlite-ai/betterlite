@@ -162,10 +162,10 @@ class FakeRouter:
         self.quality_routers = {}
 
     def get_model_ids(self) -> list[str]:
-        ids: list[str] = []
-        for model in self.model_list:
-            ids.append(model["model_info"]["id"])
-        return ids
+        return [
+            model["model_info"]["id"]
+            for model in self.model_list
+        ]
 
     def get_deployment(self, *, model_id: str) -> RouterModel | None:
         for model in self.model_list:
@@ -212,6 +212,7 @@ def fake_proxy(
     router: FakeRouter,
     database: FakePrismaClient,
     reload: ReloadConfig,
+    *,
     store_model_in_db: bool,
 ) -> Generator[None]:
     proxy_server = ProxyServer(PROXY_MODULE)
@@ -271,7 +272,7 @@ async def answer(input_value: Input) -> Report:
     request = BlockModelRequest(model_id=input_value["model_id"])
     updated: LiteLLM_ProxyModelTable | None = None
     refusal: ErrorReport | None = None
-    with fake_proxy(router, database, config, input_value["store_model_in_db"]):
+    with fake_proxy(router, database, config, store_model_in_db=input_value["store_model_in_db"]):
         try:
             if input_value["action"] == "block":
                 updated = await block_model(request, REQUEST, auth, None)
