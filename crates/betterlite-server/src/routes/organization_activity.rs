@@ -50,7 +50,7 @@ use crate::spend::totals::responses::detail_error;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
-const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
+pub(crate) const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
 
 mod query;

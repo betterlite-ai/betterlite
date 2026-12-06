@@ -127,6 +127,21 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
+#[test]
+fn organization_daily_activity_is_admitted() {
+    admit("/organization/daily/activity", "GET").unwrap();
+}
+
+#[tokio::test]
+async fn organization_daily_activity_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/organization/daily/activity"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[rstest]
 #[case::base("/scim/v2", true)]
 #[case::base_slash("/scim/v2/", true)]
