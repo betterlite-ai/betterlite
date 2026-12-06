@@ -357,8 +357,7 @@ async fn client_accept_fails_when_the_upgrade_never_completes() {
     drop(upgraded_sender);
     let error = RelaySocket::accept(&socket)
         .await
-        .err()
-        .expect("accept fails");
+        .expect_err("accept fails");
     assert!(
         error
             .message

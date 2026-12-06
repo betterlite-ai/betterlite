@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, pending};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,23 +14,23 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use bytes::Bytes;
 use http::StatusCode;
 use indexmap::IndexMap;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{advance, timeout};
 use url::Url;
 
 use crate::app::pass_through::sockets::upstream::{TungsteniteConnector, handshake_headers};
 use crate::pass_through_lifecycle::websocket::{
-    ConnectError, SocketError, UpstreamConnector, UpstreamEvent, UpstreamSocket,
+    ConnectError, SocketError, UpstreamConnector as _, UpstreamEvent, UpstreamSocket,
 };
 
 use super::support::{capture_logs, policy};
 
 // websockets 15.0.1's max_size default, the exact boundary the adapter has to enforce
-const MESSAGE_CAP: usize = 1_048_576;
-const OVER_CAP: usize = 1_048_577;
+const MESSAGE_CAP: usize = 0x0010_0000;
+const OVER_CAP: usize = 0x0010_0001;
 
 type SessionFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -149,7 +149,7 @@ async fn silent_session(
 ) {
     match socket.recv().await {
         Some(Ok(Message::Ping(_payload))) => pong.send(()).expect("pong recorded"),
-        Some(Ok(_)) | Some(Err(_)) | None => return,
+        Some(Ok(_) | Err(_)) | None => return,
     }
     release.await.expect("the test releases the silence");
     read_close(socket, closed).await;
@@ -164,8 +164,8 @@ async fn recv_with_a_missed_pong(
         let outcome = connected.recv().await;
         (outcome, connected)
     });
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(20)).await;
+    yield_now().await;
+    advance(Duration::from_secs(20)).await;
     let (outcome, socket) = tasks
         .join_next()
         .await
@@ -325,7 +325,7 @@ async fn upstream_open_timeout_is_a_failed_error() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let (_stream, _peer) = listener.accept().await.expect("accept");
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     });
     let target = websocket_url(address, "/realtime");
     let error = connector(&[])
@@ -541,7 +541,7 @@ async fn upstream_missing_pong_fails_receive_and_closes_1011() {
         .await
         .expect("connect");
     let (outcome, _socket) = recv_with_a_missed_pong(socket).await;
-    let error = outcome.err().expect("recv fails");
+    let error = outcome.expect_err("recv fails");
     assert!(error.message.contains("keepalive"));
     release.send(()).expect("the test ends the silence");
     timeout(Duration::from_secs(5), pong_receiver)
