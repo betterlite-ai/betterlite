@@ -56,13 +56,25 @@ impl RouteError {
             | Self::Access(_)
             | Self::DefaultAuth(_) => ("Exception", None),
         };
-        let status_code = status.as_ref().map(StatusCode::as_u16);
         ExceptionFacts {
             class_name: class_name.to_owned(),
+            class: None,
             message: Some(self.to_string()),
-            status_code,
-            response_status_code: status_code,
-            ..ExceptionFacts::default()
+            code: None,
+            status_code: status.map(|found| found.as_u16()),
+            response_status_code: status.map(|found| found.as_u16()),
+            llm_provider: None,
+            category: None,
+            rate_limit_type: None,
+            budget_entity_type: None,
+            budget_entity_id: None,
+            budget_limit: None,
+            budget_spend: None,
+            proxy_type: None,
+            headers: None,
+            response_headers: None,
+            litellm_response_headers: None,
+            traceback_lines: Vec::new(),
         }
     }
 }
