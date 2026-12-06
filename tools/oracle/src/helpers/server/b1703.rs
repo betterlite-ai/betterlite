@@ -48,7 +48,7 @@ impl Helper for Op {
 }
 
 #[derive(Deserialize)]
-struct Input {
+pub(crate) struct Input {
     #[serde(default)]
     caller_role: Option<String>,
     database: bool,
@@ -169,8 +169,11 @@ fn state_for(input: &Input) -> Result<BudgetListState, Box<HelperError>> {
 // the key the Python helper's dependency override builds: only user_role, as B052 reads it off a key
 fn auth_context(role: Option<&str>) -> Result<AuthContext, Box<HelperError>> {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
-    if let Some(role) = role {
-        fields.insert("user_role".to_owned(), JsonData::String(role.to_owned()));
+    if let Some(role_name) = role {
+        fields.insert(
+            "user_role".to_owned(),
+            JsonData::String(role_name.to_owned()),
+        );
     }
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
         .map_err(|error| failure(error.to_string()))?;
