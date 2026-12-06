@@ -196,6 +196,13 @@ impl FakeStore {
     pub(crate) fn deleted(&self) -> Vec<String> {
         self.state.lock().unwrap().deleted.clone()
     }
+
+    fn recorded(&self) -> Option<BudgetRow> {
+        if self.missing {
+            return None;
+        }
+        self.row.clone()
+    }
 }
 
 #[async_trait]
@@ -222,14 +229,12 @@ impl BudgetStore for FakeStore {
         budget_id: &str,
         values: BTreeMap<String, JsonData>,
     ) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        {
-            let mut state = self.state.lock().unwrap();
-            state.updated.push((budget_id.to_owned(), values));
-        }
-        if self.missing {
-            return Ok(None);
-        }
-        Ok(self.row.clone())
+        self.state
+            .lock()
+            .unwrap()
+            .updated
+            .push((budget_id.to_owned(), values));
+        Ok(self.recorded())
     }
 
     async fn find_one(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
@@ -260,14 +265,12 @@ impl BudgetStore for FakeStore {
     }
 
     async fn delete(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        {
-            let mut state = self.state.lock().unwrap();
-            state.deleted.push(budget_id.to_owned());
-        }
-        if self.missing {
-            return Ok(None);
-        }
-        Ok(self.row.clone())
+        self.state
+            .lock()
+            .unwrap()
+            .deleted
+            .push(budget_id.to_owned());
+        Ok(self.recorded())
     }
 }
 

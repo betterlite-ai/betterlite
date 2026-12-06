@@ -80,36 +80,35 @@ pub fn present_value(field: &str, request: &BudgetNewRequest) -> Option<JsonData
     }
 }
 
-// create runs model_dump(exclude_none=True), so only set fields are inserted, zeros and empty maps included.
-//
-// LiteLLM passes jsonify_object's text to Prisma, and Prisma parses it into the Json column, so the stored
-// model_max_budget is the mapping itself; betterlite writes that mapping to the jsonb column unchanged.
+fn reset_value(duration: &str, clock: &BudgetResetClock<'_>) -> Result<JsonData, BudgetApiError> {
+    let reset = compute_budget_reset_at(duration, clock.settings, clock.now, clock.database)?;
+    Ok(JsonData::String(zulu_datetime(microsecond_precision(
+        reset.instant,
+    ))))
+}
+
+// create stores only set fields, zeros and empty maps included; model_max_budget lands as a mapping.
 pub fn create_values(
     request: &BudgetNewRequest,
     clock: &BudgetResetClock<'_>,
     actor: &str,
 ) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
-    let mut values = BTreeMap::new();
-    for field in BUDGET_FIELDS {
-        if let Some(value) = present_value(field, request) {
-            values.insert(field.to_owned(), value);
-        }
-    }
+    let mut values: BTreeMap<String, JsonData> = BUDGET_FIELDS
+        .into_iter()
+        .filter_map(|field| present_value(field, request).map(|value| (field.to_owned(), value)))
+        .collect();
     if request.budget_reset_at.is_none()
         && let Some(duration) = request.budget_duration.as_deref()
     {
-        let reset = compute_budget_reset_at(duration, clock.settings, clock.now, clock.database)?;
-        values.insert(
-            BUDGET_RESET_AT.to_owned(),
-            JsonData::String(zulu_datetime(microsecond_precision(reset.instant))),
-        );
+        values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
     }
-    values.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
-    values.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
+    let actor_value = JsonData::String(actor.to_owned());
+    values.insert(String::from("created_by"), actor_value.clone());
+    values.insert(String::from("updated_by"), actor_value);
     Ok(values)
 }
 
-// update runs model_dump(exclude_unset=True), so every key the body carried is written, null included.
+// update writes every key the body carried, null included, and only the reset rules differ from create.
 pub fn update_values(
     request: &BudgetNewRequest,
     clock: &BudgetResetClock<'_>,
@@ -122,17 +121,20 @@ pub fn update_values(
             values.insert(field.to_owned(), value);
         }
     }
-    let reset_supplied = request.supplied.contains(BUDGET_RESET_AT);
-    let duration_supplied = request.supplied.contains("budget_duration");
-    if let (Some(duration), false) = (request.budget_duration.as_deref(), reset_supplied) {
-        let reset = compute_budget_reset_at(duration, clock.settings, clock.now, clock.database)?;
-        values.insert(
-            BUDGET_RESET_AT.to_owned(),
-            JsonData::String(zulu_datetime(microsecond_precision(reset.instant))),
-        );
-    } else if duration_supplied && request.budget_duration.is_none() && !reset_supplied {
-        values.insert(BUDGET_RESET_AT.to_owned(), JsonData::Null);
+    if !request.supplied.contains(BUDGET_RESET_AT) {
+        match request.budget_duration.as_deref() {
+            Some(duration) => {
+                values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
+            }
+            None if request.supplied.contains("budget_duration") => {
+                values.insert(BUDGET_RESET_AT.to_owned(), JsonData::Null);
+            }
+            None => {}
+        }
     }
-    values.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
+    values.insert(
+        String::from("updated_by"),
+        JsonData::String(actor.to_owned()),
+    );
     Ok(values)
 }

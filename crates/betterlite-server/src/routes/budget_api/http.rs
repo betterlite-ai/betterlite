@@ -3,12 +3,11 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
 };
@@ -32,12 +31,12 @@ const LIST_BUDGET_PATH: &str = "/budget/list";
 
 pub(crate) fn mount(state: Arc<BudgetApiState>) -> Router {
     Router::new()
-        .route(NEW_BUDGET_PATH, post(create_budget))
-        .route(UPDATE_BUDGET_PATH, post(update_budget))
-        .route(INFO_BUDGET_PATH, post(info_budget))
-        .route(DELETE_BUDGET_PATH, post(delete_budget))
-        .route(SETTINGS_BUDGET_PATH, get(budget_settings))
-        .route(LIST_BUDGET_PATH, get(list_budget))
+        .route(NEW_BUDGET_PATH, post(write_budget))
+        .route(UPDATE_BUDGET_PATH, post(write_budget))
+        .route(INFO_BUDGET_PATH, post(write_budget))
+        .route(DELETE_BUDGET_PATH, post(write_budget))
+        .route(SETTINGS_BUDGET_PATH, get(read_budget))
+        .route(LIST_BUDGET_PATH, get(read_budget))
         .with_state(state)
 }
 
@@ -52,7 +51,17 @@ struct BudgetSettingsQuery {
     budget_id: Option<String>,
 }
 
-fn validation_error(error: impl Display) -> Response {
+enum WriteRequest {
+    Create(BudgetNewRequest),
+    Update(BudgetNewRequest),
+    Info(BudgetRequest),
+    Delete(BudgetDeleteRequest),
+}
+
+fn validation_error<E>(error: E) -> Response
+where
+    E: Display,
+{
     let body = ValidationBody {
         detail: error.to_string(),
     };
@@ -67,16 +76,22 @@ fn authenticated_caller(authenticated: Option<Extension<AuthContext>>) -> Result
         .map_err(|error| BudgetApiError::Caller(error).into_response())
 }
 
-// The caller and typed request every write route needs before it runs.
-fn prepare<T>(
-    authenticated: Option<Extension<AuthContext>>,
-    body: &Bytes,
-    contract: fn(&JsonValue) -> Result<T, ContractError>,
-) -> Result<(Caller, T), Response> {
-    let caller = authenticated_caller(authenticated)?;
-    let value: JsonValue = serde_json::from_slice(body).map_err(validation_error)?;
-    let request = contract(&value).map_err(validation_error)?;
-    Ok((caller, request))
+// Each POST path binds its own request contract; only the four registered paths reach this function.
+fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Response> {
+    match path {
+        NEW_BUDGET_PATH => BudgetNewRequest::from_value(value)
+            .map(WriteRequest::Create)
+            .map_err(validation_error),
+        UPDATE_BUDGET_PATH => BudgetNewRequest::from_value(value)
+            .map(WriteRequest::Update)
+            .map_err(validation_error),
+        INFO_BUDGET_PATH => BudgetRequest::from_value(value)
+            .map(WriteRequest::Info)
+            .map_err(validation_error),
+        _ => BudgetDeleteRequest::from_value(value)
+            .map(WriteRequest::Delete)
+            .map_err(validation_error),
+    }
 }
 
 fn reset_clock(state: &BudgetApiState) -> BudgetResetClock<'_> {
@@ -94,92 +109,42 @@ fn respond<T: Serialize>(result: Result<T, BudgetApiError>) -> Response {
     }
 }
 
-async fn create_budget(
+async fn write_budget(
     State(state): State<Arc<BudgetApiState>>,
     authenticated: Option<Extension<AuthContext>>,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
-    let (caller, request) = match prepare(authenticated, &body, BudgetNewRequest::from_value) {
-        Ok(prepared) => prepared,
+    let caller = match authenticated_caller(authenticated) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let value: JsonValue = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(error) => return validation_error(error),
+    };
+    let request = match decode_write(uri.path(), &value) {
+        Ok(request) => request,
         Err(response) => return response,
     };
     let context = BudgetContext {
         store: state.store.as_deref(),
         caller: &caller,
     };
-    respond(context.create(request, &reset_clock(&state)).await)
+    let clock = reset_clock(&state);
+    match request {
+        WriteRequest::Create(new_budget) => respond(context.create(new_budget, &clock).await),
+        WriteRequest::Update(patch) => respond(context.update(patch, &clock).await),
+        WriteRequest::Info(ids) => respond(context.info(ids).await),
+        WriteRequest::Delete(removal) => respond(context.delete(removal).await),
+    }
 }
 
-async fn update_budget(
-    State(state): State<Arc<BudgetApiState>>,
-    authenticated: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    let (caller, request) = match prepare(authenticated, &body, BudgetNewRequest::from_value) {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    let context = BudgetContext {
-        store: state.store.as_deref(),
-        caller: &caller,
-    };
-    respond(context.update(request, &reset_clock(&state)).await)
-}
-
-async fn info_budget(
-    State(state): State<Arc<BudgetApiState>>,
-    authenticated: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    let (caller, request) = match prepare(authenticated, &body, BudgetRequest::from_value) {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    let context = BudgetContext {
-        store: state.store.as_deref(),
-        caller: &caller,
-    };
-    respond(context.info(request).await)
-}
-
-async fn delete_budget(
-    State(state): State<Arc<BudgetApiState>>,
-    authenticated: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    let (caller, request) = match prepare(authenticated, &body, BudgetDeleteRequest::from_value) {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    let context = BudgetContext {
-        store: state.store.as_deref(),
-        caller: &caller,
-    };
-    respond(context.delete(request).await)
-}
-
-async fn budget_settings(
+async fn read_budget(
     State(state): State<Arc<BudgetApiState>>,
     authenticated: Option<Extension<AuthContext>>,
     Query(query): Query<BudgetSettingsQuery>,
-) -> Response {
-    let caller = match authenticated_caller(authenticated) {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let Some(budget_id) = query.budget_id else {
-        return validation_error("budget_id: field required");
-    };
-    let context = BudgetContext {
-        store: state.store.as_deref(),
-        caller: &caller,
-    };
-    respond(context.settings(&budget_id).await)
-}
-
-async fn list_budget(
-    State(state): State<Arc<BudgetApiState>>,
-    authenticated: Option<Extension<AuthContext>>,
+    uri: Uri,
 ) -> Response {
     let caller = match authenticated_caller(authenticated) {
         Ok(caller) => caller,
@@ -189,5 +154,11 @@ async fn list_budget(
         store: state.store.as_deref(),
         caller: &caller,
     };
+    if uri.path() == SETTINGS_BUDGET_PATH {
+        let Some(budget_id) = query.budget_id else {
+            return validation_error("budget_id: field required");
+        };
+        return respond(context.settings(&budget_id).await);
+    }
     respond(context.list().await)
 }

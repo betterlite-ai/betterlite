@@ -21,6 +21,15 @@ const BUDGET_BY_ID_SQL: &str =
 const BUDGET_ALL_SQL: &str = "SELECT row_to_json(t)::text FROM \"LiteLLM_BudgetTable\" AS t";
 const BUDGET_MANY_SQL: &str = "SELECT row_to_json(t)::text FROM \"LiteLLM_BudgetTable\" AS t WHERE t.\"budget_id\" = ANY($1::text[])";
 
+enum BudgetWrite {
+    Create(BTreeMap<String, JsonData>),
+    Update {
+        budget_id: String,
+        values: BTreeMap<String, JsonData>,
+    },
+    Delete(String),
+}
+
 pub struct PostgresBudgetStore {
     store: Arc<PostgresStore>,
     availability: Availability,
@@ -42,6 +51,21 @@ impl PostgresBudgetStore {
             availability: &self.availability,
         };
         BudgetRepository::new(Some(client))
+    }
+
+    async fn write(&self, write: BudgetWrite) -> Result<Option<BudgetRow>, BudgetStoreError> {
+        let table = self.repository().table().map_err(access_error)?;
+        let row = match write {
+            BudgetWrite::Create(values) => {
+                Some(table.create(RowWrite(values)).await.map_err(create_error)?)
+            }
+            BudgetWrite::Update { budget_id, values } => table
+                .update(RowWrite(values), budget_id)
+                .await
+                .map_err(table_error)?,
+            BudgetWrite::Delete(budget_id) => table.delete(budget_id).await.map_err(table_error)?,
+        };
+        row.map(decode_value).transpose()
     }
 
     async fn rows(
@@ -108,9 +132,10 @@ impl BudgetStore for PostgresBudgetStore {
         &self,
         values: BTreeMap<String, JsonData>,
     ) -> Result<BudgetRow, BudgetStoreError> {
-        let table = self.repository().table().map_err(access_error)?;
-        let row = table.create(RowWrite(values)).await.map_err(create_error)?;
-        decode_value(row)
+        let row = self.write(BudgetWrite::Create(values)).await?;
+        row.ok_or_else(|| BudgetStoreError::Database {
+            message: String::from("create returned no row"),
+        })
     }
 
     async fn update(
@@ -118,12 +143,11 @@ impl BudgetStore for PostgresBudgetStore {
         budget_id: &str,
         values: BTreeMap<String, JsonData>,
     ) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        let table = self.repository().table().map_err(access_error)?;
-        let row = table
-            .update(RowWrite(values), budget_id.to_owned())
-            .await
-            .map_err(table_error)?;
-        row.map(decode_value).transpose()
+        self.write(BudgetWrite::Update {
+            budget_id: budget_id.to_owned(),
+            values,
+        })
+        .await
     }
 
     async fn find_one(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
@@ -140,11 +164,6 @@ impl BudgetStore for PostgresBudgetStore {
     }
 
     async fn delete(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        let table = self.repository().table().map_err(access_error)?;
-        let row = table
-            .delete(budget_id.to_owned())
-            .await
-            .map_err(table_error)?;
-        row.map(decode_value).transpose()
+        self.write(BudgetWrite::Delete(budget_id.to_owned())).await
     }
 }

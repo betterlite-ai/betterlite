@@ -6,10 +6,7 @@ use rust_decimal::prelude::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
-// The LiteLLM_BudgetTable row LiteLLM returns from its Prisma table actions, with the dates projected to JSON text.
-//
-// model_max_budget stays exactly the JSON value the jsonb column holds: LiteLLM passes jsonify_object's JSON text
-// to Prisma, whose Json column parses that text on the way in, so a stored mapping comes back as an object.
+// A LiteLLM_BudgetTable row as Prisma returns it, dates as JSON text and model_max_budget as the stored mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BudgetRow {
     pub budget_id: Option<String>,

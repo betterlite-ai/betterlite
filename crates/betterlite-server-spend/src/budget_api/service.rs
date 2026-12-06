@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_management::key_policy_fields::model_budget::validate_model_max_budget;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
@@ -55,17 +58,39 @@ fn guard_request(
     })
 }
 
+enum ValuesMode {
+    Create,
+    Update,
+}
+
+fn values_for(
+    mode: ValuesMode,
+    request: &BudgetNewRequest,
+    clock: &BudgetResetClock<'_>,
+    actor: &str,
+) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
+    guard_request(request, clock)?;
+    match mode {
+        ValuesMode::Create => create_values(request, clock, actor),
+        ValuesMode::Update => update_values(request, clock, actor),
+    }
+}
+
 impl BudgetContext<'_> {
+    fn require_store(&self, status: StatusCode) -> Result<&dyn BudgetStore, BudgetApiError> {
+        match self.store {
+            Some(store) => Ok(store),
+            None => Err(BudgetApiError::DbNotConnected { status }),
+        }
+    }
+
     pub async fn create(
         &self,
         request: BudgetNewRequest,
         clock: &BudgetResetClock<'_>,
     ) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-        })?;
-        guard_request(&request, clock)?;
-        let values = create_values(&request, clock, self.caller.actor())?;
+        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let values = values_for(ValuesMode::Create, &request, clock, self.caller.actor())?;
         match store.create(values).await {
             Ok(row) => Ok(row),
             Err(BudgetStoreError::Duplicate) => {
@@ -81,18 +106,17 @@ impl BudgetContext<'_> {
         request: BudgetNewRequest,
         clock: &BudgetResetClock<'_>,
     ) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-        })?;
+        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
         let Some(budget_id) = request.budget_id.as_deref() else {
             return Err(BudgetApiError::BadRequest {
                 detail: String::from(BUDGET_ID_REQUIRED),
             });
         };
-        guard_request(&request, clock)?;
-        let values = update_values(&request, clock, self.caller.actor())?;
-        let updated = store.update(budget_id, values).await?;
-        updated.ok_or(BudgetApiError::MissingRow)
+        let values = values_for(ValuesMode::Update, &request, clock, self.caller.actor())?;
+        store
+            .update(budget_id, values)
+            .await?
+            .ok_or(BudgetApiError::MissingRow)
     }
 
     pub async fn info(&self, request: BudgetRequest) -> Result<Vec<BudgetRow>, BudgetApiError> {
@@ -109,9 +133,7 @@ impl BudgetContext<'_> {
     }
 
     pub async fn settings(&self, budget_id: &str) -> Result<Vec<ConfigList>, BudgetApiError> {
-        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
-            status: StatusCode::BAD_REQUEST,
-        })?;
+        let store = self.require_store(StatusCode::BAD_REQUEST)?;
         require_admin_view(self.caller)?;
         let row = store
             .find_one(budget_id)
@@ -121,17 +143,13 @@ impl BudgetContext<'_> {
     }
 
     pub async fn list(&self) -> Result<Vec<BudgetRow>, BudgetApiError> {
-        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
-            status: StatusCode::BAD_REQUEST,
-        })?;
+        let store = self.require_store(StatusCode::BAD_REQUEST)?;
         require_admin_view(self.caller)?;
         store.list().await.map_err(BudgetApiError::Store)
     }
 
     pub async fn delete(&self, request: BudgetDeleteRequest) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-        })?;
+        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
         require_proxy_admin(self.caller)?;
         let deleted = store
             .delete(&request.id)

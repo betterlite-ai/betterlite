@@ -1,7 +1,10 @@
+#![cfg(test)]
+
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
@@ -17,37 +20,33 @@ use self::support::{
     Database, TestClock, caller, delete_request, failure, json, rejection_text, request, values,
 };
 
+#[rstest]
+#[case::nan(LimitAmount::Nan, "nan")]
+#[case::positive_infinity(LimitAmount::PositiveInfinity, "inf")]
+#[case::negative_infinity(LimitAmount::NegativeInfinity, "-inf")]
+#[case::negative_five(LimitAmount::Finite(Decimal::new(-5, 0)), "-5")]
 #[tokio::test]
-async fn reject_nonfinite_max() {
-    for (amount, received) in [
-        (LimitAmount::Nan, "nan"),
-        (LimitAmount::PositiveInfinity, "inf"),
-        (LimitAmount::NegativeInfinity, "-inf"),
-        (LimitAmount::Finite(Decimal::new(-5, 0)), "-5"),
-    ] {
-        let (status, body) = failure(validate_amounts(Some(amount), None).unwrap_err()).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            rejection_text(&body),
-            format!("max_budget must be a non-negative finite number. Received: {received}")
-        );
-    }
+async fn reject_nonfinite_max(#[case] amount: LimitAmount, #[case] received: &str) {
+    let (status, body) = failure(validate_amounts(Some(amount), None).unwrap_err()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rejection_text(&body),
+        format!("max_budget must be a non-negative finite number. Received: {received}")
+    );
 }
 
+#[rstest]
+#[case::nan(LimitAmount::Nan, "nan")]
+#[case::positive_infinity(LimitAmount::PositiveInfinity, "inf")]
+#[case::negative_two_and_a_half(LimitAmount::Finite(Decimal::new(-25, 1)), "-2.5")]
 #[tokio::test]
-async fn reject_nonfinite_soft() {
-    for (amount, received) in [
-        (LimitAmount::Nan, "nan"),
-        (LimitAmount::PositiveInfinity, "inf"),
-        (LimitAmount::Finite(Decimal::new(-25, 1)), "-2.5"),
-    ] {
-        let (status, body) = failure(validate_amounts(None, Some(amount)).unwrap_err()).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            rejection_text(&body),
-            format!("soft_budget must be a non-negative finite number. Received: {received}")
-        );
-    }
+async fn reject_nonfinite_soft(#[case] amount: LimitAmount, #[case] received: &str) {
+    let (status, body) = failure(validate_amounts(None, Some(amount)).unwrap_err()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rejection_text(&body),
+        format!("soft_budget must be a non-negative finite number. Received: {received}")
+    );
 }
 
 #[tokio::test]
