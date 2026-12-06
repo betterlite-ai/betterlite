@@ -64,6 +64,9 @@ description: >-
   B1100 registers routes/model_public_settings.rs as a stub, so fill only crates/betterlite-server/src/routes/model_public_settings.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server-management/src/model_public_settings.rs
     - crates/betterlite-server-management/src/model_public_settings/**
     - crates/betterlite-server/Cargo.toml
