@@ -3,13 +3,15 @@ from collections.abc import Mapping
 from types import ModuleType
 
 from litellm._service_logger import ServiceLogging
-from litellm.caching.caching import DualCache, RedisCache
+from litellm.caching.dual_cache import DualCache
 from litellm.caching.in_memory_cache import InMemoryCache
+from litellm.caching.redis_cache import RedisCache
 from litellm.models.budget import LiteLLM_BudgetTable
 from litellm.models.team import LiteLLM_TeamTable
 from litellm.models.team_membership import LiteLLM_TeamMembership
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.utils import InternalUsageCache, PrismaClient, ProxyLogging
 from pydantic import BaseModel, JsonValue
 from typing_extensions import override
@@ -84,7 +86,7 @@ class BudgetTable:
         return BudgetRow(budget_id=budget_id) if budget_id in self.budget_ids else None
 
 
-class Db:
+class Db(PrismaWrapper):
     def __init__(self, team: TeamTable, memberships: MembershipTable, budgets: BudgetTable) -> None:
         self.litellm_teamtable = team
         self.litellm_teammembership = memberships
@@ -94,11 +96,6 @@ class Db:
 class Client(PrismaClient):
     def __init__(self, db: Db) -> None:
         self.db = db
-
-    @property
-    @override
-    def writer_db(self) -> Db:
-        return self.db
 
 
 class QuietLog(ProxyLogging):
