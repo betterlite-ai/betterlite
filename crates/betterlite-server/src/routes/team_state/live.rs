@@ -135,6 +135,13 @@ fn membership_lookup(
     }
 }
 
+fn decode_team(text: &str) -> Result<LiteLLMTeamTable, ()> {
+    match serde_json::from_str::<JsonData>(text) {
+        Ok(value) => LiteLLMTeamTable::try_from(value).map_err(|_error| ()),
+        Err(_error) => Err(()),
+    }
+}
+
 async fn read_team_text(
     store: &PostgresStore,
     sql: &str,
@@ -210,14 +217,11 @@ impl BlockStore for LiveDeps {
     }
 
     async fn record(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, ()> {
-        let store = self.store.as_ref().ok_or(())?;
-        let Some(text) = read_team_text(store, RECORD_SQL, team_id).await? else {
-            return Ok(None);
+        let Some(store) = self.store.as_ref() else {
+            return Err(());
         };
-        let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
-        Ok(Some(
-            LiteLLMTeamTable::try_from(value).map_err(|_error| ())?,
-        ))
+        let text = read_team_text(store, RECORD_SQL, team_id).await?;
+        text.map(|body| decode_team(&body)).transpose()
     }
 
     async fn set_blocked(
@@ -235,10 +239,7 @@ impl BlockStore for LiveDeps {
             return Ok(None);
         };
         let text: String = row.try_get(0).map_err(|_error| ())?;
-        let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
-        Ok(Some(
-            LiteLLMTeamTable::try_from(value).map_err(|_error| ())?,
-        ))
+        Ok(Some(decode_team(&text)?))
     }
 
     async fn allowed(&self, caller: &UserAPIKeyAuth, team: &TeamBase<String>) -> Result<bool, ()> {
@@ -287,8 +288,7 @@ impl AvailableReads for LiveDeps {
         let mut teams = Vec::with_capacity(rows.len());
         for row in &rows {
             let text: String = row.try_get(0).map_err(|_error| ())?;
-            let value: JsonData = serde_json::from_str(&text).map_err(|_error| ())?;
-            teams.push(LiteLLMTeamTable::try_from(value).map_err(|_error| ())?);
+            teams.push(decode_team(&text)?);
         }
         Ok(teams)
     }
