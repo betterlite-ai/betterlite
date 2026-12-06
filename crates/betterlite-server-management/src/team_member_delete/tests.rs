@@ -297,8 +297,7 @@ async fn user_absent_400() {
     );
 }
 
-#[tokio::test]
-async fn remove_associated_keys() {
+fn fixture_with_team_keys() -> support::Fixture {
     let fixture = support::fixture();
     fixture.add_team(support::team(
         "team-1",
@@ -314,6 +313,12 @@ async fn remove_associated_keys() {
     fixture.add_key(support::key("k3", "team-1", "u2"));
     fixture.add_key(support::key("k4", "team-2", "u1"));
     fixture.jwt.add_mapping("k1", "sub", "claim-k1", "iss");
+    fixture
+}
+
+#[tokio::test]
+async fn remove_associated_keys() {
+    let fixture = fixture_with_team_keys();
     let result = delete(
         &fixture,
         &support::input(Some("team-1"), Some("u1"), None),

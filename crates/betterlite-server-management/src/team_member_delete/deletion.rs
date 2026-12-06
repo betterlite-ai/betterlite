@@ -99,39 +99,19 @@ pub async fn delete_members_from_team(
     caller: &CallerIdentity,
     jwt: &dyn JwtMappingSource,
 ) -> Result<DeletionOutcome, MemberDeleteError> {
-    tables.lock_team(team_id).await?;
-    let Some(roster) = tables.roster(team_id).await? else {
-        return Err(MemberDeleteError::Rejection(
-            MemberDeleteRejection::UnknownTeam(team_id.to_owned()),
-        ));
-    };
+    let roster = locked_roster(tables, team_id).await?;
     let cleanup = cleanup_members_with_roles(&roster, address);
-    let addressed = addressed_user_ids(address, &cleanup);
-    let users = load_user_rows(tables, address, &addressed).await?;
-    let stale_users: Vec<LiteLLMUserTable> = users
-        .iter()
-        .filter(|user| user.teams.iter().any(|team| team == team_id))
-        .cloned()
-        .collect();
-    let cleanup_users: &[LiteLLMUserTable] = if cleanup.removed.is_empty() {
-        &stale_users
-    } else {
-        &users
-    };
-    let mut user_ids_to_delete = addressed;
-    for user in cleanup_users {
-        user_ids_to_delete.insert(user.user_id.clone());
-    }
+    let (addressed, users) = load_user_rows(tables, address, &cleanup).await?;
+    let stale_users = stale_users_in(&users, team_id);
+    let cleanup_users = users_to_clean(&cleanup, &users, &stale_users);
+    let deleted_user_ids = user_ids_to_delete(addressed, cleanup_users);
     if cleanup.removed.is_empty() && stale_users.is_empty() {
-        return Err(MemberDeleteError::Rejection(
+        return Err(MemberDeleteError::from(
             MemberDeleteRejection::UserNotInTeam,
         ));
     }
-    let deleted_user_ids: Vec<String> = user_ids_to_delete.iter().cloned().collect();
     let keys = keys_for(tables, team_id, &deleted_user_ids).await?;
-    let jwt_mapping_cache_keys =
-        // ast-grep-ignore: no-long-names
-        get_jwt_key_mapping_cache_keys_for_tokens(&key_tokens(&keys), jwt).await?;
+    let jwt_mapping_cache_keys = jwt_cache_keys(&keys, jwt).await?;
     write_roster_and_memberships(tables, team_id, &cleanup, &stale_users, &deleted_user_ids)
         .await?;
     archive_and_delete_keys(
@@ -153,6 +133,49 @@ pub async fn delete_members_from_team(
     })
 }
 
+async fn locked_roster(
+    tables: &dyn MemberDeleteTables,
+    team_id: &str,
+) -> Result<Vec<Member>, MemberDeleteError> {
+    tables.lock_team(team_id).await?;
+    let Some(roster) = tables.roster(team_id).await? else {
+        return Err(MemberDeleteError::Rejection(
+            MemberDeleteRejection::UnknownTeam(team_id.to_owned()),
+        ));
+    };
+    Ok(roster)
+}
+
+fn stale_users_in(users: &[LiteLLMUserTable], team_id: &str) -> Vec<LiteLLMUserTable> {
+    users
+        .iter()
+        .filter(|user| user.teams.iter().any(|team| team == team_id))
+        .cloned()
+        .collect()
+}
+
+fn users_to_clean<'users>(
+    cleanup: &MemberCleanup,
+    users: &'users [LiteLLMUserTable],
+    stale_users: &'users [LiteLLMUserTable],
+) -> &'users [LiteLLMUserTable] {
+    if cleanup.removed.is_empty() {
+        stale_users
+    } else {
+        users
+    }
+}
+
+fn user_ids_to_delete(
+    mut addressed: BTreeSet<String>,
+    cleanup_users: &[LiteLLMUserTable],
+) -> Vec<String> {
+    for user in cleanup_users {
+        addressed.insert(user.user_id.clone());
+    }
+    addressed.into_iter().collect()
+}
+
 fn addressed_user_ids(address: &MemberAddress, cleanup: &MemberCleanup) -> BTreeSet<String> {
     if cleanup.removed.is_empty() {
         return address.user_id.iter().cloned().collect();
@@ -167,16 +190,27 @@ fn addressed_user_ids(address: &MemberAddress, cleanup: &MemberCleanup) -> BTree
 async fn load_user_rows(
     tables: &dyn MemberDeleteTables,
     address: &MemberAddress,
-    addressed: &BTreeSet<String>,
-) -> Result<Vec<LiteLLMUserTable>, MemberDeleteError> {
+    cleanup: &MemberCleanup,
+) -> Result<(BTreeSet<String>, Vec<LiteLLMUserTable>), MemberDeleteError> {
+    let addressed = addressed_user_ids(address, cleanup);
     if !addressed.is_empty() {
         let user_ids: Vec<String> = addressed.iter().cloned().collect();
-        return tables.users_by_ids(&user_ids).await;
+        let users = tables.users_by_ids(&user_ids).await?;
+        return Ok((addressed, users));
     }
     let Some(email) = address.user_email.as_deref() else {
-        return Ok(Vec::new());
+        return Ok((addressed, Vec::new()));
     };
-    tables.users_by_email(email).await
+    let users = tables.users_by_email(email).await?;
+    Ok((addressed, users))
+}
+
+async fn jwt_cache_keys(
+    keys: &[LiteLLMVerificationToken],
+    jwt: &dyn JwtMappingSource,
+) -> Result<Vec<String>, MemberDeleteError> {
+    // ast-grep-ignore: no-long-names
+    Ok(get_jwt_key_mapping_cache_keys_for_tokens(&key_tokens(keys), jwt).await?)
 }
 
 async fn keys_for(

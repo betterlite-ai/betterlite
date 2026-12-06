@@ -28,6 +28,7 @@ use betterlite_logging::private_json::error::PrivateJsonError;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
+use betterlite_models::decisions::Json;
 use betterlite_prometheus::collector_factory::collector::{Collector, MetricUpdate, MetricValue};
 use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
@@ -395,7 +396,7 @@ impl AuthInvalidationCache for RecordingAuth {
     async fn write_management(
         &self,
         _key: &str,
-        _payload: &betterlite_models::decisions::Json,
+        _payload: &Json,
         _ttl: Option<f64>,
     ) -> Result<(), InvalidationError> {
         Ok(())
@@ -531,20 +532,7 @@ pub(crate) struct Fixture {
 
 pub(crate) fn fixture() -> Fixture {
     let log = EventLog::default();
-    let auth = Arc::new(RecordingAuth {
-        log: log.clone(),
-        fail_delete_sync: AtomicBool::new(false),
-        fail_delete_memory: AtomicBool::new(false),
-    });
-    let auth_handle: Arc<RecordingAuth> = Arc::clone(&auth);
-    let invalidation = AuthInvalidation {
-        auth: auth_handle,
-        usage: None,
-        spend: Arc::new(NoopSpend),
-        transport: Arc::new(RecordingTransport { log: log.clone() }),
-        clock: Arc::new(SystemClock),
-        access_group_ttl: 0.0,
-    };
+    let (auth, invalidation) = auth_and_invalidation(&log);
     let session = MemorySession {
         log: log.clone(),
         state: Arc::new(Mutex::new(MemoryState::default())),
@@ -568,16 +556,38 @@ pub(crate) fn fixture() -> Fixture {
         auth,
         invalidation,
         inflight: MembershipInflight::default(),
-        gauge: GaugeField {
-            metric_name: "litellm_team_members_metric",
-            supported_labels: vec!["team".to_owned(), "team_alias".to_owned()],
-            collector: LogGauge {
-                log: log.clone(),
-                labels: Vec::new(),
-            },
-        },
+        gauge: log_gauge(&log),
         settings: PrometheusLabelSettings::with_defaults(),
         log,
+    }
+}
+
+fn auth_and_invalidation(log: &EventLog) -> (Arc<RecordingAuth>, AuthInvalidation) {
+    let auth = Arc::new(RecordingAuth {
+        log: log.clone(),
+        fail_delete_sync: AtomicBool::new(false),
+        fail_delete_memory: AtomicBool::new(false),
+    });
+    let auth_handle: Arc<RecordingAuth> = Arc::clone(&auth);
+    let invalidation = AuthInvalidation {
+        auth: auth_handle,
+        usage: None,
+        spend: Arc::new(NoopSpend),
+        transport: Arc::new(RecordingTransport { log: log.clone() }),
+        clock: Arc::new(SystemClock),
+        access_group_ttl: 0.0,
+    };
+    (auth, invalidation)
+}
+
+fn log_gauge(log: &EventLog) -> GaugeField<LogGauge> {
+    GaugeField {
+        metric_name: "litellm_team_members_metric",
+        supported_labels: vec!["team".to_owned(), "team_alias".to_owned()],
+        collector: LogGauge {
+            log: log.clone(),
+            labels: Vec::new(),
+        },
     }
 }
 

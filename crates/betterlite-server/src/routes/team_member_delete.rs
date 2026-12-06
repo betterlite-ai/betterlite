@@ -10,8 +10,10 @@ use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
@@ -31,7 +33,9 @@ use betterlite_server_management::team_member_delete::error::{
 use betterlite_server_management::team_member_delete::membership::MembershipAudit;
 use betterlite_server_management::team_member_delete::postgres::PostgresMemberDelete;
 use betterlite_server_management::team_member_delete::request::MemberDeleteInput;
-use betterlite_server_management::team_member_delete::service::TeamMemberDelete;
+use betterlite_server_management::team_member_delete::service::{
+    TeamMemberDelete, TeamMemberDeleteResult,
+};
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
@@ -71,6 +75,20 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(Arc::new(engine::build(state)))
 }
 
+struct PreparedCall {
+    input: MemberDeleteInput,
+    auth: UserAPIKeyAuth,
+    source_key: Option<UserAPIKeyAuth>,
+}
+
+#[derive(Clone, Copy)]
+struct Wiring<'engine> {
+    store: &'engine PostgresStore,
+    access: &'engine TeamAccess,
+    jwt: &'engine dyn JwtMappingSource,
+    invalidation: &'engine AuthInvalidation,
+}
+
 async fn delete_member(
     State(engine): State<Arc<Engine>>,
     caller: Option<Extension<AuthContext>>,
@@ -79,72 +97,108 @@ async fn delete_member(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let request = match serde_json::from_slice::<Json>(&body)
+    let prepared = match prepare(context, &body) {
+        Ok(prepared) => prepared,
+        Err(response) => return response,
+    };
+    let wiring = match wiring(&engine) {
+        Ok(wiring) => wiring,
+        Err(response) => return response,
+    };
+    match call_service(&engine, wiring, &prepared).await {
+        Ok(result) => Json(result.team).into_response(),
+        Err(error) => respond_error(&error),
+    }
+}
+
+fn prepare(context: AuthContext, body: &[u8]) -> Result<PreparedCall, Response> {
+    let request = match serde_json::from_slice::<Json>(body)
         .map_err(MemberContractError::from)
         .and_then(|value| TeamMemberDeleteRequest::from_value(&value))
     {
         Ok(request) => request,
-        Err(error) => return unprocessable(&error),
+        Err(error) => return Err(unprocessable(&error)),
     };
-    let Some(store) = engine.store.as_deref() else {
-        return rejection_response(&MemberDeleteRejection::NoDatabase);
-    };
-    let Some(access) = engine.access.as_ref() else {
-        tracing::error!("the team member delete route has no user lookup to authorize with");
-        return internal_error();
-    };
-    let Some(invalidation) = engine.invalidation.as_ref() else {
-        return internal_error();
-    };
-    let Some(jwt) = engine.jwt.as_deref() else {
-        return rejection_response(&MemberDeleteRejection::NoDatabase);
-    };
-    let source_key = context.principal.source_key.0.clone();
+    let source_key = context.principal.source_key.0;
     let auth = match default_management_auth(source_key.as_ref()) {
         Ok(auth) => auth,
         Err(error) => {
             tracing::error!(error = %error, "the team member delete caller cannot be read");
-            return internal_error();
+            return Err(internal_error());
         }
     };
-    let body_auth = auth.clone();
-    let input = MemberDeleteInput {
-        team_id: Some(request.team_id),
-        user_id: request.user_id,
-        user_email: request.user_email,
+    Ok(PreparedCall {
+        input: MemberDeleteInput {
+            team_id: Some(request.team_id),
+            user_id: request.user_id,
+            user_email: request.user_email,
+        },
+        auth,
+        source_key,
+    })
+}
+
+fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
+    let Some(store) = engine.store.as_deref() else {
+        return Err(rejection_response(&MemberDeleteRejection::NoDatabase));
     };
+    let Some(access) = engine.access.as_ref() else {
+        tracing::error!("the team member delete route has no user lookup to authorize with");
+        return Err(internal_error());
+    };
+    let Some(invalidation) = engine.invalidation.as_ref() else {
+        return Err(internal_error());
+    };
+    let Some(jwt) = engine.jwt.as_deref() else {
+        return Err(rejection_response(&MemberDeleteRejection::NoDatabase));
+    };
+    Ok(Wiring {
+        store,
+        access,
+        jwt,
+        invalidation,
+    })
+}
+
+async fn call_service(
+    engine: &Engine,
+    wiring: Wiring<'_>,
+    prepared: &PreparedCall,
+) -> Result<TeamMemberDeleteResult, MemberDeleteError> {
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let deps = no_effect_deps(&body_settings, &limits, &effects, &prepared.auth);
     let call = ManagementCall {
         function_name: FUNCTION_NAME,
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: source_key.as_ref(),
+        user_api_key_dict: prepared.source_key.as_ref(),
         parent_otel_span: None,
         http_request: None,
     };
-    let engine_for_call = Arc::clone(&engine);
     let session = PostgresMemberDelete {
-        store,
+        store: wiring.store,
         clock: &ARCHIVE_CLOCK,
         timeout: engine.timeout,
     };
     let wrapped = management_endpoint_wrapper(call, deps, async move {
-        let service = service_for(&engine_for_call, &session, access, jwt, invalidation);
+        let service = service_for(
+            engine,
+            &session,
+            wiring.access,
+            wiring.jwt,
+            wiring.invalidation,
+        );
         service
-            .delete_member(&input, &body_auth)
+            .delete_member(&prepared.input, &prepared.auth)
             .await
             .map_err(|error| ManagementFailure {
                 exception: facts(&error),
                 error,
             })
     });
-    match Box::pin(wrapped).await {
-        Ok(result) => Json(result.team).into_response(),
-        Err(error) => respond_error(&error),
-    }
+    Box::pin(wrapped).await
 }
 
 fn service_for<'deps>(

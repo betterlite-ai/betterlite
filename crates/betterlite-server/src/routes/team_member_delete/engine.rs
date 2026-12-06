@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::gateway_cache;
@@ -15,6 +15,7 @@ use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_auth::auth_pubsub::message::Invalidation;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -27,10 +28,10 @@ use betterlite_server_base::audit_events::callbacks::{
 };
 use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAuditSettings};
 use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
+use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::key_events::audit::{KeyEventAudit, SinkScheduler};
 use betterlite_server_management::team_member_delete::membership::SinkMembershipAudit;
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
-use std::time::Duration;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -178,7 +179,7 @@ impl AuditCallbackRegistry for NoCallbacks {
 
     fn build_dedicated_s3_logger(
         &self,
-        _params: &betterlite_config::sections::settings::JsonValue,
+        _params: &JsonValue,
     ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
         Err(AuditCallbackError::Failed)
     }
@@ -199,11 +200,9 @@ fn audit_stack(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> AuditSta
             Arc::new(NoCallbacks),
             Arc::clone(&spawner),
         )),
-        repository: Arc::new(
-            betterlite_server_management::audit::repository::PostgresAuditLogRepository {
-                store: store.as_ref().clone(),
-            },
-        ),
+        repository: Arc::new(PostgresAuditLogRepository {
+            store: store.as_ref().clone(),
+        }),
         clock: Arc::new(SystemAuditClock),
         new_id: Arc::clone(&new_id),
     });
