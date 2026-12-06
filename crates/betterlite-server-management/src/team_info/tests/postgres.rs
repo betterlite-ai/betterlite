@@ -279,7 +279,6 @@ async fn default_budget_missing_row_keeps_the_team() {
         response.team_memberships[0].budget_source,
         MemberBudgetSource::NoBudget
     );
-    drop(store);
     fixture.close().await;
 }
 
@@ -313,7 +312,6 @@ async fn default_budget_found_row_is_attached() {
         response.team_memberships[0].budget_source,
         MemberBudgetSource::TeamDefault
     );
-    drop(store);
     fixture.close().await;
 }
 
@@ -342,7 +340,6 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
     tokens.sort_unstable();
     assert_eq!(tokens, ["tok-aa", "tok-expired", "tok-zz"]);
     assert!(all.iter().all(|key| key.team_id.as_deref() == Some("t1")));
-    drop(store);
     fixture.close().await;
 }
 
@@ -370,6 +367,5 @@ async fn access_groups_resolve_only_the_requested_ids() {
     assert_eq!(group.access_model_names, ["gpt-4"]);
     assert_eq!(group.access_mcp_server_ids, ["mcp-1"]);
     assert_eq!(group.access_agent_ids, ["agent-1"]);
-    drop(store);
     fixture.close().await;
 }

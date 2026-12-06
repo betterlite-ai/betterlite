@@ -37,7 +37,6 @@ pub enum TeamInfoRowError {
 }
 
 impl TeamRow {
-    #[must_use]
     pub fn from_value(value: JsonData) -> Result<Self, TeamInfoRowError> {
         let JsonData::Object(fields) = &value else {
             return Err(TeamInfoRowError::NotAnObject);
@@ -51,7 +50,6 @@ impl TeamRow {
     }
 
     // _parent_organization_models: no org is None, an org without models is []
-    #[must_use]
     pub fn organization_models(&self) -> Result<Option<Vec<String>>, TeamInfoRowError> {
         let Some(organization) = &self.organization else {
             return Ok(None);

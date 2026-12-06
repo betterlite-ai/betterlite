@@ -46,7 +46,7 @@ pub struct PostgresTeamInfoStore<'store> {
 }
 
 impl PostgresTeamInfoStore<'_> {
-    fn client(&self) -> PrismaClient<'_> {
+    const fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store,
             reader: self.store,

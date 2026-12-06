@@ -214,13 +214,6 @@ impl OrgRolesFake {
             lookups: Mutex::new(Vec::new()),
         })
     }
-
-    pub(super) fn lookups(&self) -> Vec<(String, String)> {
-        self.lookups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
 }
 
 #[async_trait]
@@ -433,12 +426,8 @@ pub(super) fn budget_store(scenario: &BudgetScenario) -> FakeStore {
 }
 
 pub(super) fn budget_table_id(response: &TeamInfoResponse) -> Option<&str> {
-    response
-        .team_info
-        .extra
-        .team_member_budget_table
-        .as_ref()
-        .and_then(|table| table.budget.budget_id.as_deref())
+    let table = response.team_info.extra.team_member_budget_table.as_ref()?;
+    table.budget.budget_id.as_deref()
 }
 
 pub(super) fn budget_memberships() -> Vec<LiteLLMTeamMembership> {

@@ -93,10 +93,10 @@ where
         if let Self::Proxy(exception) = self {
             return *exception;
         }
-        if let Self::Membership(MembershipError::Access(error)) = &self {
-            if let Some(exception) = error.proxy_exception() {
-                return exception;
-            }
+        if let Self::Membership(MembershipError::Access(error)) = &self
+            && let Some(exception) = error.proxy_exception()
+        {
+            return exception;
         }
         let failure = self.failure();
         http_exception_proxy(failure.status, failure.message)
