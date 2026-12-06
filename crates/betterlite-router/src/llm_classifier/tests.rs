@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
+use crate::classifier_context::native::ReasoningOverride;
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::call::RequestKwargs;
 use crate::complexity_scoring::classify::Scorer;
@@ -825,7 +826,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::EncryptedTaskUsesResponses => {
             let (service, completion, _clock) = harness(
-                &Fixture::new(section::ClassifierType::Llm),
+                &Fixture::new(section::ClassifierType::Llm)
+                    .with_reasoning_effort(section::ReasoningEffort::High),
                 vec![Reply::Verdict {
                     content: "{\"tier\": \"COMPLEX\"}",
                     cost: None,
@@ -850,7 +852,19 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             let call = completion.last_call();
             let native = call.native.as_ref().expect("the Responses payload");
+            let llm = service.settings.llm.as_ref().expect("the llm");
+            assert_eq!(
+                native.instructions.as_deref(),
+                Some(llm.system_prompt.as_str())
+            );
+            assert_eq!(native.input.len(), 2);
             assert_eq!(native.input.last(), Some(&task));
+            let user = object(&native.input[0]);
+            assert_eq!(user.get("role"), Some(&Json::Text("user".to_owned())));
+            let expected_reasoning = ReasoningOverride {
+                effort: "high".to_owned(),
+            };
+            assert_eq!(native.reasoning, Some(expected_reasoning));
             assert!(!native.store);
             assert!(native.require_encrypted_task_support);
             assert!(native.text.is_some());
@@ -862,6 +876,9 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert_eq!(body.get("input"), Some(&Json::List(native.input.clone())));
             assert_eq!(body.get("store"), Some(&Json::Bool(false)));
+            let reasoning = object(body.get("reasoning").expect("the Responses reasoning"));
+            let serialized = serde_json::to_string(reasoning).unwrap();
+            assert_eq!(serialized, "{\"effort\":\"high\"}");
             assert_eq!(
                 body.get("_require_encrypted_task_support"),
                 Some(&Json::Bool(true))
