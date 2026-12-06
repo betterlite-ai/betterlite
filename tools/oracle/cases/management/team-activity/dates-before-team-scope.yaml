@@ -15,6 +15,8 @@ database:
     users: [{user_id: ghost}]
     keys: [{token: sk-ghost-token, user_id: ghost}]
     teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs: []
 compare:
   headers: []
   headers_present: []

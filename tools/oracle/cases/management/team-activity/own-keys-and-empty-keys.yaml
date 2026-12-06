@@ -25,8 +25,8 @@ database:
       teams:
         - {team_id: team-red, members_with_roles: [{user_id: dave, role: user}]}
     daily_usage:
-      - {table: team, id: dt-red-dave, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-bob, entity_id: team-red, date: "2024-01-10", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-dave, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-bob, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
 compare:
   headers: []
   headers_present: []

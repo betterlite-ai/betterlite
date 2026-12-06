@@ -28,9 +28,9 @@ database:
         - {team_id: team-red, members_with_roles: [{user_id: carol, role: admin}]}
         - {team_id: team-blue, members_with_roles: [{user_id: carol, role: user}]}
     daily_usage:
-      - {table: team, id: dt-red-alice, entity_id: team-red, date: "2024-01-10", key_index: 1, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-blue-alice, entity_id: team-blue, date: "2024-01-10", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-carol, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 3.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-alice, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue-alice, entity_id: team-blue, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-carol, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 3.0, api_requests: 1, successful_requests: 1}
 compare:
   headers: []
   headers_present: []

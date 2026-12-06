@@ -20,8 +20,8 @@ database:
     dashboard:
       logs: []
     daily_usage:
-      - {table: team, id: dt-red, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.5, prompt_tokens: 10, completion_tokens: 20, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-blue, entity_id: team-blue, date: "2024-01-10", key_index: 0, spend: 2.5, prompt_tokens: 30, completion_tokens: 40, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 1.5, prompt_tokens: 10, completion_tokens: 20, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue, entity_id: team-blue, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 2.5, prompt_tokens: 30, completion_tokens: 40, api_requests: 1, successful_requests: 1}
 compare:
   headers: []
   headers_present: []

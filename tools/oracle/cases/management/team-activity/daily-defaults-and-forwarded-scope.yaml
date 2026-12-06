@@ -22,19 +22,19 @@ database:
     dashboard:
       logs: []
     daily_usage:
-      - {table: team, id: dt-red-01, entity_id: team-red, date: "2024-01-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-02, entity_id: team-red, date: "2024-01-02", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-03, entity_id: team-red, date: "2024-01-03", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-04, entity_id: team-red, date: "2024-01-04", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-05, entity_id: team-red, date: "2024-01-05", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-06, entity_id: team-red, date: "2024-01-06", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-07, entity_id: team-red, date: "2024-01-07", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-08, entity_id: team-red, date: "2024-01-08", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-09, entity_id: team-red, date: "2024-01-09", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-10, entity_id: team-red, date: "2024-01-10", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-11, entity_id: team-red, date: "2024-01-11", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-red-other-key, entity_id: team-red, date: "2024-01-10", key_index: 1, spend: 9.0, api_requests: 1, successful_requests: 1}
-      - {table: team, id: dt-blue-01, entity_id: team-blue, date: "2024-01-05", key_index: 0, spend: 7.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-01, entity_id: team-red, model: gpt-4o, date: "2024-01-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-02, entity_id: team-red, model: gpt-4o, date: "2024-01-02", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-03, entity_id: team-red, model: gpt-4o, date: "2024-01-03", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-04, entity_id: team-red, model: gpt-4o, date: "2024-01-04", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-05, entity_id: team-red, model: gpt-4o, date: "2024-01-05", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-06, entity_id: team-red, model: gpt-4o, date: "2024-01-06", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-07, entity_id: team-red, model: gpt-4o, date: "2024-01-07", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-08, entity_id: team-red, model: gpt-4o, date: "2024-01-08", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-09, entity_id: team-red, model: gpt-4o, date: "2024-01-09", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-10, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-11, entity_id: team-red, model: gpt-4o, date: "2024-01-11", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-red-other-key, entity_id: team-red, model: gpt-4o, date: "2024-01-10", key_index: 1, spend: 9.0, api_requests: 1, successful_requests: 1}
+      - {table: team, id: dt-blue-01, entity_id: team-blue, model: gpt-4o, date: "2024-01-05", key_index: 0, spend: 7.0, api_requests: 1, successful_requests: 1}
 compare:
   headers: []
   headers_present: []
