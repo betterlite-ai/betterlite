@@ -15,6 +15,7 @@ use betterlite_server_management::model_block::service::{
 };
 use betterlite_server_management::model_block::store::{ModelBlockStore, StoreError};
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
@@ -140,6 +141,9 @@ struct Report {
     error: Option<ErrorReport>,
 }
 
+// The clock the service renders into updated_at: the report omits the column, so any fixed instant matches the proxy's row.
+const NOW_SECONDS: i64 = 1_704_164_645;
+
 pub(crate) struct Op;
 
 impl Helper for Op {
@@ -155,12 +159,19 @@ impl Helper for Op {
 
 async fn answer(input: &Input) -> HelperResult {
     let store = FakeStore::new(input.row.clone());
+    let now = DateTime::from_timestamp(NOW_SECONDS, 0).ok_or_else(|| {
+        helper_failure(
+            "RuntimeError",
+            "the fixed clock is outside the supported range".to_owned(),
+        )
+    })?;
     let dependencies = Dependencies {
         store: &store,
         store_model_in_db: input.store_model_in_db,
         config_model_ids: &input.router_ids,
         catalog: None,
         environment: None,
+        now,
     };
     let mut reload = FakeReload {
         outcome: outcome(&input.reload),

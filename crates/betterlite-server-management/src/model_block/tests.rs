@@ -17,7 +17,8 @@ use chrono::{DateTime, TimeZone as _, Utc};
 
 use super::caller::Caller;
 use super::error::{
-    ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, DB_NOT_CONNECTED, STORAGE_DISABLED, unknown_model,
+    ADMIN_REQUIRED, BlockFailure, CONFIG_MODEL, DB_NOT_CONNECTED, STORAGE_DISABLED,
+    unknown_model as unknown_model_failure,
 };
 use super::reload::WriteReload;
 use super::request::BlockModelRequest;
@@ -729,7 +730,7 @@ async fn success_answers_200_with_the_row_json() {
 
 #[tokio::test]
 async fn failure_answers_the_proxy_exception_status_and_error_object() {
-    let exception = proxy_failure(unknown_model("ghost"));
+    let exception = proxy_failure(unknown_model_failure("ghost"));
     let response = failure(BlockFailure::Proxy(exception));
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
