@@ -30,12 +30,25 @@ description: >-
 
   One reader. Move verified_sql, verified_statement, confined_path, MANIFEST_DIGEST
   (c2a1e005f73eda0bb5f5496f90299688872f1e56e71f749b52d81009eae0d5ee) and the fixtures path out of dashboard/schema.rs
-  into a new module tools/postgres-fixture/src/pinned_schema.rs (declared in lib.rs) as `pub(crate) async fn
-  statements() -> Result<Vec<String>, PinnedSchemaError>`, and delete dashboard/schema.rs. PinnedSchemaError takes the
-  eight variants ManifestRead, ManifestUtf8, ManifestDigest, ManifestLine, UnsafeFilename, SqlRead, SqlDigest and SqlUtf8
-  from DashboardFixtureError, with messages that say pinned schema instead of dashboard schema, and FixtureError in
-  error.rs gains `PinnedSchema(#[from] PinnedSchemaError)`. The dashboard branch of schema_statements calls
-  pinned_schema::statements, so the dashboard seed and the case path read the history through the same function.
+  into a new module tools/postgres-fixture/src/pinned_schema.rs (`pub mod pinned_schema;` in lib.rs) as `pub async fn
+  statements() -> Result<Vec<String>, PinnedSchemaError>`, and delete dashboard/schema.rs. The public
+  PinnedSchemaError takes the eight variants ManifestRead, ManifestUtf8, ManifestDigest, ManifestLine, UnsafeFilename,
+  SqlRead, SqlDigest and SqlUtf8 from DashboardFixtureError, with messages that say pinned schema instead of dashboard
+  schema, and FixtureError in error.rs gains `PinnedSchema(#[from] PinnedSchemaError)`. The dashboard branch of
+  schema_statements calls pinned_schema::statements, so the dashboard seed and the case path read the history through
+  the same function.
+
+
+  betterlite-db's tests read the same manifest through a second copy, litellm_statements in
+  crates/betterlite-db/src/schema_contract/history.rs, a sync function that asserts the digests instead of returning
+  an error. Delete history.rs, the only thing in it, and the `pub(crate) mod history;` line in schema_contract.rs.
+  betterlite-db already dev-depends on betterlite-postgres-fixture and the fixture crate doesn't depend on betterlite-db,
+  so there is no cycle. The callers import the module (`use betterlite_postgres_fixture::pinned_schema;`) and call
+  `pinned_schema::statements().await.unwrap()`: schema_contract/tests/harness.rs, migration_drift/tests/support.rs (the
+  import) with migration_drift/tests/postgres.rs (the call in postgres_pinned_rows), and
+  migration_ledger/tests/support.rs. The reader stays async with a Result: provision_inner calls it on a running
+  runtime, where a sync reader would block, and every betterlite-db caller already runs inside an async test body or an
+  async fn, so the tests await it and unwrap.
 
 
   The case path. PostgresFixture::provision_with_generator_sync in connection.rs is the entry that takes a case's
@@ -81,9 +94,9 @@ description: >-
 
   The oracle check runs the 27 existing database cases against betterlite. If one fails on the pinned schema, leave the
   case as it is and answer blocked with its name and both answers, since betterlite then matched LiteLLM's failure on
-  the 2025 tables and the fix belongs in a product task. Estimate about 350 changed lines: 120 for the moved reader and
-  its error enum, 50 for the provisioning seam and the renamed calls, 20 for the budget field and statement, and 160 for
-  tests and the corpus seed.
+  the 2025 tables and the fix belongs in a product task. Estimate about 390 changed lines: 120 for the moved reader and
+  its error enum, 40 for betterlite-db's deleted history.rs and its four switched call sites, 50 for the provisioning
+  seam and the renamed calls, 20 for the budget field and statement, and 160 for tests and the corpus seed.
 scope:
   paths:
     - tools/postgres-fixture/README.md
@@ -106,6 +119,12 @@ scope:
     - tools/oracle/src/http/postgres/tests/**
     - tools/oracle/src/http_scenarios/tests/postgres.rs
     - tools/oracle/fuzz/corpus/http_case/postgres-budget-*
+    - crates/betterlite-db/src/schema_contract.rs
+    - crates/betterlite-db/src/schema_contract/history.rs
+    - crates/betterlite-db/src/schema_contract/tests/harness.rs
+    - crates/betterlite-db/src/migration_drift/tests/support.rs
+    - crates/betterlite-db/src/migration_drift/tests/postgres.rs
+    - crates/betterlite-db/src/migration_ledger/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L13-L39
@@ -123,6 +142,8 @@ dod:
     proof: [case-schema, fixture-regressions]
   - text: The verified history reader exists once, in pinned_schema, both the dashboard seed and the case path call it, and it still refuses a changed manifest, a changed file or a filename outside the sql folder.
     proof: [pinned-reader, fixture-regressions]
+  - text: betterlite-db's schema contract, migration drift and migration ledger tests read LiteLLM's history through pinned_schema::statements, schema_contract/history.rs is gone, and those tests still pass.
+    proof: [db-contract-regressions]
   - text: A seeded budget row stores soft_budget on the seed path and the scenario setup path through one INSERT statement, and the http_case corpus holds a seed that carries it.
     proof: [soft-budget, soft-budget-corpus]
   - text: With a plain case seed, LiteLLM lists budget rows with their pinned columns and authenticates seeded keys.
@@ -153,6 +174,9 @@ checks:
     - id: oracle-regressions
       why: The renamed entry, the plain seeds in the runner tests or the scenario setup literal broke the oracle's own database tests.
       run: test -f tools/postgres-fixture/src/pinned_schema.rs && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^http::postgres::tests::/) | test(/^http::browser_flow::tests::drops_the_fixture_databases_after_a_late_step_failure$/) | test(/^http_scenarios::tests::postgres::/)'
+    - id: db-contract-regressions
+      why: history.rs is still there, or a betterlite-db contract, drift or ledger test broke on the shared reader.
+      run: test -f tools/postgres-fixture/src/pinned_schema.rs && test ! -e crates/betterlite-db/src/schema_contract/history.rs && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^schema_contract::tests::/) | test(/^migration_drift::tests::/) | test(/^migration_ledger::tests::/)'
 oracle_cases:
   - tools/oracle/cases/api/claude-plugin-read/disabled-plugin-visibility.yaml
   - tools/oracle/cases/api/claude-plugin-read/plugin-get.yaml
@@ -186,7 +210,6 @@ out_of_scope:
   - kind http_scenario cases provision through fixtures/http_scenarios.rs with BASELINE plus four hand-written tables, and their managed-file rows don't fit the pinned LiteLLM_ManagedObjectTable (model_object_id, file_purpose and updated_at are NOT NULL there without defaults), so they keep that schema; only their budget INSERT changes here.
   - "The `dashboard: {logs: []}` seeds in the cases of B992, B993, B3099, B355 and B357 stay as they are; they no longer pick the schema and still seed nothing."
   - fixtures/baseline.sql stays byte for byte, since betterlite-db's identity tests pin it and the crate tests that provision a bare FixtureSeed keep running on it.
-  - crates/betterlite-db/src/schema_contract/history.rs reads the same manifest for betterlite-db's contract, drift and ledger tests; folding it into pinned_schema would put those three test modules in scope, so it stays for the architect.
   - The key, team, user and organization seed columns are B10109's, B10110's and B10111's; B829's budget cases are B829's.
 pitfalls:
   - The case path's statements come from pinned_schema::statements alone, in manifest order; appending BASELINE or daily_usage::SCHEMA changes the template digest, so a plain case seed would stop sharing the dashboard seed's template.
@@ -195,6 +218,7 @@ pitfalls:
   - provision_pinned_sync and fixtures::http_scenarios::apply_setup each build their own current-thread runtime, so tests that call them are plain `#[test]` functions, and a `#[tokio::test]` around either panics on the nested runtime.
   - tools/oracle/src/http/postgres/tests.rs has 994 lines against the 1000-line test file limit, so the new oracle test goes in tests/pinned_schema.rs.
   - Bind soft_budget the way max_budget is bound, from a Decimal through $n::numeric::float8, so no f64 enters the fixture.
+  - schema_contract/tests/harness.rs pushes `SELECT 1` onto the pinned statements so the reference database gets its own template; keep that line when the call changes.
 review_level: standard
 budget:
   max_changed_lines: 1500
