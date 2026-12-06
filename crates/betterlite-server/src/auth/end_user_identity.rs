@@ -133,7 +133,7 @@ pub(crate) async fn resolve_id(
     raw: Option<&str>,
     key_end_user_budget_id: Option<&str>,
 ) -> Result<Option<String>, Box<ProxyException>> {
-    let production_resolver = installed_resolver(&call).await;
+    let production_resolver = installed_for(&call).await;
     let resolver = call.installed.or(production_resolver.as_deref());
     match resolver {
         Some(identity) if call.database => identity
@@ -148,7 +148,7 @@ pub(crate) async fn resolve_id(
     }
 }
 
-async fn installed_resolver(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
+async fn installed_for(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResolver>> {
     if let (None, true, Some(state), Some(tasks)) =
         (call.installed, call.database, call.state, call.tasks)
     {
@@ -164,6 +164,18 @@ async fn installed_resolver(call: &ResolveCall<'_>) -> Option<Arc<EndUserIdResol
     } else {
         None
     }
+}
+
+// The stage-shaped entry the validation test drives; the central port reaches the same decision through a ResolveCall.
+#[cfg(test)]
+async fn installed_resolver(stage: &EndUserIdentityStageInput) -> Option<Arc<EndUserIdResolver>> {
+    installed_for(&ResolveCall {
+        installed: stage.rule.resolver.as_deref(),
+        database: stage.database,
+        state: stage.state.as_ref(),
+        tasks: stage.tasks.as_ref(),
+    })
+    .await
 }
 
 // the budget stage that follows the validation takes its variant here too; the request's id replaces a carried one

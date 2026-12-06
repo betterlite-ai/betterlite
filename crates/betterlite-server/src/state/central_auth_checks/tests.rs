@@ -23,7 +23,8 @@ async fn ports_build_without_a_database_and_answer_no_rows() {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
     let ports = state
-        .central_auth_checks
+        .virtual_key_auth
+        .central_ports
         .install(&state, None, &tasks)
         .expect("the shared ports build without a database");
     let team = ports.fetches.team("team-1").await;
@@ -135,12 +136,18 @@ async fn fetches_read_seeded_rows() {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
     let ports = state
-        .central_auth_checks
+        .virtual_key_auth
+        .central_ports
         .install(&state, Some(&store), &tasks)
         .expect("the shared ports build over the fixture store");
 
-    let team = ports.fetches.team("team-1").await.expect("the team reads");
-    assert_eq!(team.team.team_id, "team-1");
+    let team = ports
+        .fetches
+        .team("team-1")
+        .await
+        .expect("the team reads")
+        .expect("the seeded team exists");
+    assert_eq!(team.team.fields.base.team_id, "team-1");
 
     let user = ports
         .fetches

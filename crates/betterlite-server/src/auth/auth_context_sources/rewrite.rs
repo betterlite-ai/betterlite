@@ -50,9 +50,11 @@ pub struct Markers {
     pub normalized: bool,
     pub resolved: bool,
     pub client_model: Option<String>,
-    // the raw JSON body request_data.get("model") reads; the admission's name pass needs it again
-    pub raw_available: bool,
 }
+
+// whether the raw JSON body request_data.get("model") reads was there; the admission's name pass needs it again
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawBodyAvailable(pub(crate) bool);
 
 #[async_trait]
 impl TeamRouterSettings for RewriteRule {
@@ -178,7 +180,6 @@ async fn rewrite(
     let headers = headers_json(request.headers());
     let query = query_json(request.uri().query());
     let raw_available = decoded.raw_json_body(input).is_some();
-    markers.raw_available = raw_available;
     let body: JsonObject = serde_json::to_vec(&decoded.body)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .unwrap_or_default();
@@ -197,6 +198,9 @@ async fn rewrite(
     .await
     .map_err(|error| StageFailure::AuthContextSources(Box::new(context_failure(&error))))?;
     request.extensions_mut().insert(markers);
+    request
+        .extensions_mut()
+        .insert(RawBodyAvailable(raw_available));
     Ok(cache_rewrite(request, input, decoded, target))
 }
 

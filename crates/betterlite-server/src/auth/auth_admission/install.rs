@@ -26,7 +26,7 @@ use super::names::ProductionNames;
 use super::rule::AuthAdmissionRule;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_common_checks;
-use crate::auth::auth_context_sources::rewrite::{Markers, RewriteRule};
+use crate::auth::auth_context_sources::rewrite::{Markers, RawBodyAvailable, RewriteRule};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::headers_json;
 use crate::auth::central_auth_checks::gate::ProductionGate;
@@ -59,11 +59,11 @@ pub(crate) async fn install_rule(
         .get::<TaskTracker>()
         .cloned()
         .unwrap_or_default();
-    let Some(ports) =
-        state
-            .central_auth_checks
-            .install(&state, cli_writer_store(&state).as_ref(), &tasks)
-    else {
+    let Some(ports) = state.virtual_key_auth.central_ports.install(
+        &state,
+        cli_writer_store(&state).as_ref(),
+        &tasks,
+    ) else {
         // a cache the ports need could not be built: refuse rather than skip admission
         return Err(StageFailure::Unhandled);
     };
@@ -104,8 +104,12 @@ pub(crate) async fn install_rule(
         route: route.clone(),
         headers: headers_json(request.headers()),
         query: query_json(request.uri().query()),
+        raw_available: request
+            .extensions()
+            .get::<RawBodyAvailable>()
+            .is_some_and(|raw| raw.0),
     });
-    let checks: Arc<dyn CentralPolicyChecks> = Arc::clone(&policy);
+    let checks: Arc<dyn CentralPolicyChecks> = Arc::<ProductionPolicy>::clone(&policy);
     let skip: Arc<dyn SkipBudgetChecks> = policy;
     let central_rule = Arc::new(CentralAuthChecksRule {
         auth: facts.token.clone(),

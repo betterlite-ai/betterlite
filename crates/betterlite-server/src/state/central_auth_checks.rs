@@ -15,7 +15,6 @@ use tokio_util::task::TaskTracker;
 use self::build::build;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::state::ServerState;
-use crate::state::auth_resource_grants;
 use crate::state::shared::Shared;
 
 mod alerts;
@@ -36,33 +35,24 @@ pub struct CentralPorts {
     pub counters: Arc<dyn CounterBatch>,
 }
 
+#[derive(Default)]
 enum Installed {
+    #[default]
     Unbuilt,
     Failed,
     Ready(Arc<CentralPorts>),
 }
 
-pub struct Slot {
-    pub settings: Arc<Settings>,
-    pub database: bool,
+// The ports' lazy build state, kept off the central Slot: B8621's MCP fixture builds a Slot from its settings alone.
+#[derive(Default)]
+pub(crate) struct PortsInstall {
     installed: Mutex<Installed>,
     // budget_alerts' alerting proxy; the composition sets it once, and while it is empty the sink sends nothing
     alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>,
 }
 
-impl Slot {
-    #[must_use]
-    pub fn new(config: &Config, shared: &Shared) -> Self {
-        Self {
-            settings: Arc::new(config.sections.central_auth_checks.clone()),
-            database: auth_resource_grants::Slot::new(config, shared).database,
-            installed: Mutex::new(Installed::Unbuilt),
-            alerts: Arc::new(Mutex::new(None)),
-        }
-    }
-
+impl PortsInstall {
     // the builder takes the store as an argument so a test never reads the process DATABASE_URL
-    #[must_use]
     pub(crate) fn install(
         &self,
         state: &Arc<ServerState>,
@@ -80,6 +70,19 @@ impl Slot {
         match &*installed {
             Installed::Ready(ports) => Some(Arc::clone(ports)),
             Installed::Failed | Installed::Unbuilt => None,
+        }
+    }
+}
+
+pub struct Slot {
+    pub settings: Arc<Settings>,
+}
+
+impl Slot {
+    #[must_use]
+    pub fn new(config: &Config, _shared: &Shared) -> Self {
+        Self {
+            settings: Arc::new(config.sections.central_auth_checks.clone()),
         }
     }
 }

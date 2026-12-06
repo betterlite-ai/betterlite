@@ -119,7 +119,6 @@ pub(crate) async fn run_checks(
         additional_public_route: rule.additional_public_route,
     };
     run_centralized_common_checks(&mut input, &deps).await?;
-    drop(input);
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
     Ok(())
 }

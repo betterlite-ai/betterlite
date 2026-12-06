@@ -49,7 +49,7 @@ fn keyed_state(fields: &[(&str, JsonData)]) -> Arc<ServerState> {
 }
 
 fn listed_models(models: &[&str]) -> JsonData {
-    JsonData::List(
+    JsonData::Array(
         models
             .iter()
             .map(|model| JsonData::String((*model).to_owned()))

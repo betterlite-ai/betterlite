@@ -7,6 +7,7 @@ use crate::virtual_key_auth::ports::InternalAdmission;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Uri};
+use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_admission::destinations::seed_request_destinations;
 use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -174,7 +175,7 @@ impl InternalAdmission for ProductionAdmission {
                 token: auth,
                 context: &context,
                 bytes: &bytes,
-                master: state.config.master_key.as_ref(),
+                master: state.config.general_settings.master_key.as_ref(),
                 force_virtual_key_checks: true,
                 api_key: key_hash(auth),
                 cli_model: None,
@@ -212,9 +213,9 @@ impl InternalAdmission for ProductionAdmission {
 
 // LiteLLM passes the stored key hash as api_key; the internal token carries it
 fn key_hash(auth: &UserAPIKeyAuth) -> SecretString {
-    auth.view.token.token.as_ref().map_or_else(
+    key_identity(auth).token_hash.map_or_else(
         || SecretString::from(String::new()),
-        |secret| SecretString::from(secret.expose_secret().to_owned()),
+        |hash| SecretString::from(hash.to_owned()),
     )
 }
 

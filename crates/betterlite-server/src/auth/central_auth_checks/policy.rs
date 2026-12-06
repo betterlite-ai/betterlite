@@ -11,6 +11,7 @@ use betterlite_auth::auth_context_sources::context::{
 use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
 use betterlite_auth::auth_key_budgets::spend::SpendReadError;
 use betterlite_auth::auth_model_budgets::checks::check_team_model_budget;
+use betterlite_auth::auth_policy_support::team::{TeamFromTokenError, team_obj_from_token};
 use betterlite_auth::auth_request_models::catalog::Collaborators;
 use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
@@ -20,6 +21,7 @@ use betterlite_auth::central_auth_checks::input::{
 };
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::source_auth::source_identity;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
@@ -112,7 +114,7 @@ impl CentralPolicyChecks for ProductionPolicy {
                 endpoint_marker: None,
                 path_params: &path_params,
             },
-            team_id: request.token.view.token.team_id.as_deref(),
+            team_id: source_identity(request.token).team_id,
         };
         let resolver = &self.state.auth_request_models.resolver;
         let collaborators = Collaborators {
@@ -144,7 +146,8 @@ impl CentralPolicyChecks for ProductionPolicy {
             route: request.route,
             headers: &headers,
             query: &query,
-            catalog: Some(self.state.auth_request_models.resolver.catalog.as_ref()),
+            // no production PricingCatalog exists yet; B10250 fills the pricing collaborator
+            catalog: None,
             release: self.release.as_ref(),
         };
         let targets = ReserveTargets {
@@ -169,7 +172,8 @@ impl SkipBudgetChecks for ProductionPolicy {
             route: request.route,
             headers: &self.stage.headers,
             query: &self.stage.query,
-            catalog: Some(self.state.auth_request_models.resolver.catalog.as_ref()),
+            // no production PricingCatalog exists yet; B10250 fills the pricing collaborator
+            catalog: None,
             release: self.release.as_ref(),
         };
         skip_checks(&facts, request.token).map_err(CentralChecksError::Proxy)
@@ -189,12 +193,22 @@ fn common_failure(error: CommonChecksError) -> CentralChecksError {
 
 // LiteLLM returns early with no team or no team model budget; every other token cannot be checked yet
 fn unchecked_team_budget(token: &UserAPIKeyAuth) -> Result<(), CentralChecksError> {
-    match (
-        token.view.token.team_id.as_deref(),
-        token.view.team_model_max_budget.as_ref(),
-    ) {
-        (Some(_team), Some(budget)) if !budget.0.is_empty() => Err(unverifiable()),
-        _ => Ok(()),
+    match team_obj_from_token(token) {
+        Ok(team) => {
+            if team
+                .team
+                .fields
+                .model_max_budget
+                .0
+                .is_some_and(|budget| !budget.is_empty())
+            {
+                return Err(unverifiable());
+            }
+            Ok(())
+        }
+        // no team_id is the early return; a team_models entry that is not a string hides a budget it may carry
+        Err(TeamFromTokenError::MissingTeamId) => Ok(()),
+        Err(TeamFromTokenError::NonStringModel { .. }) => Err(unverifiable()),
     }
 }
 

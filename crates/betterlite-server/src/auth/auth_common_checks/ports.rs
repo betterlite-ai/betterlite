@@ -6,7 +6,7 @@ use betterlite_core::api::request_destination::parameters::tags_from_request_bod
 use betterlite_core::api::request_metadata_safety::identity::get_chain_id_from_headers;
 use betterlite_core::api::request_principal_metadata::Metadata;
 use betterlite_core::api::request_principal_metadata::tags::{
-    apply_key_tags, pre_seed_litellm_metadata,
+    apply_header_tags, apply_key_tags, pre_seed_litellm_metadata,
 };
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;

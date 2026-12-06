@@ -172,9 +172,8 @@ pub(super) async fn dispatched_request(
     if let Some(applied) = recovered(&request) {
         request.extensions_mut().insert(applied);
     } else {
-        request
-            .extensions_mut()
-            .insert(final_token(&request, token));
+        let admitted = final_token(&request, token);
+        request.extensions_mut().insert(admitted);
     }
     request.extensions_mut().insert(context);
     Ok(request)

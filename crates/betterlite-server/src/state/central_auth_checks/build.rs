@@ -4,13 +4,12 @@ use std::time::Duration;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::{AuthInvalidationCache, SpendCounterCache};
+use betterlite_auth::auth_invalidation::ports::SpendCounterCache;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_model_budgets::global_spend::GlobalSpendFetcher;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_org_lookup::ports::{GatewayOrgCache, OrgCache, OrgStore};
 use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
-use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::auth_prefetch::permission::store::{BoundedPermissionStore, PermissionTable};
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
@@ -20,8 +19,8 @@ use betterlite_auth::auth_team_lookup::ports::{GatewayTeamCache, TeamCache};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
-use betterlite_auth::central_auth_checks::input::CounterBatch;
 use betterlite_auth::end_user_registry::EndUserRegistry;
+use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_cache::backend::memory::MemoryCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
@@ -35,7 +34,7 @@ use super::alerts::BudgetAlerts;
 use super::default_budget::DefaultBudgets;
 use super::end_users::ProductionEndUsers;
 use super::fetches::{EndUserRows, ProductionFetches};
-use super::{CentralPorts, Slot};
+use super::{CentralPorts, PortsInstall};
 use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::state::ServerState;
 use crate::state::end_user_identity::{
@@ -54,7 +53,7 @@ type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 
 pub(super) fn build(
     state: &Arc<ServerState>,
-    slot: &Slot,
+    slot: &PortsInstall,
     store: Option<&Arc<PostgresStore>>,
     tasks: &TaskTracker,
 ) -> Option<CentralPorts> {
@@ -73,9 +72,9 @@ pub(super) fn build(
         Some(store) => Some(global_spend(slot, store, deadline_seconds, tasks)?),
         None => None,
     };
-    let fetches = Arc::new(ProductionFetches {
+    let fetches: Arc<dyn CentralFetches> = Arc::new(ProductionFetches {
         team_lookup: Arc::clone(&team_lookup),
-        users,
+        users: Some(users),
         org: Arc::clone(&org),
         end_users: EndUserRows {
             rows: rows.clone(),
@@ -86,7 +85,7 @@ pub(super) fn build(
         },
         global_spend,
         max_budget: state.auth_model_budgets.settings.max_budget,
-    }) as Arc<dyn CentralFetches>;
+    });
     Some(CentralPorts {
         fetches,
         org,
@@ -102,7 +101,7 @@ pub(super) fn build(
             max_end_user_budget_id,
         }),
         metadata: Arc::new(CoreMetadata),
-        counters: Arc::clone(&state.virtual_key_auth.counters) as Arc<dyn CounterBatch>,
+        counters: Arc::<SpendCounterScope>::clone(&state.virtual_key_auth.counters),
     })
 }
 
@@ -117,7 +116,7 @@ fn team_lookup(
     let spend: Arc<dyn SpendCounterCache> =
         Arc::new(DualCache::new(Arc::new(memory), None, dual_settings()));
     let invalidation = Arc::new(AuthInvalidation {
-        auth: Arc::clone(cache) as Arc<dyn AuthInvalidationCache>,
+        auth: Arc::<GatewayCache>::clone(cache),
         usage: None,
         spend,
         transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
@@ -145,7 +144,7 @@ fn team_lookup(
     });
     Some(Arc::new(TeamLookup {
         cache: team_cache,
-        permission_cache: Arc::clone(cache) as Arc<dyn ObjectPermissionCache>,
+        permission_cache: Arc::<GatewayCache>::clone(cache),
         database,
         provisioner: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
@@ -165,7 +164,7 @@ fn dual_settings() -> DualCacheSettings {
 }
 
 fn global_spend(
-    slot: &Slot,
+    slot: &PortsInstall,
     store: &Arc<PostgresStore>,
     deadline_seconds: f64,
     tasks: &TaskTracker,
@@ -220,15 +219,17 @@ fn org_lookup(
     let org_cache: Arc<dyn OrgCache> = Arc::new(GatewayOrgCache {
         cache: Arc::clone(cache),
     });
-    let store = store.map(|store| {
-        Arc::new(DatabaseOrgStore {
+    let store: Option<Arc<dyn OrgStore>> = store.map(|store| {
+        let database: Arc<DatabaseOrgStore> = Arc::new(DatabaseOrgStore {
             reader: store.as_ref().clone(),
             writer: store.as_ref().clone(),
             availability: Arc::new(Availability::default()),
             default_deadline_seconds: deadline_seconds,
             tracker: Arc::new(tracker()),
             tasks: tasks.clone(),
-        }) as Arc<dyn OrgStore>
+        });
+        let org_store: Arc<dyn OrgStore> = database;
+        org_store
     });
     Arc::new(OrgLookup {
         store,

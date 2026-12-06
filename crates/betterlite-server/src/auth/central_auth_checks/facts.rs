@@ -53,13 +53,10 @@ type ChecksAnswer<Answer> = Result<Answer, Box<ProxyException>>;
 // the empty path-parameter set every non-dispatched request context carries
 static EMPTY_PATH_PARAMS: BTreeSet<String> = BTreeSet::new();
 
-// the request the stage loop left, as the model sources read it: body, route, headers, query, and the token's team
-fn skip_context<'request>(
-    facts: &'request RequestFacts<'request>,
-    token: &'request UserAPIKeyAuth,
-) -> ModelContext<'request> {
+// _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
+pub(crate) fn skip_checks(facts: &RequestFacts<'_>, token: &UserAPIKeyAuth) -> ChecksAnswer<bool> {
     let identity = token_identity(token);
-    ModelContext {
+    let context = ModelContext {
         route: facts.route,
         body: facts.body,
         headers: Some(facts.headers),
@@ -69,20 +66,11 @@ fn skip_context<'request>(
             path_params: &EMPTY_PATH_PARAMS,
         },
         team_id: identity.team_id.as_deref(),
-    }
-}
-
-fn request_collaborators(facts: &RequestFacts<'_>) -> Collaborators<'_> {
-    Collaborators {
+    };
+    let collaborators = Collaborators {
         catalog: Some(facts.resolver.catalog.as_ref()),
         decoders: facts.resolver.decoders.as_ref(),
-    }
-}
-
-// _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
-pub(crate) fn skip_checks(facts: &RequestFacts<'_>, token: &UserAPIKeyAuth) -> ChecksAnswer<bool> {
-    let context = skip_context(facts, token);
-    let collaborators = request_collaborators(facts);
+    };
     should_skip_budget_checks(&context, &collaborators, facts.catalog)
         .map_err(|SkipError::Model(cause)| Box::new(context_failure(&cause)))
 }

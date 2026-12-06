@@ -1,3 +1,4 @@
+use crate::state::central_auth_checks::PortsInstall;
 use crate::state::shared::Shared;
 use crate::virtual_key_auth::ports::{
     AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
@@ -26,6 +27,8 @@ pub struct Slot {
     pub(crate) internal_admission: Option<Arc<dyn InternalAdmission>>,
     // the one admission counter scope the auth scope and the centralized checks share
     pub(crate) counters: Arc<SpendCounterScope>,
+    // the central checks' lazy build state, which the central Slot cannot hold: B8621's MCP fixture builds it from settings alone
+    pub(crate) central_ports: PortsInstall,
 }
 
 impl Slot {
@@ -46,6 +49,7 @@ impl Slot {
                 crate::virtual_key_auth::internal_job::ProductionAdmission,
             )),
             counters,
+            central_ports: PortsInstall::default(),
         }
     }
 }

@@ -18,6 +18,7 @@ pub(crate) struct ProductionNames {
     pub(crate) route: String,
     pub(crate) headers: JsonObject,
     pub(crate) query: JsonObject,
+    pub(crate) raw_available: bool,
 }
 
 #[async_trait]
@@ -38,7 +39,7 @@ impl ProductionNames {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let raw_available = markers.raw_available;
+        let raw_available = self.raw_available;
         let target = select_model(
             &self.state,
             &self.rule,
