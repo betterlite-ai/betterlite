@@ -74,8 +74,7 @@ const DELETED_TOKENS: &str = r#"CREATE TABLE IF NOT EXISTS "LiteLLM_DeletedVerif
     CONSTRAINT "LiteLLM_DeletedVerificationToken_pkey" PRIMARY KEY ("id")
 )"#;
 
-// a named stage raises inside one ordered write, and every delete must see its key archived first;
-// the sequence outlives a rolled-back statement, so it counts delete_data's retries
+// a stage raises inside an ordered write; the sequence survives rollback, so it counts retries
 const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
 CREATE SEQUENCE IF NOT EXISTS test_delete_attempts;
 CREATE OR REPLACE FUNCTION key_delete_fail_insert() RETURNS TRIGGER AS $$
@@ -285,14 +284,11 @@ async fn assert_pinned_storage(pool: &Pool) {
 pub(super) async fn postgres_alias_rows() {
     let (fixture, pool, store) = postgres_store(None).await;
     insert_key(&pool, "sk-alias-c", Some("owner"), None, Some("alias-c")).await;
-    let outcome = delete_via_postgres(
-        &store,
-        &aliases(&["alias-c"]),
-        &user("owner"),
-        Some("auditor"),
-    )
-    .await
-    .expect("the owner deletes the aliased key");
+    let request = aliases(&["alias-c"]);
+    let caller = user("owner");
+    let outcome = delete_via_postgres(&store, &request, &caller, Some("auditor"))
+        .await
+        .expect("the owner deletes the aliased key");
     assert_eq!(outcome.echo, vec!["alias-c".to_owned()]);
     assert!(!live_exists(&pool, &hashed("sk-alias-c")).await);
     assert_eq!(archived_token(&pool, "alias-c").await, hashed("sk-alias-c"));
@@ -336,21 +332,22 @@ pub(super) async fn postgres_failure_effects() {
     fixture.close_async().await.unwrap();
 }
 
-async fn assert_archive_refused(pool: &Pool, store: &PostgresStore, token: &str) {
-    set_failure(pool, Some("archive")).await;
-    let error = delete_via_postgres(store, &keys(&["sk-fail"]), &admin(), None)
+async fn refused_delete(pool: &Pool, store: &PostgresStore, stage: &str) -> KeyDeleteError {
+    set_failure(pool, Some(stage)).await;
+    delete_via_postgres(store, &keys(&["sk-fail"]), &admin(), None)
         .await
-        .expect_err("the archive insert is refused");
+        .expect_err("the injected stage refuses the delete")
+}
+
+async fn assert_archive_refused(pool: &Pool, store: &PostgresStore, token: &str) {
+    let error = refused_delete(pool, store, "archive").await;
     assert!(matches!(error, KeyDeleteError::Archive(_)));
     assert!(live_exists(pool, token).await);
     assert_eq!(archived_count(pool).await, 0);
 }
 
 async fn assert_delete_refused(pool: &Pool, store: &PostgresStore, token: &str) {
-    set_failure(pool, Some("key-delete")).await;
-    let error = delete_via_postgres(store, &keys(&["sk-fail"]), &admin(), None)
-        .await
-        .expect_err("the delete statement is refused");
+    let error = refused_delete(pool, store, "key-delete").await;
     assert!(matches!(error, KeyDeleteError::Table(_)));
     assert_eq!(delete_attempts(pool).await, 3);
     assert!(live_exists(pool, token).await);
