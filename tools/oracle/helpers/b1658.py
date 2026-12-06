@@ -151,7 +151,7 @@ def route_views(routes: list[BaseRoute]) -> list[RouteView]:
 
 def route_view(route: BaseRoute) -> RouteView | None:
     match route:
-        case APIRoute():  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L585
+        case APIRoute():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L585
             if route.path not in ALLOWED_IP_PATHS:
                 return None
             methods = route.methods
@@ -181,20 +181,20 @@ async def invoke_endpoint(input_value: Input) -> tuple[int, JsonValue]:
     user = UserAPIKeyAuth(user_id=input_value["user_id"])
     try:
         if input_value["operation"] == "get":
-            result = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())  # type: ignore[misc, no-untyped-call]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L591
+            result = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())  # type: ignore[misc, no-untyped-call]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L591
         else:
             model = proxy_setting_endpoints.IPAddress.model_validate_json(
                 input_value["body"].encode()
             )
             if input_value["operation"] == "add":
                 result = JSON.validate_python(
-                    await proxy_setting_endpoints.add_allowed_ip(model, user)  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L618
+                    await proxy_setting_endpoints.add_allowed_ip(model, user)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L618
                 )
             else:
                 result = JSON.validate_python(
-                    await proxy_setting_endpoints.delete_allowed_ip(model, user)  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L680
+                    await proxy_setting_endpoints.delete_allowed_ip(model, user)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L680
                 )
-    except HTTPException as error:  # type: ignore[misc]  # noqa: E501  # LiteLLM answers through FastAPI's http_exception_handler, which wraps the detail  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L692
+    except HTTPException as error:  # type: ignore[misc]  # LiteLLM answers through FastAPI's http_exception_handler, which wraps the detail  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L692
         return error.status_code, {"detail": JSON.validate_json(json.dumps(error.detail))}
     # the handler schedules create_config_audit_log as a task; one ready step lets it record
     await asyncio.sleep(0)
