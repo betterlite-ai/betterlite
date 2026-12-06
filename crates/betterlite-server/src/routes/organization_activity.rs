@@ -26,6 +26,7 @@ use betterlite_server_management::organization_activity::DailyActivityService;
 use betterlite_server_management::organization_activity::OrganizationActivityQuery;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::organization_activity::organization_daily_activity;
+use betterlite_server_management::organization_activity::query::InvalidPaginationParameter;
 use betterlite_server_management::organization_activity::query::decode;
 use betterlite_server_management::organization_activity::scope::OrganizationActivityCaller;
 use betterlite_server_management::organization_activity::store::PostgresActivityStore;
@@ -75,6 +76,7 @@ struct ValidationIssue {
     kind: &'static str,
     loc: [&'static str; 2],
     msg: &'static str,
+    input: String,
 }
 
 #[derive(Serialize)]
@@ -92,7 +94,7 @@ async fn daily_activity(
     };
     let requested = match decode(raw_query.as_deref()) {
         Ok(requested) => requested,
-        Err(invalid) => return invalid_pagination(&invalid.parameters),
+        Err(invalid) => return invalid_pagination(&invalid.issues),
     };
     let Some(store) = database else {
         return database_missing();
@@ -180,14 +182,14 @@ fn activity_error(error: OrganizationActivityError) -> Response {
     }
 }
 
-fn invalid_pagination(parameters: &[&'static str]) -> Response {
-    let detail = parameters
+fn invalid_pagination(issues: &[InvalidPaginationParameter]) -> Response {
+    let detail = issues
         .iter()
-        .copied()
-        .map(|parameter| ValidationIssue {
+        .map(|issue| ValidationIssue {
             kind: "int_parsing",
-            loc: ["query", parameter],
+            loc: ["query", issue.parameter],
             msg: "Input should be a valid integer, unable to parse string as an integer",
+            input: issue.input.clone(),
         })
         .collect();
     (

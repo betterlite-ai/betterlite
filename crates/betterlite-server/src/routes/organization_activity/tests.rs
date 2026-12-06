@@ -64,10 +64,10 @@ async fn every_invalid_pagination_parameter_gets_its_own_int_parsing_issue() {
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_text(response).await;
-    assert_eq!(body.matches("\"type\":\"int_parsing\"").count(), 2);
-    let page_at = body.find("\"loc\":[\"query\",\"page\"]").unwrap();
-    let page_size_at = body.find("\"loc\":[\"query\",\"page_size\"]").unwrap();
-    assert!(page_at < page_size_at);
+    assert_eq!(
+        body,
+        "{\"detail\":[{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\"input\":\"seven\"},{\"type\":\"int_parsing\",\"loc\":[\"query\",\"page_size\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\"input\":\"eight\"}]}"
+    );
 }
 
 #[tokio::test]
