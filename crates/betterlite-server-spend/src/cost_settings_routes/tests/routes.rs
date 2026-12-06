@@ -103,20 +103,17 @@ async fn discount_patch_replaces_the_whole_map_and_publishes_after_saving() {
             "values": {"openai": 0.5}
         })
     );
-    {
-        let saved = port.saved.lock().unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(
-            saved[0].values["litellm_settings"],
-            json!({"num_retries": 2, "cost_discount_config": {"openai": 0.5}})
-        )
-    };
-    {
-        let published = port.published.lock().unwrap();
-        assert_eq!(published.len(), 1);
-        assert_eq!(published[0].key, "cost_discount_config");
-        assert_eq!(published[0].value, json!({"openai": 0.5}));
-    }
+    let saved = port.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].values["litellm_settings"],
+        json!({"num_retries": 2, "cost_discount_config": {"openai": 0.5}})
+    );
+    drop(saved);
+    let published = port.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].key, "cost_discount_config");
+    assert_eq!(published[0].value, json!({"openai": 0.5}));
 }
 
 #[tokio::test]
@@ -132,22 +129,20 @@ async fn patch_creates_litellm_settings_only_when_absent() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"enabled": true}));
-    {
-        let saved = port.saved.lock().unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(
-            saved[0].values["litellm_settings"],
-            json!({"block_requests_for_models_without_pricing": true})
-        )
-    };
-    {
-        let published = port.published.lock().unwrap();
-        assert_eq!(published.len(), 1);
-        assert_eq!(
-            published[0].key,
-            "block_requests_for_models_without_pricing"
-        )
-    };
+    let saved = port.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].values["litellm_settings"],
+        json!({"block_requests_for_models_without_pricing": true})
+    );
+    drop(saved);
+    let published = port.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0].key,
+        "block_requests_for_models_without_pricing"
+    );
+    drop(published);
     let (runtime, switch_body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
     assert_eq!(runtime, StatusCode::OK);
     assert_eq!(switch_body, json!({"enabled": true}));
