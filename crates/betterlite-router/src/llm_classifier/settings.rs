@@ -56,41 +56,23 @@ pub struct SettingsInputs<'input> {
     pub model_declares_vision_support: bool,
 }
 
-impl From<section::ClassifierType> for ClassifierKind {
-    fn from(value: section::ClassifierType) -> Self {
-        match value {
-            section::ClassifierType::Heuristic => Self::Heuristic,
-            section::ClassifierType::HeuristicV2 => Self::HeuristicV2,
-            section::ClassifierType::Llm => Self::Llm,
-            section::ClassifierType::Capability => Self::Capability,
-            section::ClassifierType::LlmV2 => Self::LlmV2,
-            section::ClassifierType::Custom => Self::Custom,
-            section::ClassifierType::HeuristicFirst => Self::HeuristicFirst,
-            section::ClassifierType::Hybrid => Self::Hybrid,
-            section::ClassifierType::Jev => Self::Jev,
+// the config section and the router name the same variants, so one mapping definition keeps them in step
+macro_rules! mirrored_from {
+    ($source:ty => $target:ty, $($variant:ident),+ $(,)?) => {
+        impl From<$source> for $target {
+            fn from(value: $source) -> Self {
+                match value {
+                    $(<$source>::$variant => Self::$variant,)+
+                }
+            }
         }
-    }
+    };
 }
 
-impl From<section::ClassifierFallback> for ClassifierFallback {
-    fn from(value: section::ClassifierFallback) -> Self {
-        match value {
-            section::ClassifierFallback::Heuristic => Self::Heuristic,
-            section::ClassifierFallback::DefaultModel => Self::DefaultModel,
-        }
-    }
-}
-
-impl From<section::Rubric> for ClassificationRubric {
-    fn from(value: section::Rubric) -> Self {
-        match value {
-            section::Rubric::Legacy => Self::Legacy,
-            section::Rubric::Agentic => Self::Agentic,
-            section::Rubric::Chat => Self::Chat,
-            section::Rubric::Business => Self::Business,
-        }
-    }
-}
+mirrored_from!(section::ClassifierType => ClassifierKind,
+    Heuristic, HeuristicV2, Llm, Capability, LlmV2, Custom, HeuristicFirst, Hybrid, Jev);
+mirrored_from!(section::ClassifierFallback => ClassifierFallback, Heuristic, DefaultModel);
+mirrored_from!(section::Rubric => ClassificationRubric, Legacy, Agentic, Chat, Business);
 
 impl Settings {
     pub fn resolve(input: &SettingsInputs<'_>) -> Result<Self, ClassifierError> {
