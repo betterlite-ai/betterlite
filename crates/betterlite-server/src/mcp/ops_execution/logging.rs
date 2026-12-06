@@ -27,6 +27,13 @@ pub enum CallRecord<'record> {
     Failure(&'record CallFailure),
 }
 
+// The call's start and end, in the offset the caller read them with
+#[derive(Clone, Copy)]
+pub struct LogWindow {
+    pub start: DateTime<FixedOffset>,
+    pub end: DateTime<FixedOffset>,
+}
+
 // LiteLLM's litellm_logging_obj as these functions use it; every method defaults to a no-op handle
 #[async_trait]
 pub trait ToolCallLog: Send + Sync {
@@ -71,14 +78,13 @@ pub trait ToolCallLog: Send + Sync {
 pub async fn fire_mcp_tool_call_logging(
     log: &dyn ToolCallLog,
     result: CallToolResult,
-    start_time: DateTime<FixedOffset>,
-    end_time: DateTime<FixedOffset>,
+    window: LogWindow,
     auth: Option<&UserAPIKeyAuth>,
     request_data: &RequestData,
 ) -> Result<CallToolResult, LogError> {
     let original = result.clone();
-    let result = match log
-        .post_mcp_tool_call_hook(result, start_time, end_time)
+    let response = match log
+        .post_mcp_tool_call_hook(result, window.start, window.end)
         .await
     {
         Ok(rewritten) => rewritten,
@@ -90,52 +96,51 @@ pub async fn fire_mcp_tool_call_logging(
             original
         }
     };
-    let Some(message) = result_error_message(&result) else {
+    let Some(message) = result_error_message(&response) else {
         warn_logging(
-            log.record(CallRecord::Success(&result), start_time, end_time)
+            log.record(CallRecord::Success(&response), window.start, window.end)
                 .await,
         );
-        return Ok(result);
+        return Ok(response);
     };
     log.suppress_completed_success();
     let failure = CallFailure::new("MCPToolResultError", &message, "");
     warn_logging(
-        log.record(CallRecord::Failure(&failure), start_time, end_time)
+        log.record(CallRecord::Failure(&failure), window.start, window.end)
             .await,
     );
-    let Some(auth) = auth else {
-        return Ok(result);
+    let Some(key_auth) = auth else {
+        return Ok(response);
     };
     let sanitized = sanitized_request_data(request_data);
     warn_logging(
-        log.post_call_failure(&failure, &sanitized, auth, MCP_CALL_TOOL_ROUTE)
+        log.post_call_failure(&failure, &sanitized, key_auth, MCP_CALL_TOOL_ROUTE)
             .await,
     );
-    Ok(result)
+    Ok(response)
 }
 
 // LiteLLM's fire_mcp_tool_call_failure_logging: the failure row first, then the failure hooks unless the caller must reauth
 pub async fn fire_failure_logging(
     log: &dyn ToolCallLog,
     failure: &CallFailure,
-    start_time: DateTime<FixedOffset>,
-    end_time: DateTime<FixedOffset>,
+    window: LogWindow,
     auth: Option<&UserAPIKeyAuth>,
     request_data: &RequestData,
 ) {
     warn_logging(
-        log.record(CallRecord::Failure(failure), start_time, end_time)
+        log.record(CallRecord::Failure(failure), window.start, window.end)
             .await,
     );
     if failure.error_type == "MCPUpstreamAuthError" {
         return;
     }
-    let Some(auth) = auth else {
+    let Some(key_auth) = auth else {
         return;
     };
     let sanitized = sanitized_request_data(request_data);
     warn_logging(
-        log.post_call_failure(failure, &sanitized, auth, MCP_CALL_TOOL_ROUTE)
+        log.post_call_failure(failure, &sanitized, key_auth, MCP_CALL_TOOL_ROUTE)
             .await,
     );
 }

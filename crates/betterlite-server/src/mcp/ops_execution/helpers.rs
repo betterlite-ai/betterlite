@@ -37,7 +37,7 @@ where
     Ok(routed)
 }
 
-pub(super) fn header_input<'call>(call: &'call Call<'_>) -> HeaderInput<'call> {
+pub(super) const fn header_input<'call>(call: &'call Call<'_>) -> HeaderInput<'call> {
     HeaderInput {
         per_server: call.server_auth_headers,
         fallback: call.mcp_auth_header.as_ref(),
@@ -68,12 +68,14 @@ pub(super) fn user_id<Access>(
 where
     Access: StdError + Send + Sync + 'static,
 {
-    match auth {
-        None => Ok(None),
-        Some(value) => identity(Some(value))
-            .map(|identity| identity.user)
-            .map_err(|error| ExecutionError::internal("JSONDecodeError", error.to_string())),
-    }
+    auth.map_or_else(
+        || Ok(None),
+        |value| {
+            identity(Some(value))
+                .map(|identity| identity.user)
+                .map_err(|error| ExecutionError::internal("JSONDecodeError", error.to_string()))
+        },
+    )
 }
 
 pub(super) fn byok_challenge<Store, Access>(

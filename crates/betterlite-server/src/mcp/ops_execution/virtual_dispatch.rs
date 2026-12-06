@@ -135,6 +135,21 @@ where
     if !is_virtual_tool(name) {
         return Ok(None);
     }
+    dispatch_virtual_name(tools, logging, &call, &arguments).await
+}
+
+// The virtual tool behind a non-proxy name: search, agent and skill handlers, then the tool-call handler
+async fn dispatch_virtual_name<Tools, Logging>(
+    tools: &Tools,
+    logging: &Logging,
+    call: &VirtualCall<'_>,
+    arguments: &ToolArguments,
+) -> Result<Option<CallToolResult>, VirtualError<Logging::Error>>
+where
+    Tools: VirtualTools,
+    Logging: VirtualLogging,
+{
+    let name = call.name;
     if !tool_search_enabled(call.auth) {
         return Ok(Some(error_result(format!(
             "Tool {name} {REQUIRES_TOOL_SEARCH}"
@@ -142,7 +157,7 @@ where
     }
     if name == MCP_TOOL_SEARCH_TOOL_NAME {
         let request = McpToolSearchRequest {
-            query: text_field(&arguments, "query").unwrap_or_default(),
+            query: text_field(arguments, "query").unwrap_or_default(),
             top_k: coerce_top_k(arguments.get("top_k"), DEFAULT_SEARCH_TOP_K),
         };
         return Ok(Some(tools.tool_search(request).await?));
@@ -150,28 +165,43 @@ where
     let Some(auth) = call.auth else {
         return Err(VirtualError::MissingAuth);
     };
-    if name == AGENT_SEARCH_TOOL_NAME {
-        let request = AgentSearchRequest {
-            query: text_field(&arguments, "query").unwrap_or_default(),
-            top_k: coerce_top_k(arguments.get("top_k"), DEFAULT_SEARCH_TOP_K),
-        };
-        return Ok(Some(tools.agent_search(request).await?));
+    if let Some(reply) = search_reply(tools, name, arguments).await {
+        return Ok(Some(reply?));
     }
-    if name == SKILL_SEARCH_TOOL_NAME {
-        let request = SkillSearchRequest {
-            query: text_field(&arguments, "query").unwrap_or_default(),
-            top_k: coerce_top_k(arguments.get("top_k"), DEFAULT_SEARCH_TOP_K),
-        };
-        return Ok(Some(tools.skill_search(request).await?));
-    }
-    let log = build_logging(logging, &call, &arguments, auth).await?;
+    let log = build_logging(logging, call, arguments, auth).await?;
     let tool_arguments = stored_object(arguments.get("arguments"));
     let request = VirtualToolCall {
-        tool_name: text_field(&arguments, "tool_name").unwrap_or_default(),
+        tool_name: text_field(arguments, "tool_name").unwrap_or_default(),
         arguments: &tool_arguments,
         logging: Some(&*log),
     };
     Ok(Some(tools.tool_call(request).await?))
+}
+
+// The agent and skill searches need an authenticated key, unlike the plain tool search
+async fn search_reply<Tools>(
+    tools: &Tools,
+    name: &str,
+    arguments: &ToolArguments,
+) -> Option<Result<CallToolResult, SearchHandlerError>>
+where
+    Tools: VirtualTools,
+{
+    if name == AGENT_SEARCH_TOOL_NAME {
+        let request = AgentSearchRequest {
+            query: text_field(arguments, "query").unwrap_or_default(),
+            top_k: coerce_top_k(arguments.get("top_k"), DEFAULT_SEARCH_TOP_K),
+        };
+        return Some(tools.agent_search(request).await);
+    }
+    if name != SKILL_SEARCH_TOOL_NAME {
+        return None;
+    }
+    let request = SkillSearchRequest {
+        query: text_field(arguments, "query").unwrap_or_default(),
+        top_k: coerce_top_k(arguments.get("top_k"), DEFAULT_SEARCH_TOP_K),
+    };
+    Some(tools.skill_search(request).await)
 }
 
 fn is_proxy_tool(name: &str) -> bool {
@@ -193,10 +223,10 @@ fn is_virtual_tool(name: &str) -> bool {
 
 // LiteLLM reads mcp_tool_search_enabled off the key's object permission; an absent value disables it
 fn tool_search_enabled(auth: Option<&UserAPIKeyAuth>) -> bool {
-    let Some(auth) = auth else {
+    let Some(key_auth) = auth else {
         return false;
     };
-    match McpAuth::from_auth(auth) {
+    match McpAuth::from_auth(key_auth) {
         Ok(record) => record
             .object_permission
             .and_then(|permission| permission.mcp_tool_search_enabled)

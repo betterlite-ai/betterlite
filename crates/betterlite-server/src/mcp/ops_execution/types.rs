@@ -2,6 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
+use betterlite_mcp::oauth_resource::resource_identity::redact_mcp_resource_url;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use chrono::{DateTime, FixedOffset};
@@ -45,7 +46,7 @@ pub struct Call<'call> {
     pub start_time: DateTime<FixedOffset>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StandardLoggingMcpToolCall {
     pub name: String,
     pub arguments: ToolArguments,
@@ -65,6 +66,7 @@ pub struct StandardLoggingMcpToolCall {
 }
 
 impl StandardLoggingMcpToolCall {
+    #[must_use]
     pub fn without_server(
         name: &str,
         arguments: &ToolArguments,
@@ -83,6 +85,7 @@ impl StandardLoggingMcpToolCall {
         }
     }
 
+    #[must_use]
     pub fn with_server(
         name: &str,
         server_name: &str,
@@ -108,10 +111,7 @@ impl StandardLoggingMcpToolCall {
             namespaced_tool_name,
             mcp_session_id: session_id,
             mcp_auth_mode: server.fields.auth_type,
-            mcp_server_resource:
-                betterlite_mcp::oauth_resource::resource_identity::redact_mcp_resource_url(
-                    server.fields.url.as_deref(),
-                ),
+            mcp_server_resource: redact_mcp_resource_url(server.fields.url.as_deref()),
             mcp_server_cost_info: info.and_then(|value| value.get("mcp_server_cost_info").cloned()),
         }
     }
@@ -120,12 +120,12 @@ impl StandardLoggingMcpToolCall {
 // LiteLLM stores (server.mcp_info or {}).get("mcp_server_cost_info") on the logging call
 #[must_use]
 pub fn mcp_server_cost_info(server: &MCPServer) -> Option<JsonValue> {
-    server
+    let info = server
         .fields
         .mcp_info
         .as_ref()
-        .and_then(|info| serde_json::to_value(info).ok())
-        .and_then(|info| info.get("mcp_server_cost_info").cloned())
+        .and_then(|info| serde_json::to_value(info).ok())?;
+    info.get("mcp_server_cost_info").cloned()
 }
 
 fn info_text(info: Option<&JsonValue>, key: &str) -> Option<String> {

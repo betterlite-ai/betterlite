@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
 use betterlite_core::api::responses_mcp_selection::tools::split_server_prefix_from_name;
 use betterlite_mcp::registry::servers::ServerRegistry;
-use betterlite_mcp::registry::tool_owner::{ToolOwnerLookups as _, ToolOwners};
+use betterlite_mcp::registry::tool_owner::{
+    ToolOwnerLookups as _, ToolOwners, server_exposes_tool,
+};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::{add_server_prefix_to_name, is_tool_name_prefixed};
 use betterlite_mcp::server_utils::prefixes::{
@@ -15,7 +17,7 @@ use crate::mcp::ops_execution::types::{StandardLoggingMcpToolCall, tool_server_m
 use crate::mcp::ops_scoping::tools::resolve_display_name;
 use crate::mcp::transport_checks::McpHttpError;
 
-pub trait Routing {
+pub trait Routing: Send + Sync {
     fn policy(&self) -> &PrefixPolicy;
     fn registry_servers(&self) -> Vec<&MCPServer>;
     fn prefixes_of(&self, server: &MCPServer) -> Vec<String>;
@@ -58,12 +60,7 @@ impl Routing for RegistryRouting<'_> {
     }
 
     fn exposes_tool(&self, server: &MCPServer, tool_name: &str) -> bool {
-        betterlite_mcp::registry::tool_owner::server_exposes_tool(
-            server,
-            tool_name,
-            self.owners,
-            self.prefixes,
-        )
+        server_exposes_tool(server, tool_name, self.owners, self.prefixes)
     }
 }
 
@@ -89,10 +86,31 @@ where
     }
 }
 
+// The first-call target a warm-up uses: the requested server, else the tool name's owning prefix
+fn first_call<R>(
+    routing: &R,
+    name: &str,
+    requested: Option<&MCPServer>,
+    requested_unprefixed: bool,
+) -> (Option<MCPServer>, String)
+where
+    R: Routing,
+{
+    if requested_unprefixed {
+        return (requested.cloned(), name.to_owned());
+    }
+    let target = routing.server_owning_prefix(name);
+    let tool_name = target.as_ref().map_or_else(
+        || name.to_owned(),
+        |server| strip_known_server_prefix(routing, name, server),
+    );
+    (target, tool_name)
+}
+
 // LiteLLM's _execute_mcp_tool routing block, up to the server-level permission check
 pub fn resolve<R>(
     routing: &R,
-    name: &str,
+    requested_name: &str,
     allowed: &[MCPServer],
     requested_server_id: Option<&str>,
 ) -> Result<Routed, McpHttpError>
@@ -101,7 +119,7 @@ where
 {
     let policy = routing.policy();
     // B8195 owns the display-name reverse map; the sorted collision winner is its decision
-    let name = resolve_display_name(name, allowed, policy);
+    let name = resolve_display_name(requested_name, allowed, policy);
     let (split_tool_name, split_server_name) =
         split_server_prefix_from_name(&name, &policy.separator);
     let requested_server = requested_server_id
@@ -112,19 +130,12 @@ where
         && name.contains(&policy.separator)
         && is_tool_name_prefixed(&name, Some(&known_prefixes), &policy.separator);
     let requested_unprefixed = requested_server.is_some() && !name_is_prefixed;
-    let first_call_target = if requested_unprefixed {
-        requested_server.clone()
-    } else {
-        routing.server_owning_prefix(&name)
-    };
-    let first_call_tool_name = if requested_unprefixed {
-        name.clone()
-    } else {
-        match &first_call_target {
-            Some(server) => strip_known_server_prefix(routing, &name, server),
-            None => name.clone(),
-        }
-    };
+    let (first_call_target, first_call_tool_name) = first_call(
+        routing,
+        &name,
+        requested_server.as_ref(),
+        requested_unprefixed,
+    );
     let (mcp_server, server_name, original_tool_name) = resolve_owner(
         routing,
         &name,
@@ -182,12 +193,15 @@ where
     {
         mcp_server = prefixed_candidates(routing, server, name);
     }
-    let mut server_name = split_server_name;
-    let mut original_tool_name = split_tool_name;
-    if let Some(server) = &mcp_server {
-        server_name = server.fields.name.clone();
-        original_tool_name = strip_known_server_prefix(routing, name, server);
-    }
+    let (server_name, original_tool_name) = mcp_server.as_ref().map_or_else(
+        || (split_server_name, split_tool_name),
+        |server| {
+            (
+                server.fields.name.clone(),
+                strip_known_server_prefix(routing, name, server),
+            )
+        },
+    );
     let Some(server) = requested else {
         return Ok((mcp_server, server_name, original_tool_name));
     };
@@ -274,11 +288,11 @@ pub fn needs_warm_up<R>(
 where
     R: Routing,
 {
-    let Some(server) = server else {
+    let Some(warm_server) = server else {
         return false;
     };
-    !routing.exposes_tool(server, tool_name)
+    !routing.exposes_tool(warm_server, tool_name)
         && allowed
             .iter()
-            .any(|entry| entry.fields.server_id == server.fields.server_id)
+            .any(|entry| entry.fields.server_id == warm_server.fields.server_id)
 }

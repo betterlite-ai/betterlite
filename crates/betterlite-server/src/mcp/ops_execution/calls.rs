@@ -18,7 +18,7 @@ pub struct CallContext<'call> {
 
 impl<'call> CallContext<'call> {
     #[must_use]
-    pub fn from_call(call: &'call Call<'_>, mcp_auth_header: Option<SecretString>) -> Self {
+    pub const fn from_call(call: &'call Call<'_>, mcp_auth_header: Option<SecretString>) -> Self {
         Self {
             auth: call.auth,
             mcp_auth_header,

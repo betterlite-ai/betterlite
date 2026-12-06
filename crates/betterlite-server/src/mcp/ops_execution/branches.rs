@@ -1,5 +1,6 @@
 use std::error::Error as StdError;
 
+use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::{
     CallToolResult, ContentBlock, TextContent, ToolCallResult,
@@ -17,6 +18,7 @@ use crate::mcp::ops_execution::error::{ExecutionError, ToolResult};
 use crate::mcp::ops_execution::execute::Operations;
 use crate::mcp::ops_execution::guardrails::PostCallGuardrails;
 use crate::mcp::ops_execution::helpers::server_name;
+use crate::mcp::ops_execution::hooks::HookDispatch as _;
 use crate::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use crate::mcp::ops_execution::logging::ToolCallLog;
 use crate::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
@@ -31,8 +33,26 @@ pub(super) struct BranchCall<'call> {
     pub header: Option<SecretString>,
 }
 
-impl<Route, Managed, Local, Post, Log, Warm, Store, Access>
-    Operations<'_, Route, Managed, Local, Post, Log, Warm, Store, Access>
+// LiteLLM's local, legacy and managed branches, plus the response conversion each returns
+#[async_trait]
+pub(super) trait BranchDispatch<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
+    async fn local_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access>;
+    async fn legacy_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access>;
+    async fn local_arguments(
+        &self,
+        call: &Call<'_>,
+        routed: &Routed,
+        server: &MCPServer,
+    ) -> Result<ToolArguments, ExecutionError<Access>>;
+    async fn local_response(&self, request: LocalCall<'_>, wire: WireCompat) -> ToolResult<Access>;
+}
+
+#[async_trait]
+impl<Route, Managed, Local, Post, Log, Warm, Store, Access> BranchDispatch<Access>
+    for Operations<'_, Route, Managed, Local, Post, Log, Warm, Store, Access>
 where
     Route: Routing,
     Managed: ManagedTools,
@@ -43,8 +63,10 @@ where
     Store: CredentialRead,
     Access: StdError + Send + Sync + 'static,
 {
-    pub(super) async fn local_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
-        let server = required_server(branch.routed)?;
+    async fn local_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
+        let Some(server) = branch.routed.mcp_server.as_ref() else {
+            return Err(ExecutionError::server_unavailable(&branch.routed.name));
+        };
         let arguments = self
             .local_arguments(branch.call, branch.routed, server)
             .await?;
@@ -58,7 +80,7 @@ where
     }
 
     // The fallback only checks when the bare name is registered, and it resolves no upstream auth, as LiteLLM's legacy path does not
-    pub(super) async fn legacy_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
+    async fn legacy_branch(&self, branch: BranchCall<'_>) -> ToolResult<Access> {
         let BranchCall {
             call,
             routed,
@@ -74,7 +96,11 @@ where
             };
             return self.local_response(request, call.wire_compat).await;
         }
-        let Some(server) = prefix_server(call, routed) else {
+        let Some(server) = call
+            .allowed_servers
+            .iter()
+            .find(|server| server.fields.name == routed.server_name)
+        else {
             return Err(ExecutionError::server_unavailable(name));
         };
         let arguments = self.local_arguments(call, routed, server).await?;
@@ -98,27 +124,6 @@ where
             .await
     }
 
-    pub(super) fn managed_request<'call>(
-        &self,
-        branch: BranchCall<'call>,
-    ) -> Result<ManagedCall<'call>, ExecutionError<Access>> {
-        let BranchCall {
-            call,
-            routed,
-            header,
-        } = branch;
-        let Some(server) = routed.mcp_server.as_ref() else {
-            return Err(ExecutionError::server_unavailable(&routed.name));
-        };
-        Ok(ManagedCall {
-            context: CallContext::from_call(call, header),
-            server_name: server_name(server, &routed.server_name),
-            name: &routed.original_tool_name,
-            arguments: call.arguments,
-            guardrail_context: call.guardrail_context,
-        })
-    }
-
     async fn local_response(&self, request: LocalCall<'_>, wire: WireCompat) -> ToolResult<Access> {
         match self.local.call(request).await {
             Ok(outcome) => Ok(ToolCallResult::Complete(complete_call_tool_result(
@@ -129,27 +134,40 @@ where
                 JsonValue::String(format!("Tool '{name}' not found")),
             )),
             Err(LocalToolError::UpstreamAuth(error)) => Err(ExecutionError::UpstreamAuth(error)),
-            Err(LocalToolError::Failed(message)) => {
-                Ok(ToolCallResult::Complete(local_error_result(&message)))
-            }
+            Err(LocalToolError::Failed(message)) => Ok(ToolCallResult::Complete(CallToolResult {
+                content: vec![ContentBlock::Text(TextContent {
+                    text: format!("Error: {message}"),
+                    extra: Object::new(),
+                })],
+                is_error: true,
+                structured_content: None,
+                meta: None,
+            })),
         }
     }
 }
 
-fn prefix_server<'call>(call: &'call Call<'_>, routed: &'call Routed) -> Option<&'call MCPServer> {
-    call.allowed_servers
-        .iter()
-        .find(|server| server.fields.name == routed.server_name)
-}
-
-fn required_server<Access>(routed: &Routed) -> Result<&MCPServer, ExecutionError<Access>>
+pub(super) fn managed_request<Access>(
+    branch: BranchCall<'_>,
+) -> Result<ManagedCall<'_>, ExecutionError<Access>>
 where
     Access: StdError + Send + Sync + 'static,
 {
-    match routed.mcp_server.as_ref() {
-        Some(server) => Ok(server),
-        None => Err(ExecutionError::server_unavailable(&routed.name)),
-    }
+    let BranchCall {
+        call,
+        routed,
+        header,
+    } = branch;
+    let Some(server) = routed.mcp_server.as_ref() else {
+        return Err(ExecutionError::server_unavailable(&routed.name));
+    };
+    Ok(ManagedCall {
+        context: CallContext::from_call(call, header),
+        server_name: server_name(server, &routed.server_name),
+        name: &routed.original_tool_name,
+        arguments: call.arguments,
+        guardrail_context: call.guardrail_context,
+    })
 }
 
 pub(super) fn managed_error<Access>(error: ManagedError) -> ExecutionError<Access>
@@ -157,19 +175,7 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     match error {
-        ManagedError::UpstreamAuth(error) => ExecutionError::UpstreamAuth(error),
+        ManagedError::UpstreamAuth(upstream) => ExecutionError::UpstreamAuth(upstream),
         ManagedError::Failed(message) => ExecutionError::internal("MCPError", message),
-    }
-}
-
-fn local_error_result(message: &str) -> CallToolResult {
-    CallToolResult {
-        content: vec![ContentBlock::Text(TextContent {
-            text: format!("Error: {message}"),
-            extra: Object::new(),
-        })],
-        is_error: true,
-        structured_content: None,
-        meta: None,
     }
 }

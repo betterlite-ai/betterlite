@@ -7,6 +7,7 @@ use thiserror::Error;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::ops_auth::byok::ByokError;
+use crate::mcp::ops_auth::subject::SubjectError;
 use crate::mcp::ops_execution::logging::LogError;
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
@@ -69,7 +70,26 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     pub fn from_precheck(error: PreCheckError<Access>) -> Self {
         match error {
             PreCheckError::Check(CheckError::Hooks(hook)) => Self::Guardrail(hook),
-            other => Self::PreCheck(other),
+            other @ PreCheckError::Check(_) | other @ PreCheckError::Access(_) => {
+                Self::PreCheck(other)
+            }
+        }
+    }
+
+    // The subject-token challenge keeps its HTTP exception and headers, as the hook raised it
+    #[must_use]
+    pub fn from_subject(error: SubjectError) -> Self {
+        match error {
+            SubjectError::Challenge(exception) => Self::from_http(McpHttpError {
+                status: exception.status_code,
+                detail: JsonValue::String(exception.detail.clone()),
+                headers: exception
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            }),
+            SubjectError::Auth(auth_error) => Self::internal("AuthError", auth_error.to_string()),
         }
     }
 
@@ -99,14 +119,24 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                 detail,
                 www_authenticate,
             } => {
-                let detail = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
+                let encoded = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
+                let message = detail_message(&encoded);
                 let headers = www_authenticate
                     .iter()
                     .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
                     .collect();
-                challenge(*status, detail, headers)
+                Self::Http {
+                    response: McpHttpError {
+                        status: *status,
+                        detail: encoded,
+                        headers,
+                    },
+                    message,
+                }
             }
-            ByokError::Store(error) => Self::internal("CredentialError", error.to_string()),
+            ByokError::Store(store_error) => {
+                Self::internal("CredentialError", store_error.to_string())
+            }
         }
     }
 
@@ -122,7 +152,22 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     pub fn http_response(&self) -> Option<McpHttpError> {
         match self {
             Self::Http { response, .. } => Some(response.clone()),
-            Self::UpstreamAuth(error) => Some(upstream_response(error)),
+            Self::UpstreamAuth(error) => Some(McpHttpError {
+                status: error.status_code,
+                detail: JsonValue::String(
+                    if error.status_code == 403 {
+                        "Forbidden"
+                    } else {
+                        "Unauthorized"
+                    }
+                    .to_owned(),
+                ),
+                headers: error
+                    .www_authenticate
+                    .iter()
+                    .map(|value| ("www-authenticate".to_owned(), value.clone()))
+                    .collect(),
+            }),
             Self::PreCheck(error) => precheck_response(error),
             Self::Internal { message, .. } => Some(McpHttpError {
                 status: INTERNAL_STATUS,
@@ -152,7 +197,11 @@ where
             | CheckError::HookData(_)
             | CheckError::Format(_)
             | CheckError::Record(_),
-        ) => Some(server_error(error)),
+        ) => Some(McpHttpError {
+            status: INTERNAL_STATUS,
+            detail: JsonValue::String(error.to_string()),
+            headers: Vec::new(),
+        }),
         PreCheckError::Access(access) => Some(McpHttpError {
             status: INTERNAL_STATUS,
             detail: JsonValue::String(access.to_string()),
@@ -161,56 +210,13 @@ where
     }
 }
 
-fn server_error<Access>(error: &PreCheckError<Access>) -> McpHttpError
-where
-    Access: StdError + Send + Sync + 'static,
-{
-    McpHttpError {
-        status: INTERNAL_STATUS,
-        detail: JsonValue::String(error.to_string()),
-        headers: Vec::new(),
-    }
-}
-
-fn upstream_response(error: &UpstreamAuthError) -> McpHttpError {
-    let detail = if error.status_code == 403 {
-        "Forbidden"
-    } else {
-        "Unauthorized"
-    };
-    McpHttpError {
-        status: error.status_code,
-        detail: JsonValue::String(detail.to_owned()),
-        headers: error
-            .www_authenticate
-            .iter()
-            .map(|value| ("www-authenticate".to_owned(), value.clone()))
-            .collect(),
-    }
-}
-
-fn challenge<Access>(
-    status: u16,
-    detail: JsonValue,
-    headers: Vec<(String, String)>,
-) -> ExecutionError<Access>
-where
-    Access: StdError + Send + Sync + 'static,
-{
-    let message = detail_message(&detail);
-    ExecutionError::Http {
-        response: McpHttpError {
-            status,
-            detail,
-            headers,
-        },
-        message,
-    }
-}
-
 fn detail_message(detail: &JsonValue) -> String {
     match detail {
         JsonValue::String(text) => text.clone(),
-        other => other.to_string(),
+        other @ JsonValue::Null
+        | other @ JsonValue::Bool(_)
+        | other @ JsonValue::Number(_)
+        | other @ JsonValue::Array(_)
+        | other @ JsonValue::Object(_) => other.to_string(),
     }
 }

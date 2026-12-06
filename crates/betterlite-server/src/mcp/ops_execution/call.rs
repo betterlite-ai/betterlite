@@ -1,8 +1,9 @@
 use std::error::Error as StdError;
 
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
+use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
@@ -11,12 +12,12 @@ use secrecy::SecretString;
 
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_auth::byok::CredentialRead;
-use crate::mcp::ops_execution::error::{ExecutionError, ToolResult, USER_NOT_ALLOWED};
+use crate::mcp::ops_execution::error::{ExecutionError, USER_NOT_ALLOWED};
 use crate::mcp::ops_execution::execute::Operations;
 use crate::mcp::ops_execution::guardrails::PostCallGuardrails;
 use crate::mcp::ops_execution::local::LocalTools;
 use crate::mcp::ops_execution::logging::{
-    LogError, ToolCallLog, fire_failure_logging, fire_mcp_tool_call_logging,
+    LogError, LogWindow, ToolCallLog, fire_failure_logging, fire_mcp_tool_call_logging,
 };
 use crate::mcp::ops_execution::managed::ManagedTools;
 use crate::mcp::ops_execution::route::Routing;
@@ -48,7 +49,7 @@ pub struct CallToolRequest<'call> {
 
 impl<'call> CallToolRequest<'call> {
     // LiteLLM's two checks before execute_mcp_tool: arguments are required and some server must be allowed
-    fn to_call<Access>(&self) -> Result<Call<'call>, ExecutionError<Access>>
+    pub(super) fn to_call<Access>(&self) -> Result<Call<'call>, ExecutionError<Access>>
     where
         Access: StdError + Send + Sync + 'static,
     {
@@ -85,8 +86,24 @@ impl<'call> CallToolRequest<'call> {
     }
 }
 
-impl<Route, Managed, Local, Post, Log, Warm, Store, Access>
-    Operations<'_, Route, Managed, Local, Post, Log, Warm, Store, Access>
+// LiteLLM's success and failure logging around one call_mcp_tool attempt
+#[async_trait]
+pub(super) trait CallDispatch<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
+    async fn logged_success(
+        &self,
+        request: &CallToolRequest<'_>,
+        result: CallToolResult,
+    ) -> Result<CallToolResult, ExecutionError<Access>>;
+
+    async fn fire_failure(&self, request: &CallToolRequest<'_>, error: &ExecutionError<Access>);
+}
+
+#[async_trait]
+impl<Route, Managed, Local, Post, Log, Warm, Store, Access> CallDispatch<Access>
+    for Operations<'_, Route, Managed, Local, Post, Log, Warm, Store, Access>
 where
     Route: Routing,
     Managed: ManagedTools,
@@ -97,30 +114,6 @@ where
     Store: CredentialRead,
     Access: StdError + Send + Sync + 'static,
 {
-    pub async fn call_mcp_tool(&self, request: CallToolRequest<'_>) -> ToolResult<Access> {
-        let call = match request.to_call() {
-            Ok(call) => call,
-            Err(error) => {
-                self.fire_failure(&request, &error).await;
-                return Err(error);
-            }
-        };
-        match self.execute_mcp_tool(call).await {
-            Ok(ToolCallResult::InputRequired(result)) => {
-                self.log.suppress_completed_success();
-                Ok(ToolCallResult::InputRequired(result))
-            }
-            Ok(ToolCallResult::Complete(result)) => {
-                let result = self.logged_success(&request, result).await?;
-                Ok(ToolCallResult::Complete(result))
-            }
-            Err(error) => {
-                self.fire_failure(&request, &error).await;
-                Err(error)
-            }
-        }
-    }
-
     async fn logged_success(
         &self,
         request: &CallToolRequest<'_>,
@@ -129,8 +122,10 @@ where
         fire_mcp_tool_call_logging(
             &self.log,
             result,
-            request.start_time,
-            Utc::now().fixed_offset(),
+            LogWindow {
+                start: request.start_time,
+                end: Utc::now().fixed_offset(),
+            },
             request.auth,
             request.request_data,
         )
@@ -153,8 +148,10 @@ where
         fire_failure_logging(
             &self.log,
             &failure,
-            request.start_time,
-            Utc::now().fixed_offset(),
+            LogWindow {
+                start: request.start_time,
+                end: Utc::now().fixed_offset(),
+            },
             request.auth,
             request.request_data,
         )

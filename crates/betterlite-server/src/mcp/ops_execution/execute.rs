@@ -1,14 +1,16 @@
 use std::error::Error as StdError;
 
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::server_record::MCPServer;
 use secrecy::SecretString;
 
 use crate::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use crate::mcp::ops_auth::byok::{ByokChecks, CredentialRead, Lookup};
-use crate::mcp::ops_auth::subject::{SubjectError, SubjectScope, challenge_missing_subject};
-use crate::mcp::ops_execution::branches::{BranchCall, managed_error};
+use crate::mcp::ops_auth::subject::{SubjectScope, challenge_missing_subject};
+use crate::mcp::ops_execution::branches::{
+    BranchCall, BranchDispatch as _, managed_error, managed_request,
+};
+use crate::mcp::ops_execution::call::{CallDispatch as _, CallToolRequest};
 use crate::mcp::ops_execution::error::{ExecutionError, ToolResult};
 use crate::mcp::ops_execution::guardrails::PostCallGuardrails;
 use crate::mcp::ops_execution::helpers::{byok_challenge, header_input, resolve_for_call, user_id};
@@ -23,7 +25,6 @@ use crate::mcp::ops_execution::warm_up::ToolWarmUp;
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
 use crate::mcp::tool_precheck::hooks::McpGuardrailHooks;
 use crate::mcp::tool_precheck::records::RequestLogger;
-use crate::mcp::transport_checks::McpHttpError;
 
 pub struct Operations<'deps, Route, Managed, Local, Post, Log, Warm, Store, Access> {
     pub routing: Route,
@@ -54,10 +55,45 @@ where
     pub async fn execute_mcp_tool(&self, call: Call<'_>) -> ToolResult<Access> {
         let routed = resolve_for_call(&self.routing, &call).map_err(ExecutionError::from_http)?;
         self.preflight(&call, &routed).await?;
-        let mut metadata = self.metadata(&call, &routed);
+        let mut metadata = standard_logging_call(
+            &self.routing,
+            &routed.original_tool_name,
+            call.arguments,
+            &routed.server_name,
+            mcp_session_id_from_headers(call.raw_headers),
+        );
+        self.log
+            .set_tool_metadata(&metadata, &format!("MCP: {}", routed.name));
         let header = self.prepare_server(&call, &routed, &mut metadata).await?;
         let response = self.dispatch(&call, &routed, header).await?;
-        self.finish(&call, response).await
+        match response {
+            ToolCallResult::InputRequired(result) => Ok(ToolCallResult::InputRequired(result)),
+            ToolCallResult::Complete(result) => self.guarded(&call, result).await,
+        }
+    }
+
+    pub async fn call_mcp_tool(&self, request: CallToolRequest<'_>) -> ToolResult<Access> {
+        let call = match request.to_call() {
+            Ok(call) => call,
+            Err(error) => {
+                self.fire_failure(&request, &error).await;
+                return Err(error);
+            }
+        };
+        match self.execute_mcp_tool(call).await {
+            Ok(ToolCallResult::InputRequired(result)) => {
+                self.log.suppress_completed_success();
+                Ok(ToolCallResult::InputRequired(result))
+            }
+            Ok(ToolCallResult::Complete(result)) => {
+                let logged = self.logged_success(&request, result).await?;
+                Ok(ToolCallResult::Complete(logged))
+            }
+            Err(error) => {
+                self.fire_failure(&request, &error).await;
+                Err(error)
+            }
+        }
     }
 
     async fn preflight(
@@ -76,18 +112,7 @@ where
             },
             &headers,
         )
-        .map_err(|error| match error {
-            SubjectError::Challenge(exception) => ExecutionError::from_http(McpHttpError {
-                status: exception.status_code,
-                detail: JsonValue::String(exception.detail.clone()),
-                headers: exception
-                    .headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            }),
-            SubjectError::Auth(error) => ExecutionError::internal("AuthError", error.to_string()),
-        })?;
+        .map_err(ExecutionError::from_subject)?;
         if let Some(server) = routed.first_call_target.as_ref()
             && needs_warm_up(
                 &self.routing,
@@ -106,19 +131,6 @@ where
                 .await;
         }
         Ok(())
-    }
-
-    fn metadata(&self, call: &Call<'_>, routed: &Routed) -> StandardLoggingMcpToolCall {
-        let metadata = standard_logging_call(
-            &self.routing,
-            &routed.original_tool_name,
-            call.arguments,
-            &routed.server_name,
-            mcp_session_id_from_headers(call.raw_headers),
-        );
-        self.log
-            .set_tool_metadata(&metadata, &format!("MCP: {}", routed.name));
-        metadata
     }
 
     async fn prepare_server(
@@ -151,7 +163,7 @@ where
             return self.local_branch(branch).await;
         }
         if routed.mcp_server.is_some() {
-            let request = self.managed_request(branch)?;
+            let request = managed_request(branch)?;
             return self.managed.call(request).await.map_err(managed_error);
         }
         self.legacy_branch(branch).await
@@ -180,13 +192,6 @@ where
                 Err(byok_challenge(&self.byok, server))
             }
             Err(error) => Err(ExecutionError::from_byok(&error)),
-        }
-    }
-
-    async fn finish(&self, call: &Call<'_>, response: ToolCallResult) -> ToolResult<Access> {
-        match response {
-            ToolCallResult::InputRequired(result) => Ok(ToolCallResult::InputRequired(result)),
-            ToolCallResult::Complete(result) => self.guarded(call, result).await,
         }
     }
 
