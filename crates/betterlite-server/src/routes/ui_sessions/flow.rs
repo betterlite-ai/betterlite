@@ -43,13 +43,17 @@ fn logout_response(message: &'static str) -> Response {
     response
 }
 
-enum SessionCall {
+pub(super) enum SessionCall {
     Change(ChangePasswordRequest),
     Logout,
 }
 
 // Both endpoints share the caller gate and the answer envelope; only the management call and its success body differ.
-async fn invoke(state: &UiSessionState, context: &AuthContext, call: SessionCall) -> Response {
+pub(super) async fn invoke(
+    state: &UiSessionState,
+    context: &AuthContext,
+    call: SessionCall,
+) -> Response {
     let absent = match &call {
         SessionCall::Change(_) => UiSessionError::NotPasswordSession,
         SessionCall::Logout => UiSessionError::NotUiSession,
@@ -83,12 +87,4 @@ pub(crate) async fn change_password(
         Err(decode_error) => return error::response(decode_error),
     };
     invoke(&state, &context, SessionCall::Change(request)).await
-}
-
-// POST /session/logout: no body or key selector, so the token comes only from the authenticated caller.
-pub(crate) async fn logout(
-    State(state): State<Arc<UiSessionState>>,
-    Extension(context): Extension<AuthContext>,
-) -> Response {
-    invoke(&state, &context, SessionCall::Logout).await
 }

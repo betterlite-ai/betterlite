@@ -32,7 +32,7 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::error;
-use super::flow::{change_password, logout};
+use super::flow::{SessionCall, change_password, invoke};
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
@@ -162,7 +162,8 @@ async fn body_text(response: axum::response::Response) -> String {
 #[tokio::test]
 async fn logout_cookie_defaults() {
     let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
-    let response = logout(State(Arc::new(state())), Extension(context(&caller))).await;
+    let sessions = state();
+    let response = invoke(&sessions, &context(&caller), SessionCall::Logout).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response
@@ -182,7 +183,8 @@ async fn logout_revoked_bearer_auth_failure() {
     let caller = caller("litellm-dashboard", Some("u1"), Some("hashed-token"));
     let mut context = context(&caller);
     context.principal.source_key = SourceKey(None);
-    let response = logout(State(Arc::new(state())), Extension(context)).await;
+    let sessions = state();
+    let response = invoke(&sessions, &context, SessionCall::Logout).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(response.headers().get(SET_COOKIE).is_none());
     assert_eq!(

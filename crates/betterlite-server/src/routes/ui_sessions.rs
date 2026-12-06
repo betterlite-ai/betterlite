@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::routing::post;
 
-use self::flow::{change_password, logout};
+use self::flow::{SessionCall, change_password, invoke};
 use self::state::UiSessionState;
+use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
 mod error;
@@ -22,7 +23,16 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let sessions = UiSessionState::from_server(state);
     Router::new()
         .route(PASSWORD_CHANGE_PATH, post(change_password))
-        .route(SESSION_LOGOUT_PATH, post(logout))
+        // POST /session/logout: no body or key selector, so the token comes only from the authenticated caller.
+        .route(
+            SESSION_LOGOUT_PATH,
+            post(
+                |State(state): State<Arc<UiSessionState>>,
+                 Extension(context): Extension<AuthContext>| async move {
+                    invoke(&state, &context, SessionCall::Logout).await
+                },
+            ),
+        )
         // the owned decoder enforces the 1 MiB request bound, so axum's 2 MB extractor default would answer first
         .layer(DefaultBodyLimit::disable())
         .with_state(Arc::new(sessions))
