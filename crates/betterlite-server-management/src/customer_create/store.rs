@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_end_users::rows::END_USER_ONE_SQL;
+use betterlite_db::auxiliary_repository::bindings::EndUserTable as SharedEndUserTable;
 use betterlite_db::auxiliary_repository::repository::{
     PrismaClient, PrismaTableRepository, TableBinding, TableError,
 };
@@ -22,12 +23,12 @@ use super::rows::{CustomerResponse, blocked_row};
 use crate::object_permissions::error::ObjectPermissionError;
 use crate::object_permissions::update::set_object_permission;
 
-// The LiteLLM_EndUserTable binding: same columns and defaults as B720's row model.
+// The LiteLLM_EndUserTable binding: the shared table list owns its names, and only the key columns are local.
 pub struct EndUserBinding;
 
 impl TableBinding for EndUserBinding {
-    const NAME: &'static str = "litellm_endusertable";
-    const TABLE: &'static str = "LiteLLM_EndUserTable";
+    const NAME: &'static str = <SharedEndUserTable as TableBinding>::NAME;
+    const TABLE: &'static str = <SharedEndUserTable as TableBinding>::TABLE;
 }
 
 impl ResourceBinding for EndUserBinding {
@@ -147,11 +148,11 @@ async fn include_row(store: &PostgresStore, user_id: &str) -> Result<String, Sto
         .session()
         .await
         .map_err(|source| StoreError::Table(TableError::Database(source)))?;
-    let row = client
+    let fetched = client
         .query_opt(END_USER_ONE_SQL, &[&user_id])
         .await
         .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
-    let Some(row) = row else {
+    let Some(row) = fetched else {
         return Err(StoreError::MissingRow);
     };
     row.try_get(0)
