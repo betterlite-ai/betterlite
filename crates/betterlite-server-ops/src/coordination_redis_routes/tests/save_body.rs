@@ -104,6 +104,17 @@ async fn body_validation_runs_before_the_proxy_admin_check() {
     assert_eq!(issue(&answer)["type"], "missing");
 }
 
+// FastAPI validates the request model before the handler's proxy-admin check on this route too.
+#[tokio::test]
+async fn the_connection_test_validates_the_body_before_the_proxy_admin_check() {
+    let harness = Harness::start(HarnessParts::default());
+    let body = json!({});
+    let (status, answer) = test(&harness, viewer(), Some(&body)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(issue(&answer)["type"], "missing");
+    assert_eq!(harness.probe_builds(), 0);
+}
+
 #[tokio::test]
 async fn the_save_path_reads_the_same_decoder() {
     let harness = Harness::start(HarnessParts::default());

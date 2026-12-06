@@ -7,6 +7,7 @@ use super::support::{
     Harness, HarnessParts, SETTINGS_PATH, TEST_PATH, admin, get, post, principal, save_body,
     send_anonymous, test, viewer,
 };
+use crate::coordination_redis_routes::settings::SettingsFailure;
 
 fn settings() -> JsonValue {
     json!({"host": "redis-a"})
@@ -21,6 +22,34 @@ async fn viewers_read_settings_but_cannot_write_them() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "coordination_redis");
 
+    let (status, body) = post(&harness, viewer(), Some(&save_body(settings())), &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["detail"]["error"],
+        "Only proxy admins can manage coordination Redis settings"
+    );
+}
+
+// The admin-view check runs before the settings read, so a team admin never reads the row.
+#[tokio::test]
+async fn a_caller_without_admin_view_cannot_read_settings() {
+    let mut parts = HarnessParts::default();
+    parts.settings.current = Err(SettingsFailure::Database("settings were read".to_owned()));
+    let harness = Harness::start(parts);
+    let (status, body) = get(&harness, principal(Role::TeamAdmin)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["detail"]["error"],
+        "Only proxy admins can manage coordination Redis settings"
+    );
+}
+
+// LiteLLM enforces the proxy admin before its database guard, so a viewer with no database gets 403.
+#[tokio::test]
+async fn a_viewer_gets_403_before_the_database_guard() {
+    let mut parts = HarnessParts::default();
+    parts.database = None;
+    let harness = Harness::start(parts);
     let (status, body) = post(&harness, viewer(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
