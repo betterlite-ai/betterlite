@@ -87,7 +87,7 @@ class FakeProxyConfig(ProxyConfigSource):
         self, new_config: Mapping[str, JsonValue], *, include_env_vars: bool = False
     ) -> None:
         del include_env_vars
-        self.saved = JSON.validate_python(dict(new_config))
+        self.saved = JSON.validate_python(new_config)
 
 
 class AuditRecorder:
@@ -139,60 +139,62 @@ def decode_answer(body: str) -> Answer:
     return empty_answer(200, {"ip": model.ip})
 
 
-def routes_answer() -> Answer:
-    views: list[RouteView] = []
+def route_views(routes: list[BaseRoute]) -> list[RouteView]:
     # the module router is the route table; app.routes holds only lazy included entries
-    for route in proxy_setting_endpoints.router.routes:
-        match route:
-            case APIRoute():
-                if route.path not in ALLOWED_IP_PATHS:
-                    continue
-                methods = route.methods
-                if methods is None:
-                    continue
-                ordered = sorted(methods)
-                if len(ordered) != 1:
-                    continue
-                views.append(
-                    {
-                        "path": route.path,
-                        "method": ordered[0],
-                        "tags": [str(tag) for tag in route.tags],
-                        "documented": route.include_in_schema,
-                        "authenticated": len(route.dependant.dependencies) > 0,
-                    }
-                )
-            case BaseRoute():
-                continue
-    return {
-        "status": 200,
-        "body": None,
-        "runtime": None,
-        "saved": None,
-        "audit": [],
-        "routes": views,
-    }
+    views: list[RouteView] = []
+    for route in routes:
+        view = route_view(route)
+        if view is not None:
+            views.append(view)
+    return views
+
+
+def route_view(route: BaseRoute) -> RouteView | None:
+    match route:
+        case APIRoute():  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L585
+            if route.path not in ALLOWED_IP_PATHS:
+                return None
+            methods = route.methods
+            if methods is None:
+                return None
+            ordered = sorted(methods)
+            if len(ordered) != 1:
+                return None
+            return {
+                "path": route.path,
+                "method": ordered[0],
+                "tags": [str(tag) for tag in route.tags],
+                "documented": route.include_in_schema,
+                "authenticated": len(route.dependant.dependencies) > 0,
+            }
+        case BaseRoute():
+            return None
+
+
+def routes_answer() -> Answer:
+    answer = empty_answer(200, None)
+    answer["routes"] = route_views(proxy_setting_endpoints.router.routes)
+    return answer
 
 
 async def invoke_endpoint(input_value: Input) -> tuple[int, JsonValue]:
     user = UserAPIKeyAuth(user_id=input_value["user_id"])
     try:
         if input_value["operation"] == "get":
-            result = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())
+            result = JSON.validate_python(await proxy_setting_endpoints.get_allowed_ips())  # type: ignore[misc, no-untyped-call]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L591
         else:
             model = proxy_setting_endpoints.IPAddress.model_validate_json(
                 input_value["body"].encode()
             )
             if input_value["operation"] == "add":
                 result = JSON.validate_python(
-                    await proxy_setting_endpoints.add_allowed_ip(model, user)
+                    await proxy_setting_endpoints.add_allowed_ip(model, user)  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L618
                 )
             else:
                 result = JSON.validate_python(
-                    await proxy_setting_endpoints.delete_allowed_ip(model, user)
+                    await proxy_setting_endpoints.delete_allowed_ip(model, user)  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L680
                 )
-    except HTTPException as error:
-        # LiteLLM answers through FastAPI's http_exception_handler, which wraps the detail
+    except HTTPException as error:  # type: ignore[misc]  # noqa: E501  # LiteLLM answers through FastAPI's http_exception_handler, which wraps the detail  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L692
         return error.status_code, {"detail": JSON.validate_json(json.dumps(error.detail))}
     # the handler schedules create_config_audit_log as a task; one ready step lets it record
     await asyncio.sleep(0)
