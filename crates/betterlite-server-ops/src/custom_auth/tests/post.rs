@@ -1,43 +1,18 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
 
-use async_trait::async_trait;
-use betterlite_auth::auth_end_users::object::EndUserRequest;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::auth_key_validation::ports::{
-    EndUserModelBudgetLimiter, KeyAccessEnforcer, KeyBudgetFallback, ProjectSnapshot,
-    ProjectSource, RequestModels, ZeroCostProbe,
-};
-use betterlite_auth::auth_model_budgets::limits::UserModelBudgetLimiter;
-use betterlite_auth::auth_request_models::RequestedModels;
-use betterlite_auth::key_context::end_user::{EndUserSource, EnrichmentError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::BudgetExceededDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
-use rust_decimal::Decimal;
 
-use super::{CHAT_ROUTE, now, record, seen, shared, wire};
-use crate::custom_auth::post::{
-    EndUserBudgetCheck, PostChecks, PostPorts, UserModelBudgetLookup, run_post_custom_checks,
-};
+use super::rig::{LookupFault, Rig, exceeded_details};
+use super::{CHAT_ROUTE, now, seen, wire};
+use crate::custom_auth::post::{PostChecks, run_post_custom_checks};
 use crate::custom_auth::token::PostToken;
-
-fn exceeded_details(status_code: u16) -> BudgetExceededDetails {
-    BudgetExceededDetails {
-        current_cost: Decimal::new(5, 0),
-        max_budget: Decimal::new(4, 0),
-        message: Some("budget reached".to_owned()),
-        provider: String::new(),
-        entity_type: None,
-        entity_id: None,
-        status_code,
-    }
-}
 
 fn budget_failure(status_code: u16) -> AuthFailure {
     AuthFailure::BudgetExceeded {
@@ -89,293 +64,6 @@ fn model_budget(entries: &[(&str, i64)]) -> BTreeMap<String, JsonData> {
         .collect()
 }
 
-struct Rig {
-    log: super::SharedLog,
-    end_users: ScriptedEndUsers,
-    end_user_budget: ScriptedEndUserBudget,
-    access: ScriptedAccess,
-    models: ScriptedModels,
-    zero: ScriptedZeroCost,
-    key_budget: ScriptedKeyBudget,
-    user_budget: ScriptedUserBudget,
-    user_model: ScriptedUserModelBudget,
-    end_user_model: ScriptedEndUserModelBudget,
-    projects: ScriptedProjects,
-}
-
-impl Rig {
-    fn new() -> Self {
-        let log = shared();
-        Self {
-            end_users: ScriptedEndUsers {
-                log: Arc::clone(&log),
-                row: None,
-                fault: None,
-            },
-            end_user_budget: ScriptedEndUserBudget {
-                log: Arc::clone(&log),
-                failure: None,
-            },
-            access: ScriptedAccess {
-                log: Arc::clone(&log),
-                failure: None,
-            },
-            models: ScriptedModels {
-                log: Arc::clone(&log),
-                replies: Mutex::new(VecDeque::new()),
-            },
-            zero: ScriptedZeroCost {
-                log: Arc::clone(&log),
-                zero: false,
-            },
-            key_budget: ScriptedKeyBudget {
-                log: Arc::clone(&log),
-                failure: None,
-            },
-            user_budget: ScriptedUserBudget {
-                log: Arc::clone(&log),
-                answer: None,
-            },
-            user_model: ScriptedUserModelBudget {
-                log: Arc::clone(&log),
-                failure: None,
-            },
-            end_user_model: ScriptedEndUserModelBudget {
-                log: Arc::clone(&log),
-                failure: None,
-            },
-            projects: ScriptedProjects {
-                log: Arc::clone(&log),
-                row: None,
-            },
-            log,
-        }
-    }
-
-    fn ports(&self) -> PostPorts<'_> {
-        PostPorts {
-            end_users: &self.end_users,
-            end_user_budget: &self.end_user_budget,
-            access: &self.access,
-            models: &self.models,
-            zero_cost: &self.zero,
-            key_budget: &self.key_budget,
-            user_budget: &self.user_budget,
-            user_model_budget: &self.user_model,
-            end_user_model_budget: &self.end_user_model,
-            projects: &self.projects,
-        }
-    }
-
-    fn reply(&self, model: Option<&str>) {
-        self.models
-            .replies
-            .lock()
-            .unwrap()
-            .push_back(model.map(|name| RequestedModels::One(name.to_owned())));
-    }
-}
-
-enum LookupFault {
-    Budget,
-    Other,
-}
-
-struct ScriptedEndUsers {
-    log: super::SharedLog,
-    row: Option<LiteLLMEndUserTable>,
-    fault: Option<LookupFault>,
-}
-
-#[async_trait]
-impl EndUserSource for ScriptedEndUsers {
-    async fn end_user_object(
-        &self,
-        request: &EndUserRequest<'_>,
-    ) -> Result<Option<LiteLLMEndUserTable>, EnrichmentError> {
-        record(
-            &self.log,
-            format!("end_user:{}", request.end_user_id.unwrap_or("none")),
-        );
-        match self.fault {
-            Some(LookupFault::Budget) => Err(EnrichmentError::BudgetExceeded {
-                details: Box::new(exceeded_details(422)),
-            }),
-            Some(LookupFault::Other) => Err(EnrichmentError::Other {
-                message: "lookup failed".to_owned(),
-            }),
-            None => Ok(self.row.clone()),
-        }
-    }
-
-    async fn default_budget(
-        &self,
-        _key_end_user_budget_id: Option<&str>,
-    ) -> Result<Option<LiteLLMBudgetTable>, EnrichmentError> {
-        record(&self.log, "default_budget".to_owned());
-        Ok(None)
-    }
-}
-
-struct ScriptedEndUserBudget {
-    log: super::SharedLog,
-    failure: Option<AuthFailure>,
-}
-
-#[async_trait]
-impl EndUserBudgetCheck for ScriptedEndUserBudget {
-    async fn check(&self, end_user: &LiteLLMEndUserTable, route: &str) -> Result<(), AuthFailure> {
-        record(
-            &self.log,
-            format!("end_user_budget:{}:{route}", end_user.user_id),
-        );
-        self.failure.clone().map_or(Ok(()), Err)
-    }
-}
-
-struct ScriptedAccess {
-    log: super::SharedLog,
-    failure: Option<AuthFailure>,
-}
-
-#[async_trait]
-impl KeyAccessEnforcer for ScriptedAccess {
-    async fn enforce(
-        &self,
-        _token: &UserAPIKeyAuth,
-        _request_data: &mut JsonObject,
-        route: &str,
-    ) -> Result<(), AuthFailure> {
-        record(&self.log, format!("access:{route}"));
-        self.failure.clone().map_or(Ok(()), Err)
-    }
-}
-
-struct ScriptedModels {
-    log: super::SharedLog,
-    replies: Mutex<VecDeque<Option<RequestedModels>>>,
-}
-
-impl RequestModels for ScriptedModels {
-    fn model(
-        &self,
-        _request_data: &JsonObject,
-        _route: &str,
-        _team_id: Option<&str>,
-    ) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
-        record(&self.log, "model".to_owned());
-        Ok(self.replies.lock().unwrap().pop_front().flatten())
-    }
-}
-
-struct ScriptedZeroCost {
-    log: super::SharedLog,
-    zero: bool,
-}
-
-impl ZeroCostProbe for ScriptedZeroCost {
-    fn is_zero(&self, _model: &RequestedModels) -> bool {
-        record(&self.log, "zero_cost".to_owned());
-        self.zero
-    }
-}
-
-struct ScriptedKeyBudget {
-    log: super::SharedLog,
-    failure: Option<AuthFailure>,
-}
-
-#[async_trait]
-impl KeyBudgetFallback for ScriptedKeyBudget {
-    async fn check(
-        &self,
-        _token: &UserAPIKeyAuth,
-        model: &str,
-        _request_data: &mut JsonObject,
-        _route: &str,
-    ) -> Result<(), AuthFailure> {
-        record(&self.log, format!("key_budget:{model}"));
-        if let Some(error) = &self.failure {
-            return Err(error.clone());
-        }
-        Ok(())
-    }
-}
-
-struct ScriptedUserBudget {
-    log: super::SharedLog,
-    answer: Option<BTreeMap<String, JsonData>>,
-}
-
-#[async_trait]
-impl UserModelBudgetLookup for ScriptedUserBudget {
-    async fn read(&self, user_id: Option<&str>) -> Option<BTreeMap<String, JsonData>> {
-        record(
-            &self.log,
-            format!("user_budget:{}", user_id.unwrap_or("none")),
-        );
-        self.answer.clone()
-    }
-}
-
-struct ScriptedUserModelBudget {
-    log: super::SharedLog,
-    failure: Option<ErrorClass>,
-}
-
-#[async_trait]
-impl UserModelBudgetLimiter for ScriptedUserModelBudget {
-    async fn is_user_within_model_budget(
-        &self,
-        user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        record(&self.log, format!("user_model:{user_id}:{model}"));
-        match &self.failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(true),
-        }
-    }
-}
-
-struct ScriptedEndUserModelBudget {
-    log: super::SharedLog,
-    failure: Option<ErrorClass>,
-}
-
-#[async_trait]
-impl EndUserModelBudgetLimiter for ScriptedEndUserModelBudget {
-    async fn is_end_user_within_model_budget(
-        &self,
-        end_user_id: &str,
-        budget_map: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        record(&self.log, format!("end_user_model:{end_user_id}:{model}"));
-        let Some(_limit) = budget_map.get(model) else {
-            return Ok(false);
-        };
-        self.failure.clone().map_or(Ok(true), Err)
-    }
-}
-
-struct ScriptedProjects {
-    log: super::SharedLog,
-    row: Option<(Option<Payload>, Option<String>)>,
-}
-
-#[async_trait]
-impl ProjectSource for ScriptedProjects {
-    async fn get(&self, project_id: &str) -> Result<Option<ProjectSnapshot>, AuthFailure> {
-        record(&self.log, format!("project:{project_id}"));
-        Ok(self
-            .row
-            .clone()
-            .map(|(metadata, alias)| ProjectSnapshot { metadata, alias }))
-    }
-}
-
 #[rstest]
 #[case::no_post_no_common(false, false)]
 #[case::no_post_common(false, true)]
@@ -390,13 +78,13 @@ async fn post_and_common_flags_four_combinations(
     let mut data = JsonObject::new();
     let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
     let outcome = if post_enabled {
-        run_post_custom_checks(
+        Box::pin(run_post_custom_checks(
             token,
             &mut data,
             CHAT_ROUTE,
             &checks(run_common_checks),
             &rig.ports(),
-        )
+        ))
         .await
     } else {
         Ok(token)
@@ -423,13 +111,13 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","expires":"2020-01-01T00:00:00+00:00"}"#,
     );
-    let failure = run_post_custom_checks(
+    let failure = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap_err();
     let exception = wire(&failure);
@@ -442,17 +130,20 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
             "end_user_budget:eu-1:/v1/chat/completions".to_owned()
         ]
     );
+}
 
+#[tokio::test]
+async fn end_user_lookup_faults_map_to_budget_errors() {
     let mut budget_lookup = Rig::new();
     budget_lookup.end_users.fault = Some(LookupFault::Budget);
-    let token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
-    let failure = run_post_custom_checks(
-        token,
+    let budget_token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
+    let failure = Box::pin(run_post_custom_checks(
+        budget_token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &budget_lookup.ports(),
-    )
+    ))
     .await
     .unwrap_err();
     let exception = wire(&failure);
@@ -462,14 +153,14 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
     let mut other_lookup = Rig::new();
     other_lookup.end_users.fault = Some(LookupFault::Other);
     other_lookup.reply(Some("gpt-4"));
-    let token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
-    run_post_custom_checks(
-        token,
+    let other_token = principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1"}"#);
+    Box::pin(run_post_custom_checks(
+        other_token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &other_lookup.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -483,13 +174,13 @@ async fn end_user_hard_before_expiry_even_zero_cost() {
 async fn common_flag_controls_access_only() {
     let common = Rig::new();
     let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(true),
         &common.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -505,14 +196,14 @@ async fn common_flag_controls_access_only() {
         status_code: 403,
         invalid_virtual_key: false,
     });
-    let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
-    run_post_custom_checks(
-        token,
+    let without_token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
+    Box::pin(run_post_custom_checks(
+        without_token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &without.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -520,7 +211,10 @@ async fn common_flag_controls_access_only() {
             .iter()
             .any(|entry| entry.starts_with("access:"))
     );
+}
 
+#[tokio::test]
+async fn access_failure_with_common_checks_is_a_403() {
     let mut failing = Rig::new();
     failing.access.failure = Some(AuthFailure::Http {
         detail: "model not allowed".to_owned(),
@@ -529,13 +223,13 @@ async fn common_flag_controls_access_only() {
         invalid_virtual_key: false,
     });
     let token = principal(r#"{"api_key":"sk-test-key-1234567890","user_id":"u1"}"#);
-    let failure = run_post_custom_checks(
+    let failure = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(true),
         &failing.ports(),
-    )
+    ))
     .await
     .unwrap_err();
     let exception = wire(&failure);
@@ -550,13 +244,13 @@ async fn key_model_budget_without_database() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     let logs = seen(&rig.log);
@@ -568,14 +262,14 @@ async fn key_model_budget_without_database() {
     // construct hashes an api_key into the token field, so only a token with neither stays null
     let without_token = Rig::new();
     without_token.reply(Some("gpt-4"));
-    let token = principal(r#"{"user_id":"u1","model_max_budget":{"gpt-4":5.0}}"#);
-    run_post_custom_checks(
-        token,
+    let tokenless = principal(r#"{"user_id":"u1","model_max_budget":{"gpt-4":5.0}}"#);
+    Box::pin(run_post_custom_checks(
+        tokenless,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &without_token.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -594,13 +288,13 @@ async fn fallback_recomputed_for_later_checks() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","model_max_budget":{"cheap":5.0}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -625,13 +319,13 @@ async fn free_model_still_attaches_user_budget() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","user_model_max_budget":{"free-model":1}}"#,
     );
-    let checked = run_post_custom_checks(
+    let checked = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     let logs = seen(&rig.log);
@@ -659,13 +353,13 @@ async fn failed_user_lookup_overwrites_custom_budget_null() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","user_model_max_budget":{"gpt-4":5}}"#,
     );
-    let checked = run_post_custom_checks(
+    let checked = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(seen(&rig.log).iter().any(|entry| entry == "user_budget:u1"));
@@ -683,13 +377,13 @@ async fn user_then_end_user_model_checks() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -703,7 +397,10 @@ async fn user_then_end_user_model_checks() {
             "end_user_model:eu-1:gpt-4".to_owned(),
         ]
     );
+}
 
+#[tokio::test]
+async fn budget_limiter_failure_keeps_its_type() {
     let mut failing = Rig::new();
     failing.reply(Some("gpt-4"));
     failing.end_user_model.failure =
@@ -711,13 +408,13 @@ async fn user_then_end_user_model_checks() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
     );
-    let failure = run_post_custom_checks(
+    let failure = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &failing.ports(),
-    )
+    ))
     .await
     .unwrap_err();
     let exception = wire(&failure);
@@ -726,18 +423,50 @@ async fn user_then_end_user_model_checks() {
 }
 
 #[tokio::test]
+async fn other_limiter_failure_is_a_401() {
+    let mut failing = Rig::new();
+    failing.reply(Some("gpt-4"));
+    failing.end_user_model.failure = Some(ErrorClass::Unclassified(Box::new(ErrorContext {
+        message: "limiter failed".to_owned(),
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    })));
+    let token = principal(
+        r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","end_user_id":"eu-1","token":"sk-token-value","end_user_model_max_budget":{"gpt-4":3}}"#,
+    );
+    let failure = Box::pin(run_post_custom_checks(
+        token,
+        &mut JsonObject::new(),
+        CHAT_ROUTE,
+        &checks(false),
+        &failing.ports(),
+    ))
+    .await
+    .unwrap_err();
+    let exception = wire(&failure);
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.message, "Authentication Error, limiter failed");
+}
+
+#[tokio::test]
 async fn project_metadata_refresh_missing_row_unchanged() {
     let rig = Rig::new();
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","project_id":"p1","project_metadata":{"who":"keep"},"project_alias":"old"}"#,
     );
-    let checked = run_post_custom_checks(
+    let checked = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert!(seen(&rig.log).iter().any(|entry| entry == "project:p1"));
@@ -748,7 +477,10 @@ async fn project_metadata_refresh_missing_row_unchanged() {
         Some(&JsonData::String("keep".to_owned()))
     );
     assert_eq!(rebuilt.view.project_alias.as_deref(), Some("old"));
+}
 
+#[tokio::test]
+async fn project_metadata_found_row_replaces_token() {
     let mut found = Rig::new();
     found.projects.row = Some((
         Some(Payload(BTreeMap::from([(
@@ -760,13 +492,13 @@ async fn project_metadata_refresh_missing_row_unchanged() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","project_id":"p1","project_metadata":{"who":"keep"},"project_alias":"old"}"#,
     );
-    let checked = run_post_custom_checks(
+    let checked = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &found.ports(),
-    )
+    ))
     .await
     .unwrap();
     let rebuilt = PostToken::new(&checked).unwrap();
@@ -785,13 +517,13 @@ async fn no_common_gate_or_reservation_here() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -813,13 +545,13 @@ async fn expired_token_rejected_with_hashed_key_param() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","user_id":"u1","expires":"2020-01-01T00:00:00+00:00"}"#,
     );
-    let failure = run_post_custom_checks(
+    let failure = Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap_err();
     let exception = wire(&failure);
@@ -836,13 +568,13 @@ async fn zero_cost_skips_both_model_budgets() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","token":"sk-token-value","model_max_budget":{"gpt-4":5.0},"end_user_model_max_budget":{"gpt-4":3}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     let logs = seen(&rig.log);
@@ -866,13 +598,13 @@ async fn empty_end_user_budget_map_skips_end_user_model_check() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","end_user_model_max_budget":{}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     let logs = seen(&rig.log);
@@ -894,13 +626,13 @@ async fn empty_models_skip_key_budget() {
     let token = principal(
         r#"{"api_key":"sk-test-key-1234567890","token":"sk-token-value","model_max_budget":{"gpt-4":5.0}}"#,
     );
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(false),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     // an empty model list must not enforce, and its recompute must not ask for the model again
@@ -920,13 +652,13 @@ async fn no_router_never_probes_zero_cost() {
     );
     let mut settings = checks(false);
     settings.has_router = false;
-    run_post_custom_checks(
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &settings,
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -946,14 +678,14 @@ async fn common_checks_skip_immediate_end_user_budget() {
     rig.end_users.row = Some(end_user_row());
     rig.end_user_budget.failure = Some(budget_failure(422));
     let token =
-        token(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","user_id":"u1"}"#);
-    run_post_custom_checks(
+        principal(r#"{"api_key":"sk-test-key-1234567890","end_user_id":"eu-1","user_id":"u1"}"#);
+    Box::pin(run_post_custom_checks(
         token,
         &mut JsonObject::new(),
         CHAT_ROUTE,
         &checks(true),
         &rig.ports(),
-    )
+    ))
     .await
     .unwrap();
     let logs = seen(&rig.log);
