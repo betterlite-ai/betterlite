@@ -2,6 +2,7 @@ use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 
 use crate::ui_settings_routes::patch::{PatchCaller, patch_response};
+use crate::ui_settings_routes::ports::UiSettingsConfig as _;
 use crate::ui_settings_routes::state::UiSettingsRoutesState;
 
 use super::support::{Harness, json, response_parts, settings, shared_config};

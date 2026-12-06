@@ -124,7 +124,7 @@ pub fn validation_issue(error: &UiSettingsError) -> ValidationIssue {
 // Python's json.JSONDecodeError.pos, which serde reports as a line and a column.
 fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
     let column = error.column().saturating_sub(1);
-    if error.line() <= 1 {
+    if error.line() == 1 {
         return column;
     }
     let Ok(text) = std::str::from_utf8(bytes) else {

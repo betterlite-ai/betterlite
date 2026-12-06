@@ -1,11 +1,13 @@
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::settings_rules::JsonValue;
 use tower::ServiceExt as _;
 
 use crate::ui_settings_routes::get::get_response;
+use crate::ui_settings_routes::ports::UiSettingsConfig as _;
 use crate::ui_settings_routes::routes::routes;
 
-use super::support::{Harness, json, response_parts, settings};
+use super::support::{Harness, json, response_parts, settings, shared_config};
 
 #[tokio::test]
 async fn get_hides_stored_extras_and_reports_db_config_and_default_sources() {
@@ -102,6 +104,32 @@ async fn get_reports_a_failed_row_read_as_an_internal_error() {
 }
 
 #[tokio::test]
+async fn get_reports_a_native_transport_failure_as_database_unavailable() {
+    let harness = Harness::new(None, "{}", false);
+    harness.store.deny_transport();
+    let (status, body) = response_parts(get_response(&harness.state).await).await;
+    assert_eq!(status, 503);
+    assert_eq!(
+        body,
+        json(
+            r#"{"error": {"message": "Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.", "type": "no_db_connection", "param": "None", "code": "503"}}"#
+        )
+    );
+}
+
+#[tokio::test]
+async fn get_reports_a_configured_but_disabled_ptu_flag_as_config() {
+    let harness = Harness::with_parts(None, shared_config("{}", false), false, true);
+    let (status, body) = response_parts(get_response(&harness.state).await).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["values"]["enable_ptu_cost_attribution"], json("false"));
+    assert_eq!(
+        body["source"]["enable_ptu_cost_attribution"],
+        json(r#""config""#)
+    );
+}
+
+#[tokio::test]
 async fn get_reports_a_configured_derived_ptu_flag() {
     let harness = Harness::new(None, "{}", false);
     let state = crate::ui_settings_routes::state::UiSettingsRoutesState {
@@ -156,4 +184,13 @@ async fn get_is_public_and_served_by_the_router() {
         .await
         .expect("the router answers");
     assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("the body reads");
+    let body: JsonValue = serde_json::from_slice(&bytes).expect("the body is JSON");
+    assert_eq!(body["values"]["enable_chat_ui"], json("false"));
+    assert_eq!(
+        body["field_schema"]["description"],
+        json(r#""Configuration for UI-specific flags""#)
+    );
 }

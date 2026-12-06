@@ -1,6 +1,9 @@
 use betterlite_config::sections::settings::settings_rules::JsonValue;
+use betterlite_config::ui_settings::UiSettingsDict;
 
-use crate::ui_settings_routes::decode::{PatchBodyError, decode_ui_settings_patch, list_repr};
+use crate::ui_settings_routes::decode::{
+    PatchBodyError, decode_stored_row, decode_ui_settings_patch, list_repr,
+};
 
 use super::support::json;
 
@@ -29,6 +32,26 @@ fn decode_reports_json_error_positions() {
     assert_eq!(
         decode_ui_settings_patch(br#"{"a": }"#),
         Err(PatchBodyError::JsonInvalid { position: 6 })
+    );
+}
+
+#[test]
+fn decode_reports_positions_after_the_first_line() {
+    assert_eq!(
+        decode_ui_settings_patch(b"{\n  \"a\": }"),
+        Err(PatchBodyError::JsonInvalid { position: 9 })
+    );
+}
+
+#[test]
+fn decode_reads_an_empty_string_row_as_empty_settings() {
+    assert_eq!(
+        decode_stored_row(Some(r#""""#.to_owned())).expect("the empty row reads"),
+        UiSettingsDict::new()
+    );
+    assert_eq!(
+        decode_stored_row(None).expect("the missing row reads"),
+        UiSettingsDict::new()
     );
 }
 
@@ -73,5 +96,7 @@ fn list_repr_quotes_like_python() {
         "['max_budget', 'projects']"
     );
     assert_eq!(list_repr(&["it's".to_owned()]), "[\"it's\"]");
+    assert_eq!(list_repr(&[r#"a'b"c"#.to_owned()]), "'a\\'b\"c'");
+    assert_eq!(list_repr(&["a\u{1}b".to_owned()]), "['a\\x01b']");
     assert_eq!(list_repr(&[]), "[]");
 }

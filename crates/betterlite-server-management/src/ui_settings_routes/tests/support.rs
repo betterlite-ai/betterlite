@@ -9,6 +9,7 @@ use betterlite_config::sections::settings::settings_rules::{JsonValue, Section};
 use betterlite_config::sections::settings::settings_store::SettingsStore;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 
 use crate::jobs::ptu::attribution::PtuAttribution;
@@ -56,6 +57,7 @@ pub(super) struct FakeStore {
     writes: Mutex<Vec<String>>,
     deny_reads: AtomicBool,
     deny_writes: AtomicBool,
+    deny_transport: AtomicBool,
 }
 
 impl FakeStore {
@@ -65,6 +67,7 @@ impl FakeStore {
             writes: Mutex::new(Vec::new()),
             deny_reads: AtomicBool::new(false),
             deny_writes: AtomicBool::new(false),
+            deny_transport: AtomicBool::new(false),
         }
     }
 
@@ -79,6 +82,10 @@ impl FakeStore {
         self.deny_reads.store(true, Ordering::SeqCst);
     }
 
+    pub(super) fn deny_transport(&self) {
+        self.deny_transport.store(true, Ordering::SeqCst);
+    }
+
     pub(super) fn deny_writes(&self) {
         self.deny_writes.store(true, Ordering::SeqCst);
     }
@@ -87,6 +94,9 @@ impl FakeStore {
 #[async_trait]
 impl UiSettingsStore for FakeStore {
     async fn stored_ui_settings(&self) -> Result<Option<String>, TableError> {
+        if self.deny_transport.load(Ordering::SeqCst) {
+            return Err(TableError::Database(DbError::NoDbConnected));
+        }
         if self.deny_reads.load(Ordering::SeqCst) {
             return Err(TableError::Row(malformed()));
         }
