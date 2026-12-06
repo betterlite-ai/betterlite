@@ -1,9 +1,8 @@
-use std::future::{Future, poll_fn};
+use std::future::Future;
 use std::io;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -101,21 +100,19 @@ impl SpendEventConsumer {
         Stop: Future<Output = ()>,
     {
         let mut connections = JoinSet::new();
-        {
-            let listener = bind(address).await?;
-            let mut shutdown = pin!(stop);
-            loop {
-                match select(pin!(listener.accept()), shutdown.as_mut()).await {
-                    Either::Left((accepted, _shutdown)) => match accepted {
-                        Ok(connection) => self.spawn_accepted(connection, &mut connections),
-                        Err(error) => {
-                            tracing::warn!(%error, "collector: accepting a producer failed");
-                        }
-                    },
-                    Either::Right(((), _accept)) => break,
-                }
+        let listener = bind(address).await?;
+        let mut shutdown = pin!(stop);
+        loop {
+            let outcome = select(pin!(listener.accept()), shutdown.as_mut()).await;
+            let Either::Left((accepted, _shutdown)) = outcome else {
+                break;
+            };
+            match accepted {
+                Ok(connection) => self.spawn_accepted(connection, &mut connections),
+                Err(error) => tracing::warn!(%error, "collector: accepting a producer failed"),
             }
         }
+        drop(listener);
         let cut = self.drain(drain_timeout).await;
         let report = CollectorReport {
             received: self.counters.received.load(Ordering::Relaxed),
@@ -177,31 +174,26 @@ pub(super) async fn serve_connection<S>(
     open.send_modify(|count| *count = count.saturating_add(1));
     let (mut reader, mut writer) = split(stream);
     let mut buffer: Vec<u8> = Vec::new();
-    let mut closed = false;
     loop {
-        let read = {
-            let mut changed = pin!(half_close.changed());
-            let mut read = pin!(reader.read_buf(&mut buffer));
-            poll_fn(|context| {
-                if !closed && changed.as_mut().poll(context).is_ready() {
-                    closed = true;
-                    return Poll::Ready(None);
+        let read = match select(
+            pin!(half_close.changed()),
+            pin!(reader.read_buf(&mut buffer)),
+        )
+        .await
+        {
+            Either::Left((_signal, _pending)) => {
+                if writer.shutdown().await.is_err() {
+                    tracing::debug!("collector: the producer was gone before the half-close");
                 }
-                read.as_mut().poll(context).map(Some)
-            })
-            .await
-        };
-        let Some(outcome) = read else {
-            if writer.shutdown().await.is_err() {
-                tracing::debug!("collector: the producer was gone before the half-close");
+                continue;
             }
-            continue;
+            Either::Right((outcome, _waiting)) => outcome,
         };
-        if let Err(error) = &outcome {
+        if let Err(error) = &read {
             tracing::warn!(%error, "collector: producer connection ended abnormally");
             break;
         }
-        let Ok(bytes) = outcome else { continue };
+        let Ok(bytes) = read else { continue };
         if bytes == 0 {
             if !buffer.is_empty() {
                 tracing::error!(len = buffer.len(), "collector: discarding truncated event");
