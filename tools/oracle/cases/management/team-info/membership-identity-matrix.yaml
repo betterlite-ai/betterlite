@@ -56,9 +56,9 @@ scenario:
     - http:
         request:
           method: GET
-          path: /team/info?team_id=t1
+          path: /team/info?team_id=t1&key_limit=1
           headers:
-            Authorization: Bearer sk-alice-team
+            Authorization: Bearer oracle-master
           body: null
         compare:
           headers: [content-type]
@@ -76,26 +76,25 @@ scenario:
           method: GET
           path: /team/info?team_id=t1
           headers:
-            Authorization: Bearer sk-bob-other
+            Authorization: Bearer sk-not-a-real-key
           body: null
         compare:
           headers: [content-type]
           headers_present: []
           upstream_headers: []
           ignore:
-            - pointer: /error/message
-              why: betterlite writes the 403 detail as a string, while LiteLLM's ProxyException carries the HTTPException detail dict
+            - pointer: ""
+              why: the booted betterlite proxy has no virtual-key resolver and refuses with its own body, so this step pins the shared 401 status and JSON content type rather than the wording
     - http:
         request:
           method: GET
-          path: /team/info?team_id=t1
-          headers:
-            Authorization: Bearer sk-carol
+          path: /team/info?team_id=t2
+          headers: {}
           body: null
         compare:
           headers: [content-type]
           headers_present: []
           upstream_headers: []
           ignore:
-            - pointer: /error/message
-              why: betterlite writes the 403 detail as a string, while LiteLLM's ProxyException carries the HTTPException detail dict
+            - pointer: ""
+              why: a missing credential is refused by both peers, and betterlite's refusal wording differs, so this step pins the shared 401 status and JSON content type

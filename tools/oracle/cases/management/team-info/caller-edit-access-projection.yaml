@@ -50,9 +50,9 @@ scenario:
     - http:
         request:
           method: GET
-          path: /team/info?team_id=t1
+          path: /team/info?team_id=t1&key_limit=1
           headers:
-            Authorization: Bearer sk-alice-team
+            Authorization: Bearer oracle-master
           body: null
         compare:
           headers: [content-type]

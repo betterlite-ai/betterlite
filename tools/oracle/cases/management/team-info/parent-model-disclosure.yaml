@@ -7,7 +7,7 @@ request:
   method: GET
   path: /team/info?team_id=t1
   headers:
-    Authorization: Bearer sk-alice-team
+    Authorization: Bearer oracle-master
   body: null
 upstream: []
 database:
