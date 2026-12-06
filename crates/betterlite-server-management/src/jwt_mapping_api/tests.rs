@@ -44,6 +44,7 @@ use super::types::{CreateJwtMapping, JwtMappingChange, JwtMappingRow};
 
 mod errors;
 mod http;
+mod invalidation;
 mod rules;
 mod support;
 
