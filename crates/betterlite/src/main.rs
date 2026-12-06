@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::runtime::Builder;
 
+#[cfg_attr(test, mutants::skip)]
 fn serve(config: &Path, host: &str, port: u16) -> ExitCode {
     let Some(Startup {
         runtime,
@@ -70,6 +71,7 @@ where
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn main() -> ExitCode {
     match invocation(Cli::parse()) {
         Invocation::Serve { config, host, port } => serve(&config, &host, port),

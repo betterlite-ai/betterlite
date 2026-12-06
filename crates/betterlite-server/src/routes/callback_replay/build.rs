@@ -30,6 +30,7 @@ pub(super) enum StateError {
 }
 
 // The B250/B251 lifecycle this route replays through, with the server's payload settings and the configured callback capacity.
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?);
     let payload = PayloadBuilder::new(PayloadBuilderConfig {

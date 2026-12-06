@@ -1,11 +1,16 @@
 #![cfg(test)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_error::normalize::Normalizer;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_failure::blocking_executor::BlockingFailureExecutor;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_logging::logging_service_events::clock::SystemClock;
@@ -13,9 +18,13 @@ use betterlite_logging::logging_state::types::Messages;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
 use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources};
-use betterlite_logging::payload::emit::{EmitSettings, StdoutEmitter};
+use betterlite_logging::payload::emit::{EmitError, PayloadEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
@@ -442,6 +451,12 @@ fn a_missing_or_zero_cost_and_cache_hit_take_their_defaults() {
         Some(&Json::Number(Number::from_f64(0.0).unwrap()))
     );
     assert_eq!(plan.details.get("cache_hit"), Some(&Json::Bool(false)));
+    let integer_zero = only_record(&one_record("success", r#"{"response_cost":0}"#));
+    let plan = plan_replay(&integer_zero, &mut clock).unwrap();
+    assert_eq!(
+        plan.details.get("response_cost"),
+        Some(&Json::Number(Number::from_f64(0.0).unwrap()))
+    );
 }
 
 #[test]
@@ -679,7 +694,43 @@ async fn reports_a_plan_error_with_its_index_and_keeps_the_batch() {
     assert_eq!(response.failures[0].error, "year 10000 is out of range");
 }
 
-fn replayer() -> CallbackReplayer {
+#[derive(Default)]
+struct RecordingEmitter {
+    emissions: AtomicUsize,
+}
+
+impl PayloadEmitter for RecordingEmitter {
+    fn emit(&self, _payload: &StandardLoggingPayload) -> Result<(), EmitError> {
+        self.emissions.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecordingFailureLogger {
+    payloads: Mutex<Vec<Arc<StandardLoggingPayload>>>,
+}
+
+#[async_trait]
+impl CallbackLogger for RecordingFailureLogger {
+    fn callback_name(&self) -> &str {
+        "recording_failure"
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.payloads
+            .lock()
+            .unwrap()
+            .push(Arc::clone(&event.payload));
+        Ok(())
+    }
+}
+
+fn replayer() -> (
+    CallbackReplayer,
+    Arc<RecordingEmitter>,
+    Arc<RecordingFailureLogger>,
+) {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
     let payload = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
@@ -689,7 +740,22 @@ fn replayer() -> CallbackReplayer {
         truncator: Base64Truncator::new(0).unwrap(),
         privacy: PrivacySettings::default(),
     });
-    let registry = Arc::new(CallbackRegistry::new(16));
+    let mut registry = CallbackRegistry::new(16);
+    let logger = Arc::new(RecordingFailureLogger::default());
+    let sink: Arc<dyn CallbackLogger> = Arc::clone(&logger);
+    assert_eq!(
+        registry.register(
+            CallbackIdentity {
+                class_name: "recording_failure".to_owned(),
+                attributes: IndexMap::new(),
+            },
+            CallbackSink::Logger(sink),
+            CallbackList::Failure,
+        ),
+        Registration::Registered
+    );
+    let registry = Arc::new(registry);
+    let emitter = Arc::new(RecordingEmitter::default());
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
         payload,
@@ -705,16 +771,18 @@ fn replayer() -> CallbackReplayer {
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        emitter: Arc::new(StdoutEmitter {
-            settings: EmitSettings::default(),
-        }),
+        emitter: Arc::clone(&emitter),
     }));
-    CallbackReplayer::new(lifecycle, registry, redactor)
+    (
+        CallbackReplayer::new(lifecycle, registry, redactor),
+        emitter,
+        logger,
+    )
 }
 
 #[tokio::test]
 async fn replays_success_and_failure_through_the_logging_lifecycle() {
-    let target = replayer();
+    let (target, emitter, logger) = replayer();
     let mut clock = counting_clock(0);
     let success = only_record(&one_record(
         "success",
@@ -724,6 +792,7 @@ async fn replays_success_and_failure_through_the_logging_lifecycle() {
         .replay(plan_replay(&success, &mut clock).unwrap())
         .await
         .unwrap();
+    assert_eq!(emitter.emissions.load(Ordering::Relaxed), 1);
     let failure = only_record(&one_record(
         "failure",
         r#"{"id":"call-2","model":"gpt-4o","response_cost":0.001,"error_str":"upstream exploded"}"#,
@@ -732,4 +801,12 @@ async fn replays_success_and_failure_through_the_logging_lifecycle() {
         .replay(plan_replay(&failure, &mut clock).unwrap())
         .await
         .unwrap();
+    let delivered = logger.payloads.lock().unwrap();
+    assert_eq!(delivered.len(), 1);
+    let information = delivered[0].error_information.as_ref().unwrap();
+    assert_eq!(information.error_class, Some(Some("Exception".to_owned())));
+    assert_eq!(
+        information.error_message,
+        Some(Some("upstream exploded".to_owned()))
+    );
 }
