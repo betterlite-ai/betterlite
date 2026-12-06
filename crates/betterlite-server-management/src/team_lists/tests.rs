@@ -13,8 +13,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::decoder::TeamRecord;
 use rstest::rstest;
 
+use crate::team_list_query::TeamListRejection;
 use crate::team_list_query::conditions::TeamIdSearchMatch;
-use crate::team_list_query::{TeamListQueryError, TeamListRejection};
 use crate::team_request_contracts::team_list::{TeamListEntry, TeamListItem, TeamListResponse};
 
 use super::legacy::{TeamListResponseObject, list_team};
@@ -217,20 +217,20 @@ async fn assert_foreign_before_status(users: &UserLookup, fixture: &Fixture) {
     assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
 }
 
-async fn assert_lookup_failure_before_status(fixture: &Fixture) {
-    // a failing user read escapes before the status literal
+async fn assert_unreadable_user_swallowed(fixture: &Fixture) {
+    // a failing user read is tolerated like LiteLLM's ValueError, so the scope rejection answers before the status literal
     let mut active = v2_params();
     active.status = Some("active".to_owned());
     let failing: Arc<dyn UserStore> = Arc::new(FailingStore);
     let broken = lookup_with(failing);
-    let lookup_error = list_team_v2(&broken, &regular("u1"), fixture.client(), &active)
+    let denied = list_team_v2(&broken, &regular("u1"), fixture.client(), &active)
         .await
         .unwrap_err();
-    assert!(lookup_error.rejection().is_none());
     assert!(matches!(
-        &lookup_error,
-        TeamListError::Query(TeamListQueryError::Lookup(_))
+        denied.rejection(),
+        Some(TeamListRejection::OtherTeams { .. })
     ));
+    assert_eq!(denied.rejection().map(TeamListRejection::status), Some(401));
 }
 
 #[tokio::test]
@@ -257,7 +257,7 @@ async fn scope_before_status() {
         TeamListError::InvalidStatus
     ));
     assert_foreign_before_status(&users, &fixture).await;
-    assert_lookup_failure_before_status(&fixture).await;
+    assert_unreadable_user_swallowed(&fixture).await;
     let seen = list_team_v2(&users, &viewer(), fixture.client(), &V2Params::default())
         .await
         .unwrap();
@@ -269,7 +269,9 @@ async fn scope_before_status() {
 async fn no_results_short_circuit() {
     let fixture = database(&user_insert("u1", &[])).await;
     // the sentinel answers without touching the team table at all
-    fixture.execute("DROP TABLE \"LiteLLM_TeamTable\";").await;
+    fixture
+        .execute("DROP TABLE \"LiteLLM_TeamTable\" CASCADE;")
+        .await;
     let users = user_lookup(&fixture.store);
     let mut params = v2_params();
     params.page = 3;
@@ -416,7 +418,7 @@ async fn deleted_page_projection() {
     .await;
     // a deleted page reads no keys and builds no group enrichment
     fixture
-        .execute("DROP TABLE \"LiteLLM_VerificationToken\";")
+        .execute("DROP TABLE \"LiteLLM_VerificationToken\" CASCADE;")
         .await;
     let users = user_lookup(&fixture.store);
     let mut params = v2_params();
@@ -472,7 +474,7 @@ async fn page_beyond_total() {
     .await;
     // the empty page still counts, and does not read keys for the rows it never saw
     fixture
-        .execute("DROP TABLE \"LiteLLM_VerificationToken\";")
+        .execute("DROP TABLE \"LiteLLM_VerificationToken\" CASCADE;")
         .await;
     let users = user_lookup(&fixture.store);
     let mut params = v2_params();
@@ -727,7 +729,7 @@ async fn invalid_team_logged_and_dropped() {
     assert!(text.contains("Error:"));
     // the per-team conversion failure is contained, a query failure is not
     fixture
-        .execute("DROP TABLE \"LiteLLM_VerificationToken\";")
+        .execute("DROP TABLE \"LiteLLM_VerificationToken\" CASCADE;")
         .await;
     let error = list_team(&users, &admin(), fixture.client(), &LegacyParams::default())
         .await
@@ -930,7 +932,9 @@ async fn ui_middleware_policy() {
 #[tokio::test]
 async fn ui_query_error() {
     let fixture = database("").await;
-    fixture.execute("DROP TABLE \"LiteLLM_TeamTable\";").await;
+    fixture
+        .execute("DROP TABLE \"LiteLLM_TeamTable\" CASCADE;")
+        .await;
     let error = ui_view_teams(fixture.client(), &UiParams::default())
         .await
         .unwrap_err();
