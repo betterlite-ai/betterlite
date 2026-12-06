@@ -25,11 +25,12 @@ deviations:
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1273-L1283
   - what: >-
-      The cleanup's 500 names the failure in betterlite's own words when the environment_variables row is not a
-      JSON object, while LiteLLM embeds the repr of the Python exception its filter raised.
+      The cleanup's 500 names the failure in betterlite's own words when the environment_variables row is not
+      valid JSON or does not hold a JSON object, while LiteLLM embeds the repr of the Python exception its parse
+      or filter raised.
     why: >-
-      Python's exception text for a non-mapping row is a language detail, not a contract; the status and the
-      detail.error shape are the same.
+      Python's exception text for a malformed or non-mapping row is a language detail, not a contract; the
+      status and the detail.error shape are the same.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1312-L1316
   - what: >-
