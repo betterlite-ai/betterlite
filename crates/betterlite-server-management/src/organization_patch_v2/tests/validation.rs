@@ -95,6 +95,20 @@ async fn v2_budget_check_order(#[case] body: &str, #[case] message: &str) {
     assert_refused(&reply, 422, message);
 }
 
+// Python's json.loads accepts these literals and the handler rejects the float as non-finite;
+// serde_json refuses them at parse time, which is the deviation recorded for this task.
+#[rstest]
+#[case::nan(r#"{"max_budget":NaN}"#)]
+#[case::infinity(r#"{"max_budget":Infinity}"#)]
+#[case::negative_infinity(r#"{"max_budget":-Infinity}"#)]
+#[tokio::test]
+async fn v2_nonfinite_literal_refused(#[case] body: &str) {
+    let app = TestApp::with_unwired_store(Calls::denying("editor"));
+    let reply = app.patch(Some(caller("editor")), "org-1", body).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply.validation_detail().contains("at line 1 column"));
+}
+
 #[rstest]
 #[case::tpm_negative(
     r#"{"tpm_limit":-1}"#,
