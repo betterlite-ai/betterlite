@@ -271,7 +271,7 @@ async fn path_models(request: &mut Request<Body>) -> PathModels {
         .ok();
     let mut found = PathModels::default();
     for (name, value) in params.iter().flatten() {
-        match name.as_str() {
+        match name {
             "model" => found.model = Some(value.to_owned()),
             "model_name" => found.name = Some(value.to_owned()),
             _ => {}
