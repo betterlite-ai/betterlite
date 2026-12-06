@@ -3,9 +3,9 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use rust_decimal::Decimal;
 
 use super::error::{NOT_A_FLOAT, NOT_FINITE, ResetError, SELF_RESET};
-use super::fixtures::{
-    FakeAccess, FakeDb, FakeDefaults, FakeInvalidation, Harness, membership_object, team_object,
-};
+use super::fixtures::fakes::{FakeAccess, FakeDb, FakeDefaults, FakeInvalidation};
+use super::fixtures::harness::Harness;
+use super::fixtures::rows::{membership_object, team_object};
 use super::request::reset_spend_target;
 use super::value::ResetTarget;
 
