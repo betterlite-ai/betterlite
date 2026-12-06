@@ -229,9 +229,7 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
             "param": unavailable.param,
             "code": unavailable.code,
         }
-        return JSONResponse(
-            status_code=int(unavailable.code), content={"error": error_fields}
-        )
+        return JSONResponse(status_code=int(unavailable.code), content={"error": error_fields})
     return JSONResponse(
         status_code=500,
         content={"error": {"message": "Internal server error", "type": "internal_server_error"}},
