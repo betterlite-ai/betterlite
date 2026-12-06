@@ -42,6 +42,26 @@ async fn add_accepts_a_different_string_and_persists_it() {
 }
 
 #[tokio::test]
+async fn add_keeps_an_ip_the_persisted_list_already_holds() {
+    let harness = harness()
+        .with_stored_ips(&["10.0.0.9"])
+        .with_persisted(r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#);
+    add_allowed_ip(&harness.state, "10.0.0.1", &identity())
+        .await
+        .unwrap();
+    assert_eq!(harness.runtime(), ip_array(&["10.0.0.9", "10.0.0.1"]));
+    assert_eq!(
+        harness.saved(),
+        Some(config_from_str(
+            r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#
+        ))
+    );
+    let records = harness.records();
+    assert_eq!(records[0].before, audit_block(&["10.0.0.1"]));
+    assert_eq!(records[0].after, audit_block(&["10.0.0.1"]));
+}
+
+#[tokio::test]
 async fn add_creates_the_missing_general_settings_containers() {
     let harness = harness().with_persisted("{}");
     add_allowed_ip(&harness.state, "not-an-ip", &identity())

@@ -150,6 +150,9 @@ async fn add_answers_the_source_success_body_and_persists() {
             r#"{"general_settings":{"allowed_ips":["10.0.0.1"]}}"#
         ))
     );
+    let records = harness.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].changed_by.as_deref(), Some("user-1"));
 }
 
 #[tokio::test]
@@ -166,6 +169,35 @@ async fn duplicate_add_answers_400_detail() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer, value(r#"{"detail":"IP address already exists"}"#));
     assert_eq!(harness.reloads(), 0);
+}
+
+#[tokio::test]
+async fn config_owned_add_answers_the_source_400_detail() {
+    let harness = harness()
+        .with_yaml(r#"{"allowed_ips":["10.0.0.1"]}"#)
+        .with_stored_ips(&["10.0.0.5"]);
+    let (status, answer) = send(
+        &harness,
+        "POST",
+        ADD_ALLOWED_IP_PATH,
+        r#"{"ip":"10.0.0.9"}"#,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["detail"]["error"],
+        "general_settings.allowed_ips is set in the config file, so the config file owns it and it cannot be changed here. The value stored in the database for it is ignored and will never be applied. Edit the config file to change it, or remove it from the file to let the database own it."
+    );
+    assert_eq!(answer["detail"]["keys"], value(r#"["allowed_ips"]"#));
+    assert_eq!(answer["detail"]["section"], "general_settings");
+    assert_eq!(
+        answer["detail"]["stored_database_value_ignored"],
+        value("true")
+    );
+    assert_eq!(harness.reloads(), 0);
+    assert_eq!(harness.runtime(), ip_array(&["10.0.0.1"]));
+    assert_eq!(harness.saved(), None);
 }
 
 #[tokio::test]
@@ -348,11 +380,15 @@ fn get_is_hidden_and_every_route_authenticates() {
     let get = ROUTES[0];
     assert_eq!(get.path, GET_ALLOWED_IPS_PATH);
     assert_eq!(get.method, RouteMethod::Get);
+    assert_eq!(get.method.as_str(), "GET");
     assert!(!get.documented);
     assert!(get.authenticated);
     assert_eq!(get.tag, TAG);
+    assert_eq!(ROUTES[1].path, ADD_ALLOWED_IP_PATH);
+    assert_eq!(ROUTES[2].path, DELETE_ALLOWED_IP_PATH);
     for route in &ROUTES[1..] {
         assert_eq!(route.method, RouteMethod::Post);
+        assert_eq!(route.method.as_str(), "POST");
         assert!(route.documented);
         assert!(route.authenticated);
         assert_eq!(route.tag, TAG);

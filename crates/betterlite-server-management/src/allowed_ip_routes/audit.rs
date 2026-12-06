@@ -20,14 +20,18 @@ pub trait ConfigAudit: Send + Sync {
 }
 
 impl ConfigAudit for AuditService {
+    // starting the audit worker needs the audit module's own test harness, which this module cannot reach; these adapters only forward
+    #[cfg_attr(test, mutants::skip)]
     fn new_record_id(&self) -> String {
         (self.new_id)()
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn record_time(&self) -> DateTime<FixedOffset> {
         self.clock.now()
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn submit(&self, record: AuditLogRecord) -> AuditSubmission {
         self.try_submit(record)
     }
