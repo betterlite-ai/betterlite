@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -8,6 +9,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_error::proxy_exception::body::ProxyErrorBody;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_management::model_public_settings::error::UpdateError;
 use betterlite_server_management::model_public_settings::request::{
     UpdatePublicModelGroupsRequest, UpdateUsefulLinksRequest,
@@ -33,7 +36,6 @@ mod tests;
 pub(crate) const MAKE_PUBLIC_PATH: &str = "/model_group/make_public";
 pub(crate) const USEFUL_LINKS_PATH: &str = "/model_hub/update_useful_links";
 const PROXY_ERROR_TYPE: &str = "internal_server_error";
-const PROXY_ERROR_CODE: &str = "500";
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -149,15 +151,26 @@ fn failure(error: &UpdateError) -> Response {
 // LiteLLM's catch-all logs the public-model-groups text in both endpoints and answers a ProxyException 500
 fn proxy_exception(message: &str) -> Response {
     tracing::error!("Error updating public model groups: {message}");
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: format!("Error updating public model groups: {message}"),
+        error_type: PROXY_ERROR_TYPE.to_owned(),
+        param: None,
+        code: ExceptionCode::Status(500),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    // LiteLLM's exception handler renders int(e.code) as the status
+    let status = exception
+        .code
+        .parse::<u16>()
+        .ok()
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ProxyErrorBody {
-            error: ProxyErrorFields {
-                message: format!("Error updating public model groups: {message}"),
-                kind: PROXY_ERROR_TYPE,
-                param: None,
-                code: PROXY_ERROR_CODE,
-            },
+        status,
+        Json(ProxyErrorEnvelope {
+            error: exception.to_body(),
         }),
     )
         .into_response()
@@ -174,15 +187,6 @@ struct ObjectDetail {
 }
 
 #[derive(Serialize)]
-struct ProxyErrorBody {
-    error: ProxyErrorFields,
-}
-
-#[derive(Serialize)]
-struct ProxyErrorFields {
-    message: String,
-    #[serde(rename = "type")]
-    kind: &'static str,
-    param: Option<String>,
-    code: &'static str,
+struct ProxyErrorEnvelope {
+    error: ProxyErrorBody,
 }
