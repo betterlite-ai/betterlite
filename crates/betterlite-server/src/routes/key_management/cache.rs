@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -101,7 +103,10 @@ impl OrgCache for NoCache {
 }
 
 impl AccessGroupCache for NoCache {
-    async fn delete_access_group(&self, _access_group_id: &str) -> Result<(), InvalidationError> {
-        Ok(())
+    fn delete_access_group(
+        &self,
+        _access_group_id: &str,
+    ) -> impl Future<Output = Result<(), InvalidationError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
