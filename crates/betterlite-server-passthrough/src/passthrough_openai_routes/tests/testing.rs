@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -15,7 +15,11 @@ use crate::passthrough_openai_routes::socket::{
     ClientSocket, RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs,
     WebSocketRelayPort,
 };
-use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent, lock};
+use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ServedRequest {

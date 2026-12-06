@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -6,10 +6,6 @@ use axum::http::{HeaderMap, HeaderValue};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 use super::socket::{ClientFrame, ClientSocket, ModelAllowlistPort, RouteSocket, SocketError};
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SocketEvent {
@@ -45,14 +41,20 @@ impl ScriptedSocket {
 
     #[must_use]
     pub fn events(&self) -> Vec<SocketEvent> {
-        lock(&self.events).clone()
+        match self.events.lock() {
+            Ok(events) => events.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 }
 
 #[async_trait]
 impl ClientSocket for ScriptedSocket {
     async fn accept(&self) -> Result<(), SocketError> {
-        lock(&self.events).push(SocketEvent::Accepted(None));
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SocketEvent::Accepted(None));
         Ok(())
     }
 
@@ -61,20 +63,29 @@ impl ClientSocket for ScriptedSocket {
     }
 
     async fn send_text(&self, text: &str) -> Result<(), SocketError> {
-        lock(&self.events).push(SocketEvent::Text(text.to_owned()));
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SocketEvent::Text(text.to_owned()));
         Ok(())
     }
 
     async fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError> {
-        lock(&self.events).push(SocketEvent::SentBytes(bytes.to_vec()));
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SocketEvent::SentBytes(bytes.to_vec()));
         Ok(())
     }
 
     async fn close(&self, code: u16, reason: &str) -> Result<(), SocketError> {
-        lock(&self.events).push(SocketEvent::Closed {
-            code,
-            reason: reason.to_owned(),
-        });
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SocketEvent::Closed {
+                code,
+                reason: reason.to_owned(),
+            });
         Ok(())
     }
 
@@ -86,7 +97,10 @@ impl ClientSocket for ScriptedSocket {
 #[async_trait]
 impl RouteSocket for ScriptedSocket {
     async fn accept_with_protocol(&self, subprotocol: Option<&str>) -> Result<(), SocketError> {
-        lock(&self.events).push(SocketEvent::Accepted(subprotocol.map(str::to_owned)));
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SocketEvent::Accepted(subprotocol.map(str::to_owned)));
         Ok(())
     }
 
@@ -115,14 +129,17 @@ impl StaticAllowlists {
 
     #[must_use]
     pub fn calls(&self) -> usize {
-        *lock(&self.calls)
+        match self.calls.lock() {
+            Ok(calls) => *calls,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
     }
 }
 
 #[async_trait]
 impl ModelAllowlistPort for StaticAllowlists {
     async fn model_allowlists(&self, _auth: &UserAPIKeyAuth) -> Vec<Vec<String>> {
-        *lock(&self.calls) += 1;
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         self.lists.clone()
     }
 }

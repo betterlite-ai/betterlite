@@ -142,5 +142,4 @@ async fn close_socket(socket: &dyn RouteSocket, code: u16, reason: &str) {
     }
 }
 
-#[cfg(test)]
 mod tests;

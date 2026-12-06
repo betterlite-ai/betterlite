@@ -162,5 +162,4 @@ fn rejection() -> Response {
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
 
-#[cfg(test)]
 mod tests;
