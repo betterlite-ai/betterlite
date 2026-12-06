@@ -359,23 +359,7 @@ pub(crate) async fn pinned_rows(database: &TestDatabase) {
     let tables = PgAccessGroupTables { client: &client };
     assert_created(&tables, &created).await;
 
-    let duplicate = write
-        .create(&request, Some("creator".to_owned()))
-        .await
-        .expect_err("the name is taken");
-    assert!(matches!(
-        duplicate,
-        AccessGroupWriteError::DuplicateName { .. }
-    ));
-    let unknown_team = create_request("ghost-teams", &["ghost"], &[]);
-    let unknown = write
-        .create(&unknown_team, None)
-        .await
-        .expect_err("the team is unknown");
-    assert!(matches!(
-        unknown,
-        AccessGroupWriteError::UnknownTeams { .. }
-    ));
+    assert_create_rejections(&write, &request).await;
 
     let listed = write
         .list_newest_first()
@@ -434,6 +418,29 @@ where
     )
     .await;
     assert_membership(tables, &created.access_group_id, &["t3"], &["k3"], false).await;
+}
+
+async fn assert_create_rejections(
+    write: &PostgresAccessGroupWrite<TestEffects>,
+    request: &AccessGroupCreateRequest,
+) {
+    let duplicate = write
+        .create(request, Some("creator".to_owned()))
+        .await
+        .expect_err("the name is taken");
+    assert!(matches!(
+        duplicate,
+        AccessGroupWriteError::DuplicateName { .. }
+    ));
+    let unknown_team = create_request("ghost-teams", &["ghost"], &[]);
+    let unknown = write
+        .create(&unknown_team, None)
+        .await
+        .expect_err("the team is unknown");
+    assert!(matches!(
+        unknown,
+        AccessGroupWriteError::UnknownTeams { .. }
+    ));
 }
 
 async fn assert_membership<C>(
