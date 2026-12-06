@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::records::CallbackLogRecord;
 use super::replay::{ReplayOutcome, ReplayPlan, ReplayTimeError, plan_replay};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CallbackLogFailure {
     pub index: usize,
     pub error: String,

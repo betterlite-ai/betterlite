@@ -34,7 +34,7 @@ fn serve(config: &Path, host: &str, port: u16) -> ExitCode {
 
 #[cfg_attr(test, mutants::skip)]
 fn collector_command<L>(
-    address: Option<String>,
+    address: Option<&str>,
     lifecycle: &mut L,
     handler: Arc<dyn SpendEventHandler>,
 ) -> ExitCode
@@ -43,7 +43,7 @@ where
 {
     let environment = process_environment();
     init_logging(environment_log_level(&environment));
-    let bootstrap = match CollectorBootstrap::load(&environment, address.as_deref()) {
+    let bootstrap = match CollectorBootstrap::load(&environment, address) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
             tracing::error!(%error, "the collector settings could not be loaded");
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
         Invocation::Serve { config, host, port } => serve(&config, &host, port),
         Invocation::Collector { address } => {
             let handler: Arc<dyn SpendEventHandler> = Arc::new(PendingHandler);
-            collector_command(address, &mut PendingLifecycle, handler)
+            collector_command(address.as_deref(), &mut PendingLifecycle, handler)
         }
         Invocation::MissingConfig => missing_config_error().exit(),
     }

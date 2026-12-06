@@ -59,7 +59,7 @@ impl SpendEventHandler for RecordingHandler {
 }
 
 fn handler_for(handler: &Arc<RecordingHandler>) -> Arc<dyn SpendEventHandler> {
-    Arc::clone(handler)
+    Arc::<RecordingHandler>::clone(handler)
 }
 
 fn core(handler: &Arc<RecordingHandler>, limit: usize) -> (ConsumerCore, Arc<Counters>) {

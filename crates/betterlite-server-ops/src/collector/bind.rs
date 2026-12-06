@@ -53,13 +53,10 @@ pub(super) async fn bind(address: &CollectorAddress) -> Result<Listener, Collect
                     source,
                 });
             }
-            let listener =
-                UnixListener::bind(path)
-                    .await
-                    .map_err(|source| CollectorError::Bind {
-                        address: format!("unix://{path}"),
-                        source,
-                    })?;
+            let listener = UnixListener::bind(path).map_err(|source| CollectorError::Bind {
+                address: format!("unix://{path}"),
+                source,
+            })?;
             Ok(Listener::Unix(listener))
         }
         CollectorAddress::Tcp { host, port } => {

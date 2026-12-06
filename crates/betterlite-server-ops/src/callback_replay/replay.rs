@@ -196,7 +196,7 @@ fn seeded_details(
 fn response_cost(payload: &IndexMap<String, Json>) -> Json {
     match payload.get("response_cost") {
         Some(Json::Number(number)) if number.as_f64() != Some(0.0) => Json::Number(number.clone()),
-        _ => Json::Number(Number::from_f64(0.0).map_or(Json::Null, Json::Number)),
+        _ => Number::from_f64(0.0).map_or(Json::Null, Json::Number),
     }
 }
 

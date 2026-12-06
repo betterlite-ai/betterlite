@@ -156,13 +156,7 @@ impl SpendEventConsumer {
             tracing::debug!("collector: no producer connection to half-close");
         }
         let mut open = self.open.subscribe();
-        let wait = async {
-            while *open.borrow() != 0 {
-                if open.changed().await.is_err() {
-                    break;
-                }
-            }
-        };
+        let wait = open.wait_for(|count| *count == 0);
         if tokio::time::timeout(timeout, wait).await.is_err() {
             tracing::debug!("collector: the drain timeout ended with producers still connected");
         }

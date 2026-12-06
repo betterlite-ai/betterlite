@@ -1,4 +1,4 @@
-pub const MAX_EVENT_BYTES: usize = 67_108_864;
+pub const MAX_EVENT_BYTES: usize = 0x0400_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectorFrame<'input> {

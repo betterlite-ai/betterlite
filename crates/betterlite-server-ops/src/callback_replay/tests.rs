@@ -280,23 +280,24 @@ fn reads_numbers_as_epoch_seconds_and_everything_else_as_other() {
 #[test]
 fn typed_datetimes_are_kept_and_other_values_read_the_clock() {
     let typed = at(123);
-    let mut calls = 0;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
     let mut clock = {
         let mut clock = counting_clock(500);
         move || {
-            calls += 1;
+            counted.fetch_add(1, Ordering::Relaxed);
             clock()
         }
     };
     let resolved = resolve_time(&ReplayTime::Typed(typed.clone()), &mut clock).unwrap();
     assert_eq!(resolved, typed);
-    assert_eq!(calls, 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
     let from_clock = resolve_time(&ReplayTime::Other, &mut clock).unwrap();
     assert_eq!(from_clock, at(501));
-    assert_eq!(calls, 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     let epoch = resolve_time(&ReplayTime::Seconds(7.0), &mut clock).unwrap();
     assert_eq!(epoch, at(7));
-    assert_eq!(calls, 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -395,7 +396,9 @@ fn numeric_start_and_end_times_keep_their_values() {
 fn an_unrepresentable_start_time_fails_the_plan() {
     let record = only_record(&one_record("success", r#"{"startTime":253402300800}"#));
     let mut clock = counting_clock(0);
-    let error = plan_replay(&record, &mut clock).unwrap_err();
+    let Err(error) = plan_replay(&record, &mut clock) else {
+        panic!("the start time must be out of range");
+    };
     assert_eq!(error, ReplayTimeError::Year { year: 10_000 });
     assert_eq!(error.to_string(), "year 10000 is out of range");
 }
@@ -766,7 +769,7 @@ fn replayer() -> (
     let payload = payload_builder(&redactor);
     let mut callbacks = CallbackRegistry::new(16);
     let logger = Arc::new(RecordingFailureLogger::default());
-    let sink: Arc<dyn CallbackLogger> = Arc::clone(&logger);
+    let sink: Arc<dyn CallbackLogger> = Arc::<RecordingFailureLogger>::clone(&logger);
     assert_eq!(
         callbacks.register(
             CallbackIdentity {
@@ -795,7 +798,7 @@ fn replayer() -> (
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        emitter: Arc::clone(&emitter),
+        emitter: Arc::<RecordingEmitter>::clone(&emitter),
     }));
     (
         CallbackReplayer::new(lifecycle, registry, redactor),

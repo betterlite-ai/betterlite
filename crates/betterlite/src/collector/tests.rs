@@ -475,7 +475,7 @@ async fn a_complete_line_reaches_the_handler_and_is_counted() {
         stream.shutdown().await.unwrap();
         handler.received.notified().await;
     };
-    let served: Arc<dyn SpendEventHandler> = Arc::clone(&handler);
+    let served: Arc<dyn SpendEventHandler> = Arc::<RecordingHandler>::clone(&handler);
     let (mut lifecycle, recorder) = recorder(false, false);
     let report = run_collector(&mut lifecycle, served, &bootstrap, stop)
         .await
