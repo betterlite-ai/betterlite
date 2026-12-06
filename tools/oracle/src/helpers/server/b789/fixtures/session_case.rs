@@ -213,7 +213,9 @@ fn caller_auth(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
         "token": &caller.token,
         "metadata": &caller.metadata,
     });
-    let dict: BTreeMap<String, JsonData> = serde_json::from_value(fields)?;
+    let mut dict: BTreeMap<String, JsonData> = serde_json::from_value(fields)?;
+    // UserAPIKeyAuth.model_construct leaves a null metadata as None; the typed model reads null as absent.
+    dict.retain(|_, value| !matches!(value, JsonData::Null));
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(dict)).or_config_error()?;
     Ok(auth)
 }
