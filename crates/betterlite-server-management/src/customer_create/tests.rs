@@ -580,15 +580,15 @@ fn budget_include_timestamps_use_pydantic_json_form() {
             "litellm_budget_table": {"budget_id": "b", "budget_reset_at": null,
                 "created_at": "2026-01-01T00:00:00"}}"#,
     );
-    let response: CustomerResponse =
+    let null_response: CustomerResponse =
         serde_json::from_value(null_reset).expect("the null reset decodes");
-    let encoded = serde_json::to_value(&response).expect("the response encodes");
+    let null_encoded = serde_json::to_value(&null_response).expect("the response encodes");
     assert_eq!(
-        encoded["litellm_budget_table"]["budget_reset_at"],
+        null_encoded["litellm_budget_table"]["budget_reset_at"],
         JsonValue::Null
     );
     assert_eq!(
-        encoded["litellm_budget_table"]["temp_budget_expiry"],
+        null_encoded["litellm_budget_table"]["temp_budget_expiry"],
         JsonValue::Null
     );
 }

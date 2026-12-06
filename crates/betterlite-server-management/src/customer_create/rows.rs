@@ -67,10 +67,10 @@ pub fn serialize_budget_table<S>(
 where
     S: Serializer,
 {
-    let Some(table) = table else {
+    let Some(present) = table else {
         return serializer.serialize_none();
     };
-    let encoded = serde_json::to_value(table).map_err(S::Error::custom)?;
+    let encoded = serde_json::to_value(present).map_err(S::Error::custom)?;
     let JsonData::Object(mut fields) =
         serde_json::from_value::<JsonData>(encoded).map_err(S::Error::custom)?
     else {
