@@ -7,64 +7,77 @@ use tokio::runtime::Handle;
 use tokio::time::{sleep, timeout};
 
 use super::FLUSH_INTERVAL;
+use super::flush::{flush_sessions, flush_state};
+use super::load::load_state_from_db;
 use super::service::AdaptivePersistence;
 use super::store::AdaptiveStore;
 
-impl<S> AdaptivePersistence<S>
+// the composition root starts this loop instead of the constructor, and it dies with the last holder
+pub fn start<S>(service: &Arc<AdaptivePersistence<S>>)
 where
     S: AdaptiveStore + 'static,
 {
-    // the composition root starts this loop instead of the constructor, and it dies with the last holder
-    pub fn start(self: &Arc<Self>) {
-        if Handle::try_current().is_err() {
-            tracing::warn!("the adaptive router flush needs a running runtime; it was not started");
-            return;
-        }
-        let owner = Arc::downgrade(self);
-        let mut sync = self.sync.lock().unwrap_or_else(PoisonError::into_inner);
-        sync.abort_all();
-        while sync.try_join_next().is_some() {}
-        drop(sync.spawn(run_periodic(owner)));
+    if Handle::try_current().is_err() {
+        tracing::warn!("the adaptive router flush needs a running runtime; it was not started");
+        return;
     }
+    let owner = Arc::downgrade(service);
+    let mut sync = service.sync.lock().unwrap_or_else(PoisonError::into_inner);
+    sync.abort_all();
+    while sync.try_join_next().is_some() {}
+    drop(sync.spawn(run_periodic(owner)));
+}
 
-    pub fn cancel_sync_task(&self) {
-        self.sync
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .abort_all();
-    }
+pub fn cancel_sync_task<S>(service: &AdaptivePersistence<S>)
+where
+    S: AdaptiveStore,
+{
+    service
+        .sync
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .abort_all();
+}
 
-    // no LiteLLM counterpart: stop the periodic task, drain both aggregators, warn past the 5-second deadline
-    pub async fn shutdown(&self) {
-        self.cancel_sync_task();
-        let mut sync = mem::take(&mut *self.sync.lock().unwrap_or_else(PoisonError::into_inner));
-        while sync.join_next().await.is_some() {}
-        let drain = async {
-            self.flush_state().await;
-            self.flush_sessions().await;
-        };
-        if timeout(CACHE_WRITE_FLUSH_TIMEOUT, drain).await.is_err() {
-            tracing::warn!(
-                router = %self.router_name,
-                "the adaptive router shutdown drain ran out of time; the remaining rows are discarded"
-            );
-        }
+// no LiteLLM counterpart: stop the periodic task, drain both aggregators, warn past the 5-second deadline
+pub async fn shutdown<S>(service: &AdaptivePersistence<S>)
+where
+    S: AdaptiveStore,
+{
+    cancel_sync_task(service);
+    let mut sync = mem::take(&mut *service.sync.lock().unwrap_or_else(PoisonError::into_inner));
+    while sync.join_next().await.is_some() {}
+    let drain = async {
+        flush_state(service).await;
+        flush_sessions(service).await;
+    };
+    if timeout(CACHE_WRITE_FLUSH_TIMEOUT, drain).await.is_err() {
+        tracing::warn!(
+            router = %service.router_name,
+            "the adaptive router shutdown drain ran out of time; the remaining rows are discarded"
+        );
     }
+}
 
-    // the flusher's lazy state load, for an adaptive router registered after the proxy boot
-    async fn ensure_state_loaded(&self) {
-        if self.loaded.load(Ordering::SeqCst) {
-            return;
-        }
-        let _report = self.load_state_from_db().await;
+// the flusher's lazy state load, for an adaptive router registered after the proxy boot
+async fn ensure_state_loaded<S>(service: &AdaptivePersistence<S>)
+where
+    S: AdaptiveStore,
+{
+    if service.loaded.load(Ordering::SeqCst) {
+        return;
     }
+    let _report = load_state_from_db(service).await;
+}
 
-    // one loop iteration: the lazy load, then the state flush, then the session flush
-    async fn flush_tick(&self) {
-        self.ensure_state_loaded().await;
-        self.flush_state().await;
-        self.flush_sessions().await;
-    }
+// one loop iteration: the lazy load, then the state flush, then the session flush
+async fn flush_tick<S>(service: &AdaptivePersistence<S>)
+where
+    S: AdaptiveStore,
+{
+    ensure_state_loaded(service).await;
+    flush_state(service).await;
+    flush_sessions(service).await;
 }
 
 // _adaptive_router_flusher_loop: the fixed wait comes first, so the proxy serves before the first write
@@ -74,7 +87,7 @@ where
 {
     while let Some(service) = owner.upgrade() {
         sleep(FLUSH_INTERVAL).await;
-        service.flush_tick().await;
+        flush_tick(&service).await;
         drop(service);
     }
 }

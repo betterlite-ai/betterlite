@@ -8,6 +8,11 @@ use betterlite_router::adaptive_classification::config::{
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_persistence::FLUSH_INTERVAL;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::adaptive_persistence::flush::{flush_sessions, flush_state};
+use betterlite_router::adaptive_persistence::lifecycle::start;
+use betterlite_router::adaptive_persistence::load::{
+    cells_snapshot, load_state_from_db, pick_model,
+};
 use betterlite_router::adaptive_persistence::service::{
     AdaptivePersistence, AdaptivePersistenceParts,
 };
@@ -75,8 +80,7 @@ fn parts(input: &Input, samples: Vec<f64>) -> Result<AdaptivePersistenceParts, O
 }
 
 fn cells(service: &AdaptivePersistence<FakeStore>) -> Vec<CellOutput> {
-    service
-        .cells_snapshot()
+    cells_snapshot(service)
         .into_iter()
         .map(|cell| CellOutput {
             request_type: cell.request_type.to_string(),
@@ -123,7 +127,7 @@ async fn run_step(
 ) -> Result<StepOutput, OperationError> {
     let before = store.progress();
     let service = service_for(services, step)?;
-    let selected = apply_step(service, step).await?.unwrap_or_default();
+    let selected = apply_step(service, step).await?;
     let queue = service.queue_size().await;
     let after = store.progress();
     let (state_rows, session_rows, cell_rows) = dump_rows(store, service, step);
@@ -159,7 +163,7 @@ async fn run_step(
 fn service_for<'a>(
     services: &'a [Arc<AdaptivePersistence<FakeStore>>],
     step: &Step,
-) -> Result<&'a AdaptivePersistence<FakeStore>, OperationError> {
+) -> Result<&'a Arc<AdaptivePersistence<FakeStore>>, OperationError> {
     let (kind, writer) = step.meta();
     let Some(service) = services.get(writer) else {
         return Err(OperationError::InvalidRequest {
@@ -169,7 +173,7 @@ fn service_for<'a>(
             ),
         });
     };
-    Ok(service.as_ref())
+    Ok(service)
 }
 
 // the dump step reports the stored rows and the loaded posterior, and every other step reports none
@@ -187,11 +191,11 @@ fn dump_rows(
 
 // one step's effect on the production service; a select step names the model it picked
 async fn apply_step(
-    service: &AdaptivePersistence<FakeStore>,
+    service: &Arc<AdaptivePersistence<FakeStore>>,
     step: &Step,
-) -> Result<Option<String>, OperationError> {
+) -> Result<String, OperationError> {
     match step {
-        Step::Start { .. } => start(service).await,
+        Step::Start { .. } => Ok(start_step(service).await),
         Step::AddState {
             request_type,
             model_name,
@@ -201,7 +205,7 @@ async fn apply_step(
         } => {
             let delta = deltas(delta_alpha, delta_beta)?;
             add_state(service, *request_type, model_name, delta).await?;
-            Ok(None)
+            Ok(String::new())
         }
         Step::AddStateBulk {
             prefix,
@@ -215,43 +219,38 @@ async fn apply_step(
             for index in 0..*count {
                 add_state(service, *request_type, &format!("{prefix}{index}"), delta).await?;
             }
-            Ok(None)
+            Ok(String::new())
         }
-        Step::AddSession { snapshot, .. } => add_session(service, snapshot).await,
-        Step::FlushState { .. } => flush_state(service).await,
-        Step::FlushSessions { .. } => flush_sessions(service).await,
-        Step::Load { .. } => load(service).await,
-        Step::Dump { .. } => Ok(None),
-        Step::Select { request_type, .. } => select(service, *request_type),
-        Step::Advance { millis } => advance_clock(*millis).await,
+        Step::AddSession { snapshot, .. } => Ok(add_session(service, snapshot).await),
+        Step::FlushState { .. } => Ok(flush_state_step(service).await),
+        Step::FlushSessions { .. } => Ok(flush_sessions_step(service).await),
+        Step::Load { .. } => Ok(load(service).await),
+        Step::Dump { .. } => Ok(String::new()),
+        Step::Select { request_type, .. } => {
+            pick_model(service, *request_type).map_err(OperationError::from)
+        }
+        Step::Advance { millis } => Ok(advance_clock(*millis).await),
     }
 }
 
-async fn add_session(
-    service: &AdaptivePersistence<FakeStore>,
-    snapshot: &Snapshot,
-) -> Result<Option<String>, OperationError> {
+async fn add_session(service: &AdaptivePersistence<FakeStore>, snapshot: &Snapshot) -> String {
     service.add_session_state(snapshot.clone()).await;
-    Ok(None)
+    String::new()
 }
 
-async fn flush_state(
-    service: &AdaptivePersistence<FakeStore>,
-) -> Result<Option<String>, OperationError> {
-    let _flushed = service.flush_state().await;
-    Ok(None)
+async fn flush_state_step(service: &AdaptivePersistence<FakeStore>) -> String {
+    let _flushed = flush_state(service).await;
+    String::new()
 }
 
-async fn flush_sessions(
-    service: &AdaptivePersistence<FakeStore>,
-) -> Result<Option<String>, OperationError> {
-    let _flushed = service.flush_sessions().await;
-    Ok(None)
+async fn flush_sessions_step(service: &AdaptivePersistence<FakeStore>) -> String {
+    let _flushed = flush_sessions(service).await;
+    String::new()
 }
 
-async fn load(service: &AdaptivePersistence<FakeStore>) -> Result<Option<String>, OperationError> {
-    let _report = service.load_state_from_db().await;
-    Ok(None)
+async fn load(service: &AdaptivePersistence<FakeStore>) -> String {
+    let _report = load_state_from_db(service).await;
+    String::new()
 }
 
 async fn add_state(
@@ -266,29 +265,19 @@ async fn add_state(
     Ok(())
 }
 
-async fn start(service: &AdaptivePersistence<FakeStore>) -> Result<Option<String>, OperationError> {
-    service.start();
+async fn start_step(service: &Arc<AdaptivePersistence<FakeStore>>) -> String {
+    start(service);
     yield_now().await;
     yield_now().await;
-    Ok(None)
+    String::new()
 }
 
-async fn advance_clock(millis: u64) -> Result<Option<String>, OperationError> {
+async fn advance_clock(millis: u64) -> String {
     advance(Duration::from_millis(millis)).await;
     for _round in 0..4_i32 {
         yield_now().await;
     }
-    Ok(None)
-}
-
-fn select(
-    service: &AdaptivePersistence<FakeStore>,
-    request_type: RequestType,
-) -> Result<Option<String>, OperationError> {
-    service
-        .pick_model(request_type)
-        .map(Some)
-        .map_err(OperationError::from)
+    String::new()
 }
 
 fn deltas(alpha: &str, beta: &str) -> Result<(f64, f64), OperationError> {

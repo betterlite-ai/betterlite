@@ -7,6 +7,8 @@ use betterlite_router::adaptive_classification::config::{
 };
 use betterlite_router::adaptive_classification::error::AdaptiveClassificationError;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::adaptive_persistence::lifecycle::start;
+use betterlite_router::adaptive_persistence::load::load_state_from_db;
 use betterlite_router::adaptive_persistence::service::{
     AdaptivePersistence, AdaptivePersistenceParts,
 };
@@ -82,8 +84,8 @@ impl Slot {
             Arc::new(PostgresAdaptiveStore { store }),
             parts,
         )?);
-        let _report = service.load_state_from_db().await;
-        service.start();
+        let _report = load_state_from_db(&service).await;
+        start(&service);
         self.services
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

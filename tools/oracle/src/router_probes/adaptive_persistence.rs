@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
 use crate::router_probes::ProbeOutput;
@@ -8,7 +9,14 @@ mod fake;
 mod scenario;
 mod wire;
 
-pub use self::wire::{Input, Output};
+// the module's public Input and Output: the wire types stay private, so no `pub use` re-exports them
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Input(Box<wire::Input>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Output(Box<wire::Output>);
 
 pub(crate) fn run(
     input: &Input,
@@ -22,6 +30,6 @@ pub(crate) fn run(
         .map_err(|error| OperationError::InvalidRequest {
             message: error.to_string(),
         })?;
-    let output = runtime.block_on(scenario::scenario(input))?;
-    Ok(ProbeOutput::AdaptivePersistence(output))
+    let output = runtime.block_on(scenario::scenario(&input.0))?;
+    Ok(ProbeOutput::AdaptivePersistence(Output(Box::new(output))))
 }

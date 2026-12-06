@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
 use indexmap::IndexMap;
@@ -17,6 +17,7 @@ use crate::learning_math::accumulate;
 
 use super::MAX_AGGREGATED_KEYS;
 use super::error::AdaptivePersistenceError;
+use super::flush::{flush_sessions, flush_state};
 use super::key::{SessionKey, StateKey};
 use super::load::cold_cells;
 use super::store::{AdaptiveStore, StateDelta};
@@ -61,6 +62,7 @@ pub struct AdaptivePersistence<S> {
     pub(super) sync: Mutex<JoinSet<()>>,
 }
 
+// The type's one inherent impl: multiple_inherent_impl keeps the loader, the flush and the lifecycle free.
 impl<S> AdaptivePersistence<S>
 where
     S: AdaptiveStore,
@@ -99,7 +101,7 @@ where
         let mut aggregator = self.state.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, self.flush_state())
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush_state(self))
                 .await
                 .is_ok();
             tracing::warn!(
@@ -135,7 +137,7 @@ where
         let mut aggregator = self.sessions.lock().await;
         if aggregator.len() >= MAX_AGGREGATED_KEYS && !aggregator.contains_key(&key) {
             drop(aggregator);
-            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, self.flush_sessions())
+            let flushed = timeout(CACHE_WRITE_FLUSH_TIMEOUT, flush_sessions(self))
                 .await
                 .is_ok();
             tracing::warn!(

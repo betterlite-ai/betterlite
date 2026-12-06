@@ -43,7 +43,7 @@ pub struct SessionValues {
 
 impl SessionValues {
     #[must_use]
-    pub fn from_snapshot(snapshot: &PersistableSessionSnapshot) -> Self {
+    pub const fn from_snapshot(snapshot: &PersistableSessionSnapshot) -> Self {
         Self {
             classified_type: snapshot.classified_type,
             misalignment_count: snapshot.misalignment_count,

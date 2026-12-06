@@ -15,8 +15,10 @@ use tokio::task::yield_now;
 use tokio::time::{Duration, Instant, advance};
 
 use super::error::AdaptivePersistenceError;
+use super::flush::{flush_sessions, flush_state};
 use super::key::{SessionKey, StateKey};
-use super::load::LoadReport;
+use super::lifecycle::{cancel_sync_task, shutdown, start};
+use super::load::{LoadReport, cells_snapshot, load_state_from_db, pick_model};
 use super::service::{AdaptivePersistence, AdaptivePersistenceParts, QueueSize};
 use super::store::{AdaptiveStore, SessionValues, StateDelta, StateRow};
 use super::{FLUSH_INTERVAL, MAX_AGGREGATED_KEYS};
@@ -123,17 +125,15 @@ impl AdaptiveStore for FakeStore {
     }
 
     async fn increment_state(&self, key: &StateKey, delta: StateDelta) -> Result<(), Refused> {
-        let mut db = self.db();
-        db.state_calls.push((key.clone(), delta));
-        let failed = self.fail_state_models.contains(&key.model_name);
+        self.db().state_calls.push((key.clone(), delta));
         if let Some(notify) = self.blocking.as_ref() {
-            drop(db);
             notify.notified().await;
             return Err(Refused);
         }
-        if failed {
+        if self.fail_state_models.contains(&key.model_name) {
             return Err(Refused);
         }
+        let mut db = self.db();
         let entry = db
             .states
             .entry((key.request_type, key.model_name.clone()))
@@ -150,13 +150,12 @@ impl AdaptiveStore for FakeStore {
         key: &SessionKey,
         values: &SessionValues,
     ) -> Result<(), Refused> {
-        let mut db = self.db();
-        db.session_calls.push((key.clone(), values.clone()));
+        self.db().session_calls.push((key.clone(), values.clone()));
         if let Some(notify) = self.blocking.as_ref() {
-            drop(db);
             notify.notified().await;
             return Err(Refused);
         }
+        let mut db = self.db();
         db.sessions.insert(key.clone(), values.clone());
         Ok(())
     }
@@ -203,7 +202,7 @@ fn scripted(
     AdaptivePersistence::new(Arc::clone(store), parts(models, samples)).unwrap()
 }
 
-fn prior(request_type: RequestType, model: &str) -> BanditCell {
+fn prior(request_type: RequestType) -> BanditCell {
     initial_cell(
         &AdaptiveRouterPreferences {
             quality_tier: 2,
@@ -260,8 +259,8 @@ fn observed_and_cold(
     request_type: RequestType,
     model: &str,
 ) -> (SnapshotCell, BanditCell) {
-    let cells = service.cells_snapshot();
-    let cold = prior(request_type, model);
+    let cells = cells_snapshot(service);
+    let cold = prior(request_type);
     let observed = cell_for(&cells, request_type, model).clone();
     (observed, cold)
 }
@@ -271,7 +270,7 @@ fn assert_cold(cell: SnapshotCell, cold: BanditCell) {
     assert_eq!(cell.beta.to_bits(), cold.beta.to_bits());
 }
 
-fn fill_state_cells(service: &AdaptivePersistence<FakeStore>, count: usize) {
+async fn fill_state_cells(service: &AdaptivePersistence<FakeStore>, count: usize) {
     for index in 0..count {
         let model = format!("m{index}");
         service
@@ -330,7 +329,7 @@ fn sums_deltas_into_one_row() {
             .add_state_delta(RequestType::General, "fast", 0.5, 2.0)
             .await
             .unwrap();
-        let flushed = service.flush_state().await;
+        let flushed = flush_state(&service).await;
         assert_eq!(flushed, 1);
         let db = store.db();
         let (alpha, beta, samples) = db.states[&(RequestType::General, "fast".to_owned())];
@@ -361,7 +360,7 @@ fn flushes_state_rows_in_sorted_order() {
             .add_state_delta(RequestType::Writing, "alpha", 1.0, 0.0)
             .await
             .unwrap();
-        assert_eq!(service.flush_state().await, 4);
+        assert_eq!(flush_state(&service).await, 4);
         let db = store.db();
         let order: Vec<(String, String)> = db
             .state_calls
@@ -384,7 +383,7 @@ fn loads_a_persisted_delta_over_the_cold_prior() {
     run(async {
         let store = FakeStore::with_rows(vec![row("code_generation", "fast", 1.0, 0.0)]);
         let service = service(&store, &["fast"]);
-        let report = service.load_state_from_db().await;
+        let report = load_state_from_db(&service).await;
         assert_eq!(
             report,
             LoadReport {
@@ -398,8 +397,8 @@ fn loads_a_persisted_delta_over_the_cold_prior() {
             cold.alpha.mul_add(1.0_f64, 1.0_f64).to_bits()
         );
         assert_eq!(loaded.beta.to_bits(), cold.beta.to_bits());
-        let (general, cold) = observed_and_cold(&service, RequestType::General, "fast");
-        assert_eq!(general.alpha.to_bits(), cold.alpha.to_bits());
+        let (general, general_cold) = observed_and_cold(&service, RequestType::General, "fast");
+        assert_eq!(general.alpha.to_bits(), general_cold.alpha.to_bits());
     });
 }
 
@@ -411,10 +410,10 @@ fn skips_unknown_types_and_models() {
             row("general", "fast", 2.0, 0.0),
         ]);
         let service = service(&store, &["fast"]);
-        let report = service.load_state_from_db().await;
+        let report = load_state_from_db(&service).await;
         assert_eq!(report.loaded, 1);
-        let cells = service.cells_snapshot();
-        let cold = prior(RequestType::General, "fast");
+        let cells = cells_snapshot(&service);
+        let cold = prior(RequestType::General);
         let loaded = cell_for(&cells, RequestType::General, "fast");
         assert_eq!(
             loaded.alpha.to_bits(),
@@ -427,13 +426,15 @@ fn repeated_reloads_rebuild_identical_state() {
     run(async {
         let store = FakeStore::with_rows(vec![row("general", "fast", 2.0, 1.0)]);
         let service = service(&store, &["fast"]);
-        drop(service.load_state_from_db().await);
-        let first = service.cells_snapshot();
-        drop(service.load_state_from_db().await);
-        let second = service.cells_snapshot();
+        let first_report = load_state_from_db(&service).await;
+        assert_eq!(first_report.loaded, 1);
+        let first = cells_snapshot(&service);
+        let second_report = load_state_from_db(&service).await;
+        assert_eq!(second_report.loaded, 1);
+        let second = cells_snapshot(&service);
         assert_eq!(first, second);
         // both loads apply the same delta to the cold cell, never to the already-loaded one
-        let cold = prior(RequestType::General, "fast");
+        let cold = prior(RequestType::General);
         let loaded = cell_for(&second, RequestType::General, "fast");
         assert_eq!(
             loaded.alpha.to_bits(),
@@ -451,12 +452,12 @@ fn nonfinite_values_fall_back_to_the_baseline() {
     run(async {
         let store = FakeStore::with_rows(vec![row("general", "fast", f64::NAN, 0.0)]);
         let service = service(&store, &["fast"]);
-        let report = service.load_state_from_db().await;
+        let report = load_state_from_db(&service).await;
         assert_eq!(report.loaded, 0);
         assert!(!report.failed);
-        let cells = service.cells_snapshot();
+        let cells = cells_snapshot(&service);
         let kept = cell_for(&cells, RequestType::General, "fast");
-        let cold = prior(RequestType::General, "fast");
+        let cold = prior(RequestType::General);
         assert_eq!(kept.alpha.to_bits(), cold.alpha.to_bits());
         assert_eq!(kept.beta.to_bits(), cold.beta.to_bits());
     });
@@ -466,8 +467,8 @@ fn reports_a_failed_find_and_keeps_the_prior() {
     run(async {
         let store = FakeStore::failing_find();
         let service = service(&store, &["fast"]);
-        let before = service.cells_snapshot();
-        let report = service.load_state_from_db().await;
+        let before = cells_snapshot(&service);
+        let report = load_state_from_db(&service).await;
         assert_eq!(
             report,
             LoadReport {
@@ -476,7 +477,7 @@ fn reports_a_failed_find_and_keeps_the_prior() {
             }
         );
         // the failed query leaves every cell exactly as the cold prior left it
-        assert_eq!(service.cells_snapshot(), before);
+        assert_eq!(cells_snapshot(&service), before);
         assert_eq!(store.db().finds, 1);
     });
 }
@@ -488,7 +489,7 @@ fn session_rows_are_last_write_wins() {
         service.add_session_state(snapshot("s1", "fast", 1)).await;
         service.add_session_state(snapshot("s1", "fast", 7)).await;
         service.add_session_state(snapshot("s2", "fast", 2)).await;
-        assert_eq!(service.flush_sessions().await, 2);
+        assert_eq!(flush_sessions(&service).await, 2);
         let db = store.db();
         let key = SessionKey::new("s1", ROUTER, "fast");
         assert_eq!(db.sessions[&key].turn_count, 7);
@@ -501,7 +502,7 @@ fn session_rows_carry_no_transcript_fields() {
         let store = FakeStore::new();
         let service = service(&store, &["fast"]);
         service.add_session_state(snapshot("s1", "fast", 3)).await;
-        drop(service.flush_sessions().await);
+        assert_eq!(flush_sessions(&service).await, 1);
         let db = store.db();
         let key = SessionKey::new("s1", ROUTER, "fast");
         let values = &db.sessions[&key];
@@ -527,7 +528,7 @@ fn failed_rows_are_discarded_and_not_retried() {
             .add_state_delta(RequestType::General, "smart", 1.0, 0.0)
             .await
             .unwrap();
-        assert_eq!(service.flush_state().await, 2);
+        assert_eq!(flush_state(&service).await, 2);
         assert_eq!(service.queue_size().await.state_pending, 0);
         let db = store.db();
         assert_eq!(db.state_calls.len(), 2);
@@ -536,7 +537,7 @@ fn failed_rows_are_discarded_and_not_retried() {
                 .contains_key(&(RequestType::General, "smart".to_owned()))
         );
         drop(db);
-        assert_eq!(service.flush_state().await, 0);
+        assert_eq!(flush_state(&service).await, 0);
         assert_eq!(store.db().state_calls.len(), 2);
     });
 }
@@ -551,7 +552,7 @@ fn an_existing_key_coalesces_at_the_cap() {
             .await
             .unwrap();
         // the full queue still holds the same keys, and m0's second delta joined its first
-        assert_eq!(service.flush_state().await, MAX_AGGREGATED_KEYS);
+        assert_eq!(flush_state(&service).await, MAX_AGGREGATED_KEYS);
         let db = store.db();
         let (alpha, _beta, samples) = db.states[&(RequestType::General, "m0".to_owned())];
         assert_eq!(alpha.to_bits(), 2.0_f64.to_bits());
@@ -604,7 +605,7 @@ fn queue_size_reports_the_high_water_marks() {
         assert_eq!(size.session_pending, 1);
         assert_eq!(size.max_state_seen, 1);
         assert_eq!(size.max_session_seen, 1);
-        drop(service.flush_state().await);
+        assert_eq!(flush_state(&service).await, 1);
         let after = service.queue_size().await;
         assert_eq!(after.state_pending, 0);
         assert_eq!(after.max_state_seen, 1);
@@ -620,8 +621,8 @@ fn shutdown_drains_the_pending_batch() {
             .await
             .unwrap();
         service.add_session_state(snapshot("s1", "fast", 1)).await;
-        service.start();
-        service.shutdown().await;
+        start(&service);
+        shutdown(&service).await;
         let db = store.db();
         assert_eq!(db.state_calls.len(), 1);
         assert_eq!(db.session_calls.len(), 1);
@@ -673,7 +674,7 @@ fn writes_sort_by_request_type_text() {
                 .await
                 .unwrap();
         }
-        drop(service.flush_state().await);
+        assert_eq!(flush_state(&service).await, 7);
         let db = store.db();
         let order: Vec<String> = db
             .state_calls
@@ -699,22 +700,22 @@ fn nonfinite_deltas_are_refused() {
     run(async {
         let store = FakeStore::new();
         let service = service(&store, &["fast"]);
-        let error = service
+        let alpha_error = service
             .add_state_delta(RequestType::General, "fast", f64::NAN, 0.0)
             .await
             .unwrap_err();
-        assert_eq!(
-            error,
+        assert!(matches!(
+            alpha_error,
             AdaptivePersistenceError::Bandit(BanditMathError::NonFinite { field: "alpha" })
-        );
-        let error = service
+        ));
+        let beta_error = service
             .add_state_delta(RequestType::General, "fast", 1.0, f64::INFINITY)
             .await
             .unwrap_err();
-        assert_eq!(
-            error,
+        assert!(matches!(
+            beta_error,
             AdaptivePersistenceError::Bandit(BanditMathError::NonFinite { field: "beta" })
-        );
+        ));
         assert_eq!(service.queue_size().await.state_pending, 0);
     });
 }
@@ -726,14 +727,14 @@ fn infinities_stay_out_of_the_loaded_cells() {
             row("writing", "fast", 1.0, 0.0),
         ]);
         let service = service(&store, &["fast"]);
-        let report = service.load_state_from_db().await;
+        let report = load_state_from_db(&service).await;
         assert_eq!(report.loaded, 1);
         let (kept, cold) = observed_and_cold(&service, RequestType::General, "fast");
         assert_cold(kept, cold);
-        let (writing, cold) = observed_and_cold(&service, RequestType::Writing, "fast");
+        let (writing, writing_cold) = observed_and_cold(&service, RequestType::Writing, "fast");
         assert_eq!(
             writing.alpha.to_bits(),
-            cold.alpha.mul_add(1.0_f64, 1.0_f64).to_bits()
+            writing_cold.alpha.mul_add(1.0_f64, 1.0_f64).to_bits()
         );
     });
 }
@@ -743,7 +744,7 @@ fn selection_keeps_the_first_model_on_a_tie() {
         let store = FakeStore::new();
         let service = scripted(&store, &["fast", "smart"], &[0.4, 0.4]);
         assert_eq!(
-            service.pick_model(RequestType::General).unwrap(),
+            pick_model(&service, RequestType::General).unwrap(),
             "fast".to_owned()
         );
     });
@@ -753,11 +754,11 @@ fn selection_reports_exhausted_samples() {
     run(async {
         let store = FakeStore::new();
         let service = scripted(&store, &["fast", "smart"], &[0.4]);
-        let error = service.pick_model(RequestType::General).unwrap_err();
-        assert_eq!(
+        let error = pick_model(&service, RequestType::General).unwrap_err();
+        assert!(matches!(
             error,
             AdaptivePersistenceError::Bandit(BanditMathError::SamplesExhausted)
-        );
+        ));
     });
 }
 
@@ -770,7 +771,7 @@ fn the_flush_interval_is_ten_seconds() {
             .add_state_delta(RequestType::General, "fast", 1.0, 0.0)
             .await
             .unwrap();
-        service.start();
+        start(&service);
         yield_now().await;
         advance(Duration::from_millis(9_999)).await;
         yield_now().await;
@@ -779,7 +780,7 @@ fn the_flush_interval_is_ten_seconds() {
         yield_now().await;
         yield_now().await;
         assert_eq!(store.db().state_calls.len(), 1);
-        service.cancel_sync_task();
+        cancel_sync_task(&service);
     });
 }
 
@@ -792,7 +793,7 @@ fn shutdown_gives_up_after_five_seconds() {
             .await
             .unwrap();
         let began = Instant::now();
-        service.shutdown().await;
+        shutdown(&service).await;
         assert_eq!(began.elapsed(), CACHE_WRITE_FLUSH_TIMEOUT);
         assert_eq!(service.queue_size().await.state_pending, 0);
         assert_eq!(store.db().state_calls.len(), 1);
@@ -803,9 +804,9 @@ fn cancelling_the_sync_task_stops_the_flusher() {
     run(async {
         let store = FakeStore::new();
         let service = Arc::new(service(&store, &["fast"]));
-        service.start();
+        start(&service);
         yield_now().await;
-        service.cancel_sync_task();
+        cancel_sync_task(&service);
         service
             .add_state_delta(RequestType::General, "fast", 1.0, 0.0)
             .await
@@ -823,18 +824,18 @@ fn an_unsuccessful_query_is_never_repeated() {
         let store = FakeStore::failing_find();
         let service = Arc::new(service(&store, &["fast"]));
         assert_eq!(
-            service.load_state_from_db().await,
+            load_state_from_db(&service).await,
             LoadReport {
                 loaded: 0,
                 failed: true,
             }
         );
-        service.start();
+        start(&service);
         yield_now().await;
         advance(FLUSH_INTERVAL).await;
         yield_now().await;
         yield_now().await;
-        service.cancel_sync_task();
+        cancel_sync_task(&service);
         assert_eq!(store.db().finds, 1);
     });
 }
@@ -847,13 +848,13 @@ fn the_flusher_loads_state_before_its_first_flush() {
             .add_state_delta(RequestType::General, "fast", 1.0, 0.0)
             .await
             .unwrap();
-        service.start();
+        start(&service);
         yield_now().await;
         advance(FLUSH_INTERVAL).await;
         for _round in 0..4_i32 {
             yield_now().await;
         }
-        service.cancel_sync_task();
+        cancel_sync_task(&service);
         assert_eq!(store.db().finds, 1);
         assert_eq!(store.db().state_calls.len(), 1);
         let (loaded, cold) = observed_and_cold(&service, RequestType::General, "fast");
@@ -874,9 +875,9 @@ fn the_session_cap_coalesces_then_flushes_once() {
                 .add_session_state(snapshot(&session, "fast", 1))
                 .await;
         }
-        let queue = service.queue_size().await;
-        assert_eq!(queue.session_pending, MAX_AGGREGATED_KEYS);
-        assert_eq!(queue.max_session_seen, MAX_AGGREGATED_KEYS);
+        let full = service.queue_size().await;
+        assert_eq!(full.session_pending, MAX_AGGREGATED_KEYS);
+        assert_eq!(full.max_session_seen, MAX_AGGREGATED_KEYS);
         assert_eq!(store.db().session_calls.len(), 0);
         service.add_session_state(snapshot("s0", "fast", 9)).await;
         assert_eq!(store.db().session_calls.len(), 0);

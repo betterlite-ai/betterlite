@@ -9,20 +9,20 @@ pub(super) type Snapshot = PersistableSessionSnapshot;
 // one adaptive persistence run: models, the rows already in the table, and the ordered probe steps
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Input {
-    pub router_name: String,
-    pub available_models: Vec<String>,
+pub(super) struct Input {
+    pub(super) router_name: String,
+    pub(super) available_models: Vec<String>,
     #[serde(default)]
-    pub samples: Vec<String>,
+    pub(super) samples: Vec<String>,
     #[serde(default)]
-    pub rows: Vec<RowInput>,
+    pub(super) rows: Vec<RowInput>,
     #[serde(default)]
-    pub failing_state_models: Vec<String>,
+    pub(super) failing_state_models: Vec<String>,
     #[serde(default)]
-    pub failing_session_ids: Vec<String>,
+    pub(super) failing_session_ids: Vec<String>,
     #[serde(default = "default_one")]
-    pub writers: usize,
-    pub steps: Vec<Step>,
+    pub(super) writers: usize,
+    pub(super) steps: Vec<Step>,
 }
 
 const fn default_one() -> usize {
@@ -32,16 +32,16 @@ const fn default_one() -> usize {
 // a persisted delta row as text, so an unknown request type reaches the loader and is skipped
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RowInput {
-    pub request_type: String,
-    pub model_name: String,
-    pub alpha: String,
-    pub beta: String,
+pub(super) struct RowInput {
+    pub(super) request_type: String,
+    pub(super) model_name: String,
+    pub(super) alpha: String,
+    pub(super) beta: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Step {
+pub(super) enum Step {
     Start {
         #[serde(default)]
         writer: usize,
@@ -115,48 +115,48 @@ impl Step {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Output {
-    pub flush_interval_seconds: u64,
-    pub steps: Vec<StepOutput>,
+pub(super) struct Output {
+    pub(super) flush_interval_seconds: u64,
+    pub(super) steps: Vec<StepOutput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepOutput {
-    pub kind: String,
-    pub state_pending: usize,
-    pub session_pending: usize,
-    pub max_state_seen: usize,
-    pub max_session_seen: usize,
-    pub flushed: usize,
-    pub db_state_count: usize,
-    pub db_session_count: usize,
-    pub state_writes: usize,
-    pub session_writes: usize,
-    pub create_fields: Vec<String>,
-    pub update_fields: Vec<String>,
-    pub state_rows: Vec<StateRowOutput>,
-    pub session_rows: Vec<Snapshot>,
-    pub cells: Vec<CellOutput>,
-    pub selected: String,
+pub(super) struct StepOutput {
+    pub(super) kind: String,
+    pub(super) state_pending: usize,
+    pub(super) session_pending: usize,
+    pub(super) max_state_seen: usize,
+    pub(super) max_session_seen: usize,
+    pub(super) flushed: usize,
+    pub(super) db_state_count: usize,
+    pub(super) db_session_count: usize,
+    pub(super) state_writes: usize,
+    pub(super) session_writes: usize,
+    pub(super) create_fields: Vec<String>,
+    pub(super) update_fields: Vec<String>,
+    pub(super) state_rows: Vec<StateRowOutput>,
+    pub(super) session_rows: Vec<Snapshot>,
+    pub(super) cells: Vec<CellOutput>,
+    pub(super) selected: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StateRowOutput {
-    pub request_type: String,
-    pub model_name: String,
-    pub alpha: String,
-    pub beta: String,
-    pub total_samples: i64,
+pub(super) struct StateRowOutput {
+    pub(super) request_type: String,
+    pub(super) model_name: String,
+    pub(super) alpha: String,
+    pub(super) beta: String,
+    pub(super) total_samples: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CellOutput {
-    pub request_type: String,
-    pub model: String,
-    pub alpha: String,
-    pub beta: String,
-    pub samples: u64,
-    pub quality_mean: String,
+pub(super) struct CellOutput {
+    pub(super) request_type: String,
+    pub(super) model: String,
+    pub(super) alpha: String,
+    pub(super) beta: String,
+    pub(super) samples: u64,
+    pub(super) quality_mean: String,
 }
 
 // six-decimal wire signals: a finite float is the Python `:.6f` text, and a non-finite one is named

@@ -7,6 +7,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
 use betterlite_router::adaptive_classification::request_type::RequestType;
+use betterlite_router::adaptive_persistence::load::cells_snapshot;
 use betterlite_router::bandit_math::initial_cell;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -51,7 +52,7 @@ async fn a_configured_router_installs_a_service_with_its_deployments_preferences
         .await
         .expect("the setup")
         .expect("the configured router installs a service");
-    let cells = service.cells_snapshot();
+    let cells = cells_snapshot(&service);
     let cell = cells
         .iter()
         .find(|cell| cell.request_type == RequestType::General && cell.model == "fast")

@@ -5,7 +5,7 @@ pub mod load;
 pub mod service;
 pub mod store;
 
-mod flush;
+pub mod flush;
 mod tests;
 
 use std::time::Duration;
