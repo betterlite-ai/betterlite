@@ -60,9 +60,6 @@ pub enum Effect {
     LinkDelete {
         access_group_name: String,
     },
-    CacheEvict {
-        keys: Vec<String>,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

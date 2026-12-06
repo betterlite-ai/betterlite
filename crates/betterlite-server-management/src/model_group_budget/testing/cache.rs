@@ -35,3 +35,11 @@ impl ModelAccessGroupCache for RecordingCache {
         evictions.push(cache_keys.to_vec());
     }
 }
+
+// a cache whose eviction drops the keys on the floor, the best-effort failure evict_and_broadcast swallows
+#[derive(Debug, Default)]
+pub struct FailingCache;
+
+impl ModelAccessGroupCache for FailingCache {
+    async fn evict_group_cache_keys(&self, _cache_keys: &[String]) {}
+}
