@@ -87,30 +87,33 @@ fn internal_failure(error: &dyn Display) -> Response {
 }
 
 // an HTTPException(detail={"error": ...}) answer: FastAPI writes it as {"detail": {"error": ...}}
+fn nested_bad_request(error: &dyn Display) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(NestedDetail {
+            detail: ErrorDetail {
+                error: &error.to_string(),
+            },
+        }),
+    )
+        .into_response()
+}
+
 fn credentials_response(error: &CredentialsError) -> Response {
     match error {
-        CredentialsError::MissingDynamic => {
-            let message = error.to_string();
-            let detail = ErrorDetail { error: &message };
-            (StatusCode::BAD_REQUEST, Json(NestedDetail { detail })).into_response()
-        }
+        CredentialsError::MissingDynamic => nested_bad_request(error),
         CredentialsError::Secret(source) => internal_failure(source),
     }
 }
 
 fn target_response(error: &TargetError) -> Response {
-    match error {
-        TargetError::InvalidPath
-        | TargetError::InvalidHost
-        | TargetError::Credentials
-        | TargetError::Parse { .. }
-        | TargetError::Rejected { .. } => {
-            let message = error.to_string();
-            let detail = ErrorDetail { error: &message };
-            (StatusCode::BAD_REQUEST, Json(NestedDetail { detail })).into_response()
-        }
-        TargetError::HostHeader(_) | TargetError::AuthorizationHeader(_) => internal_failure(error),
+    if matches!(
+        error,
+        TargetError::HostHeader(_) | TargetError::AuthorizationHeader(_)
+    ) {
+        return internal_failure(error);
     }
+    nested_bad_request(error)
 }
 
 // openai_exception_handler: the status from the exception code, its body and its own headers
