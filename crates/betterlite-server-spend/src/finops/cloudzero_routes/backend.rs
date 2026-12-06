@@ -3,7 +3,6 @@ use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::finops::cloudzero_settings::{CloudZeroSettings, CloudZeroSettingsWrite};
 use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::resource_repository::config::ConfigError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use chrono::{DateTime, Utc};
 
@@ -19,8 +18,6 @@ pub enum CloudZeroStoreError {
     DecryptFailed,
     #[error(transparent)]
     Row(#[from] SettingsRowError),
-    #[error(transparent)]
-    Config(#[from] ConfigError),
     #[error(transparent)]
     Table(#[from] TableError),
     #[error(transparent)]

@@ -1,10 +1,12 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 use betterlite_models::cloudzero_endpoints::CloudZeroSettingsView;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{
     FakeCloudZero, admin, call, get_request, internal_user, stored_settings, viewer,
 };
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 #[tokio::test]
 async fn get_settings_returns_the_masked_configuration() {

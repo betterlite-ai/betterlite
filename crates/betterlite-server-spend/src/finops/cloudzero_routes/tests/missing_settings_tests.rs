@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 use betterlite_models::cloudzero_endpoints::CloudZeroSettingsView;
 

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 
 use super::support::{FakeCloudZero, admin, call, get_request, post_request, put_request};

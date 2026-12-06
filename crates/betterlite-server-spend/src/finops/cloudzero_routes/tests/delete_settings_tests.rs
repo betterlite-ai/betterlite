@@ -1,10 +1,12 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 use betterlite_models::cloudzero_endpoints::CloudZeroInitResponse;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{
     FakeCloudZero, admin, call, delete_request, internal_user, stored_settings, viewer,
 };
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 #[tokio::test]
 async fn delete_settings_removes_the_configured_row() {

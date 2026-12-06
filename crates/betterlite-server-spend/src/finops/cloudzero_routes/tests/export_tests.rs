@@ -1,12 +1,14 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 use betterlite_models::cloudzero_endpoints::CloudZeroExportResponse;
 use chrono::{TimeZone as _, Utc};
 use secrecy::ExposeSecret as _;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{FakeCloudZero, admin, call, post_request, stored_settings, viewer};
 use crate::finops::cloudzero::schedule::ExportOperation;
 use crate::finops::cloudzero_routes::backend::CloudZeroRunError;
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 #[tokio::test]
 async fn export_uses_the_stored_settings() {

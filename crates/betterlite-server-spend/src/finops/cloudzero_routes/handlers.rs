@@ -1,8 +1,6 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
 use betterlite_db::finops::cloudzero_settings::{CloudZeroSettings, CloudZeroSettingsWrite};
 use betterlite_models::cloudzero_endpoints::{
     CloudZeroExportRequest, CloudZeroExportResponse, CloudZeroInitRequest, CloudZeroInitResponse,
@@ -22,71 +20,7 @@ use crate::finops::cloudzero::schedule::ExportOperation;
 pub(crate) async fn get_settings(
     State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-) -> Response {
-    match read_settings(&state, caller).await {
-        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-pub(crate) async fn update_settings(
-    State(state): State<CloudZeroRoutesState>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    match update(&state, caller, &body).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-pub(crate) async fn init_settings(
-    State(state): State<CloudZeroRoutesState>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    match initialize(&state, caller, &body).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-pub(crate) async fn dry_run_export(
-    State(state): State<CloudZeroRoutesState>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    match preview(&state, caller, &body).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-pub(crate) async fn export_settings(
-    State(state): State<CloudZeroRoutesState>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    match deliver(&state, caller, &body).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-pub(crate) async fn delete_settings(
-    State(state): State<CloudZeroRoutesState>,
-    caller: Option<Extension<AuthContext>>,
-) -> Response {
-    match remove(&state, caller).await {
-        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-async fn read_settings(
-    state: &CloudZeroRoutesState,
-    caller: Option<Extension<AuthContext>>,
-) -> Result<CloudZeroSettingsView, CloudZeroRoutesError> {
+) -> Result<Json<CloudZeroSettingsView>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     require_admin_view(&principal)?;
     let backend = state
@@ -96,18 +30,18 @@ async fn read_settings(
     let settings = backend
         .read_settings()
         .await
-        .map_err(CloudZeroRoutesError::retrieve)?;
-    Ok(settings_view(settings.as_ref()))
+        .map_err(|error| CloudZeroRoutesError::store(error, "retrieve CloudZero settings"))?;
+    Ok(Json(settings_view(settings.as_ref())))
 }
 
-async fn update(
-    state: &CloudZeroRoutesState,
+pub(crate) async fn update_settings(
+    State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-    body: &[u8],
-) -> Result<CloudZeroInitResponse, CloudZeroRoutesError> {
+    body: Bytes,
+) -> Result<Json<CloudZeroInitResponse>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     let request: CloudZeroSettingsUpdate =
-        decode_body(body).map_err(CloudZeroRoutesError::Validation)?;
+        decode_body(&body).map_err(CloudZeroRoutesError::Validation)?;
     require_proxy_admin(&principal)?;
     if !has_update_field(&request) {
         return Err(CloudZeroRoutesError::NoUpdateFields);
@@ -119,26 +53,28 @@ async fn update(
     let current = backend
         .read_settings()
         .await
-        .map_err(CloudZeroRoutesError::update)?;
+        .map_err(|error| CloudZeroRoutesError::store(error, "update CloudZero settings"))?;
     let write = merged_settings(current.as_ref(), &request)?;
     backend
         .write_settings(write)
         .await
-        .map_err(CloudZeroRoutesError::update)?;
-    Ok(init_response("CloudZero settings updated successfully"))
+        .map_err(|error| CloudZeroRoutesError::store(error, "update CloudZero settings"))?;
+    let response = init_response("CloudZero settings updated successfully");
+    Ok(Json(response))
 }
 
-async fn initialize(
-    state: &CloudZeroRoutesState,
+pub(crate) async fn init_settings(
+    State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-    body: &[u8],
-) -> Result<CloudZeroInitResponse, CloudZeroRoutesError> {
+    body: Bytes,
+) -> Result<Json<CloudZeroInitResponse>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     let request: CloudZeroInitRequest =
-        decode_body(body).map_err(CloudZeroRoutesError::Validation)?;
+        decode_body(&body).map_err(CloudZeroRoutesError::Validation)?;
     require_proxy_admin(&principal)?;
     let Some(backend) = state.backend.as_deref() else {
-        return Err(CloudZeroRoutesError::initialize(
+        return Err(CloudZeroRoutesError::failed(
+            "initialize CloudZero settings",
             CloudZeroStoreError::DatabaseMissing,
         ));
     };
@@ -150,54 +86,55 @@ async fn initialize(
     backend
         .write_settings(write)
         .await
-        .map_err(CloudZeroRoutesError::initialize)?;
-    Ok(init_response("CloudZero settings initialized successfully"))
+        .map_err(|error| CloudZeroRoutesError::failed("initialize CloudZero settings", error))?;
+    let response = init_response("CloudZero settings initialized successfully");
+    Ok(Json(response))
 }
 
-async fn preview(
-    state: &CloudZeroRoutesState,
+pub(crate) async fn dry_run_export(
+    State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-    body: &[u8],
-) -> Result<CloudZeroExportResponse, CloudZeroRoutesError> {
+    body: Bytes,
+) -> Result<Json<CloudZeroExportResponse>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     let request: CloudZeroExportRequest =
-        decode_body(body).map_err(CloudZeroRoutesError::Validation)?;
+        decode_body(&body).map_err(CloudZeroRoutesError::Validation)?;
     require_proxy_admin(&principal)?;
     let Some(backend) = state.backend.as_deref() else {
-        return Err(CloudZeroRoutesError::dry_run(
+        return Err(CloudZeroRoutesError::failed(
+            "perform CloudZero dry run export",
             CloudZeroRunError::DatabaseMissing,
         ));
     };
     let export = backend
         .dry_run(request.limit)
         .await
-        .map_err(CloudZeroRoutesError::dry_run)?;
-    dry_run_response(export).map_err(|error| CloudZeroRoutesError::DryRun {
-        message: error.to_string(),
-    })
+        .map_err(|error| CloudZeroRoutesError::failed("perform CloudZero dry run export", error))?;
+    let response = dry_run_response(export)
+        .map_err(|error| CloudZeroRoutesError::failed("perform CloudZero dry run export", error))?;
+    Ok(Json(response))
 }
 
-async fn deliver(
-    state: &CloudZeroRoutesState,
+pub(crate) async fn export_settings(
+    State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-    body: &[u8],
-) -> Result<CloudZeroExportResponse, CloudZeroRoutesError> {
+    body: Bytes,
+) -> Result<Json<CloudZeroExportResponse>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     let request: CloudZeroExportRequest =
-        decode_body(body).map_err(CloudZeroRoutesError::Validation)?;
+        decode_body(&body).map_err(CloudZeroRoutesError::Validation)?;
     require_proxy_admin(&principal)?;
     let operation = export_operation(&request.operation)?;
     let Some(backend) = state.backend.as_deref() else {
-        return Err(CloudZeroRoutesError::export(
+        return Err(CloudZeroRoutesError::failed(
+            "perform CloudZero export",
             CloudZeroRunError::DatabaseMissing,
         ));
     };
     let settings = backend
         .read_settings()
         .await
-        .map_err(|error| CloudZeroRoutesError::Export {
-            message: error.to_string(),
-        })?;
+        .map_err(|error| CloudZeroRoutesError::failed("perform CloudZero export", error))?;
     backend
         .export(
             settings,
@@ -209,28 +146,29 @@ async fn deliver(
             },
         )
         .await
-        .map_err(CloudZeroRoutesError::export)?;
-    Ok(export_response())
+        .map_err(|error| CloudZeroRoutesError::failed("perform CloudZero export", error))?;
+    Ok(Json(export_response()))
 }
 
-async fn remove(
-    state: &CloudZeroRoutesState,
+pub(crate) async fn delete_settings(
+    State(state): State<CloudZeroRoutesState>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<CloudZeroInitResponse, CloudZeroRoutesError> {
+) -> Result<Json<CloudZeroInitResponse>, CloudZeroRoutesError> {
     let principal = caller_principal(caller)?;
     require_proxy_admin(&principal)?;
     let backend = state
         .backend
         .as_deref()
         .ok_or(CloudZeroRoutesError::DatabaseMissing)?;
-    if !backend
+    let deleted = backend
         .delete_settings()
         .await
-        .map_err(CloudZeroRoutesError::delete)?
-    {
+        .map_err(|error| CloudZeroRoutesError::store(error, "delete CloudZero settings"))?;
+    if !deleted {
         return Err(CloudZeroRoutesError::DeleteMissing);
     }
-    Ok(init_response("CloudZero settings deleted successfully"))
+    let response = init_response("CloudZero settings deleted successfully");
+    Ok(Json(response))
 }
 
 fn has_update_field(request: &CloudZeroSettingsUpdate) -> bool {

@@ -1,7 +1,9 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{FakeCloudZero, admin, call, internal_user, put_request, stored_settings};
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 const NO_FIELDS: &str = "At least one field must be provided for update";
 

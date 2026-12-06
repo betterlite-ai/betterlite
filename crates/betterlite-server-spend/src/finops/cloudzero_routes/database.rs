@@ -16,21 +16,15 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use jiff::tz::TimeZoneDatabase;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 use super::backend::{CloudZeroBackend, CloudZeroRunError, CloudZeroStoreError, ExportRequest};
 use crate::finops::cloudzero::schedule::dry_run::{DryRunExport, dry_run_export_usage_data};
 use crate::finops::cloudzero::schedule::error::CloudZeroExportError;
 use crate::finops::cloudzero::schedule::export::export_usage_data;
 use crate::finops::cloudzero::schedule::{
-    CloudZeroLogger, CloudZeroSettings as LoggerSettings, DEFAULT_INTERVAL_MINUTES,
-    DEFAULT_MAX_FETCHED_RECORDS, ExportPipeline,
+    CloudZeroLogger, CloudZeroSettings as LoggerSettings, ExportPipeline,
 };
-
-const API_KEY_ENV: &str = "CLOUDZERO_API_KEY";
-const CONNECTION_ID_ENV: &str = "CLOUDZERO_CONNECTION_ID";
-const TIMEZONE_ENV: &str = "CLOUDZERO_TIMEZONE";
-const DEFAULT_TIMEZONE: &str = "UTC";
 
 pub(crate) struct DatabaseCloudZeroBackend<Sender, Time> {
     pub(crate) store: Arc<PostgresStore>,
@@ -98,7 +92,7 @@ where
         if self.store.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
-        let settings = logger_settings(None, self.environment.as_ref());
+        let settings = logger_settings(None, self.environment.as_ref())?;
         let logger = self.logger(settings);
         dry_run_export_usage_data(&logger, limit)
             .await
@@ -113,7 +107,7 @@ where
         if self.store.pool.is_none() {
             return Err(CloudZeroRunError::DatabaseMissing);
         }
-        let settings = logger_settings(settings.as_ref(), self.environment.as_ref());
+        let settings = logger_settings(settings.as_ref(), self.environment.as_ref())?;
         let logger = self.logger(settings);
         export_usage_data(
             &logger,
@@ -146,42 +140,22 @@ where
     }
 }
 
-// The environment names CloudZeroLogger.__init__ reads, with the parameters ahead of them.
-fn logger_settings(
+// CloudZeroLogger.__init__: the stored values first, then the environment, then the defaults.
+pub(super) fn logger_settings(
     stored: Option<&StoredSettings>,
     environment: &dyn EnvironmentLookup,
-) -> LoggerSettings {
-    LoggerSettings {
-        api_key: stored
+) -> Result<LoggerSettings, CloudZeroRunError> {
+    LoggerSettings::resolve(
+        stored
             .and_then(|settings| settings.api_key.as_ref())
-            .and_then(|key| configured_text(Some(key.expose_secret()), API_KEY_ENV, environment))
-            .map(SecretString::from),
-        connection_id: configured_text(
-            stored.and_then(|settings| settings.connection_id.as_deref()),
-            CONNECTION_ID_ENV,
-            environment,
-        )
-        .map(SecretString::from),
-        timezone: configured_text(
-            stored.and_then(|settings| settings.timezone.as_deref()),
-            TIMEZONE_ENV,
-            environment,
-        )
-        .unwrap_or_else(|| String::from(DEFAULT_TIMEZONE)),
-        interval_minutes: DEFAULT_INTERVAL_MINUTES,
-        max_fetched_records: DEFAULT_MAX_FETCHED_RECORDS,
-    }
-}
-
-fn configured_text(
-    parameter: Option<&str>,
-    name: &str,
-    environment: &dyn EnvironmentLookup,
-) -> Option<String> {
-    parameter
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| environment.lookup(name).filter(|value| !value.is_empty()))
+            .map(|key| key.expose_secret()),
+        stored.and_then(|settings| settings.connection_id.as_deref()),
+        stored.and_then(|settings| settings.timezone.as_deref()),
+        environment,
+    )
+    .map_err(|error| CloudZeroRunError::Failed {
+        message: error.to_string(),
+    })
 }
 
 fn store_error(error: SettingsRowError) -> CloudZeroStoreError {

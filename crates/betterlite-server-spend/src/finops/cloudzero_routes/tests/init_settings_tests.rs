@@ -1,9 +1,11 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 use betterlite_models::cloudzero_endpoints::CloudZeroInitResponse;
 use secrecy::ExposeSecret as _;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{FakeCloudZero, admin, call, internal_user, post_request, viewer};
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 #[tokio::test]
 async fn init_settings_stores_every_field() {

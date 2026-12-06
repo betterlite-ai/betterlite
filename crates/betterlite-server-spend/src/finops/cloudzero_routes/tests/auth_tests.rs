@@ -1,10 +1,12 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 
-use super::state::CloudZeroRoutesState;
 use super::support::{
     FakeCloudZero, admin, call, delete_request, get_request, post_request, put_request,
     stored_settings,
 };
+use crate::finops::cloudzero_routes::state::CloudZeroRoutesState;
 
 #[tokio::test]
 async fn auth_every_route_rejects_a_missing_caller() {
