@@ -162,6 +162,28 @@ struct FailureService {
     rolled_back: AtomicBool,
 }
 
+impl FailureService {
+    // the first attempt writes inside a transaction and rolls back; the second writes and fails after it
+    async fn fail_after_write(&self) -> Result<MigrationReport, TestError> {
+        let rollback = !self.rolled_back.swap(true, Ordering::SeqCst);
+        let client = self.store.session().await.unwrap();
+        if rollback {
+            client.batch_execute("BEGIN").await.unwrap();
+            client
+                .execute(UPDATE_ONE_SQL, &[&REPLACEMENT])
+                .await
+                .unwrap();
+            client.batch_execute("ROLLBACK").await.unwrap();
+        } else {
+            client
+                .execute(UPDATE_ONE_SQL, &[&REPLACEMENT])
+                .await
+                .unwrap();
+        }
+        Err(TestError::MissingKey)
+    }
+}
+
 impl MigrationService for FailureService {
     type Error = TestError;
 
@@ -170,24 +192,7 @@ impl MigrationService for FailureService {
         _dry_run: bool,
         _actor: Option<&str>,
     ) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {
-        async move {
-            let rollback = !self.rolled_back.swap(true, Ordering::SeqCst);
-            let client = self.store.session().await.unwrap();
-            if rollback {
-                client.batch_execute("BEGIN").await.unwrap();
-                client
-                    .execute(UPDATE_ONE_SQL, &[&REPLACEMENT])
-                    .await
-                    .unwrap();
-                client.batch_execute("ROLLBACK").await.unwrap();
-            } else {
-                client
-                    .execute(UPDATE_ONE_SQL, &[&REPLACEMENT])
-                    .await
-                    .unwrap();
-            }
-            Err(TestError::MissingKey)
-        }
+        self.fail_after_write()
     }
 
     fn check(&self) -> impl Future<Output = Result<MigrationReport, TestError>> + Send {

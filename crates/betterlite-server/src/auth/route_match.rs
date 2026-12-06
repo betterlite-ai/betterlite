@@ -30,6 +30,12 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
+const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
+    "/credentials/migrate-encryption",
+    "/credentials/migrate-encryption/check",
+];
+
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/liveliness",
@@ -73,6 +79,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
