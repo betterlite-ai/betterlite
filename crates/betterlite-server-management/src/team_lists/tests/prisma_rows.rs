@@ -1,3 +1,5 @@
+use rust_decimal::Decimal;
+
 use super::*;
 
 #[tokio::test]
@@ -34,7 +36,7 @@ async fn stored_floats_read_as_floats() {
         .concat(),
     )
     .await;
-    // an integral float in each table tells a float column from jsonb's integer spelling
+    // a non-zero value in every table proves each body carries the stored number, not a default
     fixture
         .execute(
             "UPDATE \"LiteLLM_TeamTable\" SET \"max_budget\" = 5, \"soft_budget\" = 2.5 WHERE \"team_id\" = 't1';",
@@ -55,30 +57,30 @@ async fn stored_floats_read_as_floats() {
         .await
         .unwrap();
     let v2_body: FloatBody = wire(&response.teams[0]);
-    assert_eq!(v2_body.spend, 0.0);
-    assert_eq!(v2_body.max_budget, Some(5.0));
-    assert_eq!(v2_body.soft_budget, Some(2.5));
+    assert_eq!(v2_body.spend, Decimal::ZERO);
+    assert_eq!(v2_body.max_budget, Some(Decimal::new(5, 0)));
+    assert_eq!(v2_body.soft_budget, Some(Decimal::new(25, 1)));
     let legacy_rows = list_team(&users, &admin(), fixture.client(), &LegacyParams::default())
         .await
         .unwrap();
     let legacy_body: FloatBody = wire(&legacy_rows[0]);
-    assert_eq!(legacy_body.spend, 0.0);
-    assert_eq!(legacy_body.max_budget, Some(5.0));
-    assert_eq!(legacy_body.team_memberships[0].current, 3.0);
-    assert_eq!(legacy_body.team_memberships[0].lifetime, 4.0);
+    assert_eq!(legacy_body.spend, Decimal::ZERO);
+    assert_eq!(legacy_body.max_budget, Some(Decimal::new(5, 0)));
+    assert_eq!(legacy_body.team_memberships[0].current, Decimal::new(3, 0));
+    assert_eq!(legacy_body.team_memberships[0].lifetime, Decimal::new(4, 0));
     assert!(legacy_body.keys[0].models.is_empty());
-    assert_eq!(legacy_body.keys[0].spend, 0.0);
-    assert_eq!(legacy_body.keys[0].total_spend, 0.0);
-    assert_eq!(legacy_body.keys[0].max_budget, Some(7.0));
+    assert_eq!(legacy_body.keys[0].spend, Decimal::ZERO);
+    assert_eq!(legacy_body.keys[0].total_spend, Decimal::ZERO);
+    assert_eq!(legacy_body.keys[0].max_budget, Some(Decimal::new(7, 0)));
     fixture.close().await;
 }
 
-// the float fields of a body, read back so the numbers compare by value, not by text
+// the money fields of a body, read back as decimals so the numbers compare by value, not by text
 #[derive(serde::Deserialize)]
 struct FloatBody {
-    spend: f64,
-    max_budget: Option<f64>,
-    soft_budget: Option<f64>,
+    spend: Decimal,
+    max_budget: Option<Decimal>,
+    soft_budget: Option<Decimal>,
     #[serde(default)]
     team_memberships: Vec<FloatMembership>,
     #[serde(default)]
@@ -88,17 +90,17 @@ struct FloatBody {
 #[derive(serde::Deserialize)]
 struct FloatMembership {
     #[serde(rename = "spend")]
-    current: f64,
+    current: Decimal,
     #[serde(rename = "total_spend")]
-    lifetime: f64,
+    lifetime: Decimal,
 }
 
 #[derive(serde::Deserialize)]
 struct FloatKey {
     models: Vec<JsonData>,
-    spend: f64,
-    total_spend: f64,
-    max_budget: Option<f64>,
+    spend: Decimal,
+    total_spend: Decimal,
+    max_budget: Option<Decimal>,
 }
 
 fn wire<T, U>(value: &T) -> U

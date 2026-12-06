@@ -4,12 +4,10 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
-use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
+use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use rust_decimal::Decimal;
 use serde::Serialize;
-use serde::ser::Serializer;
 use tokio_postgres::types::ToSql;
 
 use crate::team_limits::memberships::all_team_memberships;
@@ -36,7 +34,6 @@ const KEY_FLOAT_FIELDS: [&str; 3] = ["spend", "total_spend", "max_budget"];
 pub struct TeamListResponseObject {
     #[serde(flatten)]
     pub team: LiteLLMTeamTable,
-    #[serde(serialize_with = "membership_rows")]
     pub team_memberships: Vec<LiteLLMTeamMembership>,
     pub keys: Vec<JsonData>,
 }
@@ -100,40 +97,6 @@ async fn response_row(
         team_memberships,
         keys,
     }))
-}
-
-// LiteLLM's membership model renders its Float columns as floats, while a stored Decimal keeps jsonb's integer text
-#[derive(Serialize)]
-struct MembershipRow<'a> {
-    user_id: &'a str,
-    team_id: &'a str,
-    budget_id: Option<&'a str>,
-    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
-    spend: Option<Decimal>,
-    #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
-    total_spend: Option<Decimal>,
-    litellm_budget_table: Option<&'a MembershipBudget>,
-}
-
-fn membership_rows<S>(
-    memberships: &[LiteLLMTeamMembership],
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let rows: Vec<MembershipRow<'_>> = memberships
-        .iter()
-        .map(|membership| MembershipRow {
-            user_id: &membership.user_id,
-            team_id: &membership.team_id,
-            budget_id: membership.budget_id.as_deref(),
-            spend: membership.spend.0,
-            total_spend: membership.total_spend.0,
-            litellm_budget_table: membership.litellm_budget_table.as_ref(),
-        })
-        .collect();
-    rows.serialize(serializer)
 }
 
 // a stored key row reaches the response the way Prisma's generated client reads it

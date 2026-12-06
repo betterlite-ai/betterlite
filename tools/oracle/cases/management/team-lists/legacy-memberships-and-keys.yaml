@@ -35,3 +35,5 @@ steps:
         - {pointer: /0/keys/0/updated_at, why: each peer stamps the key with its own clock}
         - {pointer: /1/keys/0/created_at, why: each peer stamps the key with its own clock}
         - {pointer: /1/keys/0/updated_at, why: each peer stamps the key with its own clock}
+        - {pointer: /1/team_memberships/0/spend, why: LiteLLM prints the membership Float column as 0.0 and the typed row keeps jsonb's 0 (a spelling docs/compatibility.md leaves out of the contract)}
+        - {pointer: /1/team_memberships/0/total_spend, why: LiteLLM prints the membership Float column as 0.0 and the typed row keeps jsonb's 0 (a spelling docs/compatibility.md leaves out of the contract)}
