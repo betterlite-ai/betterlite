@@ -1,10 +1,13 @@
 mod values;
 
-use form_urlencoded;
+use std::collections::BTreeMap;
+
+use betterlite_server_base::error_body::ModelError;
+use betterlite_server_base::model_query::read_query;
 use serde::Serialize;
 
 use self::values::{
-    ALIASES_SIZE_BOUNDS, LIST_SIZE_BOUNDS, PAGE_BOUNDS, boolean_param, integer_param,
+    ALIASES_SIZE_BOUNDS, BOOL_PARSING, LIST_SIZE_BOUNDS, PAGE_BOUNDS, integer_param, issue,
 };
 
 pub const LIST_DEFAULT_PAGE: i64 = 1;
@@ -13,7 +16,7 @@ pub const ALIASES_DEFAULT_SIZE: i64 = 50;
 pub const MAX_PAGE_SIZE: i64 = 100;
 
 // A query bool on the wire; the newtype keeps struct_excessive_bools off the parameter record
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyFlag(pub bool);
 
 // one entry of the 422 detail: public_validation_errors keeps only these three fields of a pydantic error
@@ -62,172 +65,102 @@ pub struct AliasesParams {
     pub team_id: Option<String>,
 }
 
-#[derive(Default)]
-struct RawKeyListQuery {
-    page: Option<String>,
-    size: Option<String>,
-    user_id: Option<String>,
-    team_id: Option<String>,
-    organization_id: Option<String>,
-    key_hash: Option<String>,
-    key_alias: Option<String>,
-    search: Option<String>,
-    return_full_object: Option<String>,
-    include_team_keys: Option<String>,
-    include_created_by_keys: Option<String>,
-    sort_by: Option<String>,
-    sort_order: Option<String>,
-    expand: Vec<String>,
-    status: Option<String>,
-    project_id: Option<String>,
-    access_group_id: Option<String>,
-    agent_id: Option<String>,
-    substring_matching: Option<String>,
-    expires: Option<String>,
+const LIST_FLAGS: [&str; 4] = [
+    "return_full_object",
+    "include_team_keys",
+    "include_created_by_keys",
+    "substring_matching",
+];
+
+// Starlette's query decoding: a repeated scalar keeps its last value, and the pairs come in wire order
+fn query_values(raw: &str) -> BTreeMap<String, String> {
+    form_urlencoded::parse(raw.as_bytes())
+        .into_owned()
+        .collect()
 }
 
-#[derive(Default)]
-struct RawAliasesQuery {
-    page: Option<String>,
-    size: Option<String>,
-    search: Option<String>,
-    team_id: Option<String>,
-}
-
-// Starlette's query decoding: a repeated scalar keeps its last value and a repeated list keeps every value in order
-fn decode_key_list(raw: &str) -> RawKeyListQuery {
-    let mut query = RawKeyListQuery::default();
-    for (name, value) in form_urlencoded::parse(raw.as_bytes()) {
-        let text = value.into_owned();
-        match name.as_ref() {
-            "page" => query.page = Some(text),
-            "size" => query.size = Some(text),
-            "user_id" => query.user_id = Some(text),
-            "team_id" => query.team_id = Some(text),
-            "organization_id" => query.organization_id = Some(text),
-            "key_hash" => query.key_hash = Some(text),
-            "key_alias" => query.key_alias = Some(text),
-            "search" => query.search = Some(text),
-            "return_full_object" => query.return_full_object = Some(text),
-            "include_team_keys" => query.include_team_keys = Some(text),
-            "include_created_by_keys" => query.include_created_by_keys = Some(text),
-            "sort_by" => query.sort_by = Some(text),
-            "sort_order" => query.sort_order = Some(text),
-            "expand" => query.expand.push(text),
-            "status" => query.status = Some(text),
-            "project_id" => query.project_id = Some(text),
-            "access_group_id" => query.access_group_id = Some(text),
-            "agent_id" => query.agent_id = Some(text),
-            "substring_matching" => query.substring_matching = Some(text),
-            "expires" => query.expires = Some(text),
-            _ => {}
-        }
-    }
-    query
-}
-
-fn decode_aliases(raw: &str) -> RawAliasesQuery {
-    let mut query = RawAliasesQuery::default();
-    for (name, value) in form_urlencoded::parse(raw.as_bytes()) {
-        let text = value.into_owned();
-        match name.as_ref() {
-            "page" => query.page = Some(text),
-            "size" => query.size = Some(text),
-            "search" => query.search = Some(text),
-            "team_id" => query.team_id = Some(text),
-            _ => {}
-        }
-    }
-    query
+// a repeated list parameter keeps every value in order, which collecting into a map would drop
+fn repeated_values(raw: &str, name: &str) -> Vec<String> {
+    form_urlencoded::parse(raw.as_bytes())
+        .filter(|(key, _)| key.as_ref() == name)
+        .map(|(_, value)| value.into_owned())
+        .collect()
 }
 
 // the endpoint's parameters in signature order, collecting every issue the way FastAPI does
 pub fn parse_key_list_query(raw: &str) -> Result<KeyListParams, Vec<QueryIssue>> {
-    let query = decode_key_list(raw);
+    let values = query_values(raw);
     let mut issues = Vec::new();
-    let page = integer_param(query.page.as_deref(), PAGE_BOUNDS, &mut issues);
-    let size = integer_param(query.size.as_deref(), LIST_SIZE_BOUNDS, &mut issues);
-    let flags = boolean_flags(&query, &mut issues);
+    let page = integer_param(
+        values.get("page").map(String::as_str),
+        PAGE_BOUNDS,
+        &mut issues,
+    );
+    let size = integer_param(
+        values.get("size").map(String::as_str),
+        LIST_SIZE_BOUNDS,
+        &mut issues,
+    );
+    let flags = match read_query(Some(raw), LIST_FLAGS) {
+        Ok((_, flags)) => flags,
+        Err(ModelError::InvalidFlags(names)) => {
+            for name in names {
+                issues.push(issue("bool_parsing", name, BOOL_PARSING));
+            }
+            [false; 4]
+        }
+        Err(ModelError::Detail(_, _) | ModelError::Unsupported(_)) => [false; 4],
+    };
     if !issues.is_empty() {
         return Err(issues);
     }
-    Ok(assemble_key_list(query, page, size, flags))
+    Ok(KeyListParams {
+        page,
+        size,
+        user_id: values.get("user_id").cloned(),
+        team_id: values.get("team_id").cloned(),
+        organization_id: values.get("organization_id").cloned(),
+        key_hash: values.get("key_hash").cloned(),
+        key_alias: values.get("key_alias").cloned(),
+        search: values.get("search").cloned(),
+        return_full_object: KeyFlag(flags[0]),
+        include_team_keys: KeyFlag(flags[1]),
+        include_created_by_keys: KeyFlag(flags[2]),
+        sort_by: values.get("sort_by").cloned(),
+        sort_order: values
+            .get("sort_order")
+            .cloned()
+            .unwrap_or_else(|| String::from("desc")),
+        expand: repeated_values(raw, "expand"),
+        status: values.get("status").cloned(),
+        project_id: values.get("project_id").cloned(),
+        access_group_id: values.get("access_group_id").cloned(),
+        agent_id: values.get("agent_id").cloned(),
+        substring_matching: KeyFlag(flags[3]),
+        expires: values.get("expires").cloned(),
+    })
 }
 
 pub fn parse_aliases_query(raw: &str) -> Result<AliasesParams, Vec<QueryIssue>> {
-    let query = decode_aliases(raw);
+    let values = query_values(raw);
     let mut issues = Vec::new();
-    let page = integer_param(query.page.as_deref(), PAGE_BOUNDS, &mut issues);
-    let size = integer_param(query.size.as_deref(), ALIASES_SIZE_BOUNDS, &mut issues);
+    let page = integer_param(
+        values.get("page").map(String::as_str),
+        PAGE_BOUNDS,
+        &mut issues,
+    );
+    let size = integer_param(
+        values.get("size").map(String::as_str),
+        ALIASES_SIZE_BOUNDS,
+        &mut issues,
+    );
     if !issues.is_empty() {
         return Err(issues);
     }
     Ok(AliasesParams {
         page,
         size,
-        search: query.search,
-        team_id: query.team_id,
+        search: values.get("search").cloned(),
+        team_id: values.get("team_id").cloned(),
     })
-}
-
-struct KeyListFlags {
-    return_full_object: KeyFlag,
-    include_team_keys: KeyFlag,
-    include_created_by_keys: KeyFlag,
-    substring_matching: KeyFlag,
-}
-
-fn boolean_flags(query: &RawKeyListQuery, issues: &mut Vec<QueryIssue>) -> KeyListFlags {
-    KeyListFlags {
-        return_full_object: boolean_param(
-            query.return_full_object.as_deref(),
-            "return_full_object",
-            issues,
-        ),
-        include_team_keys: boolean_param(
-            query.include_team_keys.as_deref(),
-            "include_team_keys",
-            issues,
-        ),
-        include_created_by_keys: boolean_param(
-            query.include_created_by_keys.as_deref(),
-            "include_created_by_keys",
-            issues,
-        ),
-        substring_matching: boolean_param(
-            query.substring_matching.as_deref(),
-            "substring_matching",
-            issues,
-        ),
-    }
-}
-
-fn assemble_key_list(
-    query: RawKeyListQuery,
-    page: i64,
-    size: i64,
-    flags: KeyListFlags,
-) -> KeyListParams {
-    KeyListParams {
-        page,
-        size,
-        user_id: query.user_id,
-        team_id: query.team_id,
-        organization_id: query.organization_id,
-        key_hash: query.key_hash,
-        key_alias: query.key_alias,
-        search: query.search,
-        return_full_object: flags.return_full_object,
-        include_team_keys: flags.include_team_keys,
-        include_created_by_keys: flags.include_created_by_keys,
-        sort_by: query.sort_by,
-        sort_order: query.sort_order.unwrap_or_else(|| String::from("desc")),
-        expand: query.expand,
-        status: query.status,
-        project_id: query.project_id,
-        access_group_id: query.access_group_id,
-        agent_id: query.agent_id,
-        substring_matching: flags.substring_matching,
-        expires: query.expires,
-    }
 }

@@ -82,13 +82,14 @@ async fn execute_list(
     });
     let teams = store
         .as_deref()
-        .map(|store| team_lookup(state, store.clone()));
+        .map(|_store| team_lookup(state, auth))
+        .transpose()?;
     let scope = ProductionListScope {
         auth,
         team_caller: &team_caller,
         filters: filters.as_ref(),
         team_reads: team_reads.as_ref(),
-        teams: teams.as_ref(),
+        teams: teams.as_deref(),
     };
     run_list(client.as_ref(), &scope, &team_caller, params, Utc::now()).await
 }
