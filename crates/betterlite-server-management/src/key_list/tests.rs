@@ -80,6 +80,10 @@ fn list_pagination_422() {
         flag[0].msg,
         "Input should be a valid boolean, unable to interpret input"
     );
+}
+
+#[test]
+fn list_query_parsing_forms() {
     assert_eq!(parse_key_list_query("page=1&page=2").unwrap().page, 2);
     assert_eq!(parse_key_list_query("page=1_0").unwrap().page, 10);
     assert_eq!(parse_key_list_query("page=1.0").unwrap().page, 1);
@@ -123,6 +127,18 @@ async fn list_selector_forwarding() {
     let blocked = Where::Equals(KeyColumn::Blocked, KeyScalar::Bool(false));
     assert!(holds(clause, &blocked));
     assert!(holds(clause, &Where::IsNull(KeyColumn::Expires)));
+}
+
+#[tokio::test]
+async fn list_scope_selectors() {
+    let source = FakeSource::default();
+    let scope = FakeScope::default();
+    let raw =
+        "user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1";
+    let params = parse_key_list_query(raw).unwrap();
+    run_list(Some(&source), &scope, &admin(), params, fixed_now())
+        .await
+        .unwrap();
     assert_eq!(
         scope.selector_values(),
         [[

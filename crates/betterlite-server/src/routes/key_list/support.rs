@@ -82,6 +82,21 @@ pub(super) fn failure_response(
     )
 }
 
+// the wrapper's auth: the caller's resolved key, or LiteLLM's bare auth when the middleware left none
+fn management_auth(
+    state: &Arc<ServerState>,
+    request: RouteRequest<'_>,
+    source_key: Option<&UserAPIKeyAuth>,
+) -> Result<UserAPIKeyAuth, Response> {
+    match default_management_auth(source_key) {
+        Ok(auth) => Ok(auth),
+        Err(error) => {
+            let exception = authentication_error(error.to_string());
+            Err(failure_response(state, request, &exception))
+        }
+    }
+}
+
 // B865's wrapper around one key-list handler: no alert, no span and no cached key, as the decorator runs with defaults
 pub(super) async fn manage<R, Body, Fut>(
     state: &Arc<ServerState>,
@@ -98,13 +113,7 @@ where
     let source_key = caller
         .as_ref()
         .and_then(|extension| extension.0.principal.source_key.0.clone());
-    let auth = match default_management_auth(source_key.as_ref()) {
-        Ok(auth) => auth,
-        Err(error) => {
-            let exception = authentication_error(error.to_string());
-            return Err(failure_response(state, request, &exception));
-        }
-    };
+    let auth = management_auth(state, request, source_key.as_ref())?;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
