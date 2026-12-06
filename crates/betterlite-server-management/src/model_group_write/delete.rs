@@ -1,17 +1,13 @@
-use axum::http::StatusCode;
-
-use crate::model_group_data::budgets::delete_group_budget_row;
-use crate::model_group_data::deployments::{GroupChange, update_deployment_group};
-use crate::model_group_data::errors::{GroupDataError, HttpFailure};
-use crate::model_group_data::ports::{GroupDatabase, ModelAccessGroupCache};
-
 use super::existence::require_existing;
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::GroupReload;
 use super::types::DeleteModelGroupResponse;
 use super::verify::reload_and_verify;
-
-// delete_access_group: the exact-name 404, the strips of every DB deployment, the budget link row last, then the reload verdict.
+use crate::model_group_data::budgets::delete_group_budget_row;
+use crate::model_group_data::deployments::{GroupChange, update_deployment_group};
+use crate::model_group_data::errors::{GroupDataError, HttpFailure};
+use crate::model_group_data::ports::{GroupDatabase, ModelAccessGroupCache};
+use axum::http::StatusCode;
 pub async fn delete_access_group<Database, Cache, Reload>(
     access_group: &str,
     database: Option<&Database>,
@@ -35,7 +31,6 @@ where
         .await
         .map_err(|error| operation_error(Operation::Delete, access_group, error))
 }
-
 async fn delete_inner<Database, Cache, Reload>(
     access_group: &str,
     database: &Database,

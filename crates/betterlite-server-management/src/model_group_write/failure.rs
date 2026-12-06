@@ -1,22 +1,16 @@
-use axum::http::StatusCode;
-
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
-
-// The write handlers answer with an HTTPException they raised, or escape with an error FastAPI's server middleware turns into a plain 500.
+use axum::http::StatusCode;
 #[derive(Debug)]
 pub enum WriteFailure {
     Answer(HttpFailure),
     Escaped(GroupDataError),
 }
-
-// The verb each handler logs and wraps its unexpected failures with.
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
     Create,
     Update,
     Delete,
 }
-
 impl Operation {
     const fn gerund(self) -> &'static str {
         match self {
@@ -25,7 +19,6 @@ impl Operation {
             Self::Delete => "deleting",
         }
     }
-
     const fn verb(self) -> &'static str {
         match self {
             Self::Create => "create",
@@ -34,7 +27,6 @@ impl Operation {
         }
     }
 }
-
 // The main try block: an HTTPException passes through unchanged, while any other exception is logged and wrapped as this handler's 500.
 pub(crate) fn operation_error(
     operation: Operation,
@@ -57,7 +49,6 @@ pub(crate) fn operation_error(
         }
     }
 }
-
 // The existence try block: an HTTPException passes through, while any other exception becomes the 500 with no error log of its own.
 pub(crate) fn existence_error(error: GroupDataError) -> WriteFailure {
     match error {

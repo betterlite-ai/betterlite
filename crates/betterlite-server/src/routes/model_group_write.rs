@@ -1,8 +1,8 @@
 mod tests;
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
+use crate::app::spend::cli_writer_store;
+use crate::model_group_data::ports::ModelAccessGroupCache;
+use crate::route_read_through::ModelReadThrough;
+use crate::state::ServerState;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -27,17 +27,12 @@ use betterlite_server_management::model_reload::cache::{
 };
 use betterlite_server_management::model_reload::live_ids::live_model_ids_snapshot;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use tokio::sync::Mutex;
-
-use crate::app::spend::cli_writer_store;
-use crate::model_group_data::ports::ModelAccessGroupCache;
-use crate::route_read_through::ModelReadThrough;
-use crate::state::ServerState;
-
 const CREATE_PATH: &str = "/access_group/new";
 const UPDATE_PATH: &str = "/access_group/{access_group}/update";
 const DELETE_PATH: &str = "/access_group/{access_group}/delete";
-
 // The writer pool and reload hooks borrowed per request; the read-through is the state's slot, which is empty until the registry wiring task fills it.
 struct GroupWriteState {
     store: Option<Arc<PostgresStore>>,
@@ -45,7 +40,6 @@ struct GroupWriteState {
     gate: Mutex<()>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 }
-
 impl GroupWriteState {
     fn database(&self) -> Option<PostgresGroupData<'_>> {
         let store = self.store.as_deref()?;
@@ -57,7 +51,6 @@ impl GroupWriteState {
             }),
         })
     }
-
     fn name_check(&self) -> NameCheck<'_> {
         NameCheck {
             // the live router reaches ServerState in a later task, and until then every served name reads as absent
@@ -66,29 +59,24 @@ impl GroupWriteState {
         }
     }
 }
-
 // live_model_ids_snapshot and clear_cache against this pod's router, which no task wires into ServerState yet.
 struct ServingReload<'state> {
     gate: &'state Mutex<()>,
 }
-
 impl GroupReload for ServingReload<'_> {
     // no router reaches ServerState yet, so an empty snapshot and an empty outcome are exactly what the stubs answer
     #[cfg_attr(test, mutants::skip)]
     fn live_model_ids(&self) -> BTreeSet<String> {
         live_model_ids_snapshot(None)
     }
-
     #[cfg_attr(test, mutants::skip)]
     async fn clear_cache(&self) -> ReconcileOutcome {
         let router: Option<&mut dyn ServingRouter> = None;
         clear_cache(self.gate, router, None).await
     }
 }
-
 // _auth_cache until the auth invalidation wiring task gives ServerState one: both keys are named in the debug line so the missing eviction is visible in logs.
 struct AbsentAuthCache;
-
 impl ModelAccessGroupCache for AbsentAuthCache {
     // the debug line is the whole body until the auth cache is wired, and no test sets a subscriber on this crate
     #[cfg_attr(test, mutants::skip)]
@@ -99,7 +87,6 @@ impl ModelAccessGroupCache for AbsentAuthCache {
         );
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let write = Arc::new(GroupWriteState {
@@ -114,7 +101,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route(DELETE_PATH, delete(delete_route))
         .with_state(write)
 }
-
 async fn create_route(
     State(state): State<Arc<GroupWriteState>>,
     Json(request): Json<NewModelGroupRequest>,
@@ -124,7 +110,6 @@ async fn create_route(
     let result = create_model_group(&request, database.as_ref(), state.name_check(), &reload).await;
     write_response(result)
 }
-
 async fn update_route(
     State(state): State<Arc<GroupWriteState>>,
     Path(access_group): Path<String>,
@@ -142,7 +127,6 @@ async fn update_route(
     .await;
     write_response(result)
 }
-
 async fn delete_route(
     State(state): State<Arc<GroupWriteState>>,
     Path(access_group): Path<String>,
@@ -153,7 +137,6 @@ async fn delete_route(
     let result = delete_access_group(&access_group, database.as_ref(), &cache, &reload).await;
     write_response(result)
 }
-
 fn write_response<Body>(result: Result<Body, WriteFailure>) -> Response
 where
     Body: Serialize,
@@ -167,7 +150,6 @@ where
         }
     }
 }
-
 // FastAPI's HTTPException answer: the status plus {"detail": {"error": message}}.
 fn failure_response(failure: &HttpFailure) -> Response {
     let detail = BTreeMap::from([("error", failure.message.as_str())]);

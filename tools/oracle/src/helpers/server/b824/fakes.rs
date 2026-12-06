@@ -1,7 +1,4 @@
-use std::collections::BTreeSet;
-use std::future::{Future, Ready, ready};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-
+use super::{Call, DeploymentInput};
 use betterlite_models::decisions::Json;
 use betterlite_server_management::model_group_data::errors::GroupDataError;
 use betterlite_server_management::model_group_data::ports::{
@@ -12,26 +9,22 @@ use betterlite_server_management::model_group_data::types::{DeploymentRow, Group
 use betterlite_server_management::model_group_write::ports::GroupReload;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde_json::{Value, json};
-
-use super::{Call, DeploymentInput};
-
+use std::collections::BTreeSet;
+use std::future::{Future, Ready, ready};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[derive(Clone, Default)]
 pub(super) struct Operations(Arc<Mutex<Vec<String>>>);
-
 impl Operations {
     pub(super) fn record(&self, operation: String) {
         self.lock().push(operation);
     }
-
     pub(super) fn list(&self) -> Vec<String> {
         self.lock().clone()
     }
-
     fn lock(&self) -> MutexGuard<'_, Vec<String>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
-
 struct FakeState {
     deployments: Vec<DeploymentRow>,
     budget_rows: Vec<GroupBudgetRow>,
@@ -39,13 +32,10 @@ struct FakeState {
     hidden: BTreeSet<String>,
     reads: usize,
 }
-
-// The two Prisma tables as the write handlers use them: the case's rows, the first-read hiding, and the operation log.
 pub(super) struct FakeDatabase {
     state: Mutex<FakeState>,
     operations: Operations,
 }
-
 impl FakeDatabase {
     pub(super) fn from_call(call: &Call) -> Self {
         let deployments = call.deployments.iter().map(DeploymentInput::row).collect();
@@ -70,11 +60,9 @@ impl FakeDatabase {
             operations: Operations::default(),
         }
     }
-
     pub(super) fn operations(&self) -> Operations {
         self.operations.clone()
     }
-
     pub(super) fn effects(&self) -> Value {
         let state = self.lock();
         let deployments: Vec<Value> = state
@@ -100,18 +88,15 @@ impl FakeDatabase {
             "operations": self.operations.list(),
         })
     }
-
     fn lock(&self) -> MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
-
 fn never_read<T>() -> Ready<Result<T, GroupDataError>> {
     ready(Err(GroupDataError::Runtime {
         message: "the write handlers never read this table".to_owned(),
     }))
 }
-
 impl GroupDatabase for FakeDatabase {
     fn deployment_find_many(
         &self,
@@ -143,7 +128,6 @@ impl GroupDatabase for FakeDatabase {
         };
         ready(Ok(rows))
     }
-
     fn deployment_find_unique(
         &self,
         model_id: &str,
@@ -158,7 +142,6 @@ impl GroupDatabase for FakeDatabase {
             .cloned();
         ready(Ok(found))
     }
-
     fn update_model_info(
         &self,
         model_id: &str,
@@ -184,7 +167,6 @@ impl GroupDatabase for FakeDatabase {
         });
         ready(result)
     }
-
     fn budget_find_unique(
         &self,
         _access_group: &str,
@@ -192,14 +174,12 @@ impl GroupDatabase for FakeDatabase {
     ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
         never_read()
     }
-
     fn budget_find_many(
         &self,
         _include: BudgetInclude,
     ) -> impl Future<Output = Result<Vec<GroupBudgetRow>, GroupDataError>> + Send {
         never_read()
     }
-
     fn budget_upsert(
         &self,
         _create: &GroupBudgetCreate,
@@ -208,7 +188,6 @@ impl GroupDatabase for FakeDatabase {
     ) -> impl Future<Output = Result<GroupBudgetRow, GroupDataError>> + Send {
         never_read()
     }
-
     fn budget_delete(
         &self,
         access_group: &str,
@@ -224,11 +203,9 @@ impl GroupDatabase for FakeDatabase {
         ready(Ok(removed))
     }
 }
-
 pub(super) struct FakeCache {
     pub(super) operations: Operations,
 }
-
 impl ModelAccessGroupCache for FakeCache {
     async fn evict_group_cache_keys(&self, cache_keys: &[String]) {
         for key in cache_keys {
@@ -236,16 +213,12 @@ impl ModelAccessGroupCache for FakeCache {
         }
     }
 }
-
 pub(super) struct RouterNames(pub(super) Vec<String>);
-
 impl ModelNameSource for RouterNames {
     fn model_names(&self) -> Result<Option<Vec<String>>, GroupDataError> {
         Ok(Some(self.0.clone()))
     }
 }
-
-// The two reload calls as the proxy serves them: a router records the snapshot, the reload records only when both a router and a database exist, and the scripted outcome carries the verdict inputs.
 pub(super) struct FakeReload {
     pub(super) operations: Operations,
     pub(super) router_present: bool,
@@ -253,7 +226,6 @@ pub(super) struct FakeReload {
     pub(super) before: BTreeSet<String>,
     pub(super) outcome: ReconcileOutcome,
 }
-
 impl GroupReload for FakeReload {
     fn live_model_ids(&self) -> BTreeSet<String> {
         if self.router_present {
@@ -261,7 +233,6 @@ impl GroupReload for FakeReload {
         }
         self.before.clone()
     }
-
     async fn clear_cache(&self) -> ReconcileOutcome {
         if self.router_present && self.database_present {
             self.operations.record("clear_cache".to_owned());

@@ -1,21 +1,17 @@
-use axum::http::StatusCode;
-use betterlite_models::model_registration::JsonObject;
-use indexmap::IndexMap;
-
-use crate::model_group_data::deployments::{
-    DeploymentSelection, GroupChange, tag_deployments, update_deployment_group,
-};
-use crate::model_group_data::errors::{GroupDataError, HttpFailure};
-use crate::model_group_data::ports::GroupDatabase;
-
 use super::existence::require_existing;
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupResponse, UpdateModelGroupRequest};
 use super::verify::reload_and_verify;
-
-// update_access_group: the database check first, then the selection, the existence 404, the names check, and the strip-then-tag phase.
+use crate::model_group_data::deployments::{
+    DeploymentSelection, GroupChange, tag_deployments, update_deployment_group,
+};
+use crate::model_group_data::errors::{GroupDataError, HttpFailure};
+use crate::model_group_data::ports::GroupDatabase;
+use axum::http::StatusCode;
+use betterlite_models::model_registration::JsonObject;
+use indexmap::IndexMap;
 pub async fn update_access_group<Database, Reload>(
     access_group: &str,
     request: &UpdateModelGroupRequest,
@@ -57,7 +53,6 @@ where
         .await
         .map_err(|error| operation_error(Operation::Update, access_group, error))
 }
-
 async fn update_inner<Database, Reload>(
     access_group: &str,
     request: &UpdateModelGroupRequest,
@@ -112,8 +107,6 @@ where
         models_updated,
     })
 }
-
-// The verdict's input set: the stripped pairs first, each updated pair replacing its id in place or appending a new one, as dict(stripped) | dict(updated) does.
 pub(crate) fn merge_pairs(
     stripped: &[(String, JsonObject)],
     updated: &[(String, JsonObject)],

@@ -1,16 +1,12 @@
-use axum::http::StatusCode;
-
-use crate::model_group_data::errors::HttpFailure;
-
 use super::failure::WriteFailure;
-
+use crate::model_group_data::errors::HttpFailure;
+use axum::http::StatusCode;
 // LiteLLM's use_model_ids flag: ids win whenever that list is nonempty, and neither list nonempty is the 400 both handlers share.
 #[derive(Clone, Copy)]
 pub(crate) enum Selection {
     Ids,
     Names,
 }
-
 pub(crate) fn selection_of(
     model_names: Option<&[String]>,
     model_ids: Option<&[String]>,

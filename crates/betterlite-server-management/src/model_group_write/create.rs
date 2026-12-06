@@ -1,17 +1,13 @@
-use axum::http::StatusCode;
-
-use crate::model_group_data::deployments::{DeploymentSelection, tag_deployments};
-use crate::model_group_data::discovery::get_all_access_groups_from_db;
-use crate::model_group_data::errors::{GroupDataError, HttpFailure};
-use crate::model_group_data::ports::GroupDatabase;
-
 use super::failure::{Operation, WriteFailure, operation_error};
 use super::ports::{GroupReload, NameCheck};
 use super::selection::{Selection, selection_of};
 use super::types::{NewModelGroupRequest, NewModelGroupResponse};
 use super::verify::reload_and_verify;
-
-// create_model_group: validation (names before the database check), the exact-name 409, then the tags and the reload verdict.
+use crate::model_group_data::deployments::{DeploymentSelection, tag_deployments};
+use crate::model_group_data::discovery::get_all_access_groups_from_db;
+use crate::model_group_data::errors::{GroupDataError, HttpFailure};
+use crate::model_group_data::ports::GroupDatabase;
+use axum::http::StatusCode;
 pub async fn create_model_group<Database, Reload>(
     request: &NewModelGroupRequest,
     database: Option<&Database>,
@@ -38,8 +34,6 @@ where
         .await
         .map_err(|error| operation_error(Operation::Create, &request.access_group, error))
 }
-
-// The checks before the missing-database answer: the name first, then the selection, then the names-only read-through.
 async fn validate_request(
     request: &NewModelGroupRequest,
     names: NameCheck<'_>,
@@ -67,7 +61,6 @@ async fn validate_request(
         message: format!("Model(s) not found: {}", missing.join(", ")),
     }))
 }
-
 async fn create_inner<Database, Reload>(
     request: &NewModelGroupRequest,
     selection: Selection,

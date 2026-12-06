@@ -1,5 +1,5 @@
 mod fakes;
-
+use self::fakes::{FakeCache, FakeDatabase, FakeReload, RouterNames};
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -18,17 +18,12 @@ use betterlite_server_management::model_reload::cache::ReconcileOutcome;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
-
-use self::fakes::{FakeCache, FakeDatabase, FakeReload, RouterNames};
-
 pub(crate) struct Op;
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
     calls: Vec<Call>,
 }
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
@@ -56,7 +51,6 @@ struct Call {
     #[serde(default)]
     reload_live_after: Option<Vec<String>>,
 }
-
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Function {
@@ -64,7 +58,6 @@ enum Function {
     Update,
     Delete,
 }
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeploymentInput {
@@ -73,7 +66,6 @@ struct DeploymentInput {
     #[serde(default)]
     model_info: Option<Json>,
 }
-
 impl DeploymentInput {
     fn row(&self) -> DeploymentRow {
         DeploymentRow {
@@ -83,10 +75,8 @@ impl DeploymentInput {
         }
     }
 }
-
 impl Helper for Op {
     type Input = Input;
-
     fn run(input: &Self::Input) -> HelperResult {
         let runtime = Builder::new_current_thread().build()?;
         runtime.block_on(async {
@@ -98,7 +88,6 @@ impl Helper for Op {
         })
     }
 }
-
 async fn answer(call: &Call) -> HelperResult {
     let database = FakeDatabase::from_call(call);
     let operations = database.operations();
@@ -172,7 +161,6 @@ async fn answer(call: &Call) -> HelperResult {
     let effects = database.effects();
     Ok(json!({"status": status, "body": body, "effects": effects}))
 }
-
 fn failure_answer(failure: WriteFailure) -> Result<(u16, Value), Box<HelperError>> {
     match failure {
         WriteFailure::Answer(answer) => Ok((
@@ -182,7 +170,6 @@ fn failure_answer(failure: WriteFailure) -> Result<(u16, Value), Box<HelperError
         WriteFailure::Escaped(error) => Err(escaped(error)),
     }
 }
-
 fn escaped(error: GroupDataError) -> Box<HelperError> {
     Box::new(HelperError {
         class: "Escaped".to_owned(),

@@ -1,13 +1,8 @@
-use std::collections::BTreeSet;
-
-use betterlite_models::model_registration::JsonObject;
-
+use super::ports::GroupReload;
 use crate::model_group_data::errors::GroupDataError;
 use crate::model_group_data::reload::raise_if_degraded_serving;
-
-use super::ports::GroupReload;
-
-// The post-write phase: the live snapshot is taken after the database changes, the reload runs even for zero changed rows, and the verdict sees what the reload reported.
+use betterlite_models::model_registration::JsonObject;
+use std::collections::BTreeSet;
 pub(crate) async fn reload_and_verify<Reload>(
     reload: &Reload,
     access_group: &str,
