@@ -317,14 +317,19 @@ struct Harness {
 impl Harness {
     fn router(&self) -> Router {
         let environment: Arc<dyn EnvironmentLookup> = Arc::new(self.environment.clone());
+        let key_auth: Arc<dyn KeyAuthPort> = Arc::clone(&self.key_auth);
+        let logging_settings: Arc<dyn LoggingSettingsPort> = Arc::clone(&self.logging);
+        let secrets: Arc<dyn SecretPort> = Arc::clone(&self.secrets);
+        let url_guard: Arc<dyn UrlGuardPort> = Arc::clone(&self.guard);
+        let relay: Arc<dyn LangfuseRelay> = Arc::clone(&self.relay);
         langfuse_router(LangfuseDeps {
-            relay: Arc::clone(&self.relay),
+            relay,
             user_url_validation: self.user_url_validation,
             environment,
-            key_auth: Arc::clone(&self.key_auth),
-            logging_settings: Arc::clone(&self.logging),
-            secrets: Arc::clone(&self.secrets),
-            url_guard: Arc::clone(&self.guard),
+            key_auth,
+            logging_settings,
+            secrets,
+            url_guard,
         })
     }
 }
@@ -641,6 +646,20 @@ async fn route_answers_400_for_a_dynamic_host_without_credentials() {
         body,
         "{\"detail\":{\"error\":\"Dynamic Langfuse hosts must include dynamic Langfuse credentials\"}}"
     );
+    assert!(harness.relay.relay_calls().is_empty());
+}
+
+#[tokio::test]
+async fn route_answers_400_for_a_path_that_is_not_utf8() {
+    let harness = Harness::default();
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, _) = call(
+        harness.router(),
+        request(Method::GET, "/langfuse/api/%ff", Some(&authorization)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(harness.key_auth.bearer_calls().is_empty());
     assert!(harness.relay.relay_calls().is_empty());
 }
 
