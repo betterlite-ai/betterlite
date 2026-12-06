@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::vantage_endpoints::VantageSettingsView;
 
@@ -95,6 +96,21 @@ async fn get_settings_does_not_read_the_database_for_a_plain_user() {
     );
     let reply = call(app, with_caller(get_request(), Some(&plain_user()))).await;
     assert_eq!(reply.status, axum::http::StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn get_settings_reports_a_read_failure() {
+    let store = FakeStore::empty();
+    *super::support::lock(&store.load_failure) = Some(SettingsRowError::Shape {
+        param: "vantage_settings",
+    });
+    let app = app(Some(store), loggers_with(VantageCallbackList::Success));
+    let reply = call(app, with_caller(get_request(), Some(&admin()))).await;
+    assert_eq!(reply.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.detail_error(),
+        "Failed to retrieve Vantage settings: the vantage_settings config row does not hold a mapping"
+    );
 }
 
 #[tokio::test]

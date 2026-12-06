@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
+use betterlite_db::finops::settings_row::SettingsRowError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::vantage_endpoints::VantageInitResponse;
 use secrecy::ExposeSecret as _;
@@ -10,6 +11,7 @@ use super::support::admin;
 use super::support::app;
 use super::support::call;
 use super::support::init_request;
+use super::support::lock;
 use super::support::loggers_with;
 use super::support::with_caller;
 use crate::finops::vantage::store::VantageCallbackList;
@@ -50,6 +52,22 @@ async fn init_settings_keeps_the_given_base_url() {
     assert_eq!(reply.status, StatusCode::OK);
     let saved = store.saved().expect("a saved row");
     assert_eq!(saved.base_url, "https://eu.vantage.sh");
+}
+
+#[tokio::test]
+async fn init_settings_reports_a_save_failure() {
+    let store = FakeStore::empty();
+    *lock(&store.save_failure) = Some(SettingsRowError::Shape {
+        param: "vantage_settings",
+    });
+    let app = app(Some(store), loggers_with(VantageCallbackList::Success));
+    let body = r#"{"api_key":"key-123456789","integration_token":"token-123456789"}"#;
+    let reply = call(app, with_caller(init_request(body), Some(&admin()))).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.detail_error(),
+        "Failed to initialize Vantage settings: the vantage_settings config row does not hold a mapping"
+    );
 }
 
 #[tokio::test]

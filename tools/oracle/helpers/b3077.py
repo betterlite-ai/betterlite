@@ -7,7 +7,6 @@ from typing import Final, Literal, TypeAlias, TypedDict, TypeVar, overload
 import litellm
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.vantage.vantage_logger import VantageLogger
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -127,6 +126,9 @@ class Overrides(dict[AuthCheck, AuthAnswer]):
     def get(self, key: AuthCheck, default: None = None, /) -> AuthAnswer | None: ...
 
     @overload
+    def get(self, key: AuthCheck, default: AuthAnswer, /) -> AuthAnswer: ...
+
+    @overload
     def get(self, key: AuthCheck, default: _Default, /) -> AuthAnswer | _Default: ...
 
     @override
@@ -183,16 +185,16 @@ def table_for(row: SettingsRow | None) -> ConfigTable:
 
 
 def prepare_loggers(registered: bool) -> None:
-    loggers: list[CustomLogger] = []
     if registered:
-        loggers.append(
+        litellm.callbacks = [
             VantageLogger(
                 api_key="oracle-key-123456789",
                 integration_token="oracle-token-123456789",
                 base_url="https://api.vantage.sh",
             )
-        )
-    litellm.callbacks = loggers
+        ]
+        return
+    litellm.callbacks = []
 
 
 def callbacks_registered() -> bool:
@@ -241,5 +243,5 @@ def answer_for(call: RouteCall) -> Answer:
     }
 
 
-def run(input_value: Input) -> JsonValue:
+def run(input_value: Input) -> list[Answer]:
     return [answer_for(call) for call in input_value["calls"]]

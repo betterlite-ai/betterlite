@@ -187,6 +187,23 @@ async fn validation_rejects_an_unknown_field() {
 }
 
 #[tokio::test]
+async fn validation_init_runs_before_the_role_check() {
+    let app = app(
+        Some(FakeStore::empty()),
+        loggers_with(VantageCallbackList::Success),
+    );
+    let reply = call(
+        app,
+        with_caller(
+            init_request(r#"{"api_key":"","integration_token":"token-123456789"}"#),
+            Some(&plain_user()),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn validation_runs_before_the_role_check() {
     let app = app(
         Some(configured_store()),

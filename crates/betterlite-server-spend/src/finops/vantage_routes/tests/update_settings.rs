@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use betterlite_db::finops::settings_row::SettingsRowError;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::vantage_endpoints::VantageInitResponse;
 use secrecy::ExposeSecret as _;
 
@@ -111,6 +112,18 @@ async fn update_settings_fills_a_missing_credential_with_an_empty_one() {
     let saved = store.saved().expect("a saved row");
     assert_eq!(saved.api_key.expose_secret(), "");
     assert_eq!(saved.integration_token.expose_secret(), "token-123456789");
+}
+
+#[tokio::test]
+async fn update_settings_reports_database_unavailable() {
+    let app = app(None, loggers_with(VantageCallbackList::Success));
+    let body = r#"{"base_url":"https://eu.vantage.sh"}"#;
+    let reply = call(app, with_caller(update_request(body), Some(&admin()))).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.detail_error(),
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
 }
 
 #[tokio::test]
