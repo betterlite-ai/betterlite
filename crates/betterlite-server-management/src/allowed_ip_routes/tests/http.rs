@@ -384,13 +384,18 @@ fn get_is_hidden_and_every_route_authenticates() {
     assert!(!get.documented);
     assert!(get.authenticated);
     assert_eq!(get.tag, TAG);
-    assert_eq!(ROUTES[1].path, ADD_ALLOWED_IP_PATH);
-    assert_eq!(ROUTES[2].path, DELETE_ALLOWED_IP_PATH);
-    for route in &ROUTES[1..] {
-        assert_eq!(route.method, RouteMethod::Post);
-        assert_eq!(route.method.as_str(), "POST");
-        assert!(route.documented);
-        assert!(route.authenticated);
-        assert_eq!(route.tag, TAG);
-    }
+    let add = ROUTES[1];
+    assert_eq!(add.path, ADD_ALLOWED_IP_PATH);
+    assert_eq!(add.method, RouteMethod::Post);
+    assert_eq!(add.method.as_str(), "POST");
+    assert!(add.documented);
+    assert!(add.authenticated);
+    assert_eq!(add.tag, TAG);
+    let delete = ROUTES[2];
+    assert_eq!(delete.path, DELETE_ALLOWED_IP_PATH);
+    assert_eq!(delete.method, RouteMethod::Post);
+    assert_eq!(delete.method.as_str(), "POST");
+    assert!(delete.documented);
+    assert!(delete.authenticated);
+    assert_eq!(delete.tag, TAG);
 }
