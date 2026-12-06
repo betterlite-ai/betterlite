@@ -1,0 +1,19 @@
+name: health-discovery-callback-order
+config: |
+  # case: health-discovery-callback-order
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params: {model: oracle/first-backend}
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params: {model: oracle/second-backend}
+      model_info: {id: id-second}
+env: {}
+request:
+  method: GET
+  path: /model/info?healthy_only=true
+  headers: {authorization: Bearer oracle-master}
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
