@@ -116,6 +116,7 @@ impl VantageSettingsStore for FakeStore {
         }
         let mut deletes = lock(&self.deletes);
         *deletes = deletes.saturating_add(1);
+        drop(deletes);
         Ok(lock(&self.state).take().is_some())
     }
 }
