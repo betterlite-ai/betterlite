@@ -30,4 +30,7 @@ deviations:
   - what: A virtual key is read from the database on every request instead of through the key cache, so a revoked key stops authenticating at once where LiteLLM may serve a cached copy until it expires.
     why: The database resolver is a stopgap until B870's identity store and B738's key cache are composed; B058 needs only the seeded virtual-key oracle cases to authenticate.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3903-L3909
+  - what: A key row whose object_permission_id names a permission row resolves without that permission object, so the resolved key keeps object_permission absent; LiteLLM loads it in get_key_object before the key is used or cached.
+    why: The database resolver is a stopgap until B757's key lookup enrichment and B738's key cache run over the booted pipeline; this task needs only the seeded virtual-key oracle cases, whose keys carry no object_permission_id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3936-L3954
 kept_bugs: []
