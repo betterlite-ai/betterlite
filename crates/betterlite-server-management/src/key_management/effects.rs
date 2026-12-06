@@ -19,15 +19,10 @@ pub trait KeyManagementEffects: Send + Sync {
         parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError>;
 
-    async fn team_limits(
+    async fn key_limits(
         &self,
-        team: &LiteLLMTeamTableCachedObj,
-        data: &GenerateKeyRequest,
-    ) -> Result<(), CaughtFailure>;
-
-    async fn project_limits(
-        &self,
-        project_id: &str,
+        team: Option<&LiteLLMTeamTableCachedObj>,
+        project_id: Option<&str>,
         data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure>;
 

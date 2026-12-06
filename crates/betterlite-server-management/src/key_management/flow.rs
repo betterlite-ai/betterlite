@@ -37,18 +37,6 @@ pub struct KeyManagementSettings<'hook> {
     pub hook: Option<&'hook LoadedHook>,
 }
 
-impl<'hook> KeyManagementSettings<'hook> {
-    // Both checks off: what the proxy runs when its config holds no override.
-    #[must_use]
-    pub fn defaults(hook: Option<&'hook LoadedHook>) -> Self {
-        Self {
-            org_admin: OrgAdminKeySettings::default(),
-            key_generation: KeyGeneration::default(),
-            hook,
-        }
-    }
-}
-
 // generate_key_fn: every failure is caught and handed to B2400, so the caller only ever sees a ProxyException.
 pub async fn generate_key<E>(
     effects: &E,
@@ -84,45 +72,31 @@ async fn run_normal<E>(
 where
     E: KeyManagementEffects + ?Sized,
 {
-    if !effects.has_database() {
-        return Err(CaughtFailure::Http {
-            status: 500,
-            detail: DetailValue::Error(DATABASE_MESSAGE.to_owned()),
-        });
-    }
+    require_database(effects)?;
     tracing::debug!("entered /key/generate");
     check_org_admin(caller, settings)?;
-    validate_normal_budgets(data)?;
-    enforce_key_generate_hook(settings.hook, data).await?;
-    let delegation = KeyDelegationRequest::from(&data.base);
-    check_routes_permission(
-        &delegation.allowed_routes,
-        false,
-        caller.delegation_caller(),
-    )?;
-    check_passthrough(data, principal)?;
+    validate_normal_budgets(&*data)?;
+    enforce_key_generate_hook(settings.hook, &*data).await?;
+    route_checks(&*data, caller, principal)?;
     assign_owner(data, caller);
-    let team = lookup_team_normal(effects, data, caller).await?;
-    key_generation_check(
-        &caller.team_caller(),
-        team.as_ref().map(|team| &team.team.fields.base),
-        data,
+    let team = lookup_team_normal(effects, &*data, caller).await?;
+    policy_check(
+        caller,
+        team.as_ref(),
+        &*data,
         KeyManagementRoute::KeyGenerate,
-        &settings.key_generation,
+        settings,
     )?;
-    if let Some(found) = &team {
-        effects.team_limits(found, data).await?;
-    }
-    if let Some(project_id) = data
+    let project_id = data
         .base
         .base
         .project_id
         .as_ref()
-        .and_then(Option::as_deref)
-    {
-        effects.project_limits(project_id, data).await?;
-    }
-    effects.generate(data, team.as_ref(), changed_by).await
+        .and_then(Option::as_deref);
+    effects
+        .key_limits(team.as_ref(), project_id, &*data)
+        .await?;
+    effects.generate(&*data, team.as_ref(), changed_by).await
 }
 
 // generate_service_account_key_fn: no local catch, so an HTTPException keeps its FastAPI shape and only B2400's callers map the rest.
@@ -138,20 +112,9 @@ pub async fn generate_service_account_key<E>(
 where
     E: KeyManagementEffects + ?Sized,
 {
-    if !effects.has_database() {
-        return Err(CaughtFailure::Http {
-            status: 500,
-            detail: DetailValue::Error(DATABASE_MESSAGE.to_owned()),
-        });
-    }
+    require_database(effects)?;
     check_org_admin(caller, settings)?;
-    let delegation = KeyDelegationRequest::from(&data.base);
-    check_routes_permission(
-        &delegation.allowed_routes,
-        false,
-        caller.delegation_caller(),
-    )?;
-    check_passthrough(data, principal)?;
+    route_checks(&*data, caller, principal)?;
     validate_service_account_team(
         data.base.base.team_id.as_ref().and_then(Option::as_deref),
         teams,
@@ -159,20 +122,18 @@ where
     .await?;
     service::stamp_service_account_id(data);
     tracing::debug!("entered /key/generate");
-    enforce_key_generate_hook(settings.hook, data).await?;
-    let team = service::lookup_team(effects, data, caller).await;
-    if let Some(found) = &team {
-        effects.team_limits(found, data).await?;
-    }
-    key_generation_check(
-        &caller.team_caller(),
-        team.as_ref().map(|team| &team.team.fields.base),
-        data,
+    enforce_key_generate_hook(settings.hook, &*data).await?;
+    let team = service::lookup_team(effects, &*data, caller).await;
+    effects.key_limits(team.as_ref(), None, &*data).await?;
+    policy_check(
+        caller,
+        team.as_ref(),
+        &*data,
         KeyManagementRoute::KeyGenerateServiceAccount,
-        &settings.key_generation,
+        settings,
     )?;
     data.base.base.user_id = Some(None);
-    effects.generate(data, team.as_ref(), changed_by).await
+    effects.generate(&*data, team.as_ref(), changed_by).await
 }
 
 fn check_org_admin(
@@ -185,6 +146,53 @@ fn check_org_admin(
         }
         None => Ok(()),
     }
+}
+
+fn require_database<E>(effects: &E) -> Result<(), CaughtFailure>
+where
+    E: KeyManagementEffects + ?Sized,
+{
+    if effects.has_database() {
+        return Ok(());
+    }
+    Err(CaughtFailure::Http {
+        status: 500,
+        detail: DetailValue::Error(DATABASE_MESSAGE.to_owned()),
+    })
+}
+
+// B892's allowed-routes check runs on the real field-presence bit, then B861's pass-through check.
+fn route_checks(
+    data: &GenerateKeyRequest,
+    caller: &KeyCaller,
+    principal: &Principal,
+) -> Result<(), CaughtFailure> {
+    let delegation = KeyDelegationRequest::from(&data.base);
+    check_routes_permission(
+        &delegation.allowed_routes,
+        false,
+        caller.delegation_caller(),
+    )?;
+    check_passthrough(data, principal)?;
+    Ok(())
+}
+
+// B771's key_generation_check, with the team row and route each generate fn passes.
+fn policy_check(
+    caller: &KeyCaller,
+    team: Option<&LiteLLMTeamTableCachedObj>,
+    data: &GenerateKeyRequest,
+    route: KeyManagementRoute,
+    settings: &KeyManagementSettings<'_>,
+) -> Result<(), CaughtFailure> {
+    key_generation_check(
+        &caller.team_caller(),
+        team.map(|team| &team.team.fields.base),
+        data,
+        route,
+        &settings.key_generation,
+    )
+    .map_err(CaughtFailure::from)
 }
 
 // The route checks max_budget before soft_budget, and only the normal route runs them.

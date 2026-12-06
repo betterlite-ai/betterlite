@@ -53,9 +53,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     });
     Router::new()
         .route(GENERATE_PATH, post(handlers::generate))
-        .route(
-            SERVICE_ACCOUNT_GENERATE_PATH,
-            post(handlers::generate_service_account),
-        )
+        .route(SERVICE_ACCOUNT_GENERATE_PATH, post(handlers::generate))
         .with_state(mounted)
 }

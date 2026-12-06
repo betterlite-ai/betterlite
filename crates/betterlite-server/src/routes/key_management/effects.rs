@@ -33,7 +33,8 @@ use tokio_util::task::TaskTracker;
 
 use super::KeyManagementState;
 use super::cache::NoCache;
-use super::errors::{caught_proxy, limit_failure};
+use super::errors::caught_proxy;
+use crate::key_create::error::KeyCreateError;
 use crate::key_limit_policy::checks::{check_project_key_limits, check_team_key_limits};
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::key_limit_policy::request::KeyLimitRequest;
@@ -183,26 +184,25 @@ impl KeyManagementEffects for ProductionEffects<'_> {
         .await
     }
 
-    async fn team_limits(
+    async fn key_limits(
         &self,
-        team: &LiteLLMTeamTableCachedObj,
+        team: Option<&LiteLLMTeamTableCachedObj>,
+        project_id: Option<&str>,
         data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure> {
         let reads = self.limit_reads()?;
-        check_team_key_limits(team, &KeyLimitRequest::from(data), &reads)
-            .await
-            .map_err(limit_failure)
-    }
-
-    async fn project_limits(
-        &self,
-        project_id: &str,
-        data: &GenerateKeyRequest,
-    ) -> Result<(), CaughtFailure> {
-        let reads = self.limit_reads()?;
-        check_project_key_limits(project_id, &KeyLimitRequest::from(data), &reads)
-            .await
-            .map_err(limit_failure)
+        let request = KeyLimitRequest::from(data);
+        if let Some(team) = team {
+            check_team_key_limits(team, &request, &reads)
+                .await
+                .map_err(|error| CaughtFailure::from(KeyCreateError::from(error)))?;
+        }
+        if let Some(project_id) = project_id {
+            check_project_key_limits(project_id, &request, &reads)
+                .await
+                .map_err(|error| CaughtFailure::from(KeyCreateError::from(error)))?;
+        }
+        Ok(())
     }
 
     async fn generate(
@@ -211,7 +211,7 @@ impl KeyManagementEffects for ProductionEffects<'_> {
         team: Option<&LiteLLMTeamTableCachedObj>,
         changed_by: Option<&str>,
     ) -> Result<GenerateKeyResponse, CaughtFailure> {
-        super::generation::generate(self, data, team, changed_by).await
+        super::generation::run_create(self, data, team, changed_by).await
     }
 
     fn handle_exception(&self, failure: CaughtFailure) -> ProxyException {

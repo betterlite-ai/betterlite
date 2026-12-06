@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
@@ -21,19 +21,17 @@ use betterlite_server_management::key_management::flow::{
 };
 use serde::Deserialize;
 
-use super::KeyManagementState;
 use super::effects::ProductionEffects;
 use super::errors::{
     RouteError, caught_proxy, exception_failure, internal_response, management_failure, render,
 };
+use super::{KeyManagementState, SERVICE_ACCOUNT_GENERATE_PATH};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{ModelError, unauthenticated};
 use crate::key_access::service_account::TeamDirectory;
 use crate::key_create::caller::CreateCaller;
 use crate::key_fields::decode::decode_key_request;
-use crate::key_fields::error::DecodeError;
 use crate::key_fields::request::GenerateKeyRequest;
-use crate::key_fields::response::GenerateKeyResponse;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
@@ -50,30 +48,13 @@ struct Call<'call> {
     settings: &'call KeyManagementSettings<'call>,
 }
 
+// Both paths mount this handler; the request path picks the service-account flow.
 pub(super) async fn generate(
     State(state): State<Arc<KeyManagementState>>,
     caller: Option<Extension<AuthContext>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    enter(state, caller, &headers, &body, false).await
-}
-
-pub(super) async fn generate_service_account(
-    State(state): State<Arc<KeyManagementState>>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    enter(state, caller, &headers, &body, true).await
-}
-
-async fn enter(
-    state: Arc<KeyManagementState>,
-    caller: Option<Extension<AuthContext>>,
-    headers: &HeaderMap,
-    body: &[u8],
-    service: bool,
 ) -> Response {
     let Some(context) = caller else {
         return unauthenticated();
@@ -83,33 +64,36 @@ async fn enter(
     let Ok(auth) = default_management_auth(source_key.as_ref()) else {
         return internal_response();
     };
-    let data = match decode(body) {
+    let data = match decode(&body) {
         Ok(data) => data,
         Err(response) => return response,
     };
-    let settings = settings(&state);
+    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
+    let settings = route_settings(&state);
     let call = Call {
         state: &state,
         auth: &auth,
         principal: &principal,
         settings: &settings,
     };
-    let outcome = if service {
-        wrap(
-            &call,
-            SERVICE_FUNCTION,
-            service_body(&call, data, changed_by(headers)),
-        )
-        .await
-    } else {
-        wrap(
-            &call,
-            NORMAL_FUNCTION,
-            normal_body(&call, data, changed_by(headers)),
-        )
-        .await
-    };
-    respond(outcome)
+    let changed_by = headers
+        .get("litellm-changed-by")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let outcome = wrap(
+        &call,
+        if service {
+            SERVICE_FUNCTION
+        } else {
+            NORMAL_FUNCTION
+        },
+        body(&call, data, changed_by.as_deref(), service),
+    )
+    .await;
+    match outcome {
+        Ok(json) => Json(json).into_response(),
+        Err(error) => render(error),
+    }
 }
 
 // B865's wrapper around one handler: no alert, no parent span and no cached key, as both generate routes pass.
@@ -141,57 +125,66 @@ where
     .await
 }
 
-async fn normal_body(
+async fn body(
     call: &Call<'_>,
     mut data: GenerateKeyRequest,
-    changed_by: Option<String>,
+    changed_by: Option<&str>,
+    service: bool,
 ) -> Result<JsonData, ManagementFailure<RouteError>> {
     let effects = ProductionEffects::new(call.state, call.auth, call.principal);
-    let caller = key_caller(call.auth).map_err(|error| failure(call, false, error.to_string()))?;
-    let response = generate_key(
-        &effects,
-        &mut data,
-        &caller,
-        call.principal,
-        call.settings,
-        changed_by.as_deref(),
-    )
-    .await
-    .map_err(|proxy| management_failure(RouteError::Normal(proxy)))?;
-    projected(&response).map_err(|message| failure(call, false, message))
+    let caller =
+        key_caller(call.auth).map_err(|error| failure(call, service, error.to_string()))?;
+    let response = if service {
+        let directory = team_directory(call.state);
+        let teams = directory
+            .as_ref()
+            .map(|repository| repository as &dyn TeamDirectory);
+        generate_service_account_key(
+            &effects,
+            teams,
+            &mut data,
+            &caller,
+            call.principal,
+            call.settings,
+            changed_by,
+        )
+        .await
+        .map_err(|error| management_failure(RouteError::Service(error)))?
+    } else {
+        generate_key(
+            &effects,
+            &mut data,
+            &caller,
+            call.principal,
+            call.settings,
+            changed_by,
+        )
+        .await
+        .map_err(|proxy| management_failure(RouteError::Normal(proxy)))?
+    };
+    response
+        .project()
+        .map(|projection| JsonData::Object(projection.resolved))
+        .map_err(|error| failure(call, service, error.to_string()))
 }
 
-async fn service_body(
-    call: &Call<'_>,
-    mut data: GenerateKeyRequest,
-    changed_by: Option<String>,
-) -> Result<JsonData, ManagementFailure<RouteError>> {
-    let effects = ProductionEffects::new(call.state, call.auth, call.principal);
-    let caller = key_caller(call.auth).map_err(|error| failure(call, true, error.to_string()))?;
-    let directory = call.state.database.as_deref().map(|store| TeamRepository {
+fn route_settings(state: &KeyManagementState) -> KeyManagementSettings<'_> {
+    let sections = &state.server.config.sections;
+    KeyManagementSettings {
+        org_admin: sections.org_admin_keys.clone(),
+        key_generation: sections.key_access.key_generation.clone(),
+        hook: None,
+    }
+}
+
+fn team_directory(state: &KeyManagementState) -> Option<TeamRepository<'_>> {
+    state.database.as_deref().map(|store| TeamRepository {
         database: RepositoryTeamDatabase {
             db: store,
             writer_db: store,
         },
         use_writer: true,
-    });
-    let teams = directory
-        .as_ref()
-        .map(|repository| repository as &dyn TeamDirectory);
-    match generate_service_account_key(
-        &effects,
-        teams,
-        &mut data,
-        &caller,
-        call.principal,
-        call.settings,
-        changed_by.as_deref(),
-    )
-    .await
-    {
-        Ok(response) => projected(&response).map_err(|message| failure(call, true, message)),
-        Err(error) => Err(management_failure(RouteError::Service(error))),
-    }
+    })
 }
 
 fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure<RouteError> {
@@ -206,48 +199,12 @@ fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure
     management_failure(error)
 }
 
-fn settings(state: &KeyManagementState) -> KeyManagementSettings<'static> {
-    KeyManagementSettings {
-        org_admin: state.server.config.sections.org_admin_keys.clone(),
-        key_generation: state
-            .server
-            .config
-            .sections
-            .key_access
-            .key_generation
-            .clone(),
-        hook: None,
-    }
-}
-
-fn projected(response: &GenerateKeyResponse) -> Result<JsonData, String> {
-    match response.project() {
-        Ok(projection) => Ok(JsonData::Object(projection.resolved)),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn respond(outcome: Result<JsonData, RouteError>) -> Response {
-    match outcome {
-        Ok(body) => Json(body).into_response(),
-        Err(error) => render(error),
-    }
-}
-
 fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Response> {
-    match decode_key_request(body).and_then(|value| GenerateKeyRequest::read(&value)) {
-        Ok(request) => Ok(request),
-        Err(error) => Err(validation_error(&error)),
-    }
-}
-
-fn validation_error(error: &DecodeError) -> Response {
-    ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response()
-}
-
-fn changed_by(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get("litellm-changed-by")?;
-    Some(value.to_str().ok()?.to_owned())
+    decode_key_request(body)
+        .and_then(|value| GenerateKeyRequest::read(&value))
+        .map_err(|error| {
+            ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response()
+        })
 }
 
 #[derive(Deserialize)]

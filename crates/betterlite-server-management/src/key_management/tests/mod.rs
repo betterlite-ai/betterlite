@@ -10,6 +10,8 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::key_access::KeyGeneration;
+use betterlite_config::sections::org_admin_keys::Settings as OrgAdminKeySettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -256,20 +258,19 @@ impl KeyManagementEffects for Fake {
             .expect("a scripted team lookup")
     }
 
-    async fn team_limits(
+    async fn key_limits(
         &self,
-        _team: &LiteLLMTeamTableCachedObj,
+        team: Option<&LiteLLMTeamTableCachedObj>,
+        project_id: Option<&str>,
         _data: &GenerateKeyRequest,
     ) -> Result<(), CaughtFailure> {
-        self.limit_result("team_limits".to_owned())
-    }
-
-    async fn project_limits(
-        &self,
-        project_id: &str,
-        _data: &GenerateKeyRequest,
-    ) -> Result<(), CaughtFailure> {
-        self.limit_result(format!("project_limits:{project_id}"))
+        if team.is_some() {
+            self.limit_result("team_limits".to_owned())?;
+        }
+        if let Some(project_id) = project_id {
+            self.limit_result(format!("project_limits:{project_id}"))?;
+        }
+        Ok(())
     }
 
     async fn generate(
@@ -333,6 +334,14 @@ fn team(text: &str) -> LiteLLMTeamTableCachedObj {
     serde_json::from_str(text).expect("a team row")
 }
 
+fn management_settings(hook: Option<&LoadedHook>) -> KeyManagementSettings<'_> {
+    KeyManagementSettings {
+        org_admin: OrgAdminKeySettings::default(),
+        key_generation: KeyGeneration::default(),
+        hook,
+    }
+}
+
 fn principal(admin: bool) -> Principal {
     let text = if admin {
         r#"{"principal_type":"human","subject":"admin","roles":["platform_admin"],"auth_method":"api_key"}"#
@@ -361,7 +370,7 @@ async fn normal(
     principal: &Principal,
     hook: Option<&LoadedHook>,
 ) -> Result<GenerateKeyResponse, ProxyException> {
-    let settings = KeyManagementSettings::defaults(hook);
+    let settings = management_settings(hook);
     generate_key(fake, data, caller, principal, &settings, None).await
 }
 
@@ -380,7 +389,7 @@ impl Fake {
             data,
             caller,
             principal,
-            &KeyManagementSettings::defaults(hook),
+            &management_settings(hook),
             None,
         )
         .await

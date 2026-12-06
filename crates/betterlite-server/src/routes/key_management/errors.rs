@@ -7,7 +7,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
-use betterlite_server_management::key_management::flow::DATABASE_MESSAGE;
 use serde::Serialize;
 
 use crate::api::proxy_endpoint_support::{
@@ -15,7 +14,6 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::error_body::ModelError;
 use crate::key_create::error::KeyCreateError;
-use crate::key_limit_policy::error::KeyLimitError;
 use crate::key_policy_fields::unique_alias::AliasUniquenessError;
 use crate::management_effects::wrapper::ManagementFailure;
 use crate::sso_login_entry::response;
@@ -40,10 +38,6 @@ pub(super) fn exception_failure(message: String) -> CaughtFailure {
         class: "Exception",
         message,
     }
-}
-
-pub(super) fn database_failure() -> CaughtFailure {
-    exception_failure(DATABASE_MESSAGE.to_owned())
 }
 
 pub(super) fn render(error: RouteError) -> Response {
@@ -187,8 +181,4 @@ fn detail_value(detail: JsonData, fallback: &str) -> DetailValue {
             DetailValue::Error(fallback.to_owned())
         }
     }
-}
-
-pub(super) fn limit_failure(error: KeyLimitError) -> CaughtFailure {
-    CaughtFailure::from(KeyCreateError::from(error))
 }

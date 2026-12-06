@@ -25,13 +25,14 @@ use betterlite_server_base::key_fields::request::GenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
 use betterlite_server_management::key_management::error::CaughtFailure;
+use betterlite_server_management::key_management::flow::DATABASE_MESSAGE;
 use betterlite_server_management::key_policy_fields::KeyClock;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 
 use super::cache::NoCache;
 use super::effects::ProductionEffects;
-use super::errors::{database_failure, exception_failure};
+use super::errors::exception_failure;
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::key_create::caller::CreateCaller;
 use crate::key_create::effects::{GeneratedDelivery, SupervisedCreateEvents};
@@ -55,19 +56,11 @@ struct Locals<'deps> {
     reads: PostgresKeyLimitReads,
 }
 
-pub(super) async fn generate(
-    effects: &ProductionEffects<'_>,
-    data: &GenerateKeyRequest,
-    team: Option<&LiteLLMTeamTableCachedObj>,
-    changed_by: Option<&str>,
-) -> Result<GenerateKeyResponse, CaughtFailure> {
-    let locals = locals(effects)?;
-    run_create(effects, &locals, data, team, changed_by).await
-}
-
-fn locals<'deps>(effects: &'deps ProductionEffects<'_>) -> Result<Locals<'deps>, CaughtFailure> {
+fn resolve_locals<'deps>(
+    effects: &'deps ProductionEffects<'_>,
+) -> Result<Locals<'deps>, CaughtFailure> {
     let Some(store) = effects.database else {
-        return Err(database_failure());
+        return Err(exception_failure(DATABASE_MESSAGE.to_owned()));
     };
     Ok(Locals {
         store,
@@ -88,13 +81,13 @@ fn locals<'deps>(effects: &'deps ProductionEffects<'_>) -> Result<Locals<'deps>,
     })
 }
 
-async fn run_create<'deps>(
-    effects: &'deps ProductionEffects<'deps>,
-    locals: &'deps Locals<'deps>,
+pub(super) async fn run_create(
+    effects: &ProductionEffects<'_>,
     data: &GenerateKeyRequest,
     team: Option<&LiteLLMTeamTableCachedObj>,
     changed_by: Option<&str>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
+    let locals = resolve_locals(effects)?;
     let availability = Availability::default();
     let prisma = PrismaClient {
         writer: locals.store,

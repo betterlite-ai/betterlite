@@ -572,7 +572,7 @@ async fn normal_policy_then_team_then_project_limits() {
 async fn changed_by_forwarded_to_common_generation() {
     let fake = Fake::default().with_generation(generated("sk-normal"));
     let mut data = request("{}");
-    let settings = KeyManagementSettings::defaults(None);
+    let settings = management_settings(None);
     generate_key(
         &fake,
         &mut data,
@@ -589,7 +589,7 @@ async fn changed_by_forwarded_to_common_generation() {
         .with_team(team(r#"{"team_id":"team-1"}"#))
         .with_generation(generated("sk-service"));
     let mut data = request(r#"{"team_id":"team-1"}"#);
-    let settings = KeyManagementSettings::defaults(None);
+    let settings = management_settings(None);
     generate_service_account_key(
         &fake,
         Some(&Teams { exists: true }),
