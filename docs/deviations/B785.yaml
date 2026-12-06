@@ -15,4 +15,9 @@ deviations:
     why: >-
       The 404/405 answers are B8643's (docs/deviations/B3615.yaml records that ownership), so this route registers only the declared POST and GET and inherits the shared answer instead of building a method fallback here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5378-L5419
+  - what: >-
+      A request to either path with no bearer key is refused 401 auth_error with "Authentication Error, No api key passed in."; at the pinned commit LiteLLM raises the bare exception "No api key passed in." before its auth exception handler runs, so the outer handler answers 500 {"error":{"message":"Internal server error","type":"internal_server_error"}}.
+    why: >-
+      The missing-credential answer belongs to the shared auth stage (B052/B756/B2326), and docs/deviations/B1034.yaml already records the same difference for the files routes; this route only mirrors the 401 translation for a request that reaches it without the stage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1883-L1884
 kept_bugs: []
