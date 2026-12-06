@@ -1,70 +1,87 @@
-kind: http_scenario
 name: service-id-and-policy-order
 config: |-
-  model_list: []
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
   litellm_settings:
     key_generation_settings:
       team_key_generation:
         required_params: [key_alias]
 env: {}
-setup:
-  teams:
-    - team_id: team-a
-      team_alias: Team A
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: user-1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
 steps:
-  - name: service-account-needs-a-team
-    request:
+  # service-account-needs-a-team
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
+      headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {}
-    compare: {ignore: []}
-  - name: service-account-team-must-exist
-    request:
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # service-account-team-must-exist
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        team_id: ghost-team
-    compare: {ignore: []}
-  - name: service-account-stamps-the-key-alias
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: ghost-team}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # service-account-stamps-the-key-alias
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        team_id: team-a
-        key_alias: service-alias
-    compare: {ignore: []}
-  - name: service-account-keeps-an-existing-falsey-id
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: team-a, key_alias: service-alias}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  # service-account-keeps-an-existing-falsey-id
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
+      headers: {authorization: Bearer sk-test, content-type: application/json}
       body:
         team_id: team-a
         key_alias: service-falsey
-        metadata:
-          service_account_id: ""
-    compare: {ignore: []}
-  - name: required-param-policy-runs-after-the-team-read
-    request:
+        metadata: {service_account_id: ""}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  # required-param-policy-runs-after-the-team-read: a proxy admin skips the
+  # team key-generation policy, so the existing team is read and the key is
+  # minted with a generated service account id and no alias.
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        team_id: team-a
-    compare: {ignore: []}
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: team-a}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /metadata/service_account_id, why: without an alias each proxy generates its own service account id}

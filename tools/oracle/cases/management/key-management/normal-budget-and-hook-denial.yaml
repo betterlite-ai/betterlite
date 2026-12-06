@@ -1,50 +1,60 @@
-kind: http_scenario
 name: normal-budget-and-hook-denial
 config: |-
-  model_list: []
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
 env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: user-1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
 steps:
-  - name: negative-max-budget
-    request:
+  # negative-max-budget
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        max_budget: -1
-    compare: {ignore: []}
-  - name: negative-soft-budget
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {max_budget: -1}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # negative-soft-budget
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        soft_budget: -0.5
-    compare: {ignore: []}
-  - name: zero-max-budget-is-valid
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {soft_budget: -0.5}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # zero-max-budget-is-valid
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        max_budget: 0
-        key_alias: zero-budget-key
-    compare: {ignore: []}
-  - name: no-hook-configured-allows-generation
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {max_budget: 0, key_alias: zero-budget-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  # no-hook-configured-allows-generation
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        key_alias: no-hook-key
-    compare: {ignore: []}
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key_alias: no-hook-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}

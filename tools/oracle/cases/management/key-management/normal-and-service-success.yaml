@@ -1,35 +1,46 @@
-kind: http_scenario
 name: normal-and-service-success
 config: |-
-  model_list: []
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
 env: {}
-setup:
-  teams:
-    - team_id: team-a
-      team_alias: Team A
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: user-1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
 steps:
-  - name: normal-generate-for-a-team
-    request:
+  # normal-generate-for-a-team
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        team_id: team-a
-        key_alias: normal-key
-    compare: {ignore: []}
-  - name: service-account-generate-for-a-team
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: team-a, key_alias: normal-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  # service-account-generate-for-a-team
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        team_id: team-a
-        key_alias: service-key
-    compare: {ignore: []}
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {team_id: team-a, key_alias: service-key}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}

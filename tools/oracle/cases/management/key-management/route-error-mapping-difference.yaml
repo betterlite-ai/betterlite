@@ -1,45 +1,58 @@
-kind: http_scenario
 name: route-error-mapping-difference
 config: |-
-  model_list: []
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
 env: {}
-setup:
-  users:
-    - user_id: user-1
-  keys:
-    - token: sk-internal-user
-      user_id: user-1
-      role: internal_user
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: user-1}]
+    teams: [{team_id: team-a, team_alias: Team A}]
 steps:
-  - name: normal-route-wraps-the-http-exception
-    request:
+  # A virtual key row cannot be seeded with a value LiteLLM authenticates (its
+  # models column would be NULL), so mint the internal user's key through the
+  # route under test and reuse it as the non-admin caller.
+  - request:
       method: POST
       path: /key/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body:
-        max_budget: -1
-    compare: {ignore: []}
-  - name: service-route-keeps-the-fastapi-detail
-    request:
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {user_id: user-1, key_alias: route-internal-key}
+    captures:
+      - name: route-internal-key
+        source: {body: {pointer: /key}}
+        secret: true
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+  # normal-route-wraps-the-http-exception
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {max_budget: -1}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # service-route-keeps-the-fastapi-detail
+  - request:
       method: POST
       path: /key/service-account/generate
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
+      headers: {authorization: Bearer sk-test, content-type: application/json}
       body: {}
-    compare: {ignore: []}
-  - name: nonadmin-team-failure-is-wrapped-too
-    request:
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # nonadmin-team-failure-is-wrapped-too
+  - request:
       method: POST
       path: /key/generate
       headers:
-        authorization: Bearer sk-internal-user
+        authorization: Bearer {{capture:route-internal-key:raw}}
         content-type: application/json
-      body:
-        team_id: ghost-team
-    compare: {ignore: []}
+      body: {team_id: ghost-team}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
