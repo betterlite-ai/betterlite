@@ -104,7 +104,7 @@ fn list_repr_quotes_like_python() {
         "['max_budget', 'projects']"
     );
     assert_eq!(list_repr(&["it's".to_owned()]), "[\"it's\"]");
-    assert_eq!(list_repr(&[r#"a'b"c"#.to_owned()]), "'a\\'b\"c'");
+    assert_eq!(list_repr(&[r#"a'b"c"#.to_owned()]), "['a\\'b\"c']");
     assert_eq!(list_repr(&["a\u{1}b".to_owned()]), "['a\\x01b']");
     assert_eq!(list_repr(&[]), "[]");
 }

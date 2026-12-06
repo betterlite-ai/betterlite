@@ -51,7 +51,7 @@ impl Helper for Op {
 struct Flag(bool);
 
 #[derive(Deserialize)]
-struct Input {
+pub(crate) struct Input {
     database: Flag,
     row_present: Flag,
     #[serde(default)]
