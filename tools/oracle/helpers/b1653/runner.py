@@ -3,7 +3,7 @@ from typing import Final
 from fastapi.testclient import TestClient
 
 from .app import App, caller_for
-from .state import PROXY, install
+from .fixtures.state import PROXY, install
 from .wire import JSON, Answer, Call, Input, Output
 
 SETTINGS_PATH: Final = "/coordination_redis/settings"

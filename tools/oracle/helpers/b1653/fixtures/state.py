@@ -11,7 +11,7 @@ from litellm.proxy.management_helpers import audit_logs
 from litellm.proxy.proxy_server import ProxyConfig
 from pydantic import JsonValue, TypeAdapter
 
-from .wire import JSON, AuditData, Call, Probe
+from ..wire import JSON, AuditData, Call, Probe
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 GENERAL_SETTINGS: Final = "general_settings"
