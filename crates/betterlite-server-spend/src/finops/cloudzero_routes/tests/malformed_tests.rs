@@ -62,6 +62,19 @@ async fn malformed_init_body_names_the_missing_field() {
 }
 
 #[tokio::test]
+async fn malformed_init_body_with_an_unknown_field_is_refused() {
+    let fake = FakeCloudZero::default();
+    let body = r#"{"api_key": "sk-key", "connection_id": "connection-3", "timezone": "UTC", "region": "eu"}"#;
+    let reply = call(
+        &fake.state(),
+        post_request("/cloudzero/init", Some(admin()), body),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(fake.written().is_none());
+}
+
+#[tokio::test]
 async fn malformed_init_body_names_the_field() {
     let fake = FakeCloudZero::default();
     let body = r#"{"api_key": 5, "connection_id": "connection-3"}"#;

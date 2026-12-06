@@ -14,4 +14,8 @@ deviations:
       GET /cloudzero/settings answers a stored row that holds no api_key, connection_id or timezone value (explicit JSON nulls, or keys the route does not read) with the unconfigured view: every field null and status null. LiteLLM treats any non-empty settings dict as configured, renders a null api_key as "" through its masker, and answers status "configured".
     why: B3075's accessor reads api_key, connection_id and timezone into Option fields, so an explicit null and an absent field look alike at the route, while the empty dict LiteLLM's own setters answer with stays the unconfigured view. Neither init nor update can store a row whose three values are all missing, so no working setup reaches the difference.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cloudzero_endpoints.py#L163-L178
+  - what: >-
+      A CloudZero request body carrying a key its model does not declare is answered 422 with a value_error issue at ["body"]. Pydantic's default extra behaviour parses the body and ignores the key, so LiteLLM answers 200.
+    why: Rule no-silent-drops; B3079's request models deny unknown fields, so an unmodelled key is refused where it enters instead of being lost without a word.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/cloudzero_endpoints.py#L11
 kept_bugs: []
