@@ -72,6 +72,12 @@ fn a_reference_stays_literal_in_the_document_copy() {
 }
 
 #[test]
+fn the_document_debug_prints_only_its_type_name() {
+    let config = load("general_settings:\n  master_key: oracle-master\n");
+    assert_eq!(format!("{:?}", config.document), "LoadedDocument");
+}
+
+#[test]
 fn a_document_without_general_settings_leaves_an_empty_map() {
     let config = load("litellm_settings:\n  drop_params: true\n");
     assert!(config.document.values.contains_key("litellm_settings"));
