@@ -1,9 +1,8 @@
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use secrecy::ExposeSecret as _;
-use serde_json::json;
+use secrecy::ExposeSecret;
 
 use super::fakes::{
-    CALLER_TOKEN, FakeArchive, FakeEviction, FakeRows, UI_TEAM, caller, session_row,
+    CALLER_TOKEN, FakeArchive, FakeEviction, FakeRows, UI_TEAM, caller, json_value, session_row,
 };
 use crate::ui_sessions::revoke::{Revocation, revoke_ui_session_keys};
 
@@ -12,7 +11,7 @@ fn row(token: &str) -> LiteLLMVerificationToken {
         Some(token),
         "u1",
         UI_TEAM,
-        &json!({"login_method": "username_password"}),
+        &json_value(r#"{"login_method": "username_password"}"#),
     )
 }
 
@@ -42,7 +41,7 @@ async fn revoke_null_and_kept_tokens() {
                 None,
                 "u1",
                 UI_TEAM,
-                &json!({"login_method": "username_password"}),
+                &json_value(r#"{"login_method": "username_password"}"#),
             ),
             row(CALLER_TOKEN),
             row("other"),
@@ -93,9 +92,10 @@ async fn revoke_selected_count() {
         *rows.deleted.lock().unwrap(),
         ["a".to_owned(), "b".to_owned()]
     );
-    let kept = rows.rows.iter().find(|entry| {
-        entry.token.as_ref().map(|token| token.expose_secret()) == Some(CALLER_TOKEN)
-    });
+    let kept = rows
+        .rows
+        .iter()
+        .find(|entry| entry.token.as_ref().map(ExposeSecret::expose_secret) == Some(CALLER_TOKEN));
     assert!(kept.is_some());
 }
 

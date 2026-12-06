@@ -76,7 +76,9 @@ impl World {
 #[tokio::test]
 async fn postgres_rows_and_failures() {
     let world = World::open().await;
-    check_reads(&world).await;
+    check_stored_password(&world).await;
+    check_password_write(&world).await;
+    check_session_reads(&world).await;
     missing_database_is_not_an_outage().await;
     revoke_keeps_caller(&world).await;
     failed_revocation(&world, FailureStage::Archive).await;
@@ -84,7 +86,9 @@ async fn postgres_rows_and_failures() {
     failed_revocation(&world, FailureStage::Read).await;
     failed_revocation(&world, FailureStage::Cache).await;
     logout_flow(&world).await;
-    logout_stage_failures(&world).await;
+    logout_archive_failure(&world).await;
+    logout_delete_failure(&world).await;
+    logout_non_ui_denied(&world).await;
     logout_cache_failure(&world).await;
     failure_classification(&world).await;
     archive_outage_keeps_projection(&world).await;
@@ -92,7 +96,7 @@ async fn postgres_rows_and_failures() {
     harness.close().await;
 }
 
-async fn check_reads(world: &World) {
+async fn check_stored_password(world: &World) {
     let sessions = &world.sessions;
     assert_eq!(
         sessions.stored_password("u1").await.unwrap(),
@@ -107,7 +111,14 @@ async fn check_reads(world: &World) {
             .is_none(),
         "a row with no password reads as an unset password, not a store failure"
     );
-    sessions.write_password("u1", "fresh-hash").await.unwrap();
+}
+
+async fn check_password_write(world: &World) {
+    world
+        .sessions
+        .write_password("u1", "fresh-hash")
+        .await
+        .unwrap();
     assert_eq!(
         world.harness.row(SELECT_PASSWORD, &[&"u1"]).await,
         (
@@ -116,6 +127,10 @@ async fn check_reads(world: &World) {
             "null".to_owned()
         )
     );
+}
+
+async fn check_session_reads(world: &World) {
+    let sessions = &world.sessions;
     let rows = sessions.sessions_for_user("u1").await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(sessions.find_session(CALLER_TOKEN).await.unwrap().is_some());
@@ -211,7 +226,7 @@ async fn finish_stage(world: &World, stage: FailureStage) {
     match stage {
         FailureStage::Read => world.harness.exec(RENAME_SESSIONS_BACK, &[]).await,
         FailureStage::Archive | FailureStage::Delete => {
-            world.harness.exec(CLEAR_FAILURES, &[]).await
+            world.harness.exec(CLEAR_FAILURES, &[]).await;
         }
         FailureStage::Cache => {}
     }
@@ -266,13 +281,13 @@ async fn logout_flow(world: &World) {
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
     assert!(!world.harness.text(SELECT_TOKENS).await.contains("logout"));
     world.eviction.evicted.lock().unwrap().clear();
-    let outcome = logout(&closing, &caller).await.unwrap();
-    assert_eq!(outcome.message, "Session already revoked.");
-    assert!(!outcome.revoked);
+    let again = logout(&closing, &caller).await.unwrap();
+    assert_eq!(again.message, "Session already revoked.");
+    assert!(!again.revoked);
     assert_eq!(*world.eviction.evicted.lock().unwrap(), ["logout"]);
 }
 
-async fn logout_stage_failures(world: &World) {
+async fn logout_archive_failure(world: &World) {
     world
         .harness
         .exec(
@@ -294,6 +309,15 @@ async fn logout_stage_failures(world: &World) {
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 4);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
+}
+
+async fn logout_delete_failure(world: &World) {
+    let caller = fakes::caller(UI_TEAM, Some("u1"), Some("logout2"));
+    let closing = Logout {
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(&world.eviction),
+    };
     world
         .harness
         .exec(INSERT_FAILURE, &[&"delete", &INJECTED_FAILURE, &false])
@@ -302,6 +326,14 @@ async fn logout_stage_failures(world: &World) {
     world.harness.exec(CLEAR_FAILURES, &[]).await;
     assert_eq!(world.harness.count(COUNT_ARCHIVED).await, 5);
     assert!(world.harness.text(SELECT_TOKENS).await.contains("logout2"));
+}
+
+async fn logout_non_ui_denied(world: &World) {
+    let closing = Logout {
+        sessions: Some(&world.sessions),
+        archive: Some(&world.sessions),
+        eviction: Some(&world.eviction),
+    };
     let non_ui = fakes::caller(OTHER_TEAM, Some("u1"), Some("logout2"));
     assert!(matches!(
         logout(&closing, &non_ui).await.unwrap_err(),

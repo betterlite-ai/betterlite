@@ -9,12 +9,12 @@ async fn password_hashing_trait_forwards_to_the_hasher() {
     let hasher = PasswordHasher::new(OsSalts, 1);
     let hashing: &dyn PasswordHashing = &hasher;
     let password = SecretString::from("Tr0ub4dor&3-horse");
-    let derived = hashing.hash(&password).await.unwrap();
+    let derived = hashing.hash_password(&password).await.unwrap();
     assert!(derived.starts_with("scrypt:"));
-    assert!(hashing.verify(&password, &derived).await);
+    assert!(hashing.verify_password(&password, &derived).await);
     assert!(
         !hashing
-            .verify(&SecretString::from("Tr0ub4dor&3-horsf"), &derived)
+            .verify_password(&SecretString::from("Tr0ub4dor&3-horsf"), &derived)
             .await
     );
 }

@@ -1,8 +1,6 @@
-use serde_json::json;
-
 use super::fakes::{
     CALLER_TOKEN, FakeArchive, FakeEviction, FakeRows, OTHER_TEAM, UI_TEAM, caller,
-    caller_with_metadata, session_row,
+    caller_with_metadata, json_value, session_row,
 };
 use crate::ui_sessions::error::UiSessionError;
 use crate::ui_sessions::logout::{Logout, logout};
@@ -13,7 +11,7 @@ fn session() -> FakeRows {
             Some(CALLER_TOKEN),
             "u1",
             UI_TEAM,
-            &json!({"login_method": "username_password"}),
+            &json_value(r#"{"login_method": "username_password"}"#),
         )),
         // ast-grep-ignore: no-default-struct-update - the fixture names only the fields this case reads
         ..FakeRows::default()
@@ -34,7 +32,7 @@ async fn logout_sso_session_allowed() {
         UI_TEAM,
         Some("u1"),
         Some(CALLER_TOKEN),
-        &json!({"login_method": "sso"}),
+        &json_value(r#"{"login_method": "sso"}"#),
     );
     let outcome = logout(&closing, &caller).await.unwrap();
     assert_eq!(outcome.message, "Session revoked.");
@@ -152,7 +150,7 @@ async fn logout_delete_failure() {
             Some(CALLER_TOKEN),
             "u1",
             UI_TEAM,
-            &json!({"login_method": "username_password"}),
+            &json_value(r#"{"login_method": "username_password"}"#),
         )),
         fail_delete: true,
         // ast-grep-ignore: no-default-struct-update - the fixture names only the fields this case reads

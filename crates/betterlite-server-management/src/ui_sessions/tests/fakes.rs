@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -8,8 +8,8 @@ use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::ObjectAuditLog;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
 
 use crate::password_policy::error::PasswordError;
 use crate::ui_sessions::error::{StoreError, UiSessionError};
@@ -26,8 +26,20 @@ pub(super) fn caller(team_id: &str, user_id: Option<&str>, token: Option<&str>) 
     caller_with_metadata(team_id, user_id, token, &password_metadata())
 }
 
+pub(super) fn json_value(source: &str) -> JsonValue {
+    serde_json::from_str(source).unwrap()
+}
+
 fn password_metadata() -> JsonValue {
-    json!({"login_method": "username_password"})
+    json_value(r#"{"login_method": "username_password"}"#)
+}
+
+#[derive(Serialize)]
+struct AuthFields<'fields> {
+    token: Option<&'fields str>,
+    user_id: Option<&'fields str>,
+    team_id: &'fields str,
+    metadata: &'fields JsonValue,
 }
 
 // Both fixtures build one row of Litellm fields and deserialize it; only the target type differs.
@@ -40,13 +52,14 @@ fn from_fields<T>(
 where
     T: DeserializeOwned,
 {
-    let fields = json!({
-        "token": token,
-        "user_id": user_id,
-        "team_id": team_id,
-        "metadata": metadata,
-    });
-    serde_json::from_value(fields).unwrap()
+    let fields = AuthFields {
+        token,
+        user_id,
+        team_id,
+        metadata,
+    };
+    let value = serde_json::to_value(fields).unwrap();
+    serde_json::from_value(value).unwrap()
 }
 
 pub(super) fn caller_with_metadata(
@@ -86,7 +99,8 @@ pub(super) struct FakePasswords {
 #[async_trait]
 impl UserPasswords for FakePasswords {
     async fn stored_password(&self, _user_id: &str) -> Result<Option<String>, UiSessionError> {
-        *self.reads.lock().unwrap() += 1;
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        *reads = reads.saturating_add(1);
         Ok(self.stored.clone())
     }
 
@@ -194,13 +208,13 @@ impl Default for FakeHasher {
 
 #[async_trait]
 impl PasswordHashing for FakeHasher {
-    async fn hash(&self, password: &SecretString) -> Result<String, UiSessionError> {
+    async fn hash_password(&self, password: &SecretString) -> Result<String, UiSessionError> {
         let text = format!("scrypt:test:{}", password.expose_secret());
         self.hashed.lock().unwrap().push(text.clone());
         Ok(text)
     }
 
-    async fn verify(&self, _password: &SecretString, _stored: &str) -> bool {
+    async fn verify_password(&self, _password: &SecretString, _stored: &str) -> bool {
         self.verify
     }
 }
@@ -213,7 +227,10 @@ pub(super) struct FakeBreach {
 
 #[async_trait]
 impl BreachScreening for FakeBreach {
-    async fn validate_not_breached(&self, password: &SecretString) -> Result<(), PasswordError> {
+    async fn validate_password_not_breached(
+        &self,
+        password: &SecretString,
+    ) -> Result<(), PasswordError> {
         self.checked
             .lock()
             .unwrap()
@@ -264,7 +281,10 @@ fn log_tokens(
     stage: &str,
     hashed_tokens: &[String],
 ) -> Result<(), UiSessionError> {
-    target.lock().unwrap().extend_from_slice(hashed_tokens);
+    target
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend_from_slice(hashed_tokens);
     if fail {
         return Err(injected(stage));
     }
@@ -272,5 +292,5 @@ fn log_tokens(
 }
 
 fn injected(stage: &str) -> UiSessionError {
-    UiSessionError::Store(StoreError::without_source(stage))
+    UiSessionError::from(StoreError::without_source(stage))
 }

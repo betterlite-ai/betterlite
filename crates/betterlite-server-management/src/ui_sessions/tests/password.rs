@@ -1,13 +1,13 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::password_policy::Settings;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
-use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
+use secrecy::{ExposeSecret, SecretString};
 
 use super::fakes::{
     CALLER_TOKEN, FakeArchive, FakeBreach, FakeEviction, FakeHasher, FakePasswords, FakeRows,
-    OTHER_TEAM, RecordingAudit, UI_TEAM, caller, caller_with_metadata, session_row,
+    OTHER_TEAM, RecordingAudit, UI_TEAM, caller, caller_with_metadata, json_value, session_row,
 };
 use crate::proxy_request_contracts::user::{ChangePasswordRequest, ChangePasswordResponse};
 use crate::ui_sessions::change::{
@@ -93,6 +93,15 @@ fn ui_caller() -> UserAPIKeyAuth {
     caller(UI_TEAM, Some("u1"), Some(CALLER_TOKEN))
 }
 
+fn ui_session(token: &str) -> LiteLLMVerificationToken {
+    session_row(
+        Some(token),
+        "u1",
+        UI_TEAM,
+        &json_value(r#"{"login_method": "username_password"}"#),
+    )
+}
+
 #[test]
 fn change_body_required() {
     assert!(matches!(
@@ -145,13 +154,18 @@ fn bounded_body(length: usize) -> Vec<u8> {
     let prefix = r#"{"current_password":""#;
     let middle = r#"","new_password":""#;
     let suffix = r#""}"#;
-    let fixed = prefix.len() + middle.len() + suffix.len();
+    let fixed = prefix
+        .len()
+        .saturating_add(middle.len())
+        .saturating_add(suffix.len());
     let fields = length.saturating_sub(fixed);
+    let first = fields.checked_div(2).unwrap_or_default();
+    let second = fields.checked_sub(first).unwrap_or_default();
     let mut body = String::with_capacity(length);
     body.push_str(prefix);
-    body.push_str(&"a".repeat(fields / 2));
+    body.push_str(&"a".repeat(first));
     body.push_str(middle);
-    body.push_str(&"b".repeat(fields - fields / 2));
+    body.push_str(&"b".repeat(second));
     body.push_str(suffix);
     assert_eq!(body.len(), length);
     body.into_bytes()
@@ -176,10 +190,10 @@ async fn change_db_before_session() {
         )
     );
     let non_ui = caller(OTHER_TEAM, Some("u1"), Some(CALLER_TOKEN));
-    let error = change_password(&world.deps_without_db(), &non_ui, &request(CURRENT, NEW))
+    let non_ui_error = change_password(&world.deps_without_db(), &non_ui, &request(CURRENT, NEW))
         .await
         .unwrap_err();
-    assert!(matches!(error, UiSessionError::DatabaseNotConnected));
+    assert!(matches!(non_ui_error, UiSessionError::DatabaseNotConnected));
     assert_eq!(*world.passwords.reads.lock().unwrap(), 0);
 }
 
@@ -197,17 +211,17 @@ async fn change_session_kind() {
         UI_TEAM,
         Some("u1"),
         Some(CALLER_TOKEN),
-        &json!({"login_method": "sso"}),
+        &json_value(r#"{"login_method": "sso"}"#),
     );
-    let error = change_password(&world.deps(), &sso, &request(CURRENT, NEW))
+    let sso_error = change_password(&world.deps(), &sso, &request(CURRENT, NEW))
         .await
         .unwrap_err();
-    assert!(matches!(error, UiSessionError::NotPasswordSession));
-    let missing = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), &json!({}));
-    let error = change_password(&world.deps(), &missing, &request(CURRENT, NEW))
+    assert!(matches!(sso_error, UiSessionError::NotPasswordSession));
+    let missing = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), &json_value("{}"));
+    let missing_error = change_password(&world.deps(), &missing, &request(CURRENT, NEW))
         .await
         .unwrap_err();
-    assert!(matches!(error, UiSessionError::NotPasswordSession));
+    assert!(matches!(missing_error, UiSessionError::NotPasswordSession));
     assert_eq!(*world.passwords.reads.lock().unwrap(), 0);
 }
 
@@ -322,24 +336,9 @@ async fn change_write_fields() {
 async fn change_keep_current_revoke_others() {
     let mut world = World::new();
     world.rows.rows = vec![
-        session_row(
-            Some(CALLER_TOKEN),
-            "u1",
-            UI_TEAM,
-            &json!({"login_method": "username_password"}),
-        ),
-        session_row(
-            Some("other1"),
-            "u1",
-            UI_TEAM,
-            &json!({"login_method": "username_password"}),
-        ),
-        session_row(
-            Some("other2"),
-            "u1",
-            UI_TEAM,
-            &json!({"login_method": "username_password"}),
-        ),
+        ui_session(CALLER_TOKEN),
+        ui_session("other1"),
+        ui_session("other2"),
     ];
     change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await
@@ -372,8 +371,14 @@ async fn change_audit_fields_only() {
     change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await
         .unwrap();
-    let entries = world.audit.entries.lock().unwrap();
-    let entry = entries.first().expect("one audit record");
+    let entry = world
+        .audit
+        .entries
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .expect("one audit record");
     assert_eq!(entry.object_id, "u1");
     assert_eq!(entry.action, AuditAction::Updated);
     assert_eq!(entry.table_name, AuditTable::User);
@@ -401,12 +406,7 @@ async fn change_audit_fields_only() {
 async fn change_write_failure_no_revoke() {
     let mut world = World::new();
     world.passwords.fail_write = true;
-    world.rows.rows = vec![session_row(
-        Some("other"),
-        "u1",
-        UI_TEAM,
-        &json!({"login_method": "username_password"}),
-    )];
+    world.rows.rows = vec![ui_session("other")];
     let error = change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await
         .unwrap_err();
@@ -422,19 +422,12 @@ async fn change_write_failure_no_revoke() {
 #[tokio::test]
 async fn change_forced_reset_session_unchanged() {
     let mut world = World::new();
-    let metadata = json!({
-        "login_method": "username_password",
-        "password_reset_required": true,
-        "allowed_routes": ["/user/password/change", "/session/logout"],
-    });
+    let metadata = json_value(
+        r#"{"login_method": "username_password", "password_reset_required": true, "allowed_routes": ["/user/password/change", "/session/logout"]}"#,
+    );
     world.rows.rows = vec![
         session_row(Some(CALLER_TOKEN), "u1", UI_TEAM, &metadata),
-        session_row(
-            Some("other"),
-            "u1",
-            UI_TEAM,
-            &json!({"login_method": "username_password"}),
-        ),
+        ui_session("other"),
     ];
     let caller = caller_with_metadata(UI_TEAM, Some("u1"), Some(CALLER_TOKEN), &metadata);
     change_password(&world.deps(), &caller, &request(CURRENT, NEW))
@@ -445,7 +438,7 @@ async fn change_forced_reset_session_unchanged() {
         .rows
         .rows
         .iter()
-        .find(|row| row.token.as_ref().map(|token| token.expose_secret()) == Some(CALLER_TOKEN))
+        .find(|row| row.token.as_ref().map(ExposeSecret::expose_secret) == Some(CALLER_TOKEN))
         .expect("the calling session stays");
     let retained_metadata = serde_json::to_value(&retained.metadata).unwrap();
     assert_eq!(retained_metadata, metadata);
@@ -455,12 +448,7 @@ async fn change_forced_reset_session_unchanged() {
 async fn change_revocation_failure_still_success() {
     let mut world = World::new();
     world.archive.fail = true;
-    world.rows.rows = vec![session_row(
-        Some("other"),
-        "u1",
-        UI_TEAM,
-        &json!({"login_method": "username_password"}),
-    )];
+    world.rows.rows = vec![ui_session("other")];
     let response = change_password(&world.deps(), &ui_caller(), &request(CURRENT, NEW))
         .await
         .unwrap();
