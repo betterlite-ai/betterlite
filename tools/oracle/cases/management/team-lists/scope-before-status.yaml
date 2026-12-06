@@ -1,0 +1,77 @@
+name: team-lists-scope-before-status
+config: |
+  # B813 scope is enforced before the status literal
+  general_settings:
+    master_key: oracle-b813-scope-status
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}, {user_id: u3}]
+    keys:
+      - {token: sk-b813-internal, user_id: u1, role: internal_user}
+      - {token: sk-b813-viewer, user_id: u3, role: proxy_admin_viewer}
+    teams: [{team_id: team-1, team_alias: One}]
+steps:
+  - request:
+      method: GET
+      path: /v2/team/list?status=active
+      headers: {authorization: Bearer oracle-b813-scope-status}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?status=Deleted
+      headers: {authorization: Bearer oracle-b813-scope-status}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?status=active&user_id=u3
+      headers: {authorization: Bearer sk-b813-internal}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?status=active
+      headers: {authorization: Bearer sk-b813-internal}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?status=active
+      headers: {authorization: Bearer sk-b813-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list
+      headers: {authorization: Bearer sk-b813-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /teams/0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /teams/0/updated_at, why: each peer stamps the row with its own clock}

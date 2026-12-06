@@ -1,0 +1,45 @@
+name: team-lists-ui-middleware-policy
+config: |
+  # B813 the ui route has no local role check, unlike v2's scope check
+  general_settings:
+    master_key: oracle-b813-ui-policy
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}, {user_id: u2}]
+    keys: [{token: sk-b813-ui-internal, user_id: u1, role: internal_user}]
+    teams: [{team_id: team-1, team_alias: One}]
+steps:
+  - request:
+      method: GET
+      path: /team/filter/ui
+      headers: {authorization: Bearer sk-b813-ui-internal}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: each peer stamps the row with its own clock}
+        - {pointer: /0/updated_at, why: each peer stamps the row with its own clock}
+  - request:
+      method: GET
+      path: /v2/team/list?user_id=u2
+      headers: {authorization: Bearer sk-b813-ui-internal}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?user_id=u1
+      headers: {authorization: Bearer sk-b813-ui-internal}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

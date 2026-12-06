@@ -1,0 +1,32 @@
+name: team-lists-deleted-page-projection
+config: |
+  # B813 the deleted table is queried without live enrichment
+  general_settings:
+    master_key: oracle-b813-deleted
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: live-1, team_alias: Live}
+steps:
+  - request:
+      method: GET
+      path: /v2/team/list?status=deleted
+      headers: {authorization: Bearer oracle-b813-deleted}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?status=deleted&page=2&page_size=1
+      headers: {authorization: Bearer oracle-b813-deleted}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
