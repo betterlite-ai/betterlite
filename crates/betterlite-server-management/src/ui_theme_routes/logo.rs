@@ -66,10 +66,7 @@ impl PartSpan {
             content_start,
             BoundaryKind::Closing,
         )?;
-        let next_cursor = content_end
-            .saturating_add(2)
-            .saturating_add(delimiter.len())
-            .saturating_add(2);
+        let next_cursor = content_end.saturating_add(2);
         Ok(Self {
             headers_start,
             headers_end,
