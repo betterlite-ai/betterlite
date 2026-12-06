@@ -19,7 +19,7 @@ deviations:
     why: axum's method router answers the 405 itself and strips the body. The status code matches, no Langfuse SDK sends another method, and the empty body names nothing a caller can use.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L149-L153
   - what: The /langfuse wildcard needs at least one character after the slash, so /langfuse and /langfuse/ answer 404. Starlette's path convertor matches /langfuse/ with an empty endpoint and redirects /langfuse to it, relaying to the Langfuse base root.
-    why: The axum wildcard captures a non-empty tail. Neither empty form carries an endpoint a Langfuse SDK calls, and B103 mounts the router.
+    why: The axum wildcard captures a non-empty tail, and no Langfuse SDK calls either empty form.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L149-L153
 kept_bugs:
   - what: A Basic header with bad base64, bad UTF-8 or no colon is answered 500 with the gateway's generic internal error body, not a 4xx.
