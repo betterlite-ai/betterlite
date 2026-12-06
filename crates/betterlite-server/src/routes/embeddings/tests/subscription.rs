@@ -108,13 +108,8 @@ async fn upstream(listener: TcpListener) -> String {
     String::from_utf8(received).unwrap_or_default()
 }
 
-#[tokio::test]
-async fn subscription_embedding_reaches_the_state_runtime() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
-    let root = tempfile::tempdir().expect("a temp dir");
-    copilot_key(root.path(), "copilot-key", &base);
-    let environment = token_environment(root.path());
+fn embedding_app(root: &Path) -> Router {
+    let environment = token_environment(root);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -125,12 +120,21 @@ async fn subscription_embedding_reaches_the_state_runtime() {
     let shared_state = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
-        environment.clone(),
+        environment,
     )
     .expect("shared");
     let executor = Arc::new(executor);
     let state = ServerState::new(&config, Arc::clone(&executor), Arc::new(shared_state));
-    let router = embedding_router(&executor, &state);
+    embedding_router(&executor, &state)
+}
+
+#[tokio::test]
+async fn subscription_embedding_reaches_the_state_runtime() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let root = tempfile::tempdir().expect("a temp dir");
+    copilot_key(root.path(), "copilot-key", &base);
+    let router = embedding_app(root.path());
     let built = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(EMBED.to_owned()))

@@ -259,6 +259,46 @@ fn decoded_stream(
     frames
 }
 
+async fn stream_json(frames: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<String> {
+    let mut texts = Vec::new();
+    while let Some(frame) = frames.next().await {
+        let bytes = frame.expect("a shaped frame");
+        let text = String::from_utf8(bytes).expect("a UTF-8 frame");
+        let Some(json) = text.strip_prefix("data: ") else {
+            continue;
+        };
+        texts.push(json.trim().to_owned());
+    }
+    texts
+}
+
+fn assert_usage_stream_body(sent: &str) {
+    assert!(sent.contains("\"stream_options\""), "{}", sent);
+    assert!(sent.contains("\"include_usage\":true"), "{}", sent);
+}
+
+fn assert_copilot_headers(head: &str) {
+    assert!(head.contains("authorization: Bearer copilot-key"), "{head}");
+    assert!(
+        head.contains("copilot-integration-id: vscode-chat"),
+        "{head}"
+    );
+    assert!(!head.contains("forwarded-key"), "{head}");
+}
+
+fn assert_caller_headers(head: &str) {
+    assert!(head.contains("editor-version: caller-editor"), "{head}");
+    assert!(head.contains("x-caller: caller-value"), "{head}");
+}
+
+fn assert_initiator(head: &str, experimental: bool) {
+    if experimental {
+        assert!(head.contains("x-initiator: user"), "{}", head);
+    } else {
+        assert!(!head.contains("x-initiator"), "{}", head);
+    }
+}
+
 #[test]
 fn slugs_resolve_only_the_two_subscription_members() {
     assert_eq!(
@@ -330,37 +370,10 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
         .expect("a copilot answer");
     let request = serving.finish().expect("the request");
     assert_eq!(request.line, "POST /chat/completions HTTP/1.1");
-    assert!(
-        request.head.contains("authorization: Bearer copilot-key"),
-        "{}",
-        request.head
-    );
-    assert!(
-        request.head.contains("copilot-integration-id: vscode-chat"),
-        "{}",
-        request.head
-    );
-    assert!(
-        request.head.contains("editor-version: caller-editor"),
-        "{}",
-        request.head
-    );
-    assert!(
-        request.head.contains("x-caller: caller-value"),
-        "{}",
-        request.head
-    );
+    assert_copilot_headers(&request.head);
+    assert_caller_headers(&request.head);
     // only the experimental handler validates the environment, and it reads the roles before the body transform
-    if experimental {
-        assert!(
-            request.head.contains("x-initiator: user"),
-            "{}",
-            request.head
-        );
-    } else {
-        assert!(!request.head.contains("x-initiator"), "{}", request.head);
-    }
-    assert!(!request.head.contains("forwarded-key"), "{}", request.head);
+    assert_initiator(&request.head, experimental);
     let answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
     assert_eq!(
         answer.choices[0].message.content.as_deref(),
@@ -461,25 +474,11 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
         .expect("a chatgpt stream");
     let request = serving.finish().expect("the request");
     // B024's body builder adds this default to every stream, as docs/deviations/B045.yaml records
-    assert!(
-        request.body.contains("\"stream_options\""),
-        "{}",
-        request.body
-    );
-    assert!(
-        request.body.contains("\"include_usage\":true"),
-        "{}",
-        request.body
-    );
+    assert_usage_stream_body(&request.body);
     let mut frames = decoded_stream(&prepared, upstream);
     let mut ids = Vec::new();
-    while let Some(frame) = frames.next().await {
-        let bytes = frame.expect("a shaped frame");
-        let text = String::from_utf8(bytes).expect("a UTF-8 frame");
-        let Some(json) = text.strip_prefix("data: ") else {
-            continue;
-        };
-        let chunk: FrameChunk = serde_json::from_str(json.trim()).expect("a JSON chunk");
+    for json in stream_json(&mut frames).await {
+        let chunk: FrameChunk = serde_json::from_str(&json).expect("a JSON chunk");
         for choice in chunk.choices {
             for call in choice.delta.tool_calls.unwrap_or_default() {
                 if let Some(id) = call.id {
@@ -515,16 +514,11 @@ async fn usage_chunks(request_body: &str) -> Vec<UsageChunk> {
         .expect("a chatgpt stream");
     serving.finish().expect("the request");
     let mut frames = decoded_stream(&prepared, upstream);
-    let mut chunks = Vec::new();
-    while let Some(frame) = frames.next().await {
-        let bytes = frame.expect("a shaped frame");
-        let text = String::from_utf8(bytes).expect("a UTF-8 frame");
-        let Some(json) = text.strip_prefix("data: ") else {
-            continue;
-        };
-        chunks.push(serde_json::from_str(json.trim()).expect("a JSON chunk"));
-    }
-    chunks
+    stream_json(&mut frames)
+        .await
+        .into_iter()
+        .map(|json| serde_json::from_str(&json).expect("a JSON chunk"))
+        .collect()
 }
 
 #[tokio::test]

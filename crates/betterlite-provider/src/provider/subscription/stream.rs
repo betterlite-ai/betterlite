@@ -83,43 +83,64 @@ impl Stream for Source {
         }
         loop {
             if let Some(event) = this.pending.pop_front() {
-                if event.as_slice() == b"[DONE]" {
-                    this.done = true;
-                    return Poll::Ready(None);
+                if let Some(poll) = this.event(event) {
+                    return poll;
                 }
-                match Chunk::parse(&event, &this.model, this.include_usage) {
-                    Ok(Some(chunk)) => return Poll::Ready(Some(chunk)),
-                    Ok(None) => continue,
-                    Err(source) => {
-                        this.failure = Some(StreamFailure::Chunk { source });
-                        this.done = true;
-                        return Poll::Ready(None);
-                    }
-                }
+                continue;
             }
-            match this.upstream.poll_next_unpin(cx) {
-                Poll::Ready(Some(Ok(bytes))) => match this.parser.push(&bytes) {
-                    Ok(events) => this.pending.extend(events),
-                    Err(source) => {
-                        this.failure = Some(StreamFailure::Sse { source });
-                        this.done = true;
-                        return Poll::Ready(None);
-                    }
-                },
-                Poll::Ready(Some(Err(source))) => {
-                    this.failure = Some(StreamFailure::Upstream { source });
-                    this.done = true;
-                    return Poll::Ready(None);
-                }
-                Poll::Ready(None) => {
-                    this.pending.extend(this.parser.finish());
-                    if this.pending.is_empty() {
-                        this.done = true;
-                        return Poll::Ready(None);
-                    }
-                }
-                Poll::Pending => return Poll::Pending,
+            if let Some(poll) = this.read_upstream(cx) {
+                return poll;
             }
+        }
+    }
+}
+
+impl Source {
+    // A null event ends the stream, and an event that carries no chunk leaves the loop to the next one.
+    fn event(&mut self, event: Vec<u8>) -> Option<Poll<Option<Chunk>>> {
+        if event.as_slice() == b"[DONE]" {
+            self.done = true;
+            return Some(Poll::Ready(None));
+        }
+        match Chunk::parse(&event, &self.model, self.include_usage) {
+            Ok(Some(chunk)) => Some(Poll::Ready(Some(chunk))),
+            Ok(None) => None,
+            Err(source) => {
+                self.failure = Some(StreamFailure::Chunk { source });
+                self.done = true;
+                Some(Poll::Ready(None))
+            }
+        }
+    }
+
+    // The parser's tail can hold events after the last read, so an ended upstream loops back to them.
+    fn read_upstream(&mut self, cx: &mut Context<'_>) -> Option<Poll<Option<Chunk>>> {
+        match self.upstream.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(bytes))) => match self.parser.push(&bytes) {
+                Ok(events) => {
+                    self.pending.extend(events);
+                    None
+                }
+                Err(source) => {
+                    self.failure = Some(StreamFailure::Sse { source });
+                    self.done = true;
+                    Some(Poll::Ready(None))
+                }
+            },
+            Poll::Ready(Some(Err(source))) => {
+                self.failure = Some(StreamFailure::Upstream { source });
+                self.done = true;
+                Some(Poll::Ready(None))
+            }
+            Poll::Ready(None) => {
+                self.pending.extend(self.parser.finish());
+                if self.pending.is_empty() {
+                    self.done = true;
+                    return Some(Poll::Ready(None));
+                }
+                None
+            }
+            Poll::Pending => Some(Poll::Pending),
         }
     }
 }

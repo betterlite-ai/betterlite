@@ -46,19 +46,8 @@ pub(super) async fn chat(
 ) -> Result<Authenticated, OperationError> {
     match member {
         Subscription::Chatgpt => {
-            let login = runtime
-                .chatgpt_login()
-                .map_err(|source| token_directory("ChatGPT", source))?;
-            let mut config = ChatGptConfig {
-                base: OpenAiConfig {
-                    family: ConfigFamily::Other,
-                    api_key: None,
-                    headers: Headers::new(),
-                    settings: OpenAiSettings::default(),
-                },
-                authenticator: login,
-                header_settings: runtime.chatgpt_headers.clone(),
-            };
+            let login = chatgpt_login_parts(runtime)?;
+            let mut config = chatgpt_config(runtime, login);
             let provider = config
                 .provider_info(&operation.model, None, None, "chatgpt")
                 .await
@@ -69,24 +58,18 @@ pub(super) async fn chat(
             } else {
                 extra.cloned().unwrap_or_default()
             };
-            authenticated(
-                deployment,
-                provider.api_key,
-                &supplied,
-                runtime.experimental_handler,
-                gpt_complete_url(Some(&provider.api_base)),
-            )
+            let token = provider.api_key;
+            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
         }
         Subscription::GithubCopilot => {
-            let authenticator = runtime
-                .copilot_authenticator()
-                .map_err(|source| token_directory("GitHub Copilot", source))?;
+            let authenticator = copilot_authenticator_parts(runtime)?;
             let mut config = copilot_config(runtime, authenticator);
             let supplied_base = present_text(Some(deployment.api_base.as_str()));
             let provider = config
                 .provider_info(&operation.model, supplied_base, None, "github_copilot")
                 .await
                 .map_err(copilot_failure)?;
+            // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
             let token = provider
                 .api_key
                 .clone()
@@ -98,15 +81,39 @@ pub(super) async fn chat(
             } else {
                 overlaid(copilot_default_headers(&token, None), extra)
             };
-            // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
-            authenticated(
-                deployment,
-                token,
-                &supplied,
-                runtime.experimental_handler,
-                gpt_complete_url(Some(&provider.api_base)),
-            )
+            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
         }
+    }
+}
+
+// Both token stores create their directory when opened, so a failure names the store
+fn chatgpt_login_parts(runtime: &SubscriptionRuntime) -> Result<ChatGptLoginParts, OperationError> {
+    runtime
+        .chatgpt_login()
+        .map_err(|source| token_directory("ChatGPT", source))
+}
+
+fn copilot_authenticator_parts(
+    runtime: &SubscriptionRuntime,
+) -> Result<CopilotAuthenticatorParts, OperationError> {
+    runtime
+        .copilot_authenticator()
+        .map_err(|source| token_directory("GitHub Copilot", source))
+}
+
+fn chatgpt_config(
+    runtime: &SubscriptionRuntime,
+    authenticator: ChatGptLoginParts,
+) -> ChatGptConfig<ChatGptLoginParts> {
+    ChatGptConfig {
+        base: OpenAiConfig {
+            family: ConfigFamily::Other,
+            api_key: None,
+            headers: Headers::new(),
+            settings: OpenAiSettings::default(),
+        },
+        authenticator,
+        header_settings: runtime.chatgpt_headers.clone(),
     }
 }
 
@@ -195,16 +202,20 @@ fn token_directory<D: fmt::Display>(member: &str, source: D) -> OperationError {
 
 fn authenticated(
     deployment: &Deployment,
+    runtime: &SubscriptionRuntime,
     token: SecretString,
     supplied: &Headers,
-    experimental: bool,
-    url: String,
+    base: &str,
 ) -> Result<Authenticated, OperationError> {
     let mut resolved = deployment.clone();
     resolved.api_key = Some(token);
     resolved.authorization = None;
-    let headers = chat_headers(&resolved, Some(supplied), experimental).map_err(openai_failure)?;
-    Ok(Authenticated { url, headers })
+    let headers = chat_headers(&resolved, Some(supplied), runtime.experimental_handler)
+        .map_err(openai_failure)?;
+    Ok(Authenticated {
+        url: gpt_complete_url(Some(base)),
+        headers,
+    })
 }
 
 fn overlaid(mut base: Headers, extra: Option<&Headers>) -> Headers {
