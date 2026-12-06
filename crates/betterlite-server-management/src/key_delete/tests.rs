@@ -1,8 +1,12 @@
+mod postgres;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource, jwt_key_mapping_cache_key};
+use betterlite_auth::auth_key_lookup::jwt::{
+    JwtError, JwtMappingSource, jwt_key_mapping_cache_key,
+};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
@@ -82,10 +86,7 @@ impl KeyDeleteTables for Fake {
         Ok(self.by_alias.clone())
     }
 
-    async fn find_team(
-        &self,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
         self.record("team");
         Ok(self.teams.get(team_id).cloned())
     }
@@ -108,10 +109,7 @@ impl KeyDeleteTables for Fake {
         Ok(())
     }
 
-    async fn delete_tokens(
-        &self,
-        hashed_tokens: &[String],
-    ) -> Result<Option<u64>, KeyDeleteError> {
+    async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
         if self.delete_error {
             return Err(KeyDeleteError::Database(DbError::NoDbConnected));
         }
@@ -126,12 +124,13 @@ impl KeyDeleteTables for Fake {
     }
 
     async fn delete_token(&self, hashed_token: Option<&str>) -> Result<(), KeyDeleteError> {
+        self.journal()
+            .deleted_each
+            .push(hashed_token.map(str::to_owned));
         if self.delete_error {
             return Err(KeyDeleteError::Database(DbError::NoDbConnected));
         }
-        let mut journal = self.journal();
-        journal.events.push("delete");
-        journal.deleted_each.push(hashed_token.map(str::to_owned));
+        self.record("delete");
         Ok(())
     }
 }
@@ -196,9 +195,7 @@ impl JwtMappingSource for Fake {
     }
 }
 
-fn service<'deps>(
-    fake: &'deps Fake,
-) -> KeyDeleteService<'deps> {
+fn service<'deps>(fake: &'deps Fake) -> KeyDeleteService<'deps> {
     KeyDeleteService {
         tables: fake,
         jwt: fake,
@@ -281,8 +278,10 @@ fn row(
     team_id: Option<&str>,
     groups: Option<&[&str]>,
 ) -> LiteLLMVerificationToken {
+    // the stored row keeps the hash, never the key the caller typed
+    let stored = hashed(token);
     from_json(RowJson {
-        token,
+        token: &stored,
         user_id,
         team_id,
         access_group_ids: groups.map(<[&str]>::to_vec),
@@ -370,7 +369,10 @@ async fn delete_partial_missing_echo() {
         .await
         .expect("the request succeeds");
     assert_eq!(outcome.echo, vec!["sk-a".to_owned(), "sk-b".to_owned()]);
-    assert_eq!(outcome.response.failed_tokens, vec![hashed("sk-a"), hashed("sk-b")]);
+    assert_eq!(
+        outcome.response.failed_tokens,
+        vec![hashed("sk-a"), hashed("sk-b")]
+    );
     assert_eq!(
         outcome.response.deleted_keys,
         DeletedKeys::Count { deleted_keys: 1 }
@@ -388,7 +390,10 @@ async fn delete_duplicates_echo() {
         .await
         .expect("the request succeeds");
     assert_eq!(outcome.echo, vec!["sk-a".to_owned(), "sk-a".to_owned()]);
-    assert_eq!(outcome.response.failed_tokens, vec![hashed("sk-a"), hashed("sk-a")]);
+    assert_eq!(
+        outcome.response.failed_tokens,
+        vec![hashed("sk-a"), hashed("sk-a")]
+    );
 }
 
 #[tokio::test]
@@ -547,7 +552,11 @@ async fn delete_jwt_snapshot_before_cascade() {
     assert_eq!(journal.jwt_tokens, vec![vec![hashed("sk-a")]]);
     assert_eq!(
         journal.jwt_evictions,
-        vec![vec![jwt_key_mapping_cache_key("sub", "claim", Some("issuer"))]]
+        vec![vec![jwt_key_mapping_cache_key(
+            "sub",
+            "claim",
+            Some("issuer")
+        )]]
     );
 }
 
@@ -684,7 +693,31 @@ async fn group_sync_failure_keeps_delete() {
         .expect_err("the group sync failure reaches the caller");
     let journal = fake.journal();
     assert_eq!(journal.deleted_batches, vec![vec![hashed("sk-a")]]);
-    assert_eq!(journal.evicted, vec![hashed("sk-a"), hash_token(&hashed("sk-a"))]);
+    assert_eq!(
+        journal.evicted,
+        vec![hashed("sk-a"), hash_token(&hashed("sk-a"))]
+    );
+}
+
+#[tokio::test]
+async fn delete_owner_failure_attempts_every_row() {
+    let fake = Fake {
+        found: vec![
+            row("sk-a", Some("owner"), None, None),
+            row("sk-b", Some("owner"), None, None),
+        ],
+        delete_error: true,
+        ..Fake::default()
+    };
+    let error = service(&fake)
+        .delete(&keys(&["sk-a", "sk-b"]), &user("owner"), None)
+        .await
+        .expect_err("the first failing row reaches the caller");
+    assert!(matches!(error, KeyDeleteError::Database(_)));
+    assert_eq!(
+        fake.journal().deleted_each,
+        vec![Some(hashed("sk-a")), Some(hashed("sk-b"))]
+    );
 }
 
 #[tokio::test]
@@ -743,4 +776,24 @@ async fn delete_null_result() {
     assert!(matches!(error, KeyDeleteError::NullDeleteResult));
     assert_eq!(error.status_code(), 500);
     assert_eq!(fake.journal().archived, vec![hashed("sk-a")]);
+}
+
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    Box::pin(postgres::postgres_pinned_rows()).await;
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    Box::pin(postgres::postgres_failure_effects()).await;
+}
+
+#[tokio::test]
+async fn postgres_alias_rows() {
+    Box::pin(postgres::postgres_alias_rows()).await;
+}
+
+#[tokio::test]
+async fn postgres_archive_precedes_delete() {
+    Box::pin(postgres::postgres_archive_precedes_delete()).await;
 }

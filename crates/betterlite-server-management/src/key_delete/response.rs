@@ -16,6 +16,7 @@ pub enum DeletedKeys {
 }
 
 // the rows the deleted-key hook receives, plus the request echo /key/delete answers
+#[derive(Debug)]
 pub struct DeleteOutcome {
     pub echo: Vec<String>,
     pub rows: Vec<LiteLLMVerificationToken>,

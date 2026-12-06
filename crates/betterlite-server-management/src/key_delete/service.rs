@@ -149,7 +149,12 @@ impl KeyDeleteService<'_> {
         } else {
             requested.to_vec()
         };
-        Ok((DeletedKeys::Count { deleted_keys: count }, failed))
+        Ok((
+            DeletedKeys::Count {
+                deleted_keys: count,
+            },
+            failed,
+        ))
     }
 
     async fn delete_each(
@@ -158,13 +163,21 @@ impl KeyDeleteService<'_> {
         authorized: &[LiteLLMVerificationToken],
     ) -> Result<(DeletedKeys, Vec<String>), KeyDeleteError> {
         let mut deleted = Vec::with_capacity(authorized.len());
+        let mut first_error = None;
+        // LiteLLM schedules every row's task before gathering them, so one failure never
+        // leaves a later row untouched
         for row in authorized {
             let token = row
                 .token
                 .as_ref()
                 .map(|token| token.expose_secret().to_owned());
-            self.tables.delete_token(token.as_deref()).await?;
+            if let Err(error) = self.tables.delete_token(token.as_deref()).await {
+                first_error.get_or_insert(error);
+            }
             deleted.push(token);
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         let failed = if deleted.len() == requested.len() {
             Vec::new()
@@ -182,11 +195,7 @@ impl KeyDeleteService<'_> {
         Ok((DeletedKeys::Tokens(deleted), failed))
     }
 
-    async fn evict(
-        &self,
-        requested: &[String],
-        jwt_keys: &[String],
-    ) -> Result<(), KeyDeleteError> {
+    async fn evict(&self, requested: &[String], jwt_keys: &[String]) -> Result<(), KeyDeleteError> {
         self.invalidation.evict_jwt_mappings(jwt_keys).await?;
         for token in requested {
             self.invalidation.delete_key_object(token).await?;
@@ -210,9 +219,7 @@ impl KeyDeleteService<'_> {
             if previous.is_empty() {
                 continue;
             }
-            self.groups
-                .detach(token.expose_secret(), previous)
-                .await?;
+            self.groups.detach(token.expose_secret(), previous).await?;
         }
         Ok(())
     }

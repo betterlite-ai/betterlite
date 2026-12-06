@@ -20,7 +20,8 @@ use crate::key_archive::persist_deleted_verification_tokens;
 
 const FIND_TOKENS_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."token" = ANY($1::TEXT[])"#;
 const FIND_ALIASES_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."key_alias" = ANY($1::TEXT[])"#;
-const DELETE_TOKENS_SQL: &str = r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = ANY($1::TEXT[]) RETURNING "token""#;
+const DELETE_TOKENS_SQL: &str =
+    r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = ANY($1::TEXT[]) RETURNING "token""#;
 const DELETE_ONE_SQL: &str =
     r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "token" = $1 RETURNING "token""#;
 
@@ -35,7 +36,11 @@ impl PostgresKeyDelete<'_> {
         sql: &str,
         parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError> {
-        let client = self.store.session().await.map_err(KeyDeleteError::Database)?;
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(KeyDeleteError::Database)?;
         let rows = client
             .query(sql, parameters)
             .await
@@ -69,10 +74,7 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         self.token_rows(FIND_ALIASES_SQL, &[&key_aliases]).await
     }
 
-    async fn find_team(
-        &self,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
         let repository = TeamRepository {
             database: TeamDatabase {
                 db: self.store,
@@ -93,7 +95,11 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         litellm_changed_by: Option<&str>,
     ) -> Result<(), KeyDeleteError> {
         // LiteLLM passes a pooled client here, never a transaction
-        let client = self.store.session().await.map_err(KeyDeleteError::Database)?;
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(KeyDeleteError::Database)?;
         // ast-grep-ignore: no-long-names
         persist_deleted_verification_tokens(
             &client,
@@ -106,11 +112,12 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
         .map_err(KeyDeleteError::Archive)
     }
 
-    async fn delete_tokens(
-        &self,
-        hashed_tokens: &[String],
-    ) -> Result<Option<u64>, KeyDeleteError> {
-        let client = self.store.session().await.map_err(KeyDeleteError::Database)?;
+    async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError> {
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(KeyDeleteError::Database)?;
         let deleted = client
             .execute(DELETE_TOKENS_SQL, &[&hashed_tokens])
             .await
@@ -120,7 +127,11 @@ impl KeyDeleteTables for PostgresKeyDelete<'_> {
     }
 
     async fn delete_token(&self, hashed_token: Option<&str>) -> Result<(), KeyDeleteError> {
-        let client = self.store.session().await.map_err(KeyDeleteError::Database)?;
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(KeyDeleteError::Database)?;
         client
             .execute(DELETE_ONE_SQL, &[&hashed_token])
             .await
@@ -146,7 +157,9 @@ impl KeyInvalidation for AuthStoreInvalidation<'_> {
     }
 
     async fn delete_key_object(&self, hashed_token: &str) -> Result<(), KeyDeleteError> {
-        self.invalidation.delete_cache_key_object(hashed_token).await;
+        self.invalidation
+            .delete_cache_key_object(hashed_token)
+            .await;
         Ok(())
     }
 }

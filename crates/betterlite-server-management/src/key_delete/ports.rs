@@ -18,10 +18,7 @@ pub trait KeyDeleteTables: Send + Sync {
         key_aliases: &[String],
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyDeleteError>;
 
-    async fn find_team(
-        &self,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError>;
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError>;
 
     async fn archive(
         &self,
@@ -30,10 +27,7 @@ pub trait KeyDeleteTables: Send + Sync {
         litellm_changed_by: Option<&str>,
     ) -> Result<(), KeyDeleteError>;
 
-    async fn delete_tokens(
-        &self,
-        hashed_tokens: &[String],
-    ) -> Result<Option<u64>, KeyDeleteError>;
+    async fn delete_tokens(&self, hashed_tokens: &[String]) -> Result<Option<u64>, KeyDeleteError>;
 
     async fn delete_token(&self, hashed_token: Option<&str>) -> Result<(), KeyDeleteError>;
 }
