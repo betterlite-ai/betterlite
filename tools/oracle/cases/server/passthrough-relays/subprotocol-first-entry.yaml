@@ -1,0 +1,9 @@
+kind: helper
+name: passthrough-relays-subprotocol-first-entry
+call:
+  b3628:
+    function: subprotocol
+    header: "realtime, chat"
+env: {}
+compare:
+  ignore: []
