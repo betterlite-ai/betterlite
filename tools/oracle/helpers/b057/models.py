@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Final, Literal, TypedDict
 
 from pydantic import JsonValue, TypeAdapter
@@ -6,7 +6,7 @@ from pydantic import JsonValue, TypeAdapter
 SALT_KEY: Final = "b057-oracle-salt"
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 ENCRYPTED_PREFIX: Final = "litellm_enc::"
-FIXED_TIME: Final = datetime(2024, 1, 1, tzinfo=timezone.utc)
+FIXED_TIME: Final = datetime(2024, 1, 1, tzinfo=UTC)
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 CallbackType = Literal["success", "failure", "success_and_failure"]
 

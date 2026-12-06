@@ -40,9 +40,10 @@ class TeamTable:
         self,
         *,
         where: dict[str, str],
-        data: dict[str, JsonValue],
+        data: dict[str, str],
         include: dict[str, bool],
     ) -> StoreRow | None:
+        del include
         row = self.find(where["team_id"])
         if row is None:
             return None
@@ -63,6 +64,7 @@ class FakeUserTable:
         where: dict[str, str],
         include: dict[str, bool] | None = None,
     ) -> LiteLLM_UserTable | None:
+        del include
         return self.users.get(where["user_id"])
 
 
@@ -84,22 +86,23 @@ class FakePrisma:
         query_type: str = "find_unique",
         **kwargs: object,
     ) -> StoreRow | None:
+        del user_id, query_type, kwargs
         if table_name == "team" and team_id is not None:
             return self.db.litellm_teamtable.find(team_id)
         return None
 
 
 class ServiceLogging:
-    async def async_service_success_hook(self, **kwargs: object) -> None:
+    async def async_service_success_hook(self, **_kwargs: object) -> None:
         return None
 
-    async def async_service_failure_hook(self, **kwargs: object) -> None:
+    async def async_service_failure_hook(self, **_kwargs: object) -> None:
         return None
 
 
 class MemoryCache:
     def delete_cache(self, key: str) -> None:
-        return None
+        del key
 
 
 # the internal usage cache the team refresh clears, with no Redis behind it
@@ -109,7 +112,7 @@ class UsageCache:
         self.redis_cache: None = None
         self.dual_cache = self
 
-    async def async_delete_cache(self, **kwargs: object) -> None:
+    async def async_delete_cache(self, **_kwargs: object) -> None:
         return None
 
 
@@ -144,8 +147,9 @@ class BrokenCache(UserApiKeyCache):
         key: str | None,
         value: object,
         local_only: bool = False,
-        **kwargs: object,
+        **_kwargs: object,
     ) -> None:
+        del key, value, local_only
         raise RuntimeError("the spend 0 has no finite cache form")
 
 
