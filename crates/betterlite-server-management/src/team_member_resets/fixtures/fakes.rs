@@ -136,7 +136,7 @@ impl FakeDb {
     pub fn spend(&self) -> Option<Decimal> {
         let membership = lock(&self.membership);
         let row = membership.as_ref()?;
-        Some(row.spend.0)
+        row.spend.0
     }
 
     fn record(&self, write: MemberWrite<'_>) -> Result<(), ResetDatabaseError> {
