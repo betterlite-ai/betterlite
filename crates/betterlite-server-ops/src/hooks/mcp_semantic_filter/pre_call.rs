@@ -240,12 +240,15 @@ async fn is_mcp_tool(hook: &SemanticToolFilterHook, tool: &JsonValue) -> bool {
     hook.index.indexes_tool(name).await
 }
 
-fn query_messages(data: &JsonMap) -> Vec<JsonValue> {
-    let source = match data.get("messages") {
+fn messages_source(data: &JsonMap) -> Option<&JsonValue> {
+    match data.get("messages") {
         Some(JsonValue::Null) | None => data.get("input"),
         Some(value) => Some(value),
-    };
-    let Some(raw) = source else {
+    }
+}
+
+fn query_messages(data: &JsonMap) -> Vec<JsonValue> {
+    let Some(raw) = messages_source(data) else {
         return Vec::new();
     };
     if let Some(text) = raw.as_str() {
@@ -262,11 +265,7 @@ fn user_message(text: &str) -> JsonValue {
 }
 
 fn request_messages(data: &JsonMap) -> Option<Vec<JsonValue>> {
-    let raw = match data.get("messages") {
-        Some(JsonValue::Null) | None => data.get("input"),
-        Some(value) => Some(value),
-    };
-    let JsonValue::Array(messages) = raw? else {
+    let JsonValue::Array(messages) = messages_source(data)? else {
         return None;
     };
     if messages.is_empty() {
