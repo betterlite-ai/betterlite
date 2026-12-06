@@ -92,16 +92,16 @@ fn decode_object(
     let mut issues = Vec::new();
     let budget_id = object
         .get("budget_id")
-        .map_or(None, |value| text_field(value, "budget_id", &mut issues));
+        .and_then(|value| text_field(value, "budget_id", &mut issues));
     let max_budget = object
         .get("max_budget")
-        .map_or(None, |value| money_field(value, "max_budget", &mut issues));
+        .and_then(|value| money_field(value, "max_budget", &mut issues));
     let soft_budget = object
         .get("soft_budget")
-        .map_or(None, |value| money_field(value, "soft_budget", &mut issues));
-    let budget_duration = object.get("budget_duration").map_or(None, |value| {
-        text_field(value, "budget_duration", &mut issues)
-    });
+        .and_then(|value| money_field(value, "soft_budget", &mut issues));
+    let budget_duration = object
+        .get("budget_duration")
+        .and_then(|value| text_field(value, "budget_duration", &mut issues));
     for key in object.keys() {
         if !FIELDS.contains(&key.as_str()) {
             issues.push(ValidationIssue {

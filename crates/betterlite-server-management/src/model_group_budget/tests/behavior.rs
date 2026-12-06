@@ -10,10 +10,10 @@ use crate::model_group_budget::handlers::{
 };
 use crate::model_group_budget::request::{AccessGroupBudgetRequest, decode_access_group_budget};
 use crate::model_group_budget::testing::cache::{FailingCache, lock};
-use crate::model_group_budget::testing::database::{FailingCall, Failures};
+use crate::model_group_budget::testing::database::{FailingCall, Failures, ScriptedDatabase};
 use crate::model_group_budget::testing::effects::{Effect, ScriptedState};
 use crate::model_group_budget::types::DeleteBudgetResponse;
-use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
+use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _, ModelAccessGroupCache};
 use crate::model_group_data::types::AccessGroupBudgetResponse;
 
 use super::support::{GROUP, budget_row, decimal, deployments, fields, link, reset_timestamp};
@@ -59,6 +59,33 @@ fn assert_internal(error: BudgetRouteError) {
             panic!("expected the generic JSON 500")
         }
     }
+}
+
+fn deps<'a, Cache>(
+    fixture: &'a super::support::Fixture,
+    cache: &'a Cache,
+) -> BudgetWriteDeps<'a, ScriptedDatabase, Cache> {
+    BudgetWriteDeps {
+        writes: &fixture.database,
+        cache,
+        clock: fixture.clock(),
+    }
+}
+
+async fn set_with<Cache: ModelAccessGroupCache>(
+    fixture: &super::support::Fixture,
+    cache: &Cache,
+    request: &AccessGroupBudgetRequest,
+    caller: &BudgetActor<'_>,
+) -> Result<AccessGroupBudgetResponse, BudgetRouteError> {
+    set_budget(
+        &fixture.database,
+        deps(fixture, cache),
+        GROUP,
+        request,
+        caller,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -326,19 +353,10 @@ async fn set_updates_the_linked_budget_and_recomputes_its_reset() {
         vec![link(GROUP, Some("budget-1"), 2)],
         Failures::default(),
     );
-    let response = set_budget(
-        &fixture.database,
-        BudgetWriteDeps {
-            writes: &fixture.database,
-            cache: &fixture.cache,
-            clock: fixture.clock(),
-        },
-        GROUP,
-        &request(None, Some(15), None, Some("30d")),
-        &actor(),
-    )
-    .await
-    .expect("the group exists");
+    let supplied = request(None, Some(15), None, Some("30d"));
+    let response = set_with(&fixture, &fixture.cache, &supplied, &actor())
+        .await
+        .expect("the group exists");
     let written = response.budget.expect("the updated budget");
     assert_eq!(written.max_budget, Some(decimal(15)));
     assert_eq!(written.budget_duration.as_deref(), Some("30d"));
@@ -394,19 +412,10 @@ async fn set_actor_falls_back_to_the_proxy_admin_name() {
         user_id: None,
         admin_name: LITELLM_PROXY_ADMIN_NAME,
     };
-    set_budget(
-        &fixture.database,
-        BudgetWriteDeps {
-            writes: &fixture.database,
-            cache: &fixture.cache,
-            clock: fixture.clock(),
-        },
-        GROUP,
-        &request(None, Some(1), None, None),
-        &actor,
-    )
-    .await
-    .expect("the group exists");
+    let supplied = request(None, Some(1), None, None);
+    set_with(&fixture, &fixture.cache, &supplied, &actor)
+        .await
+        .expect("the group exists");
     let effects = lock(&fixture.database.tables).effects.clone();
     match &effects[0] {
         Effect::BudgetCreate {
