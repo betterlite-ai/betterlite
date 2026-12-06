@@ -12,7 +12,7 @@ use betterlite_server_base::management_guards::caller::caller_has_admin_view;
 
 use crate::coordination_redis_routes::errors::RouteError;
 use crate::coordination_redis_routes::read;
-use crate::coordination_redis_routes::reply::{decode_settings, forbidden};
+use crate::coordination_redis_routes::reply::{ADMIN_REQUIRED, decode_settings, object_detail};
 use crate::coordination_redis_routes::save;
 use crate::coordination_redis_routes::state::CoordinationRedisRoutesState;
 use crate::coordination_redis_routes::test_connection;
@@ -38,7 +38,7 @@ async fn get_settings(
         return unauthenticated();
     };
     if !caller_has_admin_view(&context.principal) {
-        return forbidden();
+        return object_detail(StatusCode::FORBIDDEN, ADMIN_REQUIRED);
     }
     match read::settings_response(&state).await {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
@@ -61,7 +61,7 @@ async fn update_settings(
         Err(error) => return error.into_response(),
     };
     if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return forbidden();
+        return object_detail(StatusCode::FORBIDDEN, ADMIN_REQUIRED);
     }
     let changed_by = changed_by_header(&headers);
     match save::save(&state, &context.principal, &settings, changed_by.as_deref()).await {
@@ -83,7 +83,7 @@ async fn test_settings(
         Err(error) => return error.into_response(),
     };
     if !context.principal.roles.contains(&Role::PlatformAdmin) {
-        return forbidden();
+        return object_detail(StatusCode::FORBIDDEN, ADMIN_REQUIRED);
     }
     match test_connection::checked_connection(&state, &settings).await {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),

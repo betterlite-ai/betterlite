@@ -138,56 +138,31 @@ impl CoordinationSettings for FakeSettings {
     }
 
     fn values(&self, settings: Option<&JsonValue>) -> JsonValue {
-        let Some(members) = settings.and_then(JsonValue::as_object) else {
-            return empty_object();
-        };
-        let projected = members
-            .iter()
-            .map(|(key, value)| {
-                let masked = if credential(key) && !value.is_null() {
-                    JsonValue::String(REDACTED.to_owned())
-                } else {
-                    value.clone()
-                };
-                (key.clone(), masked)
-            })
-            .collect();
-        JsonValue::Object(projected)
+        redacted_object(settings, masked_value)
     }
 
     fn fields(&self, settings: Option<&JsonValue>) -> Vec<JsonValue> {
-        let values = self.values(settings);
-        let Some(members) = values.as_object() else {
-            return Vec::new();
-        };
-        members
-            .iter()
-            .map(|(key, value)| {
-                json!({
-                    "field_name": key,
-                    "field_type": "String",
-                    "field_value": value,
-                    "field_description": "test field",
-                    "field_default": null,
-                    "ui_field_name": key,
-                    "section": "connection",
-                })
-            })
-            .collect()
+        let members = settings.and_then(JsonValue::as_object);
+        let mut catalog = Vec::with_capacity(FIELD_NAMES.len());
+        for name in FIELD_NAMES {
+            let value = members
+                .and_then(|members| members.get(name))
+                .map_or(JsonValue::Null, |value| masked_value(name, value));
+            catalog.push(json!({
+                "field_name": name,
+                "field_type": "String",
+                "field_value": value,
+                "field_description": "test field",
+                "field_default": null,
+                "ui_field_name": name,
+                "section": "connection",
+            }));
+        }
+        catalog
     }
 
     fn mask(&self, settings: Option<&JsonValue>) -> JsonValue {
-        let Some(members) = settings.and_then(JsonValue::as_object) else {
-            return empty_object();
-        };
-        if members.is_empty() {
-            return empty_object();
-        }
-        let masked = members
-            .keys()
-            .map(|key| (key.clone(), JsonValue::String(REDACTED.to_owned())))
-            .collect();
-        JsonValue::Object(masked)
+        redacted_object(settings, mask_every_value)
     }
 
     fn scrub(&self, message: &str, settings: &JsonValue) -> String {
@@ -229,10 +204,39 @@ impl CoordinationSettings for FakeSettings {
     }
 }
 
+const FIELD_NAMES: [&str; 4] = ["host", "port", "password", "url"];
+
 fn credential(key: &str) -> bool {
     matches!(key, "password" | "sentinel_password" | "url")
 }
 
+fn masked_value(key: &str, value: &JsonValue) -> JsonValue {
+    if credential(key) && !value.is_null() {
+        JsonValue::String(REDACTED.to_owned())
+    } else {
+        value.clone()
+    }
+}
+
+fn mask_every_value(_key: &str, _value: &JsonValue) -> JsonValue {
+    JsonValue::String(REDACTED.to_owned())
+}
+
+fn redacted_object(
+    settings: Option<&JsonValue>,
+    project: fn(&str, &JsonValue) -> JsonValue,
+) -> JsonValue {
+    let Some(members) = settings.and_then(JsonValue::as_object) else {
+        return empty_object();
+    };
+    let projected = members
+        .iter()
+        .map(|(key, value)| (key.clone(), project(key, value)))
+        .collect();
+    JsonValue::Object(projected)
+}
+
+#[derive(Default)]
 pub struct FakeDatabase {
     pub row: Mutex<Option<JsonValue>>,
     pub writes: Mutex<Vec<JsonValue>>,
@@ -242,23 +246,10 @@ pub struct FakeDatabase {
 }
 
 impl FakeDatabase {
-    pub fn holding(row: JsonValue, timeline: Arc<Mutex<Vec<&'static str>>>) -> Self {
+    pub fn holding(row: JsonValue) -> Self {
         Self {
             row: Mutex::new(Some(row)),
-            writes: Mutex::new(Vec::new()),
-            fail_read: false,
-            fail_write: false,
-            timeline,
-        }
-    }
-
-    pub fn empty(timeline: Arc<Mutex<Vec<&'static str>>>) -> Self {
-        Self {
-            row: Mutex::new(None),
-            writes: Mutex::new(Vec::new()),
-            fail_read: false,
-            fail_write: false,
-            timeline,
+            ..Self::default()
         }
     }
 
@@ -275,13 +266,14 @@ impl GeneralSettingsRows for FakeDatabase {
     async fn read(&self) -> Result<Option<JsonValue>, SettingsFailure> {
         record(&self.timeline, "read");
         if self.fail_read {
-            return Err(SettingsFailure::Database("the read failed".to_owned()));
+            Err(SettingsFailure::Database("the read failed".to_owned()))
+        } else {
+            Ok(self
+                .row
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone())
         }
-        Ok(self
-            .row
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
     }
 
     async fn write(&self, row: &JsonValue) -> Result<(), SettingsFailure> {
@@ -452,7 +444,7 @@ impl Default for HarnessParts {
     fn default() -> Self {
         Self {
             settings: FakeSettings::default(),
-            database: Some(FakeDatabase::empty(timeline())),
+            database: Some(FakeDatabase::default()),
             invalidation_fails: false,
             probe: ProbePlan::Healthy,
             audit_enabled: true,
@@ -601,7 +593,15 @@ pub const SETTINGS_PATH: &str = "/coordination_redis/settings";
 pub const TEST_PATH: &str = "/coordination_redis/settings/test";
 
 pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonValue) {
-    send(harness, Method::GET, SETTINGS_PATH, caller, None, &[]).await
+    call(
+        harness,
+        Method::GET,
+        SETTINGS_PATH,
+        Some(caller),
+        Vec::new(),
+        &[],
+    )
+    .await
 }
 
 pub async fn post(
@@ -610,7 +610,15 @@ pub async fn post(
     body: Option<&JsonValue>,
     headers: &[(&str, &str)],
 ) -> (StatusCode, JsonValue) {
-    send(harness, Method::POST, SETTINGS_PATH, caller, body, headers).await
+    call(
+        harness,
+        Method::POST,
+        SETTINGS_PATH,
+        Some(caller),
+        body_bytes(body),
+        headers,
+    )
+    .await
 }
 
 pub async fn post_raw(
@@ -618,7 +626,15 @@ pub async fn post_raw(
     caller: AuthContext,
     body: Vec<u8>,
 ) -> (StatusCode, JsonValue) {
-    send_raw(harness, Method::POST, SETTINGS_PATH, caller, body, &[]).await
+    call(
+        harness,
+        Method::POST,
+        SETTINGS_PATH,
+        Some(caller),
+        body,
+        &[],
+    )
+    .await
 }
 
 pub async fn test(
@@ -626,13 +642,25 @@ pub async fn test(
     caller: AuthContext,
     body: Option<&JsonValue>,
 ) -> (StatusCode, JsonValue) {
-    send(harness, Method::POST, TEST_PATH, caller, body, &[]).await
+    call(
+        harness,
+        Method::POST,
+        TEST_PATH,
+        Some(caller),
+        body_bytes(body),
+        &[],
+    )
+    .await
+}
+
+fn body_bytes(body: Option<&JsonValue>) -> Vec<u8> {
+    body.map_or_else(Vec::new, |value| serde_json::to_vec(value).unwrap())
 }
 
 pub fn request(
     method: Method,
     path: &str,
-    caller: AuthContext,
+    caller: Option<AuthContext>,
     body: Vec<u8>,
     headers: &[(&str, &str)],
 ) -> Request<Body> {
@@ -643,7 +671,11 @@ pub fn request(
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    builder.extension(caller).body(Body::from(body)).unwrap()
+    let mut built = builder.body(Body::from(body)).unwrap();
+    if let Some(caller) = caller {
+        built.extensions_mut().insert(caller);
+    }
+    built
 }
 
 pub async fn answer(response: axum::response::Response) -> (StatusCode, JsonValue) {
@@ -653,31 +685,17 @@ pub async fn answer(response: axum::response::Response) -> (StatusCode, JsonValu
     (status, body)
 }
 
-pub async fn send_raw(
+async fn call(
     harness: &Harness,
     method: Method,
     path: &str,
-    caller: AuthContext,
+    caller: Option<AuthContext>,
     body: Vec<u8>,
     headers: &[(&str, &str)],
 ) -> (StatusCode, JsonValue) {
-    let response = router(harness.state())
-        .oneshot(request(method, path, caller, body, headers))
-        .await
-        .unwrap();
+    let prepared = request(method, path, caller, body, headers);
+    let response = router(harness.state()).oneshot(prepared).await.unwrap();
     answer(response).await
-}
-
-pub async fn send(
-    harness: &Harness,
-    method: Method,
-    path: &str,
-    caller: AuthContext,
-    body: Option<&JsonValue>,
-    headers: &[(&str, &str)],
-) -> (StatusCode, JsonValue) {
-    let bytes = body.map_or_else(Vec::new, |value| serde_json::to_vec(value).unwrap());
-    send_raw(harness, method, path, caller, bytes, headers).await
 }
 
 // No AuthContext extension stands for a request no middleware authenticated.
@@ -687,15 +705,7 @@ pub async fn send_anonymous(
     path: &str,
     body: Option<&JsonValue>,
 ) -> (StatusCode, JsonValue) {
-    let bytes = body.map_or_else(Vec::new, |value| serde_json::to_vec(value).unwrap());
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("content-type", "application/json")
-        .body(Body::from(bytes))
-        .unwrap();
-    let response = router(harness.state()).oneshot(request).await.unwrap();
-    answer(response).await
+    call(harness, method, path, None, body_bytes(body), &[]).await
 }
 
 pub fn save_body(settings: JsonValue) -> JsonValue {

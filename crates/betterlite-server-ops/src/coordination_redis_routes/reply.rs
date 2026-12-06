@@ -91,10 +91,6 @@ pub fn decode_settings(
     })
 }
 
-pub fn forbidden() -> Response {
-    object_detail(StatusCode::FORBIDDEN, ADMIN_REQUIRED)
-}
-
 pub fn object_detail(status: StatusCode, message: &str) -> Response {
     (
         status,

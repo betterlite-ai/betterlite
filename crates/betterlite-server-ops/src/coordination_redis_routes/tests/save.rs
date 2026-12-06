@@ -22,7 +22,7 @@ fn settings() -> JsonValue {
 }
 
 fn database_holding(row: JsonValue) -> FakeDatabase {
-    FakeDatabase::holding(row, timeline())
+    FakeDatabase::holding(row)
 }
 
 #[tokio::test]

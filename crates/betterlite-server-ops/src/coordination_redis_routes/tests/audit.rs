@@ -113,10 +113,9 @@ async fn the_route_passes_the_callers_user_id_and_key_into_the_audit_entry() {
 #[tokio::test]
 async fn the_audit_text_masks_every_before_and_after_value() {
     let mut parts = HarnessParts::default();
-    parts.database = Some(super::support::FakeDatabase::holding(
-        json!({"coordination_redis": {"host": "redis-old", "password": "old-secret"}}),
-        super::support::timeline(),
-    ));
+    parts.database = Some(super::support::FakeDatabase::holding(json!({
+        "coordination_redis": {"host": "redis-old", "password": "old-secret"},
+    })));
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, axum::http::StatusCode::OK);

@@ -88,7 +88,13 @@ async fn the_source_is_null_when_no_source_supplies_a_connection() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], JsonValue::Null);
     assert_eq!(body["values"], json!({}));
-    assert_eq!(body["fields"], json!([]));
+    let fields = body["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 4);
+    let host = fields
+        .iter()
+        .find(|field| field["field_name"] == "host")
+        .unwrap();
+    assert_eq!(host["field_value"], JsonValue::Null);
 }
 
 #[tokio::test]
