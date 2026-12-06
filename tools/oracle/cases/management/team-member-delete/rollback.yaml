@@ -1,0 +1,32 @@
+name: team-member-delete-unknown-team-rolls-back
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/member_delete
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    team_id: team-404
+    user_id: u1
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: u1
+    teams:
+      - team_id: team-1
+    scim:
+      teams:
+        - team_id: team-1
+          members_with_roles:
+            - user_id: u1
+              role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

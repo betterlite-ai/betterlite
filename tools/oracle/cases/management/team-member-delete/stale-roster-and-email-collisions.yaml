@@ -1,0 +1,47 @@
+name: team-member-delete-stale-user-team
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/member_delete
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    team_id: team-1
+    user_id: u1
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: u1
+      - user_id: u2
+    teams:
+      - team_id: team-1
+    memberships:
+      - user_id: u1
+        team_id: team-1
+    scim:
+      users:
+        - user_id: u1
+          teams: [team-1]
+      teams:
+        - team_id: team-1
+          members_with_roles:
+            - user_id: u2
+              role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /created_at
+      why: the two fixtures seed their own rows at different instants
+    - pointer: /updated_at
+      why: the removal stamps each gateway's row at its own instant
+  numeric:
+    - pointer: /spend
+      absolute_tolerance: 0.0
+      why: the Rust decimal writes 0 where pydantic writes 0.0

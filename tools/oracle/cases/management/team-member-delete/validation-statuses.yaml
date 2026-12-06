@@ -1,0 +1,36 @@
+name: team-member-delete-missing-member-identity
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/member_delete
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    team_id: team-1
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: u2
+    teams:
+      - team_id: team-1
+    scim:
+      teams:
+        - team_id: team-1
+          members_with_roles:
+            - user_id: u2
+              role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail
+      why: >-
+        Both servers reject this body before the handler with 422; FastAPI's detail is a list of
+        issue objects and betterlite's is the request contract's message, so the status is what
+        this case pins.
