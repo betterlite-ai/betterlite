@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::Mutex;
 
 use rust_decimal::Decimal;
@@ -50,7 +51,7 @@ pub struct Tables {
 // the two tables and the deployment tags every budget route reads, all held in memory.
 pub struct ScriptedDatabase {
     pub tables: Mutex<Tables>,
-    deployments: Vec<DeploymentRow>,
+    pub deployments: Vec<DeploymentRow>,
     pub failures: Failures,
 }
 
@@ -106,13 +107,15 @@ fn joined(link: &LinkState, budgets: &BTreeMap<String, BudgetRow>) -> GroupBudge
 }
 
 impl GroupDatabase for ScriptedDatabase {
-    async fn deployment_find_many(
+    fn deployment_find_many(
         &self,
         model_names: Option<&[String]>,
-    ) -> Result<Vec<DeploymentRow>, GroupDataError> {
-        self.check(FailingCall::DeploymentRead)?;
+    ) -> impl Future<Output = Result<Vec<DeploymentRow>, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::DeploymentRead) {
+            return ready(Err(error));
+        }
         let Some(names) = model_names else {
-            return Ok(self.deployments.clone());
+            return ready(Ok(self.deployments.clone()));
         };
         let mut found = Vec::new();
         for row in &self.deployments {
@@ -120,78 +123,84 @@ impl GroupDatabase for ScriptedDatabase {
                 found.push(row.clone());
             }
         }
-        Ok(found)
+        ready(Ok(found))
     }
 
-    async fn deployment_find_unique(
+    fn deployment_find_unique(
         &self,
         model_id: &str,
-    ) -> Result<Option<DeploymentRow>, GroupDataError> {
-        self.check(FailingCall::DeploymentRead)?;
-        Ok(self
+    ) -> impl Future<Output = Result<Option<DeploymentRow>, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::DeploymentRead) {
+            return ready(Err(error));
+        }
+        ready(Ok(self
             .deployments
             .iter()
             .find(|row| row.model_id == model_id)
-            .cloned())
+            .cloned()))
     }
 
-    async fn update_model_info(
+    fn update_model_info(
         &self,
         _model_id: &str,
         _model_info: &str,
-    ) -> Result<(), GroupDataError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), GroupDataError>> + Send {
+        ready(Ok(()))
     }
 
-    async fn budget_find_unique(
+    fn budget_find_unique(
         &self,
         access_group: &str,
         _include: BudgetInclude,
-    ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
-        self.check(FailingCall::BudgetRead)?;
+    ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::BudgetRead) {
+            return ready(Err(error));
+        }
         let tables = lock(&self.tables);
-        Ok(tables
+        ready(Ok(tables
             .links
             .get(access_group)
-            .map(|link| joined(link, &tables.budgets)))
+            .map(|link| joined(link, &tables.budgets))))
     }
 
-    async fn budget_find_many(
+    fn budget_find_many(
         &self,
         _include: BudgetInclude,
-    ) -> Result<Vec<GroupBudgetRow>, GroupDataError> {
-        self.check(FailingCall::BudgetRead)?;
+    ) -> impl Future<Output = Result<Vec<GroupBudgetRow>, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::BudgetRead) {
+            return ready(Err(error));
+        }
         let tables = lock(&self.tables);
         let mut rows = Vec::with_capacity(tables.links.len());
         for link in tables.links.values() {
             rows.push(joined(link, &tables.budgets));
         }
-        Ok(rows)
+        drop(tables);
+        ready(Ok(rows))
     }
 
-    async fn budget_upsert(
+    fn budget_upsert(
         &self,
         create: &GroupBudgetCreate,
         update: &GroupBudgetUpdate,
         _include: BudgetInclude,
-    ) -> Result<GroupBudgetRow, GroupDataError> {
-        self.check(FailingCall::BudgetUpsert)?;
+    ) -> impl Future<Output = Result<GroupBudgetRow, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::BudgetUpsert) {
+            return ready(Err(error));
+        }
         let mut tables = lock(&self.tables);
-        match tables.links.get_mut(&create.access_group_name) {
-            Some(link) => {
-                link.budget_id = update.budget_id.clone();
-                link.updated_by = Some(update.updated_by.clone());
-            }
-            None => {
-                let link = LinkState {
-                    access_group_name: create.access_group_name.clone(),
-                    spend: Decimal::ZERO,
-                    budget_id: update.budget_id.clone(),
-                    created_by: Some(create.created_by.clone()),
-                    updated_by: Some(create.updated_by.clone()),
-                };
-                tables.links.insert(create.access_group_name.clone(), link);
-            }
+        if let Some(link) = tables.links.get_mut(&create.access_group_name) {
+            link.budget_id.clone_from(&update.budget_id);
+            link.updated_by = Some(update.updated_by.clone());
+        } else {
+            let link = LinkState {
+                access_group_name: create.access_group_name.clone(),
+                spend: Decimal::ZERO,
+                budget_id: update.budget_id.clone(),
+                created_by: Some(create.created_by.clone()),
+                updated_by: Some(create.updated_by.clone()),
+            };
+            tables.links.insert(create.access_group_name.clone(), link);
         }
         let effect = Effect::LinkUpsert {
             access_group_name: create.access_group_name.clone(),
@@ -202,25 +211,26 @@ impl GroupDatabase for ScriptedDatabase {
             update_updated_by: update.updated_by.clone(),
         };
         tables.effects.push(effect);
-        let link = tables
-            .links
-            .get(&create.access_group_name)
-            .ok_or_else(script_failure)?;
-        Ok(joined(link, &tables.budgets))
+        let Some(link) = tables.links.get(&create.access_group_name) else {
+            return ready(Err(script_failure()));
+        };
+        ready(Ok(joined(link, &tables.budgets)))
     }
 
-    async fn budget_delete(
+    fn budget_delete(
         &self,
         access_group: &str,
-    ) -> Result<Option<GroupBudgetRow>, GroupDataError> {
-        self.check(FailingCall::BudgetDelete)?;
+    ) -> impl Future<Output = Result<Option<GroupBudgetRow>, GroupDataError>> + Send {
+        if let Err(error) = self.check(FailingCall::BudgetDelete) {
+            return ready(Err(error));
+        }
         let mut tables = lock(&self.tables);
         let Some(link) = tables.links.remove(access_group) else {
-            return Ok(None);
+            return ready(Ok(None));
         };
         tables.effects.push(Effect::LinkDelete {
             access_group_name: access_group.to_owned(),
         });
-        Ok(Some(joined(&link, &tables.budgets)))
+        ready(Ok(Some(joined(&link, &tables.budgets))))
     }
 }

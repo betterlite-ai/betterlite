@@ -18,9 +18,10 @@ use crate::model_group_budget::budget::BudgetClock;
 use crate::model_group_budget::handlers::{BudgetActor, BudgetWriteDeps, clear_budget, set_budget};
 use crate::model_group_budget::postgres::PostgresSharedBudgets;
 use crate::model_group_budget::request::AccessGroupBudgetRequest;
-use crate::model_group_budget::testing::{RecordingCache, lock};
+use crate::model_group_budget::testing::cache::{RecordingCache, lock};
 use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
 use crate::model_group_data::store::PostgresGroupData;
+use crate::model_group_data::types::GroupBudgetRow;
 
 use super::support::{GROUP, now};
 
@@ -99,6 +100,50 @@ impl PostgresFixtureStore {
     }
 }
 
+struct BudgetRig {
+    settings: BudgetResetSettings,
+    timezones: TimeZoneDatabase,
+    cache: RecordingCache,
+    writes: PostgresSharedBudgets,
+}
+
+impl BudgetRig {
+    fn new(store: &PostgresFixtureStore) -> Self {
+        Self {
+            settings: BudgetResetSettings::default(),
+            timezones: TimeZoneDatabase::from_env(),
+            cache: RecordingCache::default(),
+            writes: store.writes(),
+        }
+    }
+
+    fn deps(&self) -> BudgetWriteDeps<'_, PostgresSharedBudgets, RecordingCache> {
+        BudgetWriteDeps {
+            writes: &self.writes,
+            cache: &self.cache,
+            clock: BudgetClock {
+                now: now(),
+                reset: &self.settings,
+                database: &self.timezones,
+            },
+        }
+    }
+}
+
+async fn joined_row(store: &PostgresFixtureStore) -> GroupBudgetRow {
+    store
+        .database()
+        .budget_find_unique(
+            GROUP,
+            BudgetInclude {
+                litellm_budget_table: true,
+            },
+        )
+        .await
+        .expect("the joined row read")
+        .expect("the link row")
+}
+
 fn actor() -> BudgetActor<'static> {
     BudgetActor {
         user_id: Some("user-1"),
@@ -151,22 +196,10 @@ async fn postgres_create_commits_the_budget_before_linking_it() {
     let (fixture, pool) = postgres_pool().await;
     execute(&pool, GROUP_DEPLOYMENT).await;
     let store = PostgresFixtureStore::new(&pool);
-    let settings = BudgetResetSettings::default();
-    let timezones = TimeZoneDatabase::from_env();
-    let cache = RecordingCache::default();
-    let writes = store.writes();
-    let deps = BudgetWriteDeps {
-        writes: &writes,
-        cache: &cache,
-        clock: BudgetClock {
-            now: now(),
-            reset: &settings,
-            database: &timezones,
-        },
-    };
+    let rig = BudgetRig::new(&store);
     let response = set_budget(
         &store.database(),
-        deps,
+        rig.deps(),
         GROUP,
         &max_budget_request(42),
         &actor(),
@@ -174,26 +207,16 @@ async fn postgres_create_commits_the_budget_before_linking_it() {
     .await
     .expect("the group exists");
     let budget = response.budget.expect("the created budget");
-    assert_eq!(budget.max_budget, Some(Decimal::from(42)));
-    let joined = store
-        .database()
-        .budget_find_unique(
-            GROUP,
-            BudgetInclude {
-                litellm_budget_table: true,
-            },
-        )
-        .await
-        .expect("the joined row read")
-        .expect("the link row");
+    assert_eq!(budget.max_budget, Some(Decimal::from(42_i32)));
+    let joined = joined_row(&store).await;
     assert_eq!(joined.spend, Some(Decimal::ZERO));
     assert_eq!(joined.budget_id.as_deref(), Some(budget.budget_id.as_str()));
     let linked = joined.litellm_budget_table.expect("the joined budget");
-    assert_eq!(linked.max_budget, Some(Decimal::from(42)));
+    assert_eq!(linked.max_budget, Some(Decimal::from(42_i32)));
     let (created_by, updated_by) = link_actors(&pool).await;
     assert_eq!(created_by, "user-1");
     assert_eq!(updated_by, "user-1");
-    assert_eq!(lock(&cache.evictions).len(), 1);
+    assert_eq!(lock(&rig.cache.evictions).len(), 1);
     pool.close();
     fixture.close_async().await.expect("the fixture teardown");
 }
@@ -205,22 +228,10 @@ async fn postgres_update_keeps_the_link_spend_and_creator() {
     execute(&pool, SEEDED_BUDGET).await;
     execute(&pool, SEEDED_LINK).await;
     let store = PostgresFixtureStore::new(&pool);
-    let settings = BudgetResetSettings::default();
-    let timezones = TimeZoneDatabase::from_env();
-    let cache = RecordingCache::default();
-    let writes = store.writes();
-    let deps = BudgetWriteDeps {
-        writes: &writes,
-        cache: &cache,
-        clock: BudgetClock {
-            now: now(),
-            reset: &settings,
-            database: &timezones,
-        },
-    };
+    let rig = BudgetRig::new(&store);
     let response = set_budget(
         &store.database(),
-        deps,
+        rig.deps(),
         GROUP,
         &max_budget_request(50),
         &actor(),
@@ -229,26 +240,16 @@ async fn postgres_update_keeps_the_link_spend_and_creator() {
     .expect("the group exists");
     let budget = response.budget.expect("the updated budget");
     assert_eq!(budget.budget_id, "budget-1");
-    assert_eq!(budget.max_budget, Some(Decimal::from(50)));
+    assert_eq!(budget.max_budget, Some(Decimal::from(50_i32)));
     assert_eq!(response.spend, Decimal::new(35, 1));
-    let joined = store
-        .database()
-        .budget_find_unique(
-            GROUP,
-            BudgetInclude {
-                litellm_budget_table: true,
-            },
-        )
-        .await
-        .expect("the joined row read")
-        .expect("the link row");
+    let joined = joined_row(&store).await;
     assert_eq!(joined.spend, Some(Decimal::new(35, 1)));
     assert_eq!(
         joined
             .litellm_budget_table
             .expect("the joined budget")
             .max_budget,
-        Some(Decimal::from(50))
+        Some(Decimal::from(50_i32))
     );
     let (created_by, updated_by) = link_actors(&pool).await;
     assert_eq!(created_by, "seed");

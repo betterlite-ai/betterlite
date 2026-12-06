@@ -7,23 +7,25 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::model_group_budget::budget::{BudgetClock, BudgetFields};
-use crate::model_group_budget::testing::{Failures, LinkState, RecordingCache, ScriptedDatabase};
+use crate::model_group_budget::testing::cache::RecordingCache;
+use crate::model_group_budget::testing::database::{Failures, ScriptedDatabase};
+use crate::model_group_budget::testing::effects::LinkState;
 use crate::model_group_data::types::{BudgetRow, DeploymentRow};
 
-pub const GROUP: &str = "production-models";
-pub const BUDGET_KEY: &str = "model_access_group:production-models";
-pub const REGISTRY_KEY: &str = "model_access_group_registry";
+pub(super) const GROUP: &str = "production-models";
+pub(super) const BUDGET_KEY: &str = "model_access_group:production-models";
+pub(super) const REGISTRY_KEY: &str = "model_access_group_registry";
 
-pub fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     let parsed = DateTime::parse_from_rfc3339("2026-05-01T00:00:00Z").expect("the fixture instant");
     parsed.with_timezone(&Utc)
 }
 
-pub fn decimal(value: i64) -> Decimal {
+pub(super) fn decimal(value: i64) -> Decimal {
     Decimal::from(value)
 }
 
-pub struct Fixture {
+pub(super) struct Fixture {
     pub database: ScriptedDatabase,
     pub cache: RecordingCache,
     pub settings: BudgetResetSettings,
@@ -31,7 +33,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub fn new(
+    pub(super) fn new(
         deployments: Vec<DeploymentRow>,
         budgets: Vec<BudgetRow>,
         links: Vec<LinkState>,
@@ -45,7 +47,7 @@ impl Fixture {
         }
     }
 
-    pub fn clock(&self) -> BudgetClock<'_> {
+    pub(super) fn clock(&self) -> BudgetClock<'_> {
         BudgetClock {
             now: now(),
             reset: &self.settings,
@@ -54,7 +56,7 @@ impl Fixture {
     }
 }
 
-pub fn tagged(model_id: &str, model_name: &str, groups: &[&str]) -> DeploymentRow {
+pub(super) fn tagged(model_id: &str, model_name: &str, groups: &[&str]) -> DeploymentRow {
     let mut model_info = JsonObject::new();
     let listed = groups
         .iter()
@@ -68,14 +70,14 @@ pub fn tagged(model_id: &str, model_name: &str, groups: &[&str]) -> DeploymentRo
     }
 }
 
-pub fn deployments() -> Vec<DeploymentRow> {
+pub(super) fn deployments() -> Vec<DeploymentRow> {
     vec![
         tagged("d1", "gpt-4o", &[GROUP]),
         tagged("d2", "claude", &[GROUP]),
     ]
 }
 
-pub fn budget_row(budget_id: &str, max_budget: Option<Decimal>) -> BudgetRow {
+pub(super) fn budget_row(budget_id: &str, max_budget: Option<Decimal>) -> BudgetRow {
     BudgetRow {
         budget_id: budget_id.to_owned(),
         max_budget,
@@ -85,7 +87,7 @@ pub fn budget_row(budget_id: &str, max_budget: Option<Decimal>) -> BudgetRow {
     }
 }
 
-pub fn link(access_group: &str, budget_id: Option<&str>, spend: i64) -> LinkState {
+pub(super) fn link(access_group: &str, budget_id: Option<&str>, spend: i64) -> LinkState {
     LinkState {
         access_group_name: access_group.to_owned(),
         spend: decimal(spend),
@@ -95,7 +97,7 @@ pub fn link(access_group: &str, budget_id: Option<&str>, spend: i64) -> LinkStat
     }
 }
 
-pub fn fields(
+pub(super) fn fields(
     max_budget: Option<Decimal>,
     soft_budget: Option<Decimal>,
     budget_duration: Option<&str>,
@@ -107,6 +109,6 @@ pub fn fields(
     }
 }
 
-pub fn reset_timestamp(text: &str) -> Timestamp {
+pub(super) fn reset_timestamp(text: &str) -> Timestamp {
     Timestamp::Aware(DateTime::parse_from_rfc3339(text).expect("the expected reset timestamp"))
 }

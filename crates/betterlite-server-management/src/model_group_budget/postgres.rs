@@ -83,10 +83,7 @@ impl SharedBudgetWrites for PostgresSharedBudgets {
             );
         }
         let updated = table.update(RowWrite(row), budget_id.to_owned()).await?;
-        match updated {
-            Some(_stored) => Ok(()),
-            None => Err(BudgetRouteError::MissingBudgetRow),
-        }
+        updated.map_or_else(|| Err(BudgetRouteError::MissingBudgetRow), |_stored| Ok(()))
     }
 }
 

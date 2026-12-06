@@ -10,8 +10,12 @@ use betterlite_server_management::model_group_budget::handlers::{
     BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
 use betterlite_server_management::model_group_budget::request::decode_access_group_budget;
-use betterlite_server_management::model_group_budget::testing::{
-    Failures, LinkState, RecordingCache, ScriptedDatabase, ScriptedState, lock,
+use betterlite_server_management::model_group_budget::testing::cache::{RecordingCache, lock};
+use betterlite_server_management::model_group_budget::testing::database::{
+    Failures, ScriptedDatabase,
+};
+use betterlite_server_management::model_group_budget::testing::effects::{
+    LinkState, ScriptedState,
 };
 use betterlite_server_management::model_group_data::errors::HttpFailure;
 use betterlite_server_management::model_group_data::types::{BudgetRow, DeploymentRow};
@@ -39,7 +43,6 @@ pub(crate) struct Input {
 struct Call {
     method: Method,
     access_group: String,
-    #[serde(default)]
     body: Option<String>,
     authenticated: bool,
     database: Option<Database>,
@@ -57,7 +60,6 @@ enum Method {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Caller {
-    #[serde(default)]
     user_id: Option<String>,
 }
 
@@ -83,12 +85,8 @@ struct Deployment {
 
 impl Deployment {
     fn row(&self) -> DeploymentRow {
+        let groups = self.access_groups.iter().cloned().map(Json::Text).collect();
         let mut model_info = JsonObject::new();
-        let groups = self
-            .access_groups
-            .iter()
-            .map(|group| Json::Text(group.clone()))
-            .collect();
         model_info.insert("access_groups".to_owned(), Json::List(groups));
         DeploymentRow {
             model_id: self.model_id.clone(),
@@ -122,7 +120,7 @@ async fn answers(input: &Input) -> Result<Vec<Value>, Box<HelperError>> {
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let database = scripted(call);
     let cache = RecordingCache::default();
-    let outcome = if call.authenticated {
+    let (status, body) = if call.authenticated {
         match call.method {
             Method::Get | Method::Delete => run_without_body(call, &database, &cache).await,
             Method::Put => run_put(call, &database, &cache).await,
@@ -130,7 +128,6 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     } else {
         unauthenticated_answer().await
     };
-    let (status, body) = outcome;
     let tables = lock(&database.tables);
     let effects = serde_json::to_value(&tables.effects).or_value_error()?;
     let state = serde_json::to_value(ScriptedState::from_tables(&tables.budgets, &tables.links))
@@ -150,10 +147,8 @@ async fn unauthenticated_answer() -> (StatusCode, Value) {
     let Ok(bytes) = axum::body::to_bytes(response.into_body(), usize::MAX).await else {
         return (status, Value::Null);
     };
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, body)
 }
 
 fn scripted(call: &Call) -> ScriptedDatabase {
@@ -180,12 +175,12 @@ async fn run_without_body(
     }
     if call.method == Method::Get {
         return match read_budget(database, &call.access_group).await {
-            Ok(response) => answered(response),
+            Ok(response) => answered(StatusCode::OK, response),
             Err(error) => failure(error),
         };
     }
     match clear_budget(database, cache, &call.access_group).await {
-        Ok(response) => answered(response),
+        Ok(response) => answered(StatusCode::OK, response),
         Err(error) => failure(error),
     }
 }
@@ -222,27 +217,23 @@ async fn run_put(
         clock,
     };
     match set_budget(database, deps, &call.access_group, &request, &actor).await {
-        Ok(response) => answered(response),
+        Ok(response) => answered(StatusCode::OK, response),
         Err(error) => failure(error),
     }
 }
 
-fn answered<Body>(body: Body) -> (StatusCode, Value)
+fn answered<Body>(status: StatusCode, body: Body) -> (StatusCode, Value)
 where
     Body: Serialize,
 {
     match serde_json::to_value(body) {
-        Ok(value) => (StatusCode::OK, value),
-        Err(_error) => (StatusCode::INTERNAL_SERVER_ERROR, Value::Null),
+        Ok(value) => (status, value),
+        Err(_error) => (status, Value::Null),
     }
 }
 
 fn failure(error: BudgetRouteError) -> (StatusCode, Value) {
-    let status = error.status();
-    match serde_json::to_value(error.into_body()) {
-        Ok(value) => (status, value),
-        Err(_error) => (status, Value::Null),
-    }
+    answered(error.status(), error.into_body())
 }
 
 fn database_missing() -> BudgetRouteError {

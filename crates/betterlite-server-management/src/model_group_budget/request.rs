@@ -90,22 +90,18 @@ fn decode_object(
     object: &IndexMap<String, Json>,
 ) -> Result<AccessGroupBudgetRequest, BudgetRouteError> {
     let mut issues = Vec::new();
-    let budget_id = match object.get("budget_id") {
-        Some(value) => text_field(value, "budget_id", &mut issues),
-        None => None,
-    };
-    let max_budget = match object.get("max_budget") {
-        Some(value) => money_field(value, "max_budget", &mut issues),
-        None => None,
-    };
-    let soft_budget = match object.get("soft_budget") {
-        Some(value) => money_field(value, "soft_budget", &mut issues),
-        None => None,
-    };
-    let budget_duration = match object.get("budget_duration") {
-        Some(value) => text_field(value, "budget_duration", &mut issues),
-        None => None,
-    };
+    let budget_id = object
+        .get("budget_id")
+        .map_or(None, |value| text_field(value, "budget_id", &mut issues));
+    let max_budget = object
+        .get("max_budget")
+        .map_or(None, |value| money_field(value, "max_budget", &mut issues));
+    let soft_budget = object
+        .get("soft_budget")
+        .map_or(None, |value| money_field(value, "soft_budget", &mut issues));
+    let budget_duration = object.get("budget_duration").map_or(None, |value| {
+        text_field(value, "budget_duration", &mut issues)
+    });
     for key in object.keys() {
         if !FIELDS.contains(&key.as_str()) {
             issues.push(ValidationIssue {

@@ -9,9 +9,9 @@ use crate::model_group_budget::handlers::{
     BUDGET_FIELDS_REQUIRED, BudgetActor, BudgetWriteDeps, clear_budget, read_budget, set_budget,
 };
 use crate::model_group_budget::request::{AccessGroupBudgetRequest, decode_access_group_budget};
-use crate::model_group_budget::testing::{
-    Effect, FailingCache, FailingCall, Failures, ScriptedState, lock,
-};
+use crate::model_group_budget::testing::cache::{FailingCache, lock};
+use crate::model_group_budget::testing::database::{FailingCall, Failures};
+use crate::model_group_budget::testing::effects::{Effect, ScriptedState};
 use crate::model_group_budget::types::DeleteBudgetResponse;
 use crate::model_group_data::ports::{BudgetInclude, GroupDatabase as _};
 use crate::model_group_data::types::AccessGroupBudgetResponse;
@@ -215,8 +215,8 @@ async fn set_invalid_duration_is_400_before_the_group_lookup() {
         &request(None, None, None, Some("0h")),
         &actor(),
     )
-    .await;
-    let error = error.expect_err("a zero-hour duration cannot be persisted");
+    .await
+    .expect_err("a zero-hour duration cannot be persisted");
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         detail_message(error),
@@ -309,7 +309,9 @@ async fn set_creates_the_budget_before_linking_it() {
             assert_eq!(written.soft_budget, Some(decimal(8)));
             assert_eq!(written.budget_duration.as_deref(), Some("30d"));
         }
-        _ => panic!("the budget is created first"),
+        Effect::BudgetUpdate { .. } | Effect::LinkUpsert { .. } | Effect::LinkDelete { .. } => {
+            panic!("the budget is created first")
+        }
     }
     assert!(matches!(effects[1], Effect::LinkUpsert { .. }));
 }
@@ -346,14 +348,16 @@ async fn set_updates_the_linked_budget_and_recomputes_its_reset() {
         Effect::BudgetUpdate {
             budget_id,
             budget_reset_at,
-            fields: written,
+            fields: update_fields,
             ..
         } => {
             assert_eq!(budget_id, "budget-1");
-            assert_eq!(written.max_budget, Some(decimal(15)));
+            assert_eq!(update_fields.max_budget, Some(decimal(15)));
             assert!(budget_reset_at.is_some());
         }
-        _ => panic!("the linked budget is updated first"),
+        Effect::BudgetCreate { .. } | Effect::LinkUpsert { .. } | Effect::LinkDelete { .. } => {
+            panic!("the linked budget is updated first")
+        }
     }
 }
 
@@ -413,7 +417,9 @@ async fn set_actor_falls_back_to_the_proxy_admin_name() {
             assert_eq!(created_by, LITELLM_PROXY_ADMIN_NAME);
             assert_eq!(updated_by, LITELLM_PROXY_ADMIN_NAME);
         }
-        _ => panic!("the budget is created first"),
+        Effect::BudgetUpdate { .. } | Effect::LinkUpsert { .. } | Effect::LinkDelete { .. } => {
+            panic!("the budget is created first")
+        }
     }
     let created = lock(&fixture.database.tables)
         .links
