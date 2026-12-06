@@ -1,0 +1,178 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::auth_end_users::rows::END_USER_ONE_SQL;
+use betterlite_db::auxiliary_repository::repository::{
+    PrismaClient, PrismaTableRepository, TableBinding, TableError,
+};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_db::postgres_store::errors::backend;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::resource_repository::budget::BudgetRepository;
+use betterlite_db::resource_repository::table::{ResourceActions, ResourceBinding, RowWrite};
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_redis::config_sync::table_actions::TableActions;
+use betterlite_server_base::key_fields::values::LiteLLMObjectPermissionBase;
+
+use super::error::{CustomerCreateError, StoreError};
+use super::rows::{CustomerResponse, blocked_row};
+use crate::object_permissions::error::ObjectPermissionError;
+use crate::object_permissions::update::set_object_permission;
+
+// The LiteLLM_EndUserTable binding: same columns and defaults as B720's row model.
+pub struct EndUserBinding;
+
+impl TableBinding for EndUserBinding {
+    const NAME: &'static str = "litellm_endusertable";
+    const TABLE: &'static str = "LiteLLM_EndUserTable";
+}
+
+impl ResourceBinding for EndUserBinding {
+    const KEY: &'static str = "user_id";
+    const ID: Option<&'static str> = Some("user_id");
+    const UPDATED_AT: Option<&'static str> = None;
+    type Create = RowWrite;
+    type Update = RowWrite;
+}
+
+// The database work the two write endpoints need: block upserts, budget and customer inserts, and B816.
+#[async_trait]
+pub trait CustomerStore: Send + Sync {
+    async fn upsert_blocked(&self, user_id: &str) -> Result<LiteLLMEndUserTable, StoreError>;
+    async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError>;
+    async fn create_end_user(
+        &self,
+        data: BTreeMap<String, JsonData>,
+    ) -> Result<CustomerResponse, StoreError>;
+    async fn set_object_permission(
+        &self,
+        data: &mut BTreeMap<String, JsonData>,
+    ) -> Result<(), ObjectPermissionError>;
+}
+
+// One Prisma client over the shared writer pool; the include read needs a session the pool owns.
+pub struct PostgresCustomerStore {
+    store: Arc<PostgresStore>,
+    availability: Availability,
+}
+
+impl PostgresCustomerStore {
+    #[must_use]
+    pub fn new(store: Arc<PostgresStore>) -> Self {
+        Self {
+            store,
+            availability: Availability::default(),
+        }
+    }
+
+    fn prisma(&self) -> PrismaClient<'_> {
+        PrismaClient {
+            writer: &self.store,
+            reader: &self.store,
+            availability: &self.availability,
+        }
+    }
+}
+
+#[async_trait]
+impl CustomerStore for PostgresCustomerStore {
+    async fn upsert_blocked(&self, user_id: &str) -> Result<LiteLLMEndUserTable, StoreError> {
+        let publisher = redis_config_change_publisher(None);
+        let repository = PrismaTableRepository::new(Some(self.prisma()), publisher, EndUserBinding);
+        let actions = ResourceActions::<EndUserBinding>::new;
+        let table = repository
+            .table(actions)
+            .map_err(|source| StoreError::Table(TableError::Database(source)))?;
+        let mut data = BTreeMap::new();
+        data.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
+        data.insert("blocked".to_owned(), JsonData::Bool(true));
+        let row = TableActions::upsert(&table, user_id.to_owned(), RowWrite(data)).await?;
+        blocked_row(row)
+    }
+
+    async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
+        let repository = BudgetRepository::new(Some(self.prisma()));
+        let table = repository.table().map_err(TableError::Database)?;
+        let row = table.create(RowWrite(data)).await?;
+        let JsonData::Object(fields) = &row else {
+            return Err(StoreError::NotAnObject);
+        };
+        match fields.get("budget_id") {
+            Some(JsonData::String(budget_id)) => Ok(budget_id.clone()),
+            Some(
+                JsonData::Null
+                | JsonData::Bool(_)
+                | JsonData::Number(_)
+                | JsonData::Array(_)
+                | JsonData::Object(_),
+            )
+            | None => Err(StoreError::MissingColumn { name: "budget_id" }),
+        }
+    }
+
+    async fn create_end_user(
+        &self,
+        data: BTreeMap<String, JsonData>,
+    ) -> Result<CustomerResponse, StoreError> {
+        let publisher = redis_config_change_publisher(None);
+        let repository = PrismaTableRepository::new(Some(self.prisma()), publisher, EndUserBinding);
+        let actions = ResourceActions::<EndUserBinding>::new;
+        let table = repository
+            .table(actions)
+            .map_err(|source| StoreError::Table(TableError::Database(source)))?;
+        let row = TableActions::create(&table, RowWrite(data)).await?;
+        let JsonData::Object(fields) = &row else {
+            return Err(StoreError::NotAnObject);
+        };
+        let Some(JsonData::String(user_id)) = fields.get("user_id") else {
+            return Err(StoreError::MissingColumn { name: "user_id" });
+        };
+        let text = include_row(self.store.as_ref(), user_id).await?;
+        CustomerResponse::from_include(&text)
+    }
+
+    async fn set_object_permission(
+        &self,
+        data: &mut BTreeMap<String, JsonData>,
+    ) -> Result<(), ObjectPermissionError> {
+        set_object_permission(data, Some(self.prisma()), &[]).await
+    }
+}
+
+async fn include_row(store: &PostgresStore, user_id: &str) -> Result<String, StoreError> {
+    let client = store
+        .session()
+        .await
+        .map_err(|source| StoreError::Table(TableError::Database(source)))?;
+    let row = client
+        .query_opt(END_USER_ONE_SQL, &[&user_id])
+        .await
+        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
+    let Some(row) = row else {
+        return Err(StoreError::MissingRow);
+    };
+    row.try_get(0)
+        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))
+}
+
+// The permission value a customer insert passes to B816: the base's explicit nulls mean "unset".
+pub fn permission_value(
+    permission: &LiteLLMObjectPermissionBase,
+) -> Result<JsonData, CustomerCreateError> {
+    let mut data = encode(permission)?;
+    if let JsonData::Object(fields) = &mut data {
+        fields.retain(|_, value| !matches!(value, JsonData::Null));
+    }
+    Ok(data)
+}
+
+pub fn encode<T>(value: &T) -> Result<JsonData, CustomerCreateError>
+where
+    T: serde::Serialize,
+{
+    let encoded = serde_json::to_value(value).map_err(CustomerCreateError::Encoding)?;
+    serde_json::from_value(encoded).map_err(CustomerCreateError::Encoding)
+}

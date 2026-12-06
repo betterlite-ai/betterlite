@@ -1,0 +1,555 @@
+#![cfg(test)]
+
+mod fixtures;
+mod support;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::end_user::Region;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_server_base::management_guards::error::ManagementGuardError;
+use rust_decimal::Decimal;
+
+use self::fixtures::database::TestDatabase;
+use self::support::{
+    ContextFixture, FailAt, FailingCache, FailingStore, MemoryStore, REGISTRY_KEY, RecordingCache,
+    capture_warnings, create, customer, request,
+};
+use super::budget::new_budget_request;
+use super::cache::end_user_cache_keys;
+use super::error::{BlockError, CustomerCreateError};
+use super::permissions::{ObjectPermissionUpdates, handle_customer_object_permission_update};
+use super::service::{block_customers, unblock_error_message};
+use super::store::PostgresCustomerStore;
+use crate::object_permissions::error::ObjectPermissionError;
+use crate::proxy_request_contracts::budget::BudgetNewRequest;
+
+fn json(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("the case value is JSON")
+}
+
+fn json_data(text: &str) -> JsonData {
+    serde_json::from_str(text).expect("the case value is JSON")
+}
+
+fn object(text: &str) -> BTreeMap<String, JsonData> {
+    let JsonData::Object(fields) = json_data(text) else {
+        panic!("the case value is a JSON object");
+    };
+    fields
+}
+
+fn budget_request(text: &str) -> BudgetNewRequest {
+    BudgetNewRequest::from_value(&json(text)).expect("the budget request decodes")
+}
+
+async fn stored_row(database: &TestDatabase, user_id: &str) -> JsonValue {
+    let text = database
+        .end_user(user_id)
+        .await
+        .expect("the end-user row is stored");
+    serde_json::from_str(&text).expect("the stored row is JSON")
+}
+
+#[tokio::test]
+async fn postgres_customer_rows() {
+    let database = TestDatabase::start().await;
+    let store = PostgresCustomerStore::new(database.store());
+    let fixture = ContextFixture::new();
+    let cache = RecordingCache::default();
+
+    let defaults = create(
+        &request(r#"{"user_id": "cust-default"}"#),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    assert_eq!(defaults.user_id, "cust-default");
+    assert!(!defaults.blocked.0);
+    assert_eq!(defaults.spend, Decimal::ZERO);
+    assert_eq!(defaults.alias, None);
+    assert_eq!(defaults.budget_id, None);
+    assert_eq!(defaults.litellm_budget_table, None);
+    assert_eq!(defaults.object_permission, None);
+    let stored = stored_row(&database, "cust-default").await;
+    assert_eq!(stored["user_id"], "cust-default");
+    assert_eq!(stored["blocked"], false);
+    assert!(stored["budget_id"].is_null());
+    assert_eq!(
+        cache.take(),
+        vec![vec![
+            "end_user_id:cust-default".to_owned(),
+            REGISTRY_KEY.to_owned(),
+        ]]
+    );
+
+    database.seed_budget("budget-supplied", 5.0).await;
+    let supplied = create(
+        &request(
+            r#"{"user_id": "cust-supplied", "budget_id": "budget-supplied", "alias": "Alias",
+                "spend": 1.5, "allowed_model_region": "eu", "blocked": true}"#,
+        ),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    assert_eq!(supplied.budget_id.as_deref(), Some("budget-supplied"));
+    assert_eq!(supplied.alias.as_deref(), Some("Alias"));
+    assert!(supplied.blocked.0);
+    assert_eq!(supplied.allowed_model_region, Some(Region::Eu));
+    let table = supplied
+        .litellm_budget_table
+        .as_ref()
+        .expect("the supplied budget is included");
+    assert_eq!(table.budget.max_budget, Some(Decimal::from(5)));
+    let encoded = serde_json::to_value(&supplied).unwrap();
+    assert!(encoded["litellm_budget_table"].get("created_by").is_none());
+    assert!(encoded["litellm_budget_table"].get("updated_by").is_none());
+    assert!(
+        encoded["litellm_budget_table"]
+            .get("budget_reset_at")
+            .is_some()
+    );
+    assert!(encoded["litellm_budget_table"].get("created_at").is_some());
+
+    let generated = create(
+        &request(
+            r#"{"user_id": "cust-generated", "max_budget": 12.5, "tpm_limit": 0,
+                "model_max_budget": {}, "budget_duration": "1h"}"#,
+        ),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    let budget_id = generated
+        .budget_id
+        .clone()
+        .expect("the created budget is attached");
+    let table = generated
+        .litellm_budget_table
+        .as_ref()
+        .expect("the created budget is included");
+    assert_eq!(table.budget.max_budget, Some(Decimal::new(125, 1)));
+    assert_eq!(table.budget.tpm_limit, Some(0));
+    assert!(table.budget_reset_at.is_some());
+    assert_eq!(
+        database.budget_actor(&budget_id).await,
+        ("admin".to_owned(), "admin".to_owned())
+    );
+
+    let fallback = create(
+        &request(r#"{"user_id": "cust-fallback", "max_budget": 1}"#),
+        &store,
+        &cache,
+        None,
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    let fallback_id = fallback.budget_id.expect("the created budget is attached");
+    assert_eq!(
+        database.budget_actor(&fallback_id).await,
+        ("default_user_id".to_owned(), "default_user_id".to_owned())
+    );
+
+    let ids = ["one".to_owned(), "two".to_owned(), "one".to_owned()];
+    let blocked = block_customers(&ids, &store, &cache).await.unwrap();
+    assert_eq!(
+        blocked
+            .iter()
+            .map(|row| row.user_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["one", "two", "one"]
+    );
+    assert!(blocked.iter().all(|row| row.blocked.0));
+    assert_eq!(
+        cache.take(),
+        vec![vec![
+            "end_user_id:one".to_owned(),
+            "end_user_id:two".to_owned(),
+            "end_user_id:one".to_owned(),
+            REGISTRY_KEY.to_owned(),
+        ]]
+    );
+
+    let empty = block_customers(&[], &store, &cache).await.unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(cache.take(), vec![vec![REGISTRY_KEY.to_owned()]]);
+
+    database.close().await;
+}
+
+#[tokio::test]
+async fn postgres_customer_failures() {
+    let database = TestDatabase::start().await;
+    let store = PostgresCustomerStore::new(database.store());
+    let fixture = ContextFixture::new();
+    let cache = RecordingCache::default();
+
+    let failing_block = FailingStore::new(&store, FailAt::SecondUpsert);
+    let error = block_customers(
+        &["kept".to_owned(), "lost".to_owned()],
+        &failing_block,
+        &cache,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, BlockError::Store(_)));
+    assert!(database.end_user("kept").await.is_some());
+    assert!(database.end_user("lost").await.is_none());
+    assert!(cache.take().is_empty(), "a failed block never evicts keys");
+
+    let budgets_before = database.budget_count().await;
+    create(
+        &request(r#"{"user_id": "taken", "max_budget": 3}"#),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    let error = create(
+        &request(r#"{"user_id": "taken", "max_budget": 4}"#),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CustomerCreateError::Duplicate { user_id } if user_id == "taken"));
+    assert_eq!(database.budget_count().await, budgets_before + 2);
+    assert!(database.orphan_budget_count().await >= 1);
+
+    let budgets_before = database.budget_count().await;
+    let failing_budget = FailingStore::new(&store, FailAt::CreateBudget);
+    let error = create(
+        &request(r#"{"user_id": "budget-fails", "max_budget": 1}"#),
+        &failing_budget,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CustomerCreateError::BudgetCreate(_)));
+    assert!(database.end_user("budget-fails").await.is_none());
+    assert_eq!(database.budget_count().await, budgets_before);
+
+    let error = create(
+        &request(r#"{"user_id": "cache-fails"}"#),
+        &store,
+        &FailingCache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CustomerCreateError::Cache(_)));
+    assert!(database.end_user("cache-fails").await.is_some());
+
+    database.close().await;
+}
+
+#[tokio::test]
+async fn permission_residue_warns() {
+    let fixture = ContextFixture::new();
+    let store = MemoryStore::keeping(customer("kept"));
+    let cache = RecordingCache::default();
+    let (log, _guard) = capture_warnings();
+
+    let response = create(
+        &request(r#"{"user_id": "kept", "object_permission": {"mcp_servers": ["server-1"]}}"#),
+        &store,
+        &cache,
+        Some("admin"),
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.user_id, "kept");
+    let created = store.created().expect("the insert data was recorded");
+    assert!(!created.contains_key("object_permission"));
+    assert!(!created.contains_key("object_permission_id"));
+    assert_eq!(
+        store.permission_seen(),
+        Some(json_data(r#"{"mcp_servers": ["server-1"]}"#))
+    );
+    let output = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        output.contains("object_permission still in new_end_user_obj after _set_object_permission"),
+        "the residue warning is logged: {output}"
+    );
+}
+
+struct FixedPermissions {
+    result: Option<String>,
+    called: AtomicBool,
+    existing: Mutex<Option<Option<String>>>,
+}
+
+impl FixedPermissions {
+    fn none() -> Self {
+        Self {
+            result: None,
+            called: AtomicBool::new(false),
+            existing: Mutex::new(None),
+        }
+    }
+
+    fn called(&self) -> bool {
+        self.called.load(Ordering::SeqCst)
+    }
+
+    fn existing(&self) -> Option<Option<String>> {
+        self.existing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl ObjectPermissionUpdates for FixedPermissions {
+    async fn update_object_permission(
+        &self,
+        data: &mut BTreeMap<String, JsonData>,
+        existing_object_permission_id: Option<&str>,
+    ) -> Result<Option<String>, ObjectPermissionError> {
+        self.called.store(true, Ordering::SeqCst);
+        *self.existing.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(existing_object_permission_id.map(str::to_owned));
+        data.remove("object_permission");
+        Ok(self.result.clone())
+    }
+}
+
+#[tokio::test]
+async fn permission_result_none() {
+    let permissions = FixedPermissions::none();
+    let mut values = object(r#"{"object_permission": {"mcp_servers": ["server-1"]}}"#);
+    let mut update = object(r#"{"user_id": "kept"}"#);
+    handle_customer_object_permission_update(
+        &mut values,
+        Some("existing-permission"),
+        &mut update,
+        &permissions,
+    )
+    .await
+    .unwrap();
+    assert!(permissions.called());
+    assert_eq!(
+        permissions.existing(),
+        Some(Some("existing-permission".to_owned()))
+    );
+    assert!(
+        !update.contains_key("object_permission_id"),
+        "a None result never writes or clears the permission id"
+    );
+    assert_eq!(
+        update.get("user_id"),
+        Some(&JsonData::String("kept".to_owned()))
+    );
+
+    let idle = FixedPermissions::none();
+    let mut values = object(r#"{"user_id": "kept"}"#);
+    let mut update = BTreeMap::new();
+    handle_customer_object_permission_update(&mut values, None, &mut update, &idle)
+        .await
+        .unwrap();
+    assert!(!idle.called(), "an absent key never reaches B816");
+    assert!(update.is_empty());
+}
+
+#[test]
+fn end_user_cache_keys_keep_every_id_then_the_registry() {
+    assert_eq!(end_user_cache_keys(&[]), vec![REGISTRY_KEY.to_owned()]);
+    assert_eq!(
+        end_user_cache_keys(&["a".to_owned(), "b".to_owned()]),
+        vec![
+            "end_user_id:a".to_owned(),
+            "end_user_id:b".to_owned(),
+            REGISTRY_KEY.to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn empty_budget_fields_yield_no_budget_request() {
+    let fixture = ContextFixture::new();
+    assert!(
+        new_budget_request(&budget_request("{}"), &fixture.budget())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        new_budget_request(
+            &budget_request(r#"{"max_budget": null}"#),
+            &fixture.budget()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        new_budget_request(
+            &budget_request(r#"{"budget_id": "only-the-key"}"#),
+            &fixture.budget()
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn zero_and_empty_budget_fields_count_as_supplied() {
+    let fixture = ContextFixture::new();
+    let plan = new_budget_request(
+        &budget_request(r#"{"max_budget": 0, "tpm_limit": 0, "model_max_budget": {}}"#),
+        &fixture.budget(),
+    )
+    .unwrap()
+    .expect("zero and empty values still create a budget");
+    assert!(matches!(
+        plan.data.get("max_budget"),
+        Some(JsonData::Number(_))
+    ));
+    assert_eq!(plan.data.get("tpm_limit"), Some(&json_data("0")));
+    assert_eq!(plan.data.get("model_max_budget"), Some(&json_data("{}")));
+    assert!(!plan.data.contains_key("budget_id"));
+}
+
+#[test]
+fn a_duration_sets_the_reset_offset_from_now() {
+    let fixture = ContextFixture::new();
+    let plan = new_budget_request(
+        &budget_request(r#"{"budget_duration": "1h"}"#),
+        &fixture.budget(),
+    )
+    .unwrap()
+    .expect("a duration alone creates a budget");
+    assert_eq!(
+        plan.data.get("budget_reset_at"),
+        Some(&JsonData::String("2026-01-02T04:04:05".to_owned()))
+    );
+}
+
+#[test]
+fn an_explicit_reset_is_kept() {
+    let fixture = ContextFixture::new();
+    let plan = new_budget_request(
+        &budget_request(r#"{"budget_duration": "1h", "budget_reset_at": "2026-02-03T04:05:06"}"#),
+        &fixture.budget(),
+    )
+    .unwrap()
+    .expect("the duration and reset create a budget");
+    assert_eq!(
+        plan.data.get("budget_reset_at"),
+        Some(&JsonData::String("2026-02-03T04:05:06".to_owned()))
+    );
+}
+
+#[test]
+fn an_invalid_duration_is_a_bad_request_guard() {
+    let fixture = ContextFixture::new();
+    let error = new_budget_request(
+        &budget_request(r#"{"budget_duration": "soon"}"#),
+        &fixture.budget(),
+    )
+    .unwrap_err();
+    match error {
+        CustomerCreateError::Guard(ManagementGuardError::BudgetDuration { status, .. }) => {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        other => panic!("expected the duration guard, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn default_model_needs_a_configured_router_and_the_name_in_it() {
+    let fixture = ContextFixture::new();
+    let store = MemoryStore::keeping(customer("model-customer"));
+    let cache = RecordingCache::default();
+    let models = vec!["known-model".to_owned()];
+
+    let error = create(
+        &request(r#"{"user_id": "model-customer", "default_model": "known-model"}"#),
+        &store,
+        &cache,
+        None,
+        &[],
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CustomerCreateError::NoRouter));
+
+    let error = create(
+        &request(r#"{"user_id": "model-customer", "default_model": "other-model"}"#),
+        &store,
+        &cache,
+        None,
+        &models,
+        &fixture,
+    )
+    .await
+    .unwrap_err();
+    match error {
+        CustomerCreateError::UnknownDefaultModel { model, names } => {
+            assert_eq!(model, "other-model");
+            assert_eq!(names, models);
+        }
+        other => panic!("expected the unknown default model, got {other:?}"),
+    }
+
+    let response = create(
+        &request(r#"{"user_id": "model-customer", "default_model": "known-model"}"#),
+        &store,
+        &cache,
+        None,
+        &models,
+        &fixture,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.user_id, "model-customer");
+    assert_eq!(
+        store.created().unwrap()["default_model"],
+        JsonData::String("known-model".to_owned())
+    );
+}
+
+#[test]
+fn unblock_message_joins_the_effect_and_the_enterprise_diagnostic() {
+    assert_eq!(
+        unblock_error_message(),
+        format!(
+            "Blocked user check was never set. This call has no effect.{}",
+            CommonProxyErrors::MissingEnterprisePackageDocker.as_str()
+        )
+    );
+}
