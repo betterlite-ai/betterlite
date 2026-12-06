@@ -171,6 +171,19 @@ async fn delete_wraps_an_unreadable_row_as_a_500() {
     fixture.teardown().await;
 }
 
+#[test]
+fn existence_exception_mapping() {
+    update_existence_refusal_maps_to_a_500();
+    delete_existence_refusal_maps_to_a_500();
+}
+
+#[test]
+fn operation_exception_mapping() {
+    create_wraps_an_unreadable_row_as_a_500();
+    update_wraps_a_write_failure_as_a_500();
+    delete_wraps_an_unreadable_row_as_a_500();
+}
+
 async fn router_failures_escape_before_try(
     database: &RecordingDatabase<'_>,
     source: &NamesSource,

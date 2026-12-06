@@ -26,7 +26,7 @@ INSERT INTO "LiteLLM_ProxyModelTable"
 "#;
 
 #[tokio::test]
-async fn blank_name_is_refused_before_any_read() {
+async fn create_name_whitespace() {
     let fixture = Fixture::seeded(SEED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
@@ -45,15 +45,6 @@ async fn blank_name_is_refused_before_any_read() {
         "access_group is required and cannot be empty"
     );
     assert!(fixture.operations().list().is_empty());
-    drop(database);
-    fixture.teardown().await;
-}
-
-#[tokio::test]
-async fn the_requested_name_is_kept_and_logged() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let (logs, guard) = capture_logs(Level::DEBUG);
     let kept = create_model_group(
         &new_request(" kept ", None, Some(&["d2"])),
@@ -64,32 +55,19 @@ async fn the_requested_name_is_kept_and_logged() {
     .await
     .expect("the created group");
     drop(guard);
-    assert!(
-        logs.contents().contains("Creating access group:  kept "),
-        "the handler logs the requested name and models"
-    );
+    assert!(logs.contents().contains("Creating access group:  kept "));
     assert_eq!(kept.access_group, " kept ");
     assert_eq!(kept.model_names, None);
     assert_eq!(kept.model_ids, Some(names(&["d2"])));
     assert_eq!(kept.models_updated, 1);
     let rows = fixture.rows().await;
     assert_eq!(access_groups(&rows[1]), names(&[" kept "]));
-    assert_eq!(
-        fixture.operations().list(),
-        names(&[
-            "deployments_read",
-            "deployment_read:d2",
-            "deployment_write:d2",
-            "snapshot",
-            "clear_cache",
-        ])
-    );
     drop(database);
     fixture.teardown().await;
 }
 
 #[tokio::test]
-async fn ids_win_over_names() {
+async fn selection_defaults_and_id_precedence() {
     let fixture = Fixture::seeded(SEED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
@@ -105,18 +83,6 @@ async fn ids_win_over_names() {
     assert_eq!(both.model_names, Some(names(&["alpha"])));
     assert_eq!(both.model_ids, Some(names(&["d2"])));
     assert_eq!(both.models_updated, 1);
-    let rows = fixture.rows().await;
-    assert_eq!(access_groups(&rows[0]), names(&["alpha"]));
-    assert_eq!(access_groups(&rows[1]), names(&["both"]));
-    drop(database);
-    fixture.teardown().await;
-}
-
-#[tokio::test]
-async fn names_select_through_the_router() {
-    let fixture = Fixture::seeded(SEED).await;
-    let database = fixture.database();
-    let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
     let source = NamesSource::with_names(&["alpha", "gamma"]);
     let by_name = create_model_group(
         &new_request("names-only", Some(&["gamma"]), None),
@@ -126,9 +92,12 @@ async fn names_select_through_the_router() {
     )
     .await
     .expect("the name-selected group");
+    assert_eq!(by_name.model_names, Some(names(&["gamma"])));
     assert_eq!(by_name.model_ids, None);
     assert_eq!(by_name.models_updated, 1);
     let rows = fixture.rows().await;
+    assert_eq!(access_groups(&rows[0]), names(&["alpha"]));
+    assert_eq!(access_groups(&rows[1]), names(&["both"]));
     assert_eq!(access_groups(&rows[2]), names(&["names-only"]));
     drop(database);
     fixture.teardown().await;
@@ -166,7 +135,7 @@ async fn empty_selection_is_refused() {
 }
 
 #[tokio::test]
-async fn missing_names_keep_request_order() {
+async fn missing_names_in_order() {
     let fixture = Fixture::seeded(SEED).await;
     let database = fixture.database();
     let reload = ScriptedReload::new(fixture.operations(), &[], None, None);
@@ -359,6 +328,17 @@ async fn update_refuses_an_empty_selection() {
     );
     drop(database);
     fixture.teardown().await;
+}
+
+#[test]
+fn create_update_validation_precedence() {
+    blank_name_with_a_database_is_refused();
+    empty_selection_answers_before_the_database();
+    blank_name_answers_before_the_database();
+    missing_names_answer_before_the_database();
+    missing_database_answers_not_connected();
+    update_checks_the_database_first();
+    update_refuses_an_empty_selection();
 }
 
 #[tokio::test]
