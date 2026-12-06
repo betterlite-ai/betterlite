@@ -153,13 +153,15 @@ fn the_caller_scope_namespaces_the_session_key(#[case] hash: Option<&str>) {
     let cache = MemoryCache::new();
     let classifier = CannedClassify::new(None);
     let service = routing(&placement, &world, &cache, &classifier);
-    let mut kwargs = match hash {
-        Some(value) => request(&[
-            ("session_id", text("s1")),
-            ("user_api_key_hash", text(value)),
-        ]),
-        None => request(&[("session_id", text("s1"))]),
-    };
+    let mut kwargs = hash.map_or_else(
+        || request(&[("session_id", text("s1"))]),
+        |value| {
+            request(&[
+                ("session_id", text("s1")),
+                ("user_api_key_hash", text(value)),
+            ])
+        },
+    );
     let scope = hash.unwrap_or("unscoped");
     let key = format!("complexity_router_session_affinity:v1:router:{scope}:s1");
     assert_eq!(cache_key("s1", &kwargs), key);
@@ -219,12 +221,10 @@ fn a_non_text_metadata_field_is_an_error(#[case] field: &str, #[case] raw: &str)
     let classifier = CannedClassify::new(None);
     let service = routing(&placement, &world, &cache, &classifier);
     let mut pairs: Vec<(&str, Json)> = Vec::new();
-    if field == "session_id" {
-        pairs.push((field, json(raw)));
-    } else {
+    if field != "session_id" {
         pairs.push(("session_id", text("s1")));
-        pairs.push((field, json(raw)));
     }
+    pairs.push((field, json(raw)));
     let mut kwargs = request(&pairs);
     let messages = [user("hello")];
     let mut random = ScriptedRng::new(&[]);

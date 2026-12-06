@@ -29,7 +29,7 @@ use crate::router_predicates::JsonMap;
 use crate::routing_value_store::StoreSettings;
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 
-use super::super::error::{SessionCacheError, SessionError};
+use super::super::error::SessionCacheError;
 
 // the first and last 53-bit draw, for a pool's two ends
 pub(super) const ZERO: u64 = 0;
@@ -133,17 +133,7 @@ impl World {
             Arc::new(|| 0.0_f64),
         )
         .unwrap();
-        let mut tiers = TierSet {
-            definitions: None,
-            pools: BTreeMap::new(),
-            labels: BTreeMap::new(),
-            non_reasoning: false,
-            fallback: None,
-        };
-        tiers.pools.insert("SIMPLE".to_owned(), single("cheap-a"));
-        tiers.pools.insert("MEDIUM".to_owned(), single("mid"));
-        tiers.pools.insert("COMPLEX".to_owned(), single("smart"));
-        tiers.pools.insert("REASONING".to_owned(), single("brain"));
+        let tiers = world_tiers();
         Self {
             placement_config: placement_section::Config::default(),
             session: section::Config::default(),
@@ -191,6 +181,21 @@ impl World {
             session_affinity_ttl_seconds: self.session.session_affinity_ttl_seconds,
         }
     }
+}
+
+fn world_tiers() -> TierSet {
+    let mut tiers = TierSet {
+        definitions: None,
+        pools: BTreeMap::new(),
+        labels: BTreeMap::new(),
+        non_reasoning: false,
+        fallback: None,
+    };
+    tiers.pools.insert("SIMPLE".to_owned(), single("cheap-a"));
+    tiers.pools.insert("MEDIUM".to_owned(), single("mid"));
+    tiers.pools.insert("COMPLEX".to_owned(), single("smart"));
+    tiers.pools.insert("REASONING".to_owned(), single("brain"));
+    tiers
 }
 
 pub(super) fn single(model: &str) -> TierPool {
@@ -267,10 +272,7 @@ pub(super) fn litellm_request(fields: &[(&str, Json)]) -> JsonMap {
 pub(super) fn pin(model: &str, tier: Option<&str>) -> Json {
     let mut fields = JsonMap::with_capacity(2);
     fields.insert("model".to_owned(), text(model));
-    fields.insert(
-        "tier".to_owned(),
-        tier.map_or(Json::Null, |name| text(name)),
-    );
+    fields.insert("tier".to_owned(), tier.map_or(Json::Null, text));
     Json::Object(fields)
 }
 
@@ -393,7 +395,7 @@ impl SessionPinCache for MemoryCache {
 
 pub(super) struct CannedClassify {
     response: Option<PreRoutingResponse>,
-    pub calls: AtomicUsize,
+    calls: AtomicUsize,
 }
 
 impl CannedClassify {
@@ -482,8 +484,4 @@ pub(super) fn cache_key(session_id: &str, request_kwargs: &JsonMap) -> String {
 
 pub(super) fn decision(response: &PreRoutingResponse) -> &RoutingDecision {
     response.routing_decision.as_ref().unwrap()
-}
-
-pub(super) fn error_text(error: &SessionError) -> String {
-    error.to_string()
 }
