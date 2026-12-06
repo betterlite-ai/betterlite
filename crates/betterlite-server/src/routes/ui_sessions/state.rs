@@ -52,16 +52,21 @@ pub(crate) struct UiSessionState {
 impl UiSessionState {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
-        let sessions = store.map(|store| Arc::new(PostgresUiSessions { store }));
-        let passwords = sessions
-            .as_ref()
-            .map(|sessions| -> Arc<dyn UserPasswords> { Arc::clone(sessions) });
-        let rows = sessions
-            .as_ref()
-            .map(|sessions| -> Arc<dyn UiSessionRows> { Arc::clone(sessions) });
-        let archive = sessions
-            .as_ref()
-            .map(|sessions| -> Arc<dyn SessionArchive> { Arc::clone(sessions) });
+        let passwords = store.as_ref().map(|writer| -> Arc<dyn UserPasswords> {
+            Arc::new(PostgresUiSessions {
+                store: Arc::clone(writer),
+            })
+        });
+        let rows = store.as_ref().map(|writer| -> Arc<dyn UiSessionRows> {
+            Arc::new(PostgresUiSessions {
+                store: Arc::clone(writer),
+            })
+        });
+        let archive = store.as_ref().map(|writer| -> Arc<dyn SessionArchive> {
+            Arc::new(PostgresUiSessions {
+                store: Arc::clone(writer),
+            })
+        });
         let policy = state.config.sections.password_policy.clone();
         let breach: Arc<dyn BreachScreening> = Arc::new(breach_checker(
             &state.shared.environment,
