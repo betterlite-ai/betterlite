@@ -78,14 +78,14 @@ fn render(error: ResetError) -> Response {
         ResetError::TeamLookup(lookup) => render_lookup(&lookup),
         ResetError::Access(access) => detail(access.status(), true, access.to_string()),
         ResetError::RequestValidation { message } => validation(&message),
-        other @ ResetError::NoDatabase
-        | other @ ResetError::AccessDenied
-        | other @ ResetError::SelfReset
-        | other @ ResetError::NotAMember { .. }
-        | other @ ResetError::BadRequest { .. }
-        | other @ ResetError::SpendResetUnavailable(_)
-        | other @ ResetError::Database(_)
-        | other @ ResetError::Invalidation(_) => detail(
+        other @ (ResetError::NoDatabase
+        | ResetError::AccessDenied
+        | ResetError::SelfReset
+        | ResetError::NotAMember { .. }
+        | ResetError::BadRequest { .. }
+        | ResetError::SpendResetUnavailable(_)
+        | ResetError::Database(_)
+        | ResetError::Invalidation(_)) => detail(
             other.status(),
             !matches!(other, ResetError::AccessDenied),
             other.to_string(),
