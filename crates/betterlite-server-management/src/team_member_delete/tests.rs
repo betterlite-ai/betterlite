@@ -233,7 +233,7 @@ async fn stale_user_team_cleanup() {
             .log
             .events()
             .iter()
-            .all(|event| !event.starts_with("write-roster"))
+            .all(|event| !event.starts_with("write-roster") && !event.starts_with("archive"))
     );
 }
 
