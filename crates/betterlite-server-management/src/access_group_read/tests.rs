@@ -4,8 +4,9 @@ mod postgres_support;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::slice::from_ref;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use axum::response::IntoResponse as _;
 use betterlite_db::budget_permission_rows::Timestamp;
@@ -28,20 +29,13 @@ use crate::access_group_read::projection::{
     ResourceNames, attached_team_ids_by_group, record_to_response,
 };
 use crate::access_group_read::protocols::postgres::PgAccessGroupTables;
-use crate::access_group_read::protocols::records::{AccessGroupRecord, TeamRecord};
+use crate::access_group_read::protocols::records::TeamRecord;
 use crate::access_group_read::protocols::tables::TeamWhere;
-use crate::access_group_read::responses::{attached_team_ids_for, response_for, responses_for};
+use crate::access_group_read::responses::{attached_team_ids_for, responses_for};
 use crate::access_group_read::teams::require_teams_exist;
 use crate::access_group_read::types::{
     AccessGroupCreateRequest, AccessGroupResource, AccessGroupUpdateRequest,
 };
-
-const PATHS: [&str; 4] = [
-    "/v1/access_group",
-    "/v1/unified_access_group",
-    "/v1/access_group/g1",
-    "/v1/unified_access_group/g1",
-];
 
 const G1_BODY: &str = r#"{
     "access_group_id": "g1",
@@ -62,53 +56,66 @@ const G1_BODY: &str = r#"{
     "updated_by": null
 }"#;
 
+#[rstest]
+#[case::admin_list("proxy_admin", "/v1/access_group", 200)]
+#[case::admin_unified_list("proxy_admin", "/v1/unified_access_group", 200)]
+#[case::admin_get("proxy_admin", "/v1/access_group/g1", 200)]
+#[case::admin_unified_get("proxy_admin", "/v1/unified_access_group/g1", 200)]
+#[case::viewer_list("proxy_admin_viewer", "/v1/access_group", 200)]
+#[case::viewer_unified_list("proxy_admin_viewer", "/v1/unified_access_group", 200)]
+#[case::viewer_get("proxy_admin_viewer", "/v1/access_group/g1", 200)]
+#[case::viewer_unified_get("proxy_admin_viewer", "/v1/unified_access_group/g1", 200)]
+#[case::user_list("internal_user", "/v1/access_group", 403)]
+#[case::user_unified_list("internal_user", "/v1/unified_access_group", 403)]
+#[case::user_get("internal_user", "/v1/access_group/g1", 403)]
+#[case::user_unified_get("internal_user", "/v1/unified_access_group/g1", 403)]
 #[tokio::test]
-async fn viewer_and_admin_read() {
+async fn viewer_and_admin_read(#[case] role: &str, #[case] uri: &str, #[case] expected: u16) {
     let state = read_state(
         Some(database(vec![group("g1")], Vec::new())),
         FakeNameStore::default(),
     );
-    for role in ["proxy_admin", "proxy_admin_viewer"] {
-        for uri in ["/v1/access_group", "/v1/unified_access_group"] {
-            let (status, body) = call(Arc::clone(&state), uri, &caller(role)).await;
-            assert_eq!(status, 200, "{role} {uri}");
-            assert_eq!(text_of(field(&items(&body)[0], "access_group_id")), "g1");
-        }
-        for uri in ["/v1/access_group/g1", "/v1/unified_access_group/g1"] {
-            let (status, body) = call(Arc::clone(&state), uri, &caller(role)).await;
-            assert_eq!(status, 200, "{role} {uri}");
-            assert_eq!(text_of(field(&body, "access_group_id")), "g1");
-        }
-    }
-    for uri in PATHS {
-        let (status, body) = call(Arc::clone(&state), uri, &caller("internal_user")).await;
-        assert_eq!(status, 403, "{uri}");
+    let (status, body) = call(state, uri, &caller(role)).await;
+    assert_eq!(status, expected, "{role} {uri}");
+    if expected == 403 {
         assert_eq!(
             field(field(&body, "detail"), "error"),
             &Json::Text(CommonProxyErrors::NotAllowedAccess.as_str().to_owned())
         );
+    } else if uri.ends_with("/g1") {
+        assert_eq!(text_of(field(&body, "access_group_id")), "g1");
+    } else {
+        assert_eq!(text_of(field(&items(&body)[0], "access_group_id")), "g1");
     }
 }
 
+#[rstest]
+#[case::user_list("internal_user", "/v1/access_group", 403)]
+#[case::user_unified_list("internal_user", "/v1/unified_access_group", 403)]
+#[case::user_get("internal_user", "/v1/access_group/g1", 403)]
+#[case::user_unified_get("internal_user", "/v1/unified_access_group/g1", 403)]
+#[case::admin_list("proxy_admin", "/v1/access_group", 500)]
+#[case::admin_unified_list("proxy_admin", "/v1/unified_access_group", 500)]
+#[case::admin_get("proxy_admin", "/v1/access_group/g1", 500)]
+#[case::admin_unified_get("proxy_admin", "/v1/unified_access_group/g1", 500)]
+#[case::viewer_list("proxy_admin_viewer", "/v1/access_group", 500)]
+#[case::viewer_unified_list("proxy_admin_viewer", "/v1/unified_access_group", 500)]
+#[case::viewer_get("proxy_admin_viewer", "/v1/access_group/g1", 500)]
+#[case::viewer_unified_get("proxy_admin_viewer", "/v1/unified_access_group/g1", 500)]
 #[tokio::test]
-async fn role_before_database() {
+async fn role_before_database(#[case] role: &str, #[case] uri: &str, #[case] expected: u16) {
     let state = read_state(None, FakeNameStore::default());
-    for uri in PATHS {
-        let (status, body) = call(Arc::clone(&state), uri, &caller("internal_user")).await;
-        assert_eq!(status, 403, "{uri}");
-        assert_eq!(
-            field(field(&body, "detail"), "error"),
-            &Json::Text(CommonProxyErrors::NotAllowedAccess.as_str().to_owned())
-        );
-        for role in ["proxy_admin", "proxy_admin_viewer"] {
-            let (status, body) = call(Arc::clone(&state), uri, &caller(role)).await;
-            assert_eq!(status, 500, "{role} {uri}");
-            assert_eq!(
-                field(field(&body, "detail"), "error"),
-                &Json::Text(CommonProxyErrors::DbNotConnectedError.as_str().to_owned())
-            );
-        }
-    }
+    let (status, body) = call(state, uri, &caller(role)).await;
+    assert_eq!(status, expected, "{role} {uri}");
+    let error = if expected == 403 {
+        CommonProxyErrors::NotAllowedAccess
+    } else {
+        CommonProxyErrors::DbNotConnectedError
+    };
+    assert_eq!(
+        field(field(&body, "detail"), "error"),
+        &Json::Text(error.as_str().to_owned())
+    );
 }
 
 #[tokio::test]
@@ -144,23 +151,21 @@ async fn list_order_and_empty() {
     assert_eq!(body, Json::List(Vec::new()));
 }
 
+#[rstest]
+#[case::plain("/v1/access_group/missing")]
+#[case::unified("/v1/unified_access_group/missing")]
 #[tokio::test]
-async fn missing_group() {
+async fn missing_group(#[case] missing: &str) {
     let state = read_state(
         Some(database(vec![group("g1")], Vec::new())),
         FakeNameStore::default(),
     );
-    for uri in [
-        "/v1/access_group/missing",
-        "/v1/unified_access_group/missing",
-    ] {
-        let (status, body) = call(Arc::clone(&state), uri, &caller("proxy_admin")).await;
-        assert_eq!(status, 404, "{uri}");
-        assert_eq!(
-            field(&body, "detail"),
-            &Json::Text("Access group 'missing' not found".to_owned())
-        );
-    }
+    let (status, body) = call(Arc::clone(&state), missing, &caller("proxy_admin")).await;
+    assert_eq!(status, 404, "{missing}");
+    assert_eq!(
+        field(&body, "detail"),
+        &Json::Text("Access group 'missing' not found".to_owned())
+    );
     let (status, body) = call(
         Arc::clone(&state),
         "/v1/access_group/g1",
@@ -169,12 +174,8 @@ async fn missing_group() {
     .await;
     assert_eq!(status, 200);
     assert_eq!(body, fixture(G1_BODY));
-    let (status, aliased) = call(
-        Arc::clone(&state),
-        "/v1/unified_access_group/g1",
-        &caller("proxy_admin"),
-    )
-    .await;
+    let (status, aliased) =
+        call(state, "/v1/unified_access_group/g1", &caller("proxy_admin")).await;
     assert_eq!(status, 200);
     assert_eq!(aliased, body);
 }
@@ -192,12 +193,19 @@ async fn team_mirror_projection() {
     let db = FakeDatabase {
         groups: vec![stored],
         teams,
+        fail_list: false,
+        fail_find: false,
+        fail_teams: false,
         counters: Arc::clone(&counters),
-        ..FakeDatabase::default()
     };
     let store = FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
+        fail_mcp: false,
+        fail_agents: false,
+        fail_keys: false,
         counters: Arc::clone(&counters),
-        ..FakeNameStore::default()
     };
     let state = read_state(Some(db), store);
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
@@ -272,12 +280,21 @@ async fn stored_then_carrying_order(
 async fn empty_projection_no_io() {
     let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
+        groups: Vec::new(),
+        teams: Vec::new(),
+        fail_list: false,
+        fail_find: false,
+        fail_teams: false,
         counters: Arc::clone(&counters),
-        ..FakeDatabase::default()
     };
     let names = display_names(FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
+        fail_mcp: false,
+        fail_agents: false,
+        fail_keys: false,
         counters: Arc::clone(&counters),
-        ..FakeNameStore::default()
     });
     assert!(responses_for(&db, &names, &[]).await.unwrap().is_empty());
     assert!(attached_team_ids_for(&db, &[]).await.unwrap().is_empty());
@@ -319,8 +336,10 @@ fn labeled_store(counters: Arc<Counters>) -> FakeNameStore {
         ]),
         agents: BTreeMap::from([("a1".to_owned(), "Agent One".to_owned())]),
         keys: BTreeMap::from([("k1".to_owned(), "Key One".to_owned())]),
+        fail_mcp: false,
+        fail_agents: false,
+        fail_keys: false,
         counters,
-        ..FakeNameStore::default()
     }
 }
 
@@ -334,8 +353,11 @@ fn labeled_groups() -> (Arc<Counters>, FakeDatabase, DisplayNames<FakeNameStore>
     let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
         groups: vec![first, second],
+        teams: Vec::new(),
+        fail_list: false,
+        fail_find: false,
+        fail_teams: false,
         counters: Arc::clone(&counters),
-        ..FakeDatabase::default()
     };
     let names = display_names(labeled_store(Arc::clone(&counters)));
     (counters, db, names)
@@ -438,17 +460,24 @@ async fn key_hash_and_alias_projection() {
     let counters = Arc::new(Counters::default());
     let db = FakeDatabase {
         groups: vec![record],
+        teams: Vec::new(),
+        fail_list: false,
+        fail_find: false,
+        fail_teams: false,
         counters: Arc::clone(&counters),
-        ..FakeDatabase::default()
     };
     let mut keys = BTreeMap::new();
     keys.insert("hash-a".to_owned(), "alias-a".to_owned());
     let state = read_state(
         Some(db),
         FakeNameStore {
+            mcp: BTreeMap::new(),
+            agents: BTreeMap::new(),
             keys,
+            fail_mcp: false,
+            fail_agents: false,
+            fail_keys: false,
             counters: Arc::clone(&counters),
-            ..FakeNameStore::default()
         },
     );
     let (status, body) = call(state, "/v1/access_group/g1", &caller("proxy_admin")).await;
@@ -469,28 +498,30 @@ async fn key_hash_and_alias_projection() {
     );
 }
 
+#[rstest]
+#[case::mcp(true, false, false)]
+#[case::agents(false, true, false)]
+#[case::keys(false, false, true)]
 #[tokio::test]
-async fn enrichment_failure_propagates() {
+async fn enrichment_failure_propagates(
+    #[case] fail_mcp: bool,
+    #[case] fail_agents: bool,
+    #[case] fail_keys: bool,
+) {
     let base = database(vec![group("g1")], Vec::new());
-    for names in [
-        FakeNameStore {
-            fail_mcp: true,
-            ..FakeNameStore::default()
-        },
-        FakeNameStore {
-            fail_agents: true,
-            ..FakeNameStore::default()
-        },
-        FakeNameStore {
-            fail_keys: true,
-            ..FakeNameStore::default()
-        },
-    ] {
-        let error = responses_for(&base, &display_names(names), &base.groups)
-            .await
-            .expect_err("the failing enrichment is reported");
-        assert!(matches!(error, AccessGroupReadError::Names(_)));
-    }
+    let names = FakeNameStore {
+        mcp: BTreeMap::new(),
+        agents: BTreeMap::new(),
+        keys: BTreeMap::new(),
+        fail_mcp,
+        fail_agents,
+        fail_keys,
+        counters: Arc::new(Counters::default()),
+    };
+    let error = responses_for(&base, &display_names(names), &base.groups)
+        .await
+        .expect_err("the failing enrichment is reported");
+    assert!(matches!(error, AccessGroupReadError::Names(_)));
     let failing = FakeDatabase {
         fail_teams: true,
         ..database(vec![group("g1")], Vec::new())
@@ -513,16 +544,25 @@ async fn database_failure_reaches_http() {
     let state = read_state(
         Some(database(vec![group("g1")], Vec::new())),
         FakeNameStore {
+            mcp: BTreeMap::new(),
+            agents: BTreeMap::new(),
+            keys: BTreeMap::new(),
             fail_mcp: true,
-            ..FakeNameStore::default()
+            fail_agents: false,
+            fail_keys: false,
+            counters: Arc::new(Counters::default()),
         },
     );
     let (status, body) = call(state, "/v1/access_group", &caller("proxy_admin")).await;
     assert_eq!(status, 500);
     assert_eq!(body, internal);
     let failing = FakeDatabase {
+        groups: Vec::new(),
+        teams: Vec::new(),
         fail_list: true,
-        ..FakeDatabase::default()
+        fail_find: false,
+        fail_teams: false,
+        counters: Arc::new(Counters::default()),
     };
     let (status, body) = call(
         read_state(Some(failing), FakeNameStore::default()),
@@ -533,8 +573,12 @@ async fn database_failure_reaches_http() {
     assert_eq!(status, 500);
     assert_eq!(body, internal);
     let failing = FakeDatabase {
+        groups: Vec::new(),
+        teams: Vec::new(),
+        fail_list: false,
         fail_find: true,
-        ..FakeDatabase::default()
+        fail_teams: false,
+        counters: Arc::new(Counters::default()),
     };
     let (status, body) = call(
         read_state(Some(failing), FakeNameStore::default()),
@@ -640,20 +684,17 @@ fn required_response_lists(#[case] name: &str) {
     }
 }
 
-#[test]
-fn response_renders_every_list() {
+#[rstest]
+#[case::models("access_model_names")]
+#[case::mcp("access_mcp_server_ids")]
+#[case::agents("access_agent_ids")]
+#[case::teams("assigned_team_ids")]
+#[case::keys("assigned_key_ids")]
+fn response_renders_every_list(#[case] list: &str) {
     let response = record_to_response(&group("g1"), &[], &ResourceNames::default())
         .expect("the fully typed row projects");
     let wire = fixture(&serde_json::to_string(&response).expect("the response renders"));
-    for list in [
-        "access_model_names",
-        "access_mcp_server_ids",
-        "access_agent_ids",
-        "assigned_team_ids",
-        "assigned_key_ids",
-    ] {
-        assert_eq!(field(&wire, list), &Json::List(Vec::new()));
-    }
+    assert_eq!(field(&wire, list), &Json::List(Vec::new()));
     assert_eq!(field(&wire, "description"), &Json::Null);
     assert_eq!(field(&wire, "created_by"), &Json::Null);
     assert_eq!(field(&wire, "updated_by"), &Json::Null);
@@ -685,16 +726,16 @@ fn resource_label_round_trips() {
         .expect_err("the id is required");
 }
 
-#[test]
-fn proxy_admin_only_guard() {
+#[rstest]
+#[case::viewer("proxy_admin_viewer")]
+#[case::internal_user("internal_user")]
+fn proxy_admin_only_guard(#[case] role: &str) {
     require_proxy_admin(&caller("proxy_admin").principal).expect("the admin passes");
-    for role in ["proxy_admin_viewer", "internal_user"] {
-        let error = require_proxy_admin(&caller(role).principal).expect_err("the role is refused");
-        assert_eq!(
-            error.to_string(),
-            CommonProxyErrors::NotAllowedAccess.as_str()
-        );
-    }
+    let error = require_proxy_admin(&caller(role).principal).expect_err("the role is refused");
+    assert_eq!(
+        error.to_string(),
+        CommonProxyErrors::NotAllowedAccess.as_str()
+    );
 }
 
 #[tokio::test]
@@ -707,7 +748,8 @@ async fn require_teams_sorted_missing() {
 
     let known = FakeTeamTable {
         teams: vec![team("a", None, None)],
-        ..FakeTeamTable::default()
+        filters: Arc::new(Mutex::new(Vec::new())),
+        fail: false,
     };
     let error = require_teams_exist(
         &known,
@@ -741,7 +783,8 @@ async fn require_teams_sorted_missing() {
 async fn unknown_teams_is_a_bad_request() {
     let known = FakeTeamTable {
         teams: vec![team("a", None, None)],
-        ..FakeTeamTable::default()
+        filters: Arc::new(Mutex::new(Vec::new())),
+        fail: false,
     };
     let error = require_teams_exist(&known, &["z".to_owned(), "a".to_owned()])
         .await
@@ -787,7 +830,9 @@ async fn require_teams_postgres_lookup() {
     database.close().await;
 }
 
-async fn seed_group(database: &TestDatabase) {
+#[tokio::test]
+async fn cache_typed_record() {
+    let database = TestDatabase::start().await;
     database
         .execute(
             r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "access_model_names", "access_mcp_server_ids", "access_agent_ids", "assigned_team_ids", "assigned_key_ids") VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
@@ -802,12 +847,6 @@ async fn seed_group(database: &TestDatabase) {
             ],
         )
         .await;
-}
-
-#[tokio::test]
-async fn cache_typed_record() {
-    let database = TestDatabase::start().await;
-    seed_group(&database).await;
     let store = Arc::new(PostgresStore {
         pool: Some(database.pool.clone()),
     });
@@ -854,8 +893,8 @@ async fn cache_rejects_null_list() {
 #[tokio::test]
 async fn cache_failure_propagates() {
     let cache = RecordingCache {
+        calls: Mutex::new(Vec::new()),
         fail: true,
-        ..RecordingCache::default()
     };
     let error = cache_access_group_record(&cache, &group("g1"))
         .await
@@ -863,7 +902,9 @@ async fn cache_failure_propagates() {
     assert!(matches!(error, AccessGroupReadError::Cache(_)));
 }
 
-async fn seed_drift(database: &TestDatabase) {
+#[tokio::test]
+async fn postgres_projection_repairs_without_writing() {
+    let database = TestDatabase::start().await;
     database
         .execute(
             r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "assigned_team_ids") VALUES ($1, $2, $3)"#,
@@ -887,12 +928,6 @@ async fn seed_drift(database: &TestDatabase) {
             ],
         )
         .await;
-}
-
-#[tokio::test]
-async fn postgres_projection_repairs_without_writing() {
-    let database = TestDatabase::start().await;
-    seed_drift(&database).await;
     let store = Arc::new(PostgresStore {
         pool: Some(database.pool.clone()),
     });
@@ -903,9 +938,10 @@ async fn postgres_projection_repairs_without_writing() {
         .expect("the stored row reads")
         .expect("the stored row exists");
     let names = display_names(FakeNameStore::default());
-    let response = response_for(&reader, &names, &record)
+    let mut responses = responses_for(&reader, &names, from_ref(&record))
         .await
         .expect("the projection answers");
+    let response = responses.pop().expect("the one record has a response");
     assert_eq!(response.assigned_team_ids, vec!["t2", "t1"]);
     assert_eq!(
         response.assigned_teams,

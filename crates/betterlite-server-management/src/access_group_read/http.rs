@@ -1,3 +1,4 @@
+use std::slice::from_ref;
 use std::sync::Arc;
 
 use axum::Json;
@@ -12,7 +13,7 @@ use super::database::AccessGroupReadDatabase;
 use super::error::AccessGroupReadError;
 use super::guard::require_admin_view;
 use super::names::GroupDisplayNames;
-use super::responses::{response_for, responses_for};
+use super::responses::responses_for;
 
 pub const LIST_PATH: &str = "/v1/access_group";
 pub const UNIFIED_LIST_PATH: &str = "/v1/unified_access_group";
@@ -38,6 +39,26 @@ where
         .with_state(state)
 }
 
+// The role check comes before the database handle, so a refused caller never learns whether one exists
+fn admitted<Database, Names>(
+    state: &AccessGroupReadState<Database, Names>,
+    caller: Option<Extension<AuthContext>>,
+) -> Result<&Database, Response>
+where
+    Database: AccessGroupReadDatabase + 'static,
+{
+    let Some(Extension(context)) = caller else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
+    };
+    if let Err(error) = require_admin_view(&context.principal) {
+        return Err(error.into_response());
+    }
+    match state.database.as_ref() {
+        Some(database) => Ok(database),
+        None => Err(AccessGroupReadError::DatabaseNotConnected.into_response()),
+    }
+}
+
 async fn list_groups<Database, Names>(
     State(state): State<Arc<AccessGroupReadState<Database, Names>>>,
     caller: Option<Extension<AuthContext>>,
@@ -46,14 +67,9 @@ where
     Database: AccessGroupReadDatabase + 'static,
     Names: GroupDisplayNames + 'static,
 {
-    let Some(Extension(context)) = caller else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
-    };
-    if let Err(error) = require_admin_view(&context.principal) {
-        return error.into_response();
-    }
-    let Some(database) = state.database.as_ref() else {
-        return AccessGroupReadError::DatabaseNotConnected.into_response();
+    let database = match admitted(&state, caller) {
+        Ok(database) => database,
+        Err(response) => return response,
     };
     let records = match database.list_newest_first().await {
         Ok(records) => records,
@@ -74,14 +90,9 @@ where
     Database: AccessGroupReadDatabase + 'static,
     Names: GroupDisplayNames + 'static,
 {
-    let Some(Extension(context)) = caller else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
-    };
-    if let Err(error) = require_admin_view(&context.principal) {
-        return error.into_response();
-    }
-    let Some(database) = state.database.as_ref() else {
-        return AccessGroupReadError::DatabaseNotConnected.into_response();
+    let database = match admitted(&state, caller) {
+        Ok(database) => database,
+        Err(response) => return response,
     };
     let record = match database.find_by_id(&access_group_id).await {
         Ok(record) => record,
@@ -90,8 +101,12 @@ where
     let Some(record) = record else {
         return AccessGroupReadError::NotFound { access_group_id }.into_response();
     };
-    match response_for(database, &state.names, &record).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => error.into_response(),
-    }
+    let mut responses = match responses_for(database, &state.names, from_ref(&record)).await {
+        Ok(responses) => responses,
+        Err(error) => return error.into_response(),
+    };
+    let Some(response) = responses.pop() else {
+        return AccessGroupReadError::MissingResponse.into_response();
+    };
+    Json(response).into_response()
 }

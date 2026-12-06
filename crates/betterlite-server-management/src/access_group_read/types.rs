@@ -97,12 +97,17 @@ fn optional_text(
     value: Option<&Json>,
     field: &str,
 ) -> Result<Option<String>, AccessGroupRequestError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
     match value {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(AccessGroupRequestError::Validation {
-            message: format!("{field}: Input should be a valid string"),
-        }),
+        Json::Null => Ok(None),
+        Json::Text(text) => Ok(Some(text.clone())),
+        Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+            Err(AccessGroupRequestError::Validation {
+                message: format!("{field}: Input should be a valid string"),
+            })
+        }
     }
 }
 
@@ -111,7 +116,6 @@ fn optional_text_list(
     field: &str,
 ) -> Result<Option<Vec<String>>, AccessGroupRequestError> {
     match value {
-        None | Some(Json::Null) => Ok(None),
         Some(Json::List(items)) => {
             let mut names = Vec::with_capacity(items.len());
             for item in items {
@@ -124,9 +128,12 @@ fn optional_text_list(
             }
             Ok(Some(names))
         }
-        Some(_) => Err(AccessGroupRequestError::Validation {
-            message: format!("{field}: Input should be a valid list of strings"),
-        }),
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+            Err(AccessGroupRequestError::Validation {
+                message: format!("{field}: Input should be a valid list of strings"),
+            })
+        }
     }
 }
 

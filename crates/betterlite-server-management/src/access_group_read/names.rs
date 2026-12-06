@@ -39,30 +39,29 @@ pub struct DisplayNames<Store> {
     pub config_servers: BTreeMap<String, MCPServer>,
 }
 
+// Every batch hands its ids to one B1645 free function with the store and that function's own extra input
+macro_rules! forward_batch {
+    ($method:ident, $function:ident $(, $extra:expr)?) => {
+        async fn $method(
+            &self,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+            $function(&self.store, ids $(, $extra)?).await
+        }
+    };
+}
+
 impl<Store> GroupDisplayNames for DisplayNames<Store>
 where
     Store: DisplayNameStore + Send + Sync,
 {
-    async fn mcp_server_names(
-        &self,
-        ids: &[String],
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        mcp_server_display_names(&self.store, ids, &self.config_servers).await
-    }
-
-    async fn agent_names(
-        &self,
-        ids: &[String],
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        agent_display_names(&self.store, ids, &self.registry).await
-    }
-
-    async fn key_names(
-        &self,
-        ids: &[String],
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        key_display_names(&self.store, ids).await
-    }
+    forward_batch!(
+        mcp_server_names,
+        mcp_server_display_names,
+        &self.config_servers
+    );
+    forward_batch!(agent_names, agent_display_names, &self.registry);
+    forward_batch!(key_names, key_display_names);
 }
 
 // The proxy's own Postgres as B1645's store; a GET only reaches it when a database handle exists
@@ -82,34 +81,23 @@ impl PostgresDisplayNameStore {
     }
 }
 
+// A batch without a database handle is the same error for all three categories
+macro_rules! postgres_batch {
+    ($method:ident) => {
+        async fn $method(
+            &self,
+            ids: BTreeSet<String>,
+        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+            let Some(client) = self.client() else {
+                return Err(DisplayNameError::Database(DbError::NoDbConnected));
+            };
+            DisplayNameStore::$method(&client, ids).await
+        }
+    };
+}
+
 impl DisplayNameStore for PostgresDisplayNameStore {
-    async fn mcp_server_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        let Some(client) = self.client() else {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        };
-        DisplayNameStore::mcp_server_names(&client, ids).await
-    }
-
-    async fn agent_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        let Some(client) = self.client() else {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        };
-        DisplayNameStore::agent_names(&client, ids).await
-    }
-
-    async fn key_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        let Some(client) = self.client() else {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        };
-        DisplayNameStore::key_names(&client, ids).await
-    }
+    postgres_batch!(mcp_server_names);
+    postgres_batch!(agent_names);
+    postgres_batch!(key_names);
 }

@@ -65,34 +65,23 @@ pub(super) struct FakeNameStore {
     pub(super) keys: BTreeMap<String, String>,
 }
 
+// Every batch answers from its own map; only the category differs
+macro_rules! name_batch {
+    ($method:ident, $field:ident) => {
+        async fn $method(
+            &self,
+            ids: BTreeSet<String>,
+        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+            Ok(ids
+                .iter()
+                .filter_map(|id| self.$field.get(id).map(|name| (id.clone(), name.clone())))
+                .collect())
+        }
+    };
+}
+
 impl DisplayNameStore for FakeNameStore {
-    async fn mcp_server_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.mcp.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
-
-    async fn agent_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.agents.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
-
-    async fn key_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.keys.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
+    name_batch!(mcp_server_names, mcp);
+    name_batch!(agent_names, agents);
+    name_batch!(key_names, keys);
 }

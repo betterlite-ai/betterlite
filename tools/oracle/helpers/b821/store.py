@@ -2,6 +2,8 @@ import sys
 import types
 from typing import Final, TypedDict
 
+import litellm
+
 from .wire import (
     AgentRow,
     Database,
@@ -43,7 +45,7 @@ class GroupRecord:
         self.updated_at = row["updated_at"]
         self.updated_by = row.get("updated_by")
 
-    def __lt__(self, other: GroupRecord) -> bool:
+    def __lt__(self, other: "GroupRecord") -> bool:
         return self.created_at < other.created_at
 
     def dict(self) -> GroupPayload:
@@ -183,7 +185,9 @@ class FakeDb:
         self.litellm_accessgrouptable = GroupTable(
             [] if groups is None else [GroupRecord(row) for row in groups]
         )
-        self.litellm_teamtable = TeamTable([] if teams is None else [TeamRecord(row) for row in teams])
+        self.litellm_teamtable = TeamTable(
+            [] if teams is None else [TeamRecord(row) for row in teams]
+        )
         self.litellm_mcpservertable = McpTable(
             [] if mcp_servers is None else [McpRecord(row) for row in mcp_servers]
         )
@@ -208,3 +212,4 @@ class ProxyServer(types.ModuleType):
 
 PROXY: Final = ProxyServer(PROXY_MODULE)
 sys.modules[PROXY_MODULE] = PROXY
+litellm.suppress_debug_info = True

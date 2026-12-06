@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::slice::from_ref;
 
 use super::database::AccessGroupReadDatabase;
 use super::error::AccessGroupReadError;
@@ -74,19 +73,6 @@ where
         )?);
     }
     Ok(responses)
-}
-
-pub async fn response_for<Database, Names>(
-    database: &Database,
-    names: &Names,
-    record: &AccessGroupRecord,
-) -> Result<AccessGroupResponse, AccessGroupReadError>
-where
-    Database: AccessGroupReadDatabase + ?Sized,
-    Names: GroupDisplayNames + ?Sized,
-{
-    let mut responses = responses_for(database, names, from_ref(record)).await?;
-    responses.pop().ok_or(AccessGroupReadError::MissingResponse)
 }
 
 pub async fn attached_team_ids_for<Database>(

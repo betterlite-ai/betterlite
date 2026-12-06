@@ -55,6 +55,31 @@ pub(crate) struct FakeDatabase {
     pub(crate) counters: Arc<Counters>,
 }
 
+// The same filter semantics both fake tables answer with; each one records or fails its own way
+fn teams_matching(teams: &[TeamRecord], filter: &TeamWhere) -> Vec<TeamRecord> {
+    teams
+        .iter()
+        .filter(|team| match filter {
+            TeamWhere::IdIn(ids) => ids.contains(&team.team_id),
+            TeamWhere::CarryingAny(groups) => team
+                .access_group_ids
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|group_id| groups.contains(group_id)),
+            TeamWhere::CarryingAnyOrIdIn { groups, ids } => {
+                team.access_group_ids
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|group_id| groups.contains(group_id))
+                    || ids.contains(&team.team_id)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
 impl AccessGroupReadDatabase for FakeDatabase {
     async fn list_newest_first(&self) -> Result<Vec<AccessGroupRecord>, AccessGroupStoreError> {
         self.counters.list.fetch_add(1, Ordering::SeqCst);
@@ -88,24 +113,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
         if self.fail_teams {
             return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
         }
-        match filter {
-            TeamWhere::CarryingAnyOrIdIn { groups, ids } => Ok(self
-                .teams
-                .iter()
-                .filter(|team| {
-                    team.access_group_ids
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|group_id| groups.contains(group_id))
-                        || ids.contains(&team.team_id)
-                })
-                .cloned()
-                .collect()),
-            TeamWhere::IdIn(_) | TeamWhere::CarryingAny(_) => {
-                Err(AccessGroupStoreError::Database(DbError::NoDbConnected))
-            }
-        }
+        Ok(teams_matching(&self.teams, filter))
     }
 }
 
@@ -120,51 +128,37 @@ pub(crate) struct FakeNameStore {
     pub(crate) counters: Arc<Counters>,
 }
 
+// Every batch counts its call and answers from its own map; only the category differs
+macro_rules! name_batch {
+    ($method:ident, $field:ident, $counter:ident, $ids:ident, $fail:ident, $message:literal) => {
+        async fn $method(
+            &self,
+            ids: BTreeSet<String>,
+        ) -> Result<BTreeMap<String, String>, DisplayNameError> {
+            self.counters.$counter.fetch_add(1, Ordering::SeqCst);
+            *self.counters.$ids.lock().expect($message) = ids.iter().cloned().collect();
+            if self.$fail {
+                return Err(DisplayNameError::Database(DbError::NoDbConnected));
+            }
+            Ok(ids
+                .iter()
+                .filter_map(|id| self.$field.get(id).map(|name| (id.clone(), name.clone())))
+                .collect())
+        }
+    };
+}
+
 impl DisplayNameStore for FakeNameStore {
-    async fn mcp_server_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        self.counters.mcp.fetch_add(1, Ordering::SeqCst);
-        *self.counters.mcp_ids.lock().expect("mcp ids") = ids.iter().cloned().collect();
-        if self.fail_mcp {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        }
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.mcp.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
-
-    async fn agent_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        self.counters.agents.fetch_add(1, Ordering::SeqCst);
-        *self.counters.agent_ids.lock().expect("agent ids") = ids.iter().cloned().collect();
-        if self.fail_agents {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        }
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.agents.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
-
-    async fn key_names(
-        &self,
-        ids: BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-        self.counters.keys.fetch_add(1, Ordering::SeqCst);
-        *self.counters.key_ids.lock().expect("key ids") = ids.iter().cloned().collect();
-        if self.fail_keys {
-            return Err(DisplayNameError::Database(DbError::NoDbConnected));
-        }
-        Ok(ids
-            .iter()
-            .filter_map(|id| self.keys.get(id).map(|name| (id.clone(), name.clone())))
-            .collect())
-    }
+    name_batch!(mcp_server_names, mcp, mcp, mcp_ids, fail_mcp, "mcp ids");
+    name_batch!(
+        agent_names,
+        agents,
+        agents,
+        agent_ids,
+        fail_agents,
+        "agent ids"
+    );
+    name_batch!(key_names, keys, keys, key_ids, fail_keys, "key ids");
 }
 
 pub(crate) fn display_names(store: FakeNameStore) -> DisplayNames<FakeNameStore> {
@@ -258,17 +252,7 @@ impl TeamTable for FakeTeamTable {
         if self.fail {
             return Err(AccessGroupStoreError::Database(DbError::NoDbConnected));
         }
-        match filter {
-            TeamWhere::IdIn(ids) => Ok(self
-                .teams
-                .iter()
-                .filter(|team| ids.contains(&team.team_id))
-                .cloned()
-                .collect()),
-            TeamWhere::CarryingAny(_) | TeamWhere::CarryingAnyOrIdIn { .. } => {
-                Err(AccessGroupStoreError::RecordNotFound)
-            }
-        }
+        Ok(teams_matching(&self.teams, filter))
     }
 
     async fn set_access_group_ids(
@@ -307,7 +291,10 @@ pub(crate) fn database(groups: Vec<AccessGroupRecord>, teams: Vec<TeamRecord>) -
     FakeDatabase {
         groups,
         teams,
-        ..FakeDatabase::default()
+        fail_list: false,
+        fail_find: false,
+        fail_teams: false,
+        counters: Arc::new(Counters::default()),
     }
 }
 

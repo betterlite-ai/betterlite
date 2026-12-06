@@ -44,11 +44,13 @@ impl TestDatabase {
     }
 
     pub(crate) async fn execute(&self, statement: &str, parameters: &[&(dyn ToSql + Sync)]) {
-        self.pool
-            .get()
+        let client = self.pool.get().await.expect("a fixture connection");
+        let prepared = client
+            .prepare_cached(statement)
             .await
-            .expect("a fixture connection")
-            .execute(statement, parameters)
+            .expect("the fixture statement prepares");
+        client
+            .execute(&prepared, parameters)
             .await
             .expect("the fixture statement");
     }
