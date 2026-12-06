@@ -117,6 +117,27 @@ fn shadow_eval_route_admission(#[case] path: &str, #[case] method: &str, #[case]
     assert_eq!(admit(path, method).is_ok(), expected);
 }
 
+#[rstest]
+#[case::customer_new("/customer/new")]
+#[case::end_user_new("/end_user/new")]
+#[case::customer_block("/customer/block")]
+#[case::end_user_block("/end_user/block")]
+#[case::customer_unblock("/customer/unblock")]
+#[case::end_user_unblock("/end_user/unblock")]
+fn customer_write_routes_are_admitted(#[case] path: &str) {
+    admit(path, "POST").unwrap();
+}
+
+#[tokio::test]
+async fn customer_new_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/customer/new"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn shadow_eval_list_passes_the_route_match_stage() {
     let calls = Arc::new(AtomicUsize::new(0));
