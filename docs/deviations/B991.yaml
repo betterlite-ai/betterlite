@@ -15,6 +15,11 @@ deviations:
     why: >-
       The decoder is also the fuzz boundary, so every input it reads is bounded; nothing the write endpoint accepts can exceed 16 MiB because its body has the same limit, so only a corrupt row is skipped. The status stays 200. decoder_rejects_bytes_over_the_limit and manifest_over_the_limit_is_skipped prove both halves.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L129
+  - what: >-
+      On a proxy with no general_settings.master_key configured, a ?key= value is ignored and the catalog stays public; LiteLLM authenticates the value through user_api_key_auth and shows the key's granted plugins.
+    why: >-
+      The shared resolver this slice reuses (master_database_auth, B052) needs the configured master key to project a key context, and the virtual-key authenticator the stage falls back to is not composed yet (state/auth_key_lookup.rs Slot::new leaves it None), so calling that fallback here would copy resolution code the task forbids duplicating. A no-master-key proxy cannot authenticate a virtual key on any betterlite route today; marketplace_enabled_plugins::case_2_master_catalog and key_grants_become_the_caller_permissions cover the configured-master paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L116-L118
 kept_bugs:
   - what: >-
       An absent database answers 500 rather than 503 and names DATABASE_URL in the detail; betterlite keeps the status and the detail text for the marketplace.

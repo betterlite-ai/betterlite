@@ -416,10 +416,11 @@ async fn empty_catalog_is_served() {
     assert_eq!(reply.text, catalog_body(&[]));
 }
 
-#[test]
-fn a_configured_database_gives_the_store() {
+// the pool is built lazily, so a well-formed URL proves the store without a connection
+#[tokio::test]
+async fn a_configured_database_gives_the_store() {
     let state = state_for(&config(
-        "general_settings:\n  database_url: postgresql://user:pass@127.0.0.1:5432/db?sslmode=disable\n",
+        "general_settings:\n  master_key: oracle-master\n  database_url: postgresql://user:pass@127.0.0.1:5432/db\n",
     ));
     assert!(
         database_store(&state).is_some(),
