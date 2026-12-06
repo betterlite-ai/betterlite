@@ -1,0 +1,118 @@
+kind: helper
+name: organization-read-info-permissions-and-missing
+call:
+  b1212:
+    scenarios:
+      - route: info_get
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: proxy_admin_viewer
+        user_id: null
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: u1
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o1, user_role: org_admin, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: u1
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o1, user_role: internal_user, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: u1
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o9, user_role: org_admin, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: u1
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: {user_id: u1}
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: u1
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: internal_user
+        user_id: null
+        query: organization_id=o1
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: organization_id=o2
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+      - route: info_get
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: organization_id=
+        body: null
+        memberships: []
+        organizations: []
+        organization: {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        caller_user: null
+env: {}
+compare:
+  ignore: []

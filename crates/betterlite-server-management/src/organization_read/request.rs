@@ -56,8 +56,11 @@ impl OrganizationRequest {
     pub fn decode(value: &Json) -> Result<Self, RequestValidationError> {
         let fields = match value {
             Json::Object(fields) => fields,
-            Json::Null => return Err(RequestValidationError::MissingBody),
-            non_object @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            non_object @ (Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::List(_)) => {
                 return Err(RequestValidationError::ModelAttributes {
                     input: non_object.clone(),
                 });

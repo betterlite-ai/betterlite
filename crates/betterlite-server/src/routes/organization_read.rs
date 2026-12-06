@@ -142,17 +142,16 @@ async fn deprecated_info(
         caller: server_caller,
         database: state.database.as_deref(),
     };
-    let decoded = if body.is_empty() {
-        Json::Null
-    } else {
-        match serde_json::from_slice::<Json>(&body) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                return RequestValidationError::InvalidJson {
-                    message: error.to_string(),
-                }
-                .into_response();
+    if body.is_empty() {
+        return RequestValidationError::MissingBody.into_response();
+    }
+    let decoded = match serde_json::from_slice::<Json>(&body) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            return RequestValidationError::InvalidJson {
+                message: error.to_string(),
             }
+            .into_response();
         }
     };
     info_post_response(state.store.as_deref(), &access, Some(&caller), &decoded).await

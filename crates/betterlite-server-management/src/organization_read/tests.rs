@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership, Timestamp};
 use betterlite_db::identity_rows::OptionalPayload;
 use betterlite_db::resource_rows::organization::OrganizationTable;
@@ -19,6 +19,7 @@ use super::error::{EMPTY_ORGANIZATIONS_DETAIL, NO_ACCESS_DETAIL, OrganizationRea
 use super::projection::{RawOrganization, redact_member_passwords};
 use super::query::{OrganizationQuery, OrganizationScope};
 use super::read::{OrganizationReadStore, info_get_response, info_post_response, list_response};
+use super::request::RequestValidationError;
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 
 #[derive(Default)]
@@ -701,7 +702,7 @@ async fn post_validation_422_shapes() {
     let cases = [
         (
             Json::Null,
-            r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]}"#,
+            r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":null}]}"#,
         ),
         (
             json_object("[]"),
@@ -728,6 +729,14 @@ async fn post_validation_422_shapes() {
     }
     assert_calls(&store, &[]);
     assert!(access.calls.lock().unwrap().is_empty());
+    let (status, answer_body) = answer(RequestValidationError::MissingBody.into_response()).await;
+    assert_eq!(status, 422);
+    assert_eq!(
+        answer_body,
+        json_object(
+            r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]}"#
+        )
+    );
 }
 
 #[test]
