@@ -7,6 +7,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     users: [{user_id: u1}]
     keys: [{token: sk-b813-empty-user, user_id: u1, role: internal_user}]
     teams:

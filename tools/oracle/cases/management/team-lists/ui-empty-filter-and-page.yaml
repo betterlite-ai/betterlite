@@ -7,6 +7,7 @@ env: {}
 upstream: []
 database:
   seed:
+    dashboard: {logs: []}
     teams:
       - {team_id: team-1, team_alias: One}
       - {team_id: team-2, team_alias: Two}
