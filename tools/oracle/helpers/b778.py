@@ -6,6 +6,8 @@ from typing import Final, Literal, Protocol, cast
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.models.verification_token import (
     LiteLLM_DeletedVerificationToken as DeletedToken,
+)
+from litellm.models.verification_token import (
     LiteLLM_VerificationToken,
 )
 from litellm.proxy import proxy_server
@@ -25,8 +27,8 @@ from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 
 OBJECT: Final = TypeAdapter(dict[str, JsonValue])
-INFO: Final[TypeAdapter[dict[str, JsonValue] | list[JsonValue]]] = TypeAdapter(
-    dict[str, JsonValue] | list[JsonValue]
+INFO: Final[TypeAdapter[dict[str, JsonValue] | list[dict[str, JsonValue]]]] = TypeAdapter(
+    dict[str, JsonValue] | list[dict[str, JsonValue]]
 )
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
@@ -143,7 +145,8 @@ def entry_view(entry: dict[str, JsonValue]) -> JsonValue:
 def response_view(raw: JsonValue) -> JsonValue:
     payload = OBJECT.validate_python(raw)
     raw_info = payload.get("info")
-    info = INFO.validate_python([] if raw_info is None else raw_info)
+    missing: list[dict[str, JsonValue]] = []
+    info = INFO.validate_python(missing if raw_info is None else raw_info)
     entries: list[JsonValue] = []
     match info:
         case list() as items:
