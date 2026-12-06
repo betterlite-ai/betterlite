@@ -54,7 +54,7 @@ pub(super) fn probe(input: &Input) -> Result<Probe<'_>, OperationError> {
             .unwrap_or(section::DEFAULT_SESSION_AFFINITY),
         deployment_affinity: section::DEFAULT_DEPLOYMENT_AFFINITY,
         session_affinity_ttl_seconds: section::DEFAULT_SESSION_AFFINITY_TTL,
-        plugins_configured: input.plugins,
+        plugins_configured: section::PluginsFlag(input.plugins),
     };
     let turn = TurnSettings {
         keyword_tier_rules: Vec::new(),

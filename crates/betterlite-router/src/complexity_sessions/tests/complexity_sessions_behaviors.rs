@@ -1,4 +1,4 @@
-use betterlite_config::sections::complexity_sessions::ClassificationMode;
+use betterlite_config::sections::complexity_sessions::{ClassificationMode, PluginsFlag};
 use betterlite_models::decisions::Json;
 
 use crate::adaptive_classification::constants::CHOSEN_MODEL_KEY;
@@ -222,7 +222,7 @@ fn a_foreign_caller_does_not_see_the_pin() {
 fn a_plugin_pipeline_disables_the_session_pin() {
     let mut world = World::new();
     world.session.session_affinity = true;
-    world.session.plugins_configured = true;
+    world.session.plugins_configured = PluginsFlag(true);
     let context = world.context();
     let placement = world.placement(&context);
     let cache = MemoryCache::new();

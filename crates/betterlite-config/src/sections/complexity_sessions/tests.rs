@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::loader::ConfigLoader;
 use crate::sections::complexity_sessions::{
     ClassificationMode, Config, DEFAULT_DEPLOYMENT_AFFINITY, DEFAULT_SESSION_AFFINITY,
-    DEFAULT_SESSION_AFFINITY_TTL, Settings,
+    DEFAULT_SESSION_AFFINITY_TTL, PluginsFlag, Settings,
 };
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
@@ -42,7 +42,7 @@ fn the_defaults_are_the_pinned_litellm_values() {
         defaults.session_affinity_ttl_seconds,
         DEFAULT_SESSION_AFFINITY_TTL
     );
-    assert!(!defaults.plugins_configured);
+    assert!(!defaults.plugins_configured.0);
     assert!(!defaults.uses_tier_pin());
     assert!(defaults.uses_deployment_pin());
 }
@@ -68,7 +68,7 @@ fn declared_values_replace_the_defaults() {
             session_affinity: true,
             deployment_affinity: false,
             session_affinity_ttl_seconds: 90,
-            plugins_configured: false,
+            plugins_configured: PluginsFlag(false),
         }
     );
 }
@@ -203,7 +203,7 @@ fn the_pin_switches_follow_the_affinity_flags() {
         session_affinity: DEFAULT_SESSION_AFFINITY,
         deployment_affinity: false,
         session_affinity_ttl_seconds: DEFAULT_SESSION_AFFINITY_TTL,
-        plugins_configured: false,
+        plugins_configured: PluginsFlag(false),
     };
     assert!(user_turn.uses_tier_pin());
     assert!(user_turn.uses_deployment_pin());
@@ -212,7 +212,7 @@ fn the_pin_switches_follow_the_affinity_flags() {
         session_affinity: true,
         deployment_affinity: false,
         session_affinity_ttl_seconds: DEFAULT_SESSION_AFFINITY_TTL,
-        plugins_configured: false,
+        plugins_configured: PluginsFlag(false),
     };
     assert!(session.uses_tier_pin());
     assert!(session.uses_deployment_pin());
@@ -221,7 +221,7 @@ fn the_pin_switches_follow_the_affinity_flags() {
         session_affinity: true,
         deployment_affinity: DEFAULT_DEPLOYMENT_AFFINITY,
         session_affinity_ttl_seconds: DEFAULT_SESSION_AFFINITY_TTL,
-        plugins_configured: true,
+        plugins_configured: PluginsFlag(true),
     };
     assert!(!plugins.uses_tier_pin());
     assert!(!plugins.uses_deployment_pin());
@@ -230,10 +230,10 @@ fn the_pin_switches_follow_the_affinity_flags() {
 #[test]
 fn an_empty_plugin_list_keeps_the_pin_machinery() {
     let empty = config("        plugins: []\n");
-    assert!(!empty.plugins_configured);
+    assert!(!empty.plugins_configured.0);
     assert!(empty.uses_deployment_pin());
     let plugins = config("        plugins:\n          - name: p\n");
-    assert!(plugins.plugins_configured);
+    assert!(plugins.plugins_configured.0);
     assert!(!plugins.uses_deployment_pin());
 }
 

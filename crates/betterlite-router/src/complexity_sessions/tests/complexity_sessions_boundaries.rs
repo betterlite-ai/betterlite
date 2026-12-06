@@ -1,4 +1,4 @@
-use betterlite_config::sections::complexity_sessions::ClassificationMode;
+use betterlite_config::sections::complexity_sessions::{ClassificationMode, PluginsFlag};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
@@ -79,7 +79,7 @@ fn the_session_marker_follows_the_pin_switches(
     world.session.classification_mode = mode;
     world.session.session_affinity = session_affinity;
     world.session.deployment_affinity = deployment_affinity;
-    world.session.plugins_configured = plugins;
+    world.session.plugins_configured = PluginsFlag(plugins);
     let context = world.context();
     let placement = world.placement(&context);
     let cache = MemoryCache::new();

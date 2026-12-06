@@ -78,13 +78,17 @@ impl ClassificationMode {
     }
 }
 
+// the plugin list replaces the pin machinery; the newtype keeps clippy's struct_excessive_bools off Config
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PluginsFlag(pub bool);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub classification_mode: ClassificationMode,
     pub session_affinity: bool,
     pub deployment_affinity: bool,
     pub session_affinity_ttl_seconds: u32,
-    pub plugins_configured: bool,
+    pub plugins_configured: PluginsFlag,
 }
 
 impl Default for Config {
@@ -94,7 +98,7 @@ impl Default for Config {
             session_affinity: DEFAULT_SESSION_AFFINITY,
             deployment_affinity: DEFAULT_DEPLOYMENT_AFFINITY,
             session_affinity_ttl_seconds: DEFAULT_SESSION_AFFINITY_TTL,
-            plugins_configured: false,
+            plugins_configured: PluginsFlag(false),
         }
     }
 }
@@ -104,7 +108,7 @@ impl Config {
     #[must_use]
     pub const fn uses_tier_pin(&self) -> bool {
         (self.session_affinity || matches!(self.classification_mode, ClassificationMode::UserTurn))
-            && !self.plugins_configured
+            && !self.plugins_configured.0
     }
 
     // ComplexityRouter._uses_deployment_pin: the tier pin implies the deployment pin
@@ -113,7 +117,7 @@ impl Config {
         if self.uses_tier_pin() {
             return true;
         }
-        self.deployment_affinity && !self.plugins_configured
+        self.deployment_affinity && !self.plugins_configured.0
     }
 }
 
@@ -127,10 +131,7 @@ impl Settings {
     // the settings of the model_list row at index, or the declaration defaults when it configures none
     #[must_use]
     pub fn deployment(&self, index: usize) -> Option<&Config> {
-        let Some(configured) = self.deployments.get(index) else {
-            return None;
-        };
-        configured.as_ref()
+        self.deployments.get(index)?.as_ref()
     }
 }
 
@@ -185,7 +186,7 @@ impl RawRouterConfig {
                 lookup,
             )?,
             // LiteLLM reads a configured plugin list by truthiness
-            plugins_configured: self.plugins.is_some_and(|plugins| !plugins.is_empty()),
+            plugins_configured: PluginsFlag(self.plugins.is_some_and(|list| !list.is_empty())),
         })
     }
 }

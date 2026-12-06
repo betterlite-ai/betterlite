@@ -18,12 +18,13 @@ use crate::context_placement::error::PlacementError;
 use crate::context_placement::request::{OutOfBand, RequestCounter};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_predicates::JsonMap;
+use crate::tier_definitions::model::TierDefinition;
 
 use super::super::ports::SessionRequest;
 use super::support::{
     CannedClassify, LAST_SAMPLE, MemoryCache, ScriptedRng, World, ZERO, cache_key, classified,
-    decision, json, litellm_request, pin, pool, request, routing, runtime, session_request, text,
-    user,
+    decision, json, litellm_request, pin, pool, request, routing, runtime, session_request, single,
+    text, user,
 };
 
 struct BigCounter;
@@ -258,6 +259,42 @@ fn a_custom_tier_label_rides_along_with_the_replay() {
     assert_eq!(response.model, "cheap-a");
     assert_eq!(decision(&response).get("tier"), Some(&text("SIMPLE")));
     assert_eq!(decision(&response).get("tier_label"), Some(&text("Budget")));
+}
+
+#[test]
+fn a_custom_tier_pin_replays_its_model_without_a_label() {
+    let mut world = World::new();
+    world.session.session_affinity = true;
+    world.tiers.definitions = Some(vec![TierDefinition {
+        name: "GOLD".to_owned(),
+        description: None,
+    }]);
+    world
+        .tiers
+        .pools
+        .insert("GOLD".to_owned(), single("gold-model"));
+    let context = world.context();
+    let placement = world.placement(&context);
+    let cache = MemoryCache::new();
+    let classifier = CannedClassify::new(None);
+    let service = routing(&placement, &world, &cache, &classifier);
+    let mut kwargs = request(&[("session_id", text("s1"))]);
+    let key = cache_key("s1", &kwargs);
+    cache.seed(&key, pin("gold-model", Some("GOLD")));
+    let messages = [user("hello")];
+    let mut random = ScriptedRng::new(&[]);
+    let response = runtime()
+        .block_on(service.pre_route(session_request(&mut kwargs, Some(&messages)), &mut random))
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.model, "gold-model");
+    assert_eq!(decision(&response).get("tier"), Some(&text("GOLD")));
+    assert!(decision(&response).get("tier_label").is_none());
+    assert_eq!(classifier.calls(), 0);
+    assert_eq!(
+        cache.last_write(),
+        Some((key, pin("gold-model", Some("GOLD")), 3600))
+    );
 }
 
 #[test]
