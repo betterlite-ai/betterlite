@@ -91,7 +91,7 @@ fn uri(call: &Call) -> Result<String, Box<HelperError>> {
             }
         }
         Route::Get => {
-            let Some(access_group_id) = call.access_group_id.as_deref() else {
+            let Some(group_id) = call.access_group_id.as_deref() else {
                 return Err(failure(String::from("a get call names an access group id")));
             };
             let template = if call.alias {
@@ -99,7 +99,7 @@ fn uri(call: &Call) -> Result<String, Box<HelperError>> {
             } else {
                 GET_PATH
             };
-            return Ok(template.replace("{access_group_id}", access_group_id));
+            return Ok(template.replace("{access_group_id}", group_id));
         }
     };
     Ok(path.to_owned())
@@ -155,22 +155,23 @@ fn timestamp(text: &str) -> Result<NaiveDateTime, Box<HelperError>> {
 // LiteLLM's row rules: an MCP alias falls back to its server name, an empty key alias names nothing
 fn name_store(rows: Option<&Database>) -> FakeNameStore {
     let mut names = FakeNameStore::default();
-    let Some(rows) = rows else {
+    let Some(given) = rows else {
         return names;
     };
-    for row in &rows.mcp_servers {
+    for row in &given.mcp_servers {
         let alias = row.alias.as_deref().filter(|text| !text.is_empty());
-        let label = alias.or(row.server_name.as_deref().filter(|text| !text.is_empty()));
-        if let Some(label) = label {
-            names.mcp.insert(row.server_id.clone(), label.to_owned());
+        let server_name = row.server_name.as_deref().filter(|text| !text.is_empty());
+        let label = alias.or(server_name);
+        if let Some(text) = label {
+            names.mcp.insert(row.server_id.clone(), text.to_owned());
         }
     }
-    for row in &rows.agents {
+    for row in &given.agents {
         names
             .agents
             .insert(row.agent_id.clone(), row.agent_name.clone());
     }
-    for row in &rows.keys {
+    for row in &given.keys {
         let Some(alias) = row.key_alias.as_deref() else {
             continue;
         };

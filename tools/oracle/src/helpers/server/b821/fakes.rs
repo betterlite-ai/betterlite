@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 
@@ -20,7 +21,7 @@ impl AccessGroupReadDatabase for FakeDatabase {
         &self,
     ) -> impl Future<Output = Result<Vec<AccessGroupRecord>, AccessGroupStoreError>> + Send {
         let mut groups = self.groups.clone();
-        groups.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        groups.sort_by_key(|group| Reverse(group.created_at));
         ready(Ok(groups))
     }
 
