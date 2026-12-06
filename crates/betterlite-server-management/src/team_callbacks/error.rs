@@ -44,6 +44,7 @@ impl CallbackFailure {
     }
 
     // every non-HTTP, non-Proxy exception becomes ProxyException(internal_server_error, param=getattr(e, "param", "None"))
+    #[must_use]
     pub fn internal(error: &dyn Display) -> Self {
         Self::Internal {
             message: format!("Internal Server Error, {error}"),
@@ -77,6 +78,7 @@ impl CallbackFailure {
     }
 
     // The Python exception this failure stands for, as B865 records it on the failure span
+    #[must_use]
     pub fn facts(&self) -> ExceptionFacts {
         let (class_name, message, status) = match self {
             Self::Http(HttpFailure { status, detail }) => {
