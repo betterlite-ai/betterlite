@@ -4,6 +4,7 @@ mod decode;
 mod fakes;
 mod logout;
 mod password;
+mod ports;
 mod postgres_support;
 mod revoke;
 
