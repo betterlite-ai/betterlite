@@ -6,7 +6,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::SecretString;
 
 use super::support::authenticated;
-use crate::passthrough_openai_routes::testing::{RecordingRouteHandler, user_key};
+use super::testing::{RecordingRouteHandler, user_key};
 use crate::passthrough_openai_routes::{OpenAiPassThroughArgs, openai_pass_through};
 
 #[tokio::test]

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::support::{authenticated, body_json, upgrade, upgrade_anonymous};
+use super::testing::{RecordingRelay, RecordingRouteHandler, RecordingServe, credentials};
 use crate::passthrough_openai_routes::DISABLED_WS_CLOSE_REASON;
 use crate::passthrough_openai_routes::helpers::MISSING_OPENAI_KEY;
 use crate::passthrough_openai_routes::ports::PassThroughRoutePort;
@@ -14,10 +15,7 @@ use crate::passthrough_openai_routes::router::{OpenAiRouterDeps, openai_router};
 use crate::passthrough_openai_routes::socket::{
     ModelAllowlistPort, SocketServePort, WebSocketRelayPort,
 };
-use crate::passthrough_openai_routes::testing::{
-    RecordingRelay, RecordingRouteHandler, RecordingServe, ScriptedSocket, SocketEvent,
-    StaticAllowlists, credentials,
-};
+use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent, StaticAllowlists};
 
 #[derive(Deserialize)]
 struct ErrorEnvelope {

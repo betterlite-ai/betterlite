@@ -3,10 +3,9 @@ use std::sync::Arc;
 use betterlite_config::sections::passthrough_websocket::Settings;
 use serde::Deserialize;
 
+use super::testing::{RecordingRelay, credentials, user_key};
 use crate::passthrough_openai_routes::helpers::{INVALID_BASE_URL, MISSING_OPENAI_KEY};
-use crate::passthrough_openai_routes::testing::{
-    RecordingRelay, ScriptedSocket, SocketEvent, StaticAllowlists, credentials, user_key,
-};
+use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent, StaticAllowlists};
 use crate::passthrough_openai_routes::websocket::{OpenAiWebSocketDeps, openai_websocket_route};
 use crate::passthrough_openai_routes::{
     DISABLED_WS_CLOSE_REASON, DISABLED_WS_MESSAGE, RESTRICTED_WS_CLOSE_REASON,

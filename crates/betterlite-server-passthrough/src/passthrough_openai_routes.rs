@@ -19,7 +19,7 @@ pub mod socket;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod websocket;
 
 use self::helpers::{

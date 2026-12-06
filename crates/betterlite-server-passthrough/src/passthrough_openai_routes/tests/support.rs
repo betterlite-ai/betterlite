@@ -5,7 +5,7 @@ use axum::response::Response;
 use betterlite_auth::route_match::canonical::RequestRouteSource;
 use serde::de::DeserializeOwned;
 
-use crate::passthrough_openai_routes::testing::user_key;
+use super::testing::user_key;
 
 pub fn source(path: &str) -> RequestRouteSource<'_> {
     RequestRouteSource {

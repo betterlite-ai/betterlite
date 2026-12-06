@@ -1,7 +1,7 @@
 use betterlite_config::sections::passthrough_websocket::Settings;
 
+use super::testing::user_key;
 use crate::passthrough_openai_routes::testing::StaticAllowlists;
-use crate::passthrough_openai_routes::testing::user_key;
 use crate::passthrough_openai_routes::{
     DISABLED_WS_CLOSE_REASON, DISABLED_WS_MESSAGE, RESTRICTED_WS_CLOSE_REASON,
     RESTRICTED_WS_MESSAGE, openai_ws_refusal,

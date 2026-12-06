@@ -6,6 +6,7 @@ mod openai_header;
 mod openai_route;
 mod subprotocol;
 mod support;
+pub(crate) mod testing;
 mod ws_refusal;
 mod ws_route;
 mod ws_target;
