@@ -109,14 +109,12 @@ async fn answer_for(call: &Call) -> Result<Value, Box<HelperError>> {
         .await
         .map_err(|error| failure(error.to_string()))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?;
-    let database = match store.as_ref() {
-        Some(seeded) => snapshot(&seeded.rows()),
-        None => Value::Null,
-    };
-    let calls = match store.as_ref() {
-        Some(seeded) => seeded.events(),
-        None => Vec::new(),
-    };
+    let database = store
+        .as_deref()
+        .map_or(Value::Null, |seeded| snapshot(&seeded.rows()));
+    let calls = store
+        .as_deref()
+        .map_or_else(Vec::new, ScriptedStore::events);
     let evictions: Vec<String> = cache.calls().into_iter().flatten().collect();
     Ok(json!({
         "status": status,
