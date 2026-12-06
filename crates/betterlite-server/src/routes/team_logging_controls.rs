@@ -215,7 +215,10 @@ where
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn succeeded<R: Serialize>(outcome: Result<R, TeamLoggingError>) -> Response {
+fn succeeded<R>(outcome: Result<R, TeamLoggingError>) -> Response
+where
+    R: Serialize,
+{
     match outcome {
         Ok(value) => Json(value).into_response(),
         Err(error) => failure_response(&error),

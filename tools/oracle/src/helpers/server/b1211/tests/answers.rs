@@ -176,9 +176,12 @@ fn run_endpoint(
     }
 }
 
-fn outcome_values<R: Serialize>(
+fn outcome_values<R>(
     result: Result<R, TeamLoggingError>,
-) -> Result<(Value, Option<ErrorOut>), Box<HelperError>> {
+) -> Result<(Value, Option<ErrorOut>), Box<HelperError>>
+where
+    R: Serialize,
+{
     match result {
         Ok(response) => Ok((serde_json::to_value(response)?, None)),
         Err(failure) => Ok((Value::Null, Some(error_out(&failure)?))),
@@ -215,9 +218,9 @@ fn error_out(error: &TeamLoggingError) -> Result<ErrorOut, Box<HelperError>> {
             kind: "proxy",
             status: exception.code.parse::<u16>().ok(),
             detail: Value::Null,
-            error_type: Some(exception.error_type.clone()),
-            param: exception.param.clone(),
-            code: Some(exception.code.clone()),
+            error_type: Some(exception.error_type),
+            param: exception.param,
+            code: Some(exception.code),
         },
     })
 }

@@ -12,8 +12,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::audit::repository::PostgresAuditLogRepository;
-use crate::team_callback_policy::audit::TeamAuditWriter;
-use crate::team_logging_controls::store::{PostgresTeamLoggingStore, TeamLoggingStore};
+use crate::team_callback_policy::audit::TeamAuditWriter as _;
+use crate::team_logging_controls::store::{PostgresTeamLoggingStore, TeamLoggingStore as _};
 
 const AUDIT_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS "LiteLLM_AuditLog" (
