@@ -157,8 +157,15 @@ async fn get_answers_a_database_record_error_as_the_internal_error() {
     .await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(at(&body, "/error/message"), json!("Internal server error"));
-    assert_eq!(at(&body, "/error/type"), json!("internal_server_error"));
+    assert_eq!(
+        body,
+        json!({
+            "error": {
+                "message": "Internal server error",
+                "type": "internal_server_error",
+            },
+        })
+    );
 }
 
 #[tokio::test]
