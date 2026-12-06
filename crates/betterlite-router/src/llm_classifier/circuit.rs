@@ -1,5 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -34,12 +33,6 @@ impl ClassifierCircuit {
                 generation: 0,
             }),
         }
-    }
-
-    // a process-wide monotonic clock in seconds, the default the pinned breaker reads
-    #[must_use]
-    pub fn monotonic_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
-        Arc::new(monotonic_now)
     }
 
     // acquire_permit: a generation-scoped permit, or None while the circuit denies the call
@@ -91,9 +84,4 @@ impl ClassifierCircuit {
         state.phase = Phase::Open;
         state.opened_at = Some((self.clock)());
     }
-}
-
-fn monotonic_now() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }

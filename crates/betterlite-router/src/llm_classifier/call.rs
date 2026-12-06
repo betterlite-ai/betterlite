@@ -4,14 +4,13 @@ use async_trait::async_trait;
 use betterlite_logging::logging_privacy::CallbackMetadataError;
 use betterlite_logging::logging_privacy::internal::{Forwarding, Origin, forward};
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::{ChatMessage, ContentPart, MessageContent, Role};
-use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
+use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
+use betterlite_redact::structured::redact::redact_credentials_in_payload;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::classifier_context::images::ImagePart;
 use crate::classifier_context::payload::ClassifierContext;
 use crate::classifier_verdict::call::{
     RequestKwargs, effective_logging_off, parent_session_kwargs,
@@ -23,8 +22,6 @@ use super::error::ClassifierError;
 // AUTOROUTER_CLASSIFIER_CALL_ORIGIN: what tells the proxy this call is not caller traffic
 pub const CLASSIFIER_CALL_ORIGIN: &str = "autorouter_classifier";
 pub const INTERNAL_CALL_ORIGIN_KEY: &str = "internal_call_origin";
-// DEFAULT_MAX_RECURSE_DEPTH: a container buried deeper is replaced wholesale
-const MAX_REDACT_DEPTH: usize = 100;
 
 #[derive(Debug, Error)]
 pub enum ClassifierCallError {
@@ -34,13 +31,6 @@ pub enum ClassifierCallError {
     Cancelled,
     #[error("the classifier call failed: {message}")]
     Failed { message: String },
-}
-
-impl ClassifierCallError {
-    #[must_use]
-    pub const fn is_timeout(&self) -> bool {
-        matches!(self, Self::Timeout)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,9 +68,14 @@ pub(super) fn messages_for_call(
         MessageContent::Text(context.user_payload.clone())
     } else {
         let mut parts = Vec::with_capacity(context.images.len().saturating_add(1));
-        parts.push(text_part(&context.user_payload)?);
+        let text = serde_json::to_vec(&TextPart {
+            kind: "text",
+            text: &context.user_payload,
+        })?;
+        parts.push(serde_json::from_slice(&text)?);
         for image in &context.images {
-            parts.push(image_part(image)?);
+            let encoded = serde_json::to_vec(image)?;
+            parts.push(serde_json::from_slice(&encoded)?);
         }
         MessageContent::Parts(parts)
     };
@@ -108,27 +103,17 @@ struct TextPart<'text> {
     text: &'text str,
 }
 
-fn text_part(text: &str) -> Result<ContentPart, serde_json::Error> {
-    let encoded = serde_json::to_vec(&TextPart { kind: "text", text })?;
-    serde_json::from_slice(&encoded)
-}
-
-fn image_part(image: &ImagePart) -> Result<ContentPart, serde_json::Error> {
-    let encoded = serde_json::to_vec(image)?;
-    serde_json::from_slice(&encoded)
-}
-
 // forwarded_internal_call_metadata plus the origin stamp the caller always adds
 pub fn forwarded_metadata(
     request_kwargs: Option<&RequestKwargs>,
 ) -> Result<RequestKwargs, CallbackMetadataError> {
     let parent = request_kwargs.and_then(|kwargs| {
-        ["litellm_metadata", "metadata"]
-            .iter()
-            .find_map(|key| match kwargs.get(*key) {
-                Some(Json::Object(metadata)) if !metadata.is_empty() => Some(metadata),
-                _ => None,
-            })
+        ["litellm_metadata", "metadata"].iter().find_map(|key| {
+            let Some(Json::Object(metadata)) = kwargs.get(*key) else {
+                return None;
+            };
+            (!metadata.is_empty()).then_some(metadata)
+        })
     });
     let mut metadata = match parent {
         Some(metadata) => forward(metadata, Origin::AutorouterClassifier, Forwarding::Attached)?,
@@ -210,54 +195,19 @@ struct ProxyBody<'body> {
 
 // masked_originating_request: the parent request's body with every credential-named value replaced
 fn masked_originating_request(request_kwargs: Option<&RequestKwargs>) -> Json {
-    let Some(body) = request_kwargs.and_then(|kwargs| match kwargs.get("proxy_server_request") {
-        Some(Json::Object(request)) => request.get("body"),
-        _ => None,
+    let Some(body) = request_kwargs.and_then(|kwargs| {
+        let Some(Json::Object(request)) = kwargs.get("proxy_server_request") else {
+            return None;
+        };
+        request.get("body")
     }) else {
         return Json::Null;
     };
-    match body {
-        Json::Object(fields) => redact_mapping(&SensitiveDataMasker::default(), fields, 0),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => Json::Null,
-    }
-}
-
-fn redact_mapping(
-    masker: &SensitiveDataMasker,
-    fields: &IndexMap<String, Json>,
-    depth: usize,
-) -> Json {
-    let mut redacted = IndexMap::with_capacity(fields.len());
-    for (key, value) in fields {
-        redacted.insert(key.clone(), redact_entry(masker, key, value, depth));
-    }
-    Json::Object(redacted)
-}
-
-// redact_credentials_in_payload's walk: a credential-named value goes, a container past the bound goes
-fn redact_entry(masker: &SensitiveDataMasker, key: &str, value: &Json, depth: usize) -> Json {
-    if !matches!(value, Json::Null) && masker.is_sensitive_key(key, &[]) {
-        return Json::Text(REDACTED.to_owned());
-    }
-    match value {
-        Json::Object(fields) => {
-            if depth >= MAX_REDACT_DEPTH {
-                Json::Text(REDACTED.to_owned())
-            } else {
-                redact_mapping(masker, fields, depth.saturating_add(1))
-            }
-        }
-        Json::List(items) => {
-            if depth >= MAX_REDACT_DEPTH {
-                return Json::Text(REDACTED.to_owned());
-            }
-            Json::List(
-                items
-                    .iter()
-                    .map(|item| redact_entry(masker, "", item, depth.saturating_add(1)))
-                    .collect(),
-            )
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => value.clone(),
-    }
+    let Ok(serialized) = serde_json::to_value(body) else {
+        return Json::Null;
+    };
+    let Some(fields) = serialized.as_object() else {
+        return Json::Null;
+    };
+    serde_json::from_value(redact_credentials_in_payload(fields)).unwrap_or(Json::Null)
 }

@@ -81,7 +81,7 @@ impl Settings {
         };
         let circuit_cooldown_seconds = configured
             .filter(|llm| classifier_type.uses_llm() && llm.circuit_breaker_enabled)
-            .map(|llm| llm.circuit_breaker_cooldown_seconds);
+            .map(|llm| llm.cooldown_seconds);
         Ok(Self {
             classifier_type,
             classifier_fallback,

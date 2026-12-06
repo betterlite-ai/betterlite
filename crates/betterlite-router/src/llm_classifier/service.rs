@@ -3,7 +3,7 @@ use std::sync::Arc;
 use betterlite_openai::chat::ChatMessage;
 use rust_decimal::Decimal;
 
-use crate::classifier_context::payload::{ClassifierContext, ContextRequest, build_context};
+use crate::classifier_context::payload::{ContextRequest, build_context};
 use crate::classifier_message_text::markers::MarkerPair;
 use crate::classifier_verdict::call::RequestKwargs;
 use crate::classifier_verdict::reply::parse_class_reply;
@@ -86,7 +86,9 @@ impl ClassifierService {
             | ClassifierKind::Jev
             | ClassifierKind::HeuristicFirst
             | ClassifierKind::Hybrid
-            | ClassifierKind::Llm => self.scored_only(request),
+            | ClassifierKind::Llm => Ok(ClassifierOutcome::Classified(
+                self.resolve_scored(request, None)?,
+            )),
         }
     }
 
@@ -97,7 +99,9 @@ impl ClassifierService {
         scored: Option<Classification>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
         let Some(llm) = self.settings.llm.as_ref() else {
-            return self.scored_outcome(request, scored);
+            return Ok(ClassifierOutcome::Classified(
+                self.resolve_scored(request, scored)?,
+            ));
         };
         let Some(circuit) = self.circuit.as_ref() else {
             return self.classify_with_llm(request, llm, scored).await;
@@ -152,7 +156,7 @@ impl ClassifierService {
             Ok(Err(ClassifierCallError::Cancelled)) => return Attempt::Cancelled,
             Ok(Err(error)) => {
                 return Attempt::Failed {
-                    is_timeout: error.is_timeout(),
+                    is_timeout: matches!(error, ClassifierCallError::Timeout),
                 };
             }
             Ok(Ok(reply)) => reply,
@@ -168,22 +172,6 @@ impl ClassifierService {
         request: &ClassifierRequest<'_>,
         llm: &LlmSettings,
     ) -> Result<ClassifierCall, ClassifierError> {
-        let context = self.build_context(request)?;
-        let messages = messages_for_call(&context, &llm.system_prompt)?;
-        classifier_call(&CallRequest {
-            kwargs: request.request_kwargs,
-            model: &llm.model,
-            messages: &messages,
-            response_format: &llm.response_format,
-            reasoning_effort: llm.reasoning_effort.as_deref(),
-            timeout: llm.timeout,
-        })
-    }
-
-    fn build_context(
-        &self,
-        request: &ClassifierRequest<'_>,
-    ) -> Result<ClassifierContext, ClassifierError> {
         let context = build_context(&ContextRequest {
             prompt: request.prompt,
             system_prompt: request.system_prompt,
@@ -195,7 +183,15 @@ impl ClassifierService {
             gate: self.settings.gate,
             vision: Some(&self.settings.vision),
         })?;
-        Ok(context)
+        let messages = messages_for_call(&context, &llm.system_prompt)?;
+        classifier_call(&CallRequest {
+            kwargs: request.request_kwargs,
+            model: &llm.model,
+            messages: &messages,
+            response_format: &llm.response_format,
+            reasoning_effort: llm.reasoning_effort.as_deref(),
+            timeout: llm.timeout,
+        })
     }
 }
 

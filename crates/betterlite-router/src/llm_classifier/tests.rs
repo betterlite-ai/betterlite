@@ -124,16 +124,13 @@ struct Fixture {
     threshold: Option<&'static str>,
     margin: Option<f64>,
     vision: bool,
-    vision_supported: bool,
-    timeout_ms: u64,
-    cooldown_seconds: f64,
-    fallback_tier: Option<&'static str>,
+    fallback_tier: Option<String>,
 }
 
-impl Default for Fixture {
-    fn default() -> Self {
+impl Fixture {
+    fn new(kind: section::ClassifierType) -> Self {
         Self {
-            kind: section::ClassifierType::Llm,
+            kind,
             fallback: section::ClassifierFallback::Heuristic,
             code_weight: 1.0,
             simple_weight: 0.0,
@@ -141,22 +138,56 @@ impl Default for Fixture {
             threshold: None,
             margin: None,
             vision: false,
-            vision_supported: false,
-            timeout_ms: 100,
-            cooldown_seconds: 30.0,
             fallback_tier: None,
         }
+    }
+
+    fn with_weights(mut self, code_weight: f64, simple_weight: f64) -> Self {
+        self.code_weight = code_weight;
+        self.simple_weight = simple_weight;
+        self
+    }
+
+    fn with_boundaries(mut self, boundaries: [f64; 3], margin: f64) -> Self {
+        self.boundaries = Some(boundaries);
+        self.margin = Some(margin);
+        self
+    }
+
+    fn with_threshold(mut self, threshold: &'static str) -> Self {
+        self.threshold = Some(threshold);
+        self
+    }
+
+    fn with_margin(mut self, margin: f64) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    fn with_vision(mut self) -> Self {
+        self.vision = true;
+        self
+    }
+
+    fn with_fallback(mut self, fallback: section::ClassifierFallback) -> Self {
+        self.fallback = fallback;
+        self
+    }
+
+    fn with_fallback_tier(mut self, tier: &str) -> Self {
+        self.fallback_tier = Some(tier.to_owned());
+        self
     }
 }
 
 fn fixture(f: &Fixture) -> (Settings, Scorer) {
     let scoring_input = scoring_section::Config {
+        tier_models: None,
+        complexity_thresholds: None,
         dimension_weights: Some(BTreeMap::from([
             ("codePresence".to_owned(), f.code_weight),
             ("simpleIndicators".to_owned(), f.simple_weight),
         ])),
-        code_keywords: Some(vec!["api".to_owned()]),
-        simple_keywords: Some(vec!["hello".to_owned()]),
         tier_boundaries: f.boundaries.map(|edges| {
             BTreeMap::from([
                 ("simple_medium".to_owned(), edges[0]),
@@ -164,13 +195,19 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
                 ("complex_reasoning".to_owned(), edges[2]),
             ])
         }),
-        ..scoring_section::Config::default()
+        reasoning_override_min_score: None,
+        code_keywords: Some(vec!["api".to_owned()]),
+        reasoning_keywords: None,
+        technical_keywords: None,
+        custom_technical_keywords: None,
+        simple_keywords: Some(vec!["hello".to_owned()]),
+        default_model: None,
     };
     let scoring = scoring_config::Config::resolve(&scoring_input)
         .expect("the fixture scoring config resolves");
     let boundaries = scoring.tier_boundaries;
     let scorer = Scorer::new(scoring).expect("the fixture scorer compiles");
-    let tiers = build_tiers(f.fallback_tier);
+    let tiers = build_tiers(f.fallback_tier.as_deref());
     let classifier = section::Config {
         classifier_type: f.kind,
         classifier_llm_config: Some(section::LlmConfig {
@@ -180,9 +217,9 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
                 max_images: 1,
             },
             reasoning_effort: None,
-            timeout_ms: f.timeout_ms,
+            timeout_ms: section::DEFAULT_TIMEOUT_MS,
             circuit_breaker_enabled: true,
-            circuit_breaker_cooldown_seconds: f.cooldown_seconds,
+            cooldown_seconds: section::DEFAULT_COOLDOWN_SECONDS,
             classification_rubric: None,
             system_prompt: None,
         }),
@@ -197,7 +234,7 @@ fn fixture(f: &Fixture) -> (Settings, Scorer) {
         classification_prompt: None,
         classification_examples: None,
         context: ContextSettings::default(),
-        model_declares_vision_support: f.vision_supported,
+        model_declares_vision_support: f.vision,
     })
     .expect("the fixture classifier settings resolve");
     (settings, scorer)
@@ -355,7 +392,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
     match behavior {
         Behavior::LlmSuccess => {
             let (service, completion, _clock) = harness(
-                &Fixture::default(),
+                &Fixture::new(section::ClassifierType::Llm),
                 vec![Reply::Verdict {
                     content: "{\"tier\": \"COMPLEX\"}",
                     cost: None,
@@ -369,7 +406,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(classification.cause, RoutingDecisionCause::LlmClassifier);
             let call = completion.last_call();
             assert_eq!(call.model, "judge-model");
-            assert_eq!(call.timeout, Duration::from_millis(100));
+            assert_eq!(
+                call.timeout,
+                Duration::from_millis(section::DEFAULT_TIMEOUT_MS)
+            );
             assert_eq!(call.messages.len(), 2);
             assert_eq!(call.messages[0].role, Role::System);
             assert_eq!(call.messages[1].role, Role::User);
@@ -388,7 +428,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::CostLandsOnTheCaller => {
             let (service, _completion, _clock) = harness(
-                &Fixture::default(),
+                &Fixture::new(section::ClassifierType::Llm),
                 vec![Reply::Verdict {
                     content: "{\"tier\": \"SIMPLE\"}",
                     cost: Some("0.0012"),
@@ -402,7 +442,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::RedactedAttribution => {
             let (service, completion, _clock) = harness(
-                &Fixture::default(),
+                &Fixture::new(section::ClassifierType::Llm),
                 vec![Reply::Verdict {
                     content: "{\"tier\": \"COMPLEX\"}",
                     cost: None,
@@ -447,13 +487,9 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::HeuristicFirstShortCircuit => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                simple_weight: 1.0,
-                code_weight: 0.0,
-                threshold: Some("MEDIUM"),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("MEDIUM");
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service
                 .classify(&request("hello", &[], None))
@@ -469,11 +505,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 0);
         }
         Behavior::HeuristicFirstNeedsSignal => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                threshold: Some("COMPLEX"),
-                ..Fixture::default()
-            };
+            let fixture =
+                Fixture::new(section::ClassifierType::HeuristicFirst).with_threshold("COMPLEX");
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -492,12 +525,9 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 1);
         }
         Behavior::HeuristicFirstAboveThreshold => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                code_weight: 0.3,
-                threshold: Some("SIMPLE"),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.3, 0.0)
+                .with_threshold("SIMPLE");
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -513,11 +543,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 1);
         }
         Behavior::HybridShortCircuit => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                margin: Some(0.05),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid).with_margin(0.05);
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
@@ -527,11 +553,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 0);
         }
         Behavior::HybridNearBoundaryCallsLlm => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                margin: Some(0.1),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid).with_margin(0.1);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -547,15 +569,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 1);
         }
         Behavior::InlineImageForcesLlm => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                simple_weight: 1.0,
-                code_weight: 0.0,
-                threshold: Some("MEDIUM"),
-                vision: true,
-                vision_supported: true,
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("MEDIUM")
+                .with_vision();
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -584,15 +601,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             }
         }
         Behavior::RemoteImageDoesNotForce => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                simple_weight: 1.0,
-                code_weight: 0.0,
-                threshold: Some("MEDIUM"),
-                vision: true,
-                vision_supported: true,
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("MEDIUM")
+                .with_vision();
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let messages = [image_message("https://example.com/screenshot.png")];
             let outcome = service
@@ -606,7 +618,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 0);
         }
         Behavior::FailedCallsFallBackToScorer => {
-            let (service, completion, _clock) = harness(&Fixture::default(), vec![Reply::Failed]);
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![Reply::Failed],
+            );
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             let classification = classified(&outcome);
             assert_eq!(classification.cause, RoutingDecisionCause::HeuristicScorer);
@@ -616,7 +631,10 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 1);
         }
         Behavior::TimeoutOpensCircuitAndWarns => {
-            let (service, completion, _clock) = harness(&Fixture::default(), vec![Reply::Timeout]);
+            let (service, completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![Reply::Timeout],
+            );
             let first = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
                 classified(&first).cause,
@@ -633,10 +651,8 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(completion.call_count(), 1);
         }
         Behavior::DefaultModelFallbackKeepsWarning => {
-            let fixture = Fixture {
-                fallback: section::ClassifierFallback::DefaultModel,
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Llm)
+                .with_fallback(section::ClassifierFallback::DefaultModel);
             let (service, _completion, _clock) = harness(&fixture, vec![Reply::Timeout]);
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
@@ -645,10 +661,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::CustomFallbackTierWins => {
-            let fixture = Fixture {
-                fallback_tier: Some("PREMIUM"),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Llm).with_fallback_tier("PREMIUM");
             let (service, _completion, _clock) = harness(&fixture, vec![Reply::Failed]);
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             let classification = classified(&outcome);
@@ -663,10 +676,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
             );
         }
         Behavior::HeuristicKindSkipsClassifier => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Heuristic,
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Heuristic);
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
@@ -681,7 +691,7 @@ async fn llm_classifier_behaviors(#[case] behavior: Behavior) {
 #[derive(Clone, Copy)]
 enum Boundary {
     ThresholdEqualShortCircuits,
-    ThresholdBelowCallsLlm,
+    ThresholdAboveCallsLlm,
     HybridExactlyOnBoundary,
     HybridExactlyAtMargin,
     HybridJustOutsideMargin,
@@ -701,7 +711,7 @@ enum Boundary {
 
 #[rstest]
 #[case::threshold_equal_short_circuits(Boundary::ThresholdEqualShortCircuits)]
-#[case::threshold_below_calls_llm(Boundary::ThresholdBelowCallsLlm)]
+#[case::threshold_above_calls_llm(Boundary::ThresholdAboveCallsLlm)]
 #[case::hybrid_exactly_on_boundary(Boundary::HybridExactlyOnBoundary)]
 #[case::hybrid_exactly_at_margin(Boundary::HybridExactlyAtMargin)]
 #[case::hybrid_just_outside_margin(Boundary::HybridJustOutsideMargin)]
@@ -721,13 +731,9 @@ enum Boundary {
 async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
     match boundary {
         Boundary::ThresholdEqualShortCircuits => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                simple_weight: 1.0,
-                code_weight: 0.0,
-                threshold: Some("SIMPLE"),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.0, 1.0)
+                .with_threshold("SIMPLE");
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service
                 .classify(&request("hello", &[], None))
@@ -739,13 +745,10 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             );
             assert_eq!(completion.call_count(), 0);
         }
-        Boundary::ThresholdBelowCallsLlm => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::HeuristicFirst,
-                code_weight: 0.3,
-                threshold: Some("SIMPLE"),
-                ..Fixture::default()
-            };
+        Boundary::ThresholdAboveCallsLlm => {
+            let fixture = Fixture::new(section::ClassifierType::HeuristicFirst)
+                .with_weights(0.3, 0.0)
+                .with_threshold("SIMPLE");
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -761,13 +764,9 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 1);
         }
         Boundary::HybridExactlyOnBoundary => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                code_weight: 0.5,
-                boundaries: Some([0.25, 0.9, 1.5]),
-                margin: Some(0.1),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid)
+                .with_weights(0.5, 0.0)
+                .with_boundaries([0.25, 0.9, 1.5], 0.1);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -784,13 +783,9 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 1);
         }
         Boundary::HybridExactlyAtMargin => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                code_weight: 0.7,
-                boundaries: Some([0.25, 0.9, 1.5]),
-                margin: Some(0.1),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid)
+                .with_weights(0.7, 0.0)
+                .with_boundaries([0.25, 0.9, 1.5], 0.1);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -806,13 +801,9 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 1);
         }
         Boundary::HybridJustOutsideMargin => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                code_weight: 0.8,
-                boundaries: Some([0.25, 0.9, 1.5]),
-                margin: Some(0.1),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid)
+                .with_weights(0.8, 0.0)
+                .with_boundaries([0.25, 0.9, 1.5], 0.1);
             let (service, completion, _clock) = harness(&fixture, Vec::new());
             let outcome = service.classify(&request("api", &[], None)).await.unwrap();
             let classification = classified(&outcome);
@@ -824,13 +815,9 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 0);
         }
         Boundary::NoSignalNeverShortCircuits => {
-            let fixture = Fixture {
-                kind: section::ClassifierType::Hybrid,
-                code_weight: 0.0,
-                simple_weight: 0.0,
-                margin: Some(1.0),
-                ..Fixture::default()
-            };
+            let fixture = Fixture::new(section::ClassifierType::Hybrid)
+                .with_weights(0.0, 0.0)
+                .with_margin(1.0);
             let (service, completion, _clock) = harness(
                 &fixture,
                 vec![Reply::Verdict {
@@ -914,8 +901,10 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(circuit.acquire_permit(), Some(1));
         }
         Boundary::CancellationPropagates => {
-            let (service, _completion, _clock) =
-                harness(&Fixture::default(), vec![Reply::Cancelled]);
+            let (service, _completion, _clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![Reply::Cancelled],
+            );
             let error = service
                 .classify(&request("api", &[], None))
                 .await
@@ -924,7 +913,7 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
         }
         Boundary::CancellationKeepsClosedCircuit => {
             let (service, completion, _clock) = harness(
-                &Fixture::default(),
+                &Fixture::new(section::ClassifierType::Llm),
                 vec![
                     Reply::Cancelled,
                     Reply::Verdict {
@@ -946,8 +935,10 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 2);
         }
         Boundary::CancelledProbeReopensHalfOpen => {
-            let (service, completion, clock) =
-                harness(&Fixture::default(), vec![Reply::Timeout, Reply::Cancelled]);
+            let (service, completion, clock) = harness(
+                &Fixture::new(section::ClassifierType::Llm),
+                vec![Reply::Timeout, Reply::Cancelled],
+            );
             let first = service.classify(&request("api", &[], None)).await.unwrap();
             assert_eq!(
                 classified(&first).cause,
@@ -968,12 +959,8 @@ async fn llm_classifier_boundaries(#[case] boundary: Boundary) {
             assert_eq!(completion.call_count(), 2);
         }
         Boundary::DroppedCallRecordsFailure => {
-            let fixture = Fixture {
-                timeout_ms: 5000,
-                ..Fixture::default()
-            };
             let (service, completion, _clock) = harness(
-                &fixture,
+                &Fixture::new(section::ClassifierType::Llm),
                 vec![
                     Reply::Slow,
                     Reply::Verdict {

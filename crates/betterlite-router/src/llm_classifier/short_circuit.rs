@@ -17,23 +17,22 @@ impl ClassifierService {
         &self,
         request: &ClassifierRequest<'_>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        let scored = self.score(request)?;
+        let (scored, images) = self.cheap_score(request)?;
+        let signaled = !scored.signals.is_empty() && images.is_empty();
         let decided = match self.settings.heuristic_first_max_tier.as_ref() {
-            Some(threshold) => {
-                !scored.signals.is_empty()
-                    && self.cheap_images(request)?.is_empty()
-                    && tier_severity(&self.settings.tier_set, &scored.tier)?
-                        <= tier_severity(&self.settings.tier_set, threshold)?
+            Some(threshold) if signaled => {
+                tier_severity(&self.settings.tier_set, &scored.tier)?
+                    <= tier_severity(&self.settings.tier_set, threshold)?
             }
-            None => false,
+            Some(_threshold) | None => false,
         };
-        if decided {
-            let mut classification = Classification::scored(&scored);
-            classification.cause = RoutingDecisionCause::HeuristicFirstShortCircuit;
-            return Ok(ClassifierOutcome::Classified(classification));
-        }
-        let fallback = Classification::scored(&scored);
-        self.with_llm(request, Some(fallback)).await
+        self.cheap_verdict(
+            request,
+            scored,
+            decided,
+            RoutingDecisionCause::HeuristicFirstShortCircuit,
+        )
+        .await
     }
 
     // _classify_hybrid: only a signaled score away from every boundary keeps the heuristic tier
@@ -41,66 +40,74 @@ impl ClassifierService {
         &self,
         request: &ClassifierRequest<'_>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        let scored = self.score(request)?;
-        let decided = match self.settings.hybrid_boundary_margin {
+        let (scored, images) = self.cheap_score(request)?;
+        let margin = self.settings.hybrid_boundary_margin;
+        let decided = match margin {
             Some(margin) => {
                 !scored.signals.is_empty()
-                    && self.cheap_images(request)?.is_empty()
+                    && images.is_empty()
                     && !within_boundary_margin(scored.score, self.settings.boundaries, margin)
             }
             None => false,
         };
-        if decided {
-            let mut classification = Classification::scored(&scored);
-            classification.cause = RoutingDecisionCause::HybridShortCircuit;
-            return Ok(ClassifierOutcome::Classified(classification));
-        }
-        let fallback = Classification::scored(&scored);
-        self.with_llm(request, Some(fallback)).await
+        self.cheap_verdict(
+            request,
+            scored,
+            decided,
+            RoutingDecisionCause::HybridShortCircuit,
+        )
+        .await
     }
 
-    // _classifier_image_parts without the payload, so the cheap paths see the same images the call would
-    fn cheap_images(
+    // the heuristic pass both cheap paths share: the scored tier and the inline images it must see
+    fn cheap_score(
         &self,
         request: &ClassifierRequest<'_>,
-    ) -> Result<Vec<ImagePart>, ClassifierError> {
+    ) -> Result<(ClassificationOutcome, Vec<ImagePart>), ClassifierError> {
+        let scored = self.scorer.score_and_classify(&PromptInput {
+            prompt: request.prompt,
+            system_prompt: request.system_prompt,
+        })?;
         let images = image_parts(
             request.messages,
             self.settings.gate,
             Some(&self.settings.vision),
         )
         .map_err(ClassifierContextError::from)?;
-        Ok(images)
+        Ok((scored, images))
     }
 
-    fn score(
+    // the shared tail: the cheap verdict, or the LLM call that replaces it
+    async fn cheap_verdict(
         &self,
         request: &ClassifierRequest<'_>,
-    ) -> Result<ClassificationOutcome, ClassifierError> {
-        let scored = self.scorer.score_and_classify(&PromptInput {
-            prompt: request.prompt,
-            system_prompt: request.system_prompt,
-        })?;
-        Ok(scored)
-    }
-
-    pub(super) fn scored_only(
-        &self,
-        request: &ClassifierRequest<'_>,
+        scored: ClassificationOutcome,
+        decided: bool,
+        cause: RoutingDecisionCause,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        self.scored_outcome(request, None)
+        let mut classification = Classification::scored(&scored);
+        if decided {
+            classification.cause = cause;
+            return Ok(ClassifierOutcome::Classified(classification));
+        }
+        self.with_llm(request, Some(classification)).await
     }
 
-    pub(super) fn scored_outcome(
+    // the already scored outcome when there is one, else the local scorer's
+    pub(super) fn resolve_scored(
         &self,
         request: &ClassifierRequest<'_>,
         scored: Option<Classification>,
-    ) -> Result<ClassifierOutcome, ClassifierError> {
-        let classification = match scored {
-            Some(scored) => scored,
-            None => Classification::scored(&self.score(request)?),
-        };
-        Ok(ClassifierOutcome::Classified(classification))
+    ) -> Result<Classification, ClassifierError> {
+        match scored {
+            Some(scored) => Ok(scored),
+            None => Ok(Classification::scored(&self.scorer.score_and_classify(
+                &PromptInput {
+                    prompt: request.prompt,
+                    system_prompt: request.system_prompt,
+                },
+            )?)),
+        }
     }
 
     // _classifier_failure_outcome: fallback_tier, then default_model, then the scored heuristic
@@ -130,10 +137,7 @@ impl ClassifierService {
                 signal: signal.map(str::to_owned),
             });
         }
-        let classification = match scored {
-            Some(scored) => scored,
-            None => Classification::scored(&self.score(request)?),
-        };
+        let classification = self.resolve_scored(request, scored)?;
         Ok(ClassifierOutcome::Classified(
             classification.with_signal(signal),
         ))
