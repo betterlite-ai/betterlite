@@ -1,0 +1,18 @@
+task: B839
+deviations:
+  - what: A null litellm_settings section starts empty and is replaced by an object on save.
+    why: LiteLLM indexes the null section and fails with a TypeError the catch-all turns into a 500; betterlite follows the compatibility rule that null takes the default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2834-L2837
+  - what: With no database connected the two endpoints answer the ProxyException-shaped 500 instead of writing the YAML config file.
+    why: betterlite has no writable config-file store on these routes; LiteLLM's save_config falls back to rewriting the YAML file its process was started from.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5542
+  - what: A litellm_settings key the config file owns is not refused with LiteLLM's 400.
+    why: betterlite's save path here writes the litellm_settings database row directly and does not compare it against the file's baseline, so the config-owned keys check that LiteLLM runs before saving has no source.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5638
+  - what: A failed read or save reports betterlite's own message inside the ProxyException envelope.
+    why: The envelope, type, param, code and status match LiteLLM, but the underlying exception text comes from betterlite's database layer rather than Prisma.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892
+kept_bugs:
+  - what: The useful-links endpoint keeps LiteLLM's role message and logging text that name public model groups.
+    why: The two endpoints share a copy-pasted guard and catch-all in the source, and a working setup that matches that message keeps matching it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2892
