@@ -148,14 +148,9 @@ impl RawRouterConfig {
         )?
         .unwrap_or(false);
         // the same text-or-environment resolution and every_request/user_turn check the sessions view uses
-        let user_turn = matches!(
-            mode(
-                self.classification_mode,
-                &format!("{prefix}.{CLASSIFICATION_MODE_KEY}"),
-                lookup,
-            )?,
-            ClassificationMode::UserTurn
-        );
+        let mode_path = format!("{prefix}.{CLASSIFICATION_MODE_KEY}");
+        let user_turn =
+            mode(self.classification_mode, &mode_path, lookup)? == ClassificationMode::UserTurn;
         // LiteLLM reads a configured plugin list by truthiness, and plugins replace the pin machinery
         let plugins = self.plugins.is_some_and(|plugins| !plugins.is_empty());
         let pin = if !plugins && (deployment_affinity || session_affinity || user_turn) {
