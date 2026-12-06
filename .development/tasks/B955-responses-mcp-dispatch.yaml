@@ -7,9 +7,11 @@ description: >-
 
 
   The _has_file_search_tool predicate is an already computed bool in CreateDispatch input, supplied by B1078; B955
-  must not import the planner through the base executor. B080 composes a refusing MCP and file-search interception into
-  B1078's port in crates/betterlite-server/src/routes/responses.rs until this task lands; replace both arms there with this dispatch and add the gateway MCP request and its
-  provider follow-up to B080's create_route_aliases case. Implement B947's ResponsesFollowUp port over B932's aresponses (api::responses_create_call) and pass it to the file search loop; B947 calls the follow-up turns through that port.
+  must not import the planner through the base executor. This task builds the dispatch service and leaves the route as
+  it is: B080's RefusingInterception stays in crates/betterlite-server/src/api/responses_routes/provider.rs, B10256 makes
+  this dispatch the Responses create interception, and B140 plugs it into the route over the gateway's MCP ports and
+  proves the gateway MCP request and its provider follow-up in its Responses oracle cases on all three create aliases.
+  Implement B947's ResponsesFollowUp port over B932's aresponses (api::responses_create_call) and pass it to the file search loop; B947 calls the follow-up turns through that port.
 
 
   Implement crates/betterlite-core/src/api/responses_mcp_dispatch.rs. Use ResponsesMcpDispatchInput and ResponsesMcpDispatchResult
@@ -57,9 +59,6 @@ description: >-
   umbrellas; the external B500-B859 ids retain ownership on the provider and keys/data branches.
 scope:
   paths:
-  - "crates/betterlite-server/src/api/responses_routes/provider.rs"
-  - "crates/betterlite-server/src/api/responses_routes/handler.rs"
-  - "crates/betterlite-core/src/api/responses_routes/interception.rs"
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/responses_mcp_dispatch.rs
   - crates/betterlite-core/src/api/responses_mcp_dispatch/**
@@ -72,8 +71,6 @@ scope:
   - tools/oracle/helpers/responses_mcp_dispatch/**
   - tools/oracle/fuzz/corpus/helper_case/responses_mcp_dispatch-*
   - tools/oracle/cases/helpers/responses-mcp-dispatch/**
-  - crates/betterlite-server/src/routes/responses.rs
-  - tools/oracle/cases/api/responses-routes/create-route-aliases.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L157-L424
@@ -154,6 +151,7 @@ oracle_cases:
 - tools/oracle/cases/helpers/responses-mcp-dispatch/streaming-mcp-dispatch.yaml
 deviations: []
 out_of_scope:
+- "The Responses route assembly: B10256 (the create interception over this dispatch) and B140 (the gateway ports and the swap in provider.rs)."
 - 'litellm/responses/main.py: B1078 owns _has_file_search_tool L98-L102, mock_responses_api_response L105-L154,
   responses L1128-L1458.'
 - 'litellm/responses/main.py: B931 owns _bridges_to_chat_completions L427-L431, _bridge_kwargs L437-L455, _encrypted_task_support_failure
