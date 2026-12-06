@@ -55,43 +55,30 @@ pub(super) fn service(
 }
 
 fn scoring_input(payload: &Payload) -> Result<scoring_section::Config, OperationError> {
-    Ok(scoring_section::Config {
-        tier_models: None,
-        complexity_thresholds: None,
-        dimension_weights: Some(BTreeMap::from([
-            ("codePresence".to_owned(), number(&payload.code_weight)?),
-            (
-                "simpleIndicators".to_owned(),
-                number(&payload.simple_weight)?,
-            ),
-        ])),
-        tier_boundaries: None,
-        reasoning_override_min_score: None,
-        code_keywords: Some(vec!["api".to_owned()]),
-        reasoning_keywords: None,
-        technical_keywords: None,
-        custom_technical_keywords: None,
-        simple_keywords: Some(vec!["hello".to_owned()]),
-        default_model: None,
-    })
+    let source = format!(
+        r#"{{"dimension_weights":{{"codePresence":{},"simpleIndicators":{}}},"code_keywords":["api"],"simple_keywords":["hello"]}}"#,
+        payload.code_weight, payload.simple_weight
+    );
+    serde_json::from_str(&source).map_err(|error| invalid(&error))
 }
 
 fn classifier_config(payload: &Payload) -> Result<section::Config, OperationError> {
+    let llm = section::LlmConfig {
+        model: JUDGE_MODEL.to_owned(),
+        vision: section::VisionConfig {
+            enabled: payload.inline_image,
+            max_images: 1,
+        },
+        reasoning_effort: None,
+        timeout_ms: 3000,
+        circuit_breaker_enabled: true,
+        cooldown_seconds: number(&payload.cooldown_millis)?,
+        classification_rubric: None,
+        system_prompt: None,
+    };
     Ok(section::Config {
         classifier_type: classifier_type(payload.kind),
-        classifier_llm_config: Some(section::LlmConfig {
-            model: JUDGE_MODEL.to_owned(),
-            vision: section::VisionConfig {
-                enabled: payload.inline_image,
-                max_images: 1,
-            },
-            reasoning_effort: None,
-            timeout_ms: 3000,
-            circuit_breaker_enabled: true,
-            cooldown_seconds: number(&payload.cooldown_millis)?,
-            classification_rubric: None,
-            system_prompt: None,
-        }),
+        classifier_llm_config: Some(llm),
         classifier_fallback: section::ClassifierFallback::Heuristic,
     })
 }

@@ -1,4 +1,3 @@
-use crate::classifier_context::error::ClassifierContextError;
 use crate::classifier_context::images::{ImagePart, image_parts};
 use crate::complexity_math::within_boundary_margin;
 use crate::complexity_scoring::classify::{ClassificationOutcome, PromptInput};
@@ -11,59 +10,43 @@ use super::error::ClassifierError;
 use super::outcome::{Classification, ClassifierOutcome};
 use super::service::{ClassifierRequest, ClassifierService};
 
+// _classify_heuristic_first and _classify_hybrid: only a signaled, image-free verdict stays local
+#[derive(Debug, Clone, Copy)]
+enum Gate {
+    HeuristicFirst,
+    Hybrid,
+}
+
+impl Gate {
+    const fn cause(self) -> RoutingDecisionCause {
+        match self {
+            Self::HeuristicFirst => RoutingDecisionCause::HeuristicFirstShortCircuit,
+            Self::Hybrid => RoutingDecisionCause::HybridShortCircuit,
+        }
+    }
+}
+
 impl ClassifierService {
-    // _classify_heuristic_first: only a signaled tier at or below the threshold skips the call
     pub(super) async fn heuristic_first(
         &self,
         request: &ClassifierRequest<'_>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        let (scored, images) = self.cheap_score(request)?;
-        let signaled = !scored.signals.is_empty() && images.is_empty();
-        let decided = match self.settings.heuristic_first_max_tier.as_ref() {
-            Some(threshold) if signaled => {
-                tier_severity(&self.settings.tier_set, &scored.tier)?
-                    <= tier_severity(&self.settings.tier_set, threshold)?
-            }
-            Some(_threshold) | None => false,
-        };
-        self.cheap_verdict(
-            request,
-            scored,
-            decided,
-            RoutingDecisionCause::HeuristicFirstShortCircuit,
-        )
-        .await
+        self.short_circuit(request, Gate::HeuristicFirst).await
     }
 
-    // _classify_hybrid: only a signaled score away from every boundary keeps the heuristic tier
     pub(super) async fn hybrid(
         &self,
         request: &ClassifierRequest<'_>,
     ) -> Result<ClassifierOutcome, ClassifierError> {
-        let (scored, images) = self.cheap_score(request)?;
-        let margin = self.settings.hybrid_boundary_margin;
-        let decided = match margin {
-            Some(margin) => {
-                !scored.signals.is_empty()
-                    && images.is_empty()
-                    && !within_boundary_margin(scored.score, self.settings.boundaries, margin)
-            }
-            None => false,
-        };
-        self.cheap_verdict(
-            request,
-            scored,
-            decided,
-            RoutingDecisionCause::HybridShortCircuit,
-        )
-        .await
+        self.short_circuit(request, Gate::Hybrid).await
     }
 
-    // the heuristic pass both cheap paths share: the scored tier and the inline images it must see
-    fn cheap_score(
+    // the heuristic pass both cheap paths share, then the verdict or the LLM call that replaces it
+    async fn short_circuit(
         &self,
         request: &ClassifierRequest<'_>,
-    ) -> Result<(ClassificationOutcome, Vec<ImagePart>), ClassifierError> {
+        gate: Gate,
+    ) -> Result<ClassifierOutcome, ClassifierError> {
         let scored = self.scorer.score_and_classify(&PromptInput {
             prompt: request.prompt,
             system_prompt: request.system_prompt,
@@ -72,25 +55,37 @@ impl ClassifierService {
             request.messages,
             self.settings.gate,
             Some(&self.settings.vision),
-        )
-        .map_err(ClassifierContextError::from)?;
-        Ok((scored, images))
-    }
-
-    // the shared tail: the cheap verdict, or the LLM call that replaces it
-    async fn cheap_verdict(
-        &self,
-        request: &ClassifierRequest<'_>,
-        scored: ClassificationOutcome,
-        decided: bool,
-        cause: RoutingDecisionCause,
-    ) -> Result<ClassifierOutcome, ClassifierError> {
+        )?;
         let mut classification = Classification::scored(&scored);
-        if decided {
-            classification.cause = cause;
+        if self.short_circuited(&scored, &images, gate)? {
+            classification.cause = gate.cause();
             return Ok(ClassifierOutcome::Classified(classification));
         }
         self.with_llm(request, Some(classification)).await
+    }
+
+    // a signaled tier at or below the threshold, or a signaled score clear of every boundary
+    fn short_circuited(
+        &self,
+        scored: &ClassificationOutcome,
+        images: &[ImagePart],
+        gate: Gate,
+    ) -> Result<bool, ClassifierError> {
+        if scored.signals.is_empty() || !images.is_empty() {
+            return Ok(false);
+        }
+        match gate {
+            Gate::HeuristicFirst => {
+                let Some(threshold) = self.settings.heuristic_first_max_tier.as_ref() else {
+                    return Ok(false);
+                };
+                let severity = tier_severity(&self.settings.tier_set, &scored.tier)?;
+                Ok(severity <= tier_severity(&self.settings.tier_set, threshold)?)
+            }
+            Gate::Hybrid => Ok(self.settings.hybrid_boundary_margin.is_some_and(|margin| {
+                !within_boundary_margin(scored.score, self.settings.boundaries, margin)
+            })),
+        }
     }
 
     // the already scored outcome when there is one, else the local scorer's

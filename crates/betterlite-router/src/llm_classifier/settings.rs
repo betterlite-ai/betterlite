@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use betterlite_config::sections::llm_classifier as section;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::classifier_context::images::{ClassifierGate, VisionSettings};
 use crate::classifier_context::settings::ContextSettings;
@@ -58,8 +60,9 @@ pub struct SettingsInputs<'input> {
 
 impl Settings {
     pub fn resolve(input: &SettingsInputs<'_>) -> Result<Self, ClassifierError> {
-        let classifier_type = kind(input.classifier.classifier_type);
-        let classifier_fallback = fallback(input.classifier.classifier_fallback);
+        let classifier_type: ClassifierKind = converted(input.classifier.classifier_type)?;
+        let classifier_fallback: ClassifierFallback =
+            converted(input.classifier.classifier_fallback)?;
         let configured = input.classifier.classifier_llm_config.as_ref();
         let llm = configured.map(|llm| llm_settings(llm, input)).transpose()?;
         let heuristic_first_max_tier = input
@@ -119,7 +122,8 @@ fn system_prompt(
     window: u64,
 ) -> Result<String, ClassifierError> {
     let labeled = input.tiers.labeled_tiers();
-    let rubric = llm.classification_rubric.map(rubric);
+    let rubric: Option<ClassificationRubric> =
+        llm.classification_rubric.map(converted).transpose()?;
     if let Some(definitions) = &input.tiers.definitions {
         return Ok(custom_tier_prompt(
             definitions,
@@ -145,32 +149,11 @@ fn system_prompt(
     }
 }
 
-const fn kind(value: section::ClassifierType) -> ClassifierKind {
-    match value {
-        section::ClassifierType::Heuristic => ClassifierKind::Heuristic,
-        section::ClassifierType::HeuristicV2 => ClassifierKind::HeuristicV2,
-        section::ClassifierType::Llm => ClassifierKind::Llm,
-        section::ClassifierType::Capability => ClassifierKind::Capability,
-        section::ClassifierType::LlmV2 => ClassifierKind::LlmV2,
-        section::ClassifierType::Custom => ClassifierKind::Custom,
-        section::ClassifierType::HeuristicFirst => ClassifierKind::HeuristicFirst,
-        section::ClassifierType::Hybrid => ClassifierKind::Hybrid,
-        section::ClassifierType::Jev => ClassifierKind::Jev,
-    }
-}
-
-const fn fallback(value: section::ClassifierFallback) -> ClassifierFallback {
-    match value {
-        section::ClassifierFallback::Heuristic => ClassifierFallback::Heuristic,
-        section::ClassifierFallback::DefaultModel => ClassifierFallback::DefaultModel,
-    }
-}
-
-const fn rubric(value: section::Rubric) -> ClassificationRubric {
-    match value {
-        section::Rubric::Legacy => ClassificationRubric::Legacy,
-        section::Rubric::Agentic => ClassificationRubric::Agentic,
-        section::Rubric::Chat => ClassificationRubric::Chat,
-        section::Rubric::Business => ClassificationRubric::Business,
-    }
+// both sides spell the same wire values, so the serde round-trip is the conversion and proves the parity
+fn converted<Declared, Resolved>(declared: Declared) -> Result<Resolved, ClassifierError>
+where
+    Declared: Serialize,
+    Resolved: DeserializeOwned,
+{
+    Ok(serde_json::from_value(serde_json::to_value(declared)?)?)
 }

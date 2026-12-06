@@ -333,9 +333,11 @@ fn every_reasoning_effort_literal_parses(#[case] text: &str, #[case] expected: R
 #[case("business", Rubric::Business)]
 fn every_rubric_literal_parses(#[case] text: &str, #[case] expected: Rubric) {
     let extra = format!("          classification_rubric: {text}\n");
-    let found = configured(&llm_fields(&extra), &[]).unwrap();
+    let llm = configured(&llm_fields(&extra), &[])
+        .unwrap()
+        .classifier_llm_config;
     assert_eq!(
-        found.classifier_llm_config.unwrap().classification_rubric,
+        llm.and_then(|config| config.classification_rubric),
         Some(expected)
     );
 }
