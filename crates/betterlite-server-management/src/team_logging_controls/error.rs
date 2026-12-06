@@ -56,15 +56,18 @@ impl TeamLoggingError {
             },
             Self::Access(error) => match error.proxy_exception() {
                 Some(exception) => TeamLoggingFailure::Proxy(exception),
-                None => access_status(error).map_or_else(
-                    || internal_error(self),
-                    |status| {
-                        TeamLoggingFailure::Detail(HttpFailure {
-                            status,
-                            detail: ErrorDetail::Text(error.to_string()),
-                        })
-                    },
-                ),
+                None => error
+                    .status()
+                    .and_then(|status| StatusCode::from_u16(status).ok())
+                    .map_or_else(
+                        || internal_error(self),
+                        |status| {
+                            TeamLoggingFailure::Detail(HttpFailure {
+                                status,
+                                detail: ErrorDetail::Text(error.to_string()),
+                            })
+                        },
+                    ),
             },
             Self::Store(TeamLoggingStoreError::RaisedHttp(http)) => {
                 TeamLoggingFailure::Detail(http.clone())
@@ -84,10 +87,6 @@ impl TeamLoggingError {
             | Self::DefaultAuth { .. } => internal_error(self),
         }
     }
-}
-
-fn access_status(error: &TeamAccessError) -> Option<StatusCode> {
-    StatusCode::from_u16(error.status()?).ok()
 }
 
 // the endpoint's except block: anything else logs and becomes a 500 internal_server_error, param "None"

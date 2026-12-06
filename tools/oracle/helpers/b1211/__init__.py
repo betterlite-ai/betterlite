@@ -12,11 +12,11 @@ from litellm.proxy.management_endpoints import team_callback_endpoints as endpoi
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from .fakes import (
+    PROXY_MODULE,
     ErrorOut,
     FakePrisma,
     FakeTable,
     Input,
-    PROXY_MODULE,
     ProxyServer,
     Recorder,
     Step,
