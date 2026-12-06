@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::io;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::json_value::JsonValue;
@@ -97,15 +98,15 @@ impl Adapter for Subscription {
         prepared: &PreparedRequest,
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        let PreparedRequest::Subscription(prepared) = prepared else {
+        let PreparedRequest::Subscription(subscription) = prepared else {
             return Err(unavailable());
         };
-        match (&prepared.operation, prepared.stream) {
+        match (&subscription.operation, subscription.stream) {
             (SubscriptionOperation::Chat(operation), stream) => {
-                chat::execute(prepared, operation, stream, client, deployment).await
+                chat::execute(subscription, operation, stream, client, deployment).await
             }
             (SubscriptionOperation::Embedding(operation), _stream) => {
-                embedding::execute(prepared, operation, client, deployment).await
+                embedding::execute(subscription, operation, client, deployment).await
             }
         }
     }
@@ -115,10 +116,10 @@ impl Adapter for Subscription {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
-        let PreparedRequest::Subscription(prepared) = prepared else {
+        let PreparedRequest::Subscription(subscription) = prepared else {
             return Err(unavailable());
         };
-        reply::decode(prepared, upstream)
+        reply::decode(subscription, upstream)
     }
 }
 
@@ -138,7 +139,7 @@ fn unsupported(member: Subscription, operation: &str) -> OperationError {
 // A failure betterlite raises itself, before or after the provider answered; the text names no token.
 pub(crate) fn failure(message: String) -> OperationError {
     OperationError::Encode {
-        source: JsonError::io(std::io::Error::other(message)),
+        source: JsonError::io(io::Error::other(message)),
     }
 }
 

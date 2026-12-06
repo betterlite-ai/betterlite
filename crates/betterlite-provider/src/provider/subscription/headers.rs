@@ -70,7 +70,7 @@ pub(super) async fn chat(
             let provider = config
                 .provider_info(&operation.model, supplied_base, None, "github_copilot")
                 .await
-                .map_err(copilot_failure)?;
+                .map_err(|source| copilot_failure(&source))?;
             // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
             let token = provider
                 .api_key
@@ -167,7 +167,7 @@ async fn copilot_validated(
     config
         .validate_environment(messages, Uuid::new_v4())
         .await
-        .map_err(copilot_failure)
+        .map_err(|source| copilot_failure(&source))
 }
 
 // main.py's Copilot embedding branch: the stored key replaces the forwarded one, and the URL comes from the authenticator.
@@ -186,7 +186,7 @@ pub(super) async fn copilot_embedding(
     let supplied = config
         .validate_environment(Headers::new(), model)
         .await
-        .map_err(copilot_embedding_failure)?;
+        .map_err(|source| copilot_embedding_failure(&source))?;
     let url = config
         .get_complete_url(present_text(Some(deployment.api_base.as_str())))
         .await;
@@ -235,29 +235,35 @@ fn authenticated(
 }
 
 fn overlaid(mut base: Headers, extra: Option<&Headers>) -> Headers {
-    if let Some(extra) = extra {
-        base.extend(extra.clone());
+    if let Some(overrides) = extra {
+        base.extend(overrides.clone());
     }
     base
 }
 
-pub(super) fn copilot_failure(error: CopilotChatError) -> OperationError {
+pub(super) fn copilot_failure(error: &CopilotChatError) -> OperationError {
     if let Some(status) = error.status() {
-        return provider_error(status, &error);
+        return provider_error(status, error);
     }
     failure(error.to_string())
 }
 
-pub(super) fn copilot_embedding_failure(error: CopilotEmbeddingError) -> OperationError {
+pub(super) fn copilot_embedding_failure(error: &CopilotEmbeddingError) -> OperationError {
     if let Some(status) = error.status() {
-        return provider_error(status, &error);
+        return provider_error(status, error);
     }
     failure(error.to_string())
 }
 
 fn openai_failure(error: OpenAiProviderError) -> OperationError {
+    let message = error.to_string();
     match error {
         OpenAiProviderError::Operation(source) => source,
-        other => failure(other.to_string()),
+        OpenAiProviderError::UnsupportedOperation
+        | OpenAiProviderError::Deployment(_)
+        | OpenAiProviderError::Text(_)
+        | OpenAiProviderError::Reply { .. }
+        | OpenAiProviderError::FieldType { .. }
+        | OpenAiProviderError::HeaderName { .. } => failure(message),
     }
 }

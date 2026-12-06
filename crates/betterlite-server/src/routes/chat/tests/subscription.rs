@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,12 +72,12 @@ fn token_environment(root: &Path) -> BTreeMap<String, String> {
 
 fn copilot_key(root: &Path, token: &str, api_base: &str) {
     let directory = root.join("copilot");
-    std::fs::create_dir_all(&directory).expect("the Copilot token dir");
+    fs::create_dir_all(&directory).expect("the Copilot token dir");
     // 2100-01-01T00:00:00Z, far past any test run
     let key = format!(
         "{{\"token\":\"{token}\",\"expires_at\":4102444800,\"endpoints\":{{\"api\":\"{api_base}\"}}}}"
     );
-    std::fs::write(directory.join("api-key.json"), key).expect("the key file");
+    fs::write(directory.join("api-key.json"), key).expect("the key file");
 }
 
 // the booted chat router over one config; the state's runtime reads the token files above

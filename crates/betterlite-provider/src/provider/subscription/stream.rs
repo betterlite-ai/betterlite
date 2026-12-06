@@ -47,16 +47,15 @@ pub(super) fn uses_usage(request: &ChatRequest) -> bool {
 fn chunks(
     normalizer: ChatGptToolCallNormalizer<Source>,
 ) -> BoxStream<'static, Result<ProviderChunk, StreamFailure>> {
-    stream::unfold((normalizer, false), |(mut normalizer, failed)| async move {
+    stream::unfold((normalizer, false), |(mut tool_calls, failed)| async move {
         if failed {
             return None;
         }
-        match StreamExt::next(&mut normalizer).await {
-            Some(chunk) => Some((shape(chunk), (normalizer, false))),
-            None => {
-                let failure = normalizer.source.failure.take();
-                failure.map(|error| (Err(error), (normalizer, true)))
-            }
+        if let Some(chunk) = StreamExt::next(&mut tool_calls).await {
+            Some((shape(&chunk), (tool_calls, false)))
+        } else {
+            let failure = tool_calls.source.failure.take();
+            failure.map(|error| (Err(error), (tool_calls, true)))
         }
     })
     .boxed()
@@ -94,16 +93,16 @@ impl Source {
         let Some(event) = self.pending.pop_front() else {
             return self.read_upstream(cx);
         };
-        self.event(event)
+        self.event(&event)
     }
 
     // A null event ends the stream, and an event that carries no chunk leaves the loop to the next one.
-    fn event(&mut self, event: Vec<u8>) -> Option<Poll<Option<Chunk>>> {
-        if event.as_slice() == b"[DONE]" {
+    fn event(&mut self, event: &[u8]) -> Option<Poll<Option<Chunk>>> {
+        if event == b"[DONE]".as_slice() {
             self.done = true;
             return Some(Poll::Ready(None));
         }
-        match Chunk::parse(&event, &self.model, self.include_usage) {
+        match Chunk::parse(event, &self.model, self.include_usage) {
             Ok(Some(chunk)) => Some(Poll::Ready(Some(chunk))),
             Ok(None) => None,
             Err(source) => {
@@ -146,8 +145,8 @@ impl Source {
     }
 }
 
-fn shape(chunk: Chunk) -> Result<ProviderChunk, StreamFailure> {
-    let value = serde_json::to_value(&chunk).map_err(|source| StreamFailure::Json { source })?;
+fn shape(chunk: &Chunk) -> Result<ProviderChunk, StreamFailure> {
+    let value = serde_json::to_value(chunk).map_err(|source| StreamFailure::Json { source })?;
     let shaped = serde_json::from_value(value).map_err(|source| StreamFailure::Json { source })?;
     Ok(ProviderChunk::Json(Box::new(shaped)))
 }

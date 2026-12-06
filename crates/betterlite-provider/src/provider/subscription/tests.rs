@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +36,7 @@ use crate::operation::{
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
-use crate::provider::Adapter;
+use crate::provider::Adapter as _;
 use crate::provider::subscription::{Subscription, SubscriptionPrepared};
 use crate::regional_host_dispatch::gateway::RegionalResult;
 
@@ -129,20 +130,20 @@ fn runtime(root: &Path, base: &str, experimental: bool) -> Arc<SubscriptionRunti
 
 fn chatgpt_auth(root: &Path, token: &str, account_id: &str) {
     let directory = root.join("chatgpt");
-    std::fs::create_dir_all(&directory).expect("the ChatGPT token dir");
+    fs::create_dir_all(&directory).expect("the ChatGPT token dir");
     let auth = format!(
         "{{\"access_token\":\"{token}\",\"refresh_token\":\"refresh\",\"expires_at\":{EXPIRES_AT},\"account_id\":\"{account_id}\"}}"
     );
-    std::fs::write(directory.join("auth.json"), auth).expect("the auth file");
+    fs::write(directory.join("auth.json"), auth).expect("the auth file");
 }
 
 fn copilot_key(root: &Path, token: &str, api_base: &str) {
     let directory = root.join("copilot");
-    std::fs::create_dir_all(&directory).expect("the Copilot token dir");
+    fs::create_dir_all(&directory).expect("the Copilot token dir");
     let key = format!(
         "{{\"token\":\"{token}\",\"expires_at\":{EXPIRES_AT},\"endpoints\":{{\"api\":\"{api_base}\"}}}}"
     );
-    std::fs::write(directory.join("api-key.json"), key).expect("the key file");
+    fs::write(directory.join("api-key.json"), key).expect("the key file");
 }
 
 fn deployment(subscription: Option<Arc<SubscriptionRuntime>>, api_base: &str) -> Deployment {
@@ -331,11 +332,11 @@ fn no_runtime_answers_unavailable(#[case] stream: bool) {
     ));
     let embedding =
         embedding_operation("github_copilot/text-embedding-3-small", r#"{"input":"hi"}"#);
-    let error = Subscription::GithubCopilot
+    let embedding_error = Subscription::GithubCopilot
         .prepare(&embedding, &built, &catalog())
         .expect_err("a deployment without the runtime");
     assert!(matches!(
-        error,
+        embedding_error,
         OperationError::UnavailableAdapter { provider } if provider == "subscription"
     ));
 }
@@ -640,7 +641,7 @@ async fn copilot_embedding_drops_the_prefix_and_uses_the_stored_key() {
     let EmbeddingVector::Floats(values) = &answer.data[0].embedding else {
         panic!("the embedding is not a float vector");
     };
-    assert_eq!(values[0].as_f64(), Some(0.25));
+    assert_eq!(values[0].as_f64(), Some(0.25_f64));
 }
 
 #[tokio::test]
@@ -686,8 +687,10 @@ async fn chatgpt_chat_does_not_serve_embeddings() {
         .expect_err("a chatgpt embedding");
     assert!(matches!(
         error,
-        OperationError::UnsupportedOperation { provider, operation }
-            if provider == "chatgpt" && operation == "embedding"
+        OperationError::UnsupportedOperation {
+            provider,
+            operation: unsupported,
+        } if provider == "chatgpt" && unsupported == "embedding"
     ));
 }
 

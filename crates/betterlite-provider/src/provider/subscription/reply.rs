@@ -67,7 +67,7 @@ fn buffered_reply(
                 Subscription::Chatgpt => checked.body,
                 Subscription::GithubCopilot => {
                     transform_response(checked, None, false, NEW_ID)
-                        .map_err(copilot_failure)?
+                        .map_err(|source| copilot_failure(&source))?
                         .response
                         .body
                 }
@@ -89,7 +89,7 @@ fn buffered_reply(
                             source,
                         });
                     }
-                    Err(other) => return Err(copilot_embedding_failure(other)),
+                    Err(other) => return Err(copilot_embedding_failure(&other)),
                 };
             Ok(OperationResult::Embedding(Box::new(reply)))
         }
