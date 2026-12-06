@@ -77,3 +77,5 @@ compare:
       why: Prisma serializes an unloaded relation as null, while betterlite's shared token row has no such field
     - pointer: /keys/0/jwt_key_mappings
       why: Prisma serializes an unloaded relation as null, while betterlite's shared token row has no such field
+    - pointer: /keys/0/policies
+      why: betterlite's shared token row has no policies field, while Prisma serializes its empty list
