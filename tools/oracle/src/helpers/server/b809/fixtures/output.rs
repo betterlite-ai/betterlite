@@ -170,7 +170,8 @@ impl Answer {
             | ResetError::SpendResetUnavailable(_)
             | ResetError::TeamLookup(_)
             | ResetError::Access(_)
-            | ResetError::Database { .. } => json!({ "error": error.to_string() }),
+            | ResetError::Database { .. }
+            | ResetError::Invalidation(_) => json!({ "error": error.to_string() }),
         };
         Self {
             status: error.status().unwrap_or(500_u16),
