@@ -5,7 +5,7 @@ use axum::extract::{Path, Request};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_server_management::scim_projections::content_type::set_scim_content_type;
 use betterlite_server_management::scim_records::discovery::{
-    ResourceType, ResourceTypeSchemas, ServiceProviderConfig,
+    Feature, ProviderSchemas, ResourceType, ResourceTypeSchemas, ServiceProviderConfig,
 };
 use betterlite_server_management::scim_records::raw_object::RawObject;
 use serde::Serialize;
@@ -65,13 +65,29 @@ pub(super) async fn schema(Path(schema_id): Path<String>) -> Result<Response, Di
 
 pub(super) async fn service_provider_config(request: Request) -> Result<Response, DiscoveryError> {
     let location = request_url(&request);
-    let meta = meta_object(&location, "ServiceProviderConfig").map_err(DiscoveryError::Encode)?;
-    let defaults = ServiceProviderConfig::default();
-    let config = ServiceProviderConfig {
-        meta: Some(meta),
-        ..defaults
-    };
+    let config = provider_config(&location)?;
     Ok(scim_json(config))
+}
+
+fn provider_config(location: &str) -> Result<ServiceProviderConfig, DiscoveryError> {
+    let meta = meta_object(location, "ServiceProviderConfig").map_err(DiscoveryError::Encode)?;
+    let unsupported = Feature::default();
+    Ok(ServiceProviderConfig {
+        schemas: ProviderSchemas::default(),
+        patch: Feature {
+            supported: true,
+            max_operations: None,
+            max_payload_size: None,
+            max_results: None,
+        },
+        bulk: unsupported,
+        filter: unsupported,
+        change_password: unsupported,
+        sort: unsupported,
+        etag: unsupported,
+        authentication_schemes: None,
+        meta: Some(meta),
+    })
 }
 
 fn scim_base_url(request: &Request) -> String {
