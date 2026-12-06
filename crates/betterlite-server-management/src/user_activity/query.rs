@@ -115,39 +115,33 @@ fn flag(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> bool
     let Some(text) = values.get("include_current_utc_day").map(String::as_str) else {
         return false;
     };
-    match boolean(text) {
-        Some(value) => value,
-        None => {
-            issues.push(issue(
-                "bool_parsing",
-                "include_current_utc_day",
-                BOOL_MESSAGE,
-            ));
-            false
-        }
+    let parsed = boolean(text);
+    if parsed.is_none() {
+        issues.push(issue(
+            "bool_parsing",
+            "include_current_utc_day",
+            BOOL_MESSAGE,
+        ));
     }
+    parsed.unwrap_or_default()
 }
 
 fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: Option<&str>) -> Option<i64> {
-    let Some(text) = value else {
-        return None;
-    };
-    match parse_int_text(text) {
-        Some(parsed) => Some(parsed),
-        None => {
-            issues.push(issue("int_parsing", name, INT_MESSAGE));
-            None
-        }
+    let text = value?;
+    let parsed = parse_int_text(text);
+    if parsed.is_none() {
+        issues.push(issue("int_parsing", name, INT_MESSAGE));
     }
+    parsed
 }
 
 // pydantic reads an int from text: surrounding whitespace, one sign, digits with single underscores between them, and a zero fraction past a dot
 fn parse_int_text(text: &str) -> Option<i64> {
     let trimmed = text.trim();
-    let (negative, unsigned) = match trimmed.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
+    let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
+        || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+        |rest| (true, rest),
+    );
     let mut characters = unsigned.chars().peekable();
     let mut magnitude = 0_u128;
     let mut after_digit = false;

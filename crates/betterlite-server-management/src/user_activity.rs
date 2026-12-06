@@ -26,7 +26,7 @@ pub async fn get_user_daily_activity<Pages>(
 where
     Pages: UserActivityPages,
 {
-    let Some(database) = database else {
+    let Some(store) = database else {
         return Err(UserActivityError::DatabaseNotConnected);
     };
     let (Some(start_date), Some(end_date)) = (&query.start_date, &query.end_date) else {
@@ -47,9 +47,9 @@ where
         include_current_utc_day: query.include_current_utc_day,
     };
     let users = UserMetadataResolver::new(Arc::new(PostgresUserRows {
-        store: database.clone(),
+        store: store.clone(),
     }));
-    let resolved = pages.page(database, &request, users.clone()).await;
+    let resolved = pages.page(store, &request, users.clone()).await;
     let page = page_or_error(resolved)?;
     record_failure(&users, page)
 }
@@ -77,11 +77,9 @@ fn record_failure<Page>(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
-    match failure {
-        Some(message) => {
-            tracing::error!("/spend/daily/analytics: Exception occured - {message}");
-            Err(UserActivityError::Analytics { message })
-        }
-        None => Ok(page),
-    }
+    let Some(message) = failure else {
+        return Ok(page);
+    };
+    tracing::error!("/spend/daily/analytics: Exception occured - {message}");
+    Err(UserActivityError::Analytics { message })
 }

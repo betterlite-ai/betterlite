@@ -35,6 +35,7 @@ impl UserActivityError {
     }
 }
 
+#[must_use]
 pub fn scope_failure(error: UserActivityScopeError) -> UserActivityError {
     match error {
         UserActivityScopeError::Caller(caller) => UserActivityError::Caller(caller),

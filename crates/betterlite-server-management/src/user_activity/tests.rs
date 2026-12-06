@@ -55,11 +55,14 @@ fn caller(user_id: Option<&str>, user_role: Option<UserRole>) -> UserAPIKeyAuth 
 fn user(user_id: &str, email: Option<&str>, alias: Option<&str>) -> LiteLLMUserTable {
     let mut fields = BTreeMap::new();
     fields.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
-    if let Some(email) = email {
-        fields.insert("user_email".to_owned(), JsonData::String(email.to_owned()));
+    if let Some(address) = email {
+        fields.insert(
+            "user_email".to_owned(),
+            JsonData::String(address.to_owned()),
+        );
     }
-    if let Some(alias) = alias {
-        fields.insert("user_alias".to_owned(), JsonData::String(alias.to_owned()));
+    if let Some(name) = alias {
+        fields.insert("user_alias".to_owned(), JsonData::String(name.to_owned()));
     }
     let text = serde_json::to_string(&JsonData::Object(fields)).unwrap();
     serde_json::from_str(&text).unwrap()
@@ -95,12 +98,12 @@ impl UserRows for FakeRows {
             .cloned()
             .collect::<Vec<_>>();
         let requested = Arc::clone(&self.requested);
-        let ids = ids.to_vec();
+        let lookup_ids = ids.to_vec();
         Box::pin(async move {
             requested
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(ids);
+                .push(lookup_ids);
             Ok(selected)
         })
     }
@@ -141,10 +144,10 @@ impl UserActivityPages for FakePages {
             if let Some(ids) = resolve_ids {
                 let _metadata = users.resolve(ids).await;
             }
-            match failure {
-                Some(failure) => Err(failure),
-                None => Ok(String::from("page")),
-            }
+            let Some(page_failure) = failure else {
+                return Ok(String::from("page"));
+            };
+            Err(page_failure)
         }
     }
 }
@@ -162,7 +165,7 @@ fn dated_query(user_id: Option<&str>) -> UserActivityQuery {
     UserActivityQuery {
         start_date: Some(String::from("2024-01-01")),
         end_date: Some(String::from("2024-01-31")),
-        user_id: user_id.map(|id| id.to_owned()),
+        user_id: user_id.map(str::to_owned),
         ..UserActivityQuery::new()
     }
 }
@@ -212,7 +215,7 @@ async fn admin_empty_id() {
 #[tokio::test]
 async fn unknown_user_empty() {
     let rows = Arc::new(FakeRows::new(Vec::new()));
-    let resolver = UserMetadataResolver::new(rows.clone());
+    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
     let metadata = resolver.resolve(Vec::new()).await;
     assert!(metadata.is_empty());
     assert!(rows.requested().is_empty());
@@ -608,7 +611,7 @@ async fn distinct_page_users() {
         user("alice", Some("alice@example.com"), None),
         user("bob", None, Some("Bob")),
     ]));
-    let resolver = UserMetadataResolver::new(rows.clone());
+    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
     let metadata = resolver
         .resolve(vec![
             Some(String::from("alice")),
@@ -643,7 +646,7 @@ async fn no_page_users_skips_lookup() {
         Some("alice@example.com"),
         None,
     )]));
-    let resolver = UserMetadataResolver::new(rows.clone());
+    let resolver = UserMetadataResolver::new(Arc::clone(&rows));
     let metadata = resolver.resolve(vec![None, Some(String::new())]).await;
     assert!(metadata.is_empty());
     assert!(rows.requested().is_empty());

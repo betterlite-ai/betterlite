@@ -86,8 +86,7 @@ async fn wrapped(
     query: &UserActivityQuery,
     pages: &SpendPages,
 ) -> Response {
-    let source_key = auth.clone();
-    let default_auth = match default_management_auth(Some(&source_key)) {
+    let default_auth = match default_management_auth(Some(auth)) {
         Ok(default_auth) => default_auth,
         Err(error) => {
             return render(UserActivityError::Internal {
@@ -103,11 +102,11 @@ async fn wrapped(
         function_name: FUNCTION,
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: Some(&source_key),
+        user_api_key_dict: Some(auth),
         parent_otel_span: None,
         http_request: None,
     };
-    let handler = page_handler(state, &source_key, query, pages);
+    let handler = page_handler(state, auth, query, pages);
     let result = management_endpoint_wrapper::<
         DailySpendPage,
         UserActivityError,
@@ -115,9 +114,8 @@ async fn wrapped(
         NoEffects,
         NoEffects,
         NoEffects,
-    >(call, deps, handler)
-    .await;
-    finish(result)
+    >(call, deps, handler);
+    finish(Box::pin(result).await)
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -222,13 +220,13 @@ fn page_failure(error: PagesError) -> PageFailure {
         PagesError::DateRange(range) => {
             PageFailure::Public(raise_public(PublicFailure::InvalidDateRange(range)))
         }
-        error @ (PagesError::Scope(_)
+        failure @ (PagesError::Scope(_)
         | PagesError::Repository(_)
         | PagesError::Date { .. }
         | PagesError::Overflow
         | PagesError::Task { .. }
         | PagesError::TaskMissing) => PageFailure::Failed {
-            message: error.to_string(),
+            message: failure.to_string(),
         },
     }
 }

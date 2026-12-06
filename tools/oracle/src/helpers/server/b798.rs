@@ -15,7 +15,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::user_activity::error::UserActivityError;
 use betterlite_server_management::user_activity::get_user_daily_activity;
 use betterlite_server_management::user_activity::metadata::{
-    UserMetadata, UserMetadataResolver, UserRows, UserRowsError,
+    UserMetadata, UserMetadataResolver, UserRows, UserRowsFuture,
 };
 use betterlite_server_management::user_activity::pages::{
     PageFailure, UserActivityPageRequest, UserActivityPages,
@@ -88,11 +88,12 @@ struct EndpointCall {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UserRow {
-    user_id: String,
-    #[serde(default)]
-    user_email: Option<String>,
-    #[serde(default)]
-    user_alias: Option<String>,
+    #[serde(rename = "user_id")]
+    id: String,
+    #[serde(default, rename = "user_email")]
+    email: Option<String>,
+    #[serde(default, rename = "user_alias")]
+    alias: Option<String>,
 }
 
 const fn default_page() -> i64 {
@@ -121,8 +122,8 @@ impl Helper for Op {
 
 async fn answer(call: &Call) -> HelperResult {
     match call {
-        Call::Metadata(call) => metadata_answer(call).await,
-        Call::Endpoint(call) => endpoint_answer(call).await,
+        Call::Metadata(metadata) => metadata_answer(metadata).await,
+        Call::Endpoint(endpoint) => endpoint_answer(endpoint).await,
     }
 }
 
@@ -140,12 +141,12 @@ async fn metadata_answer(call: &MetadataCall) -> HelperResult {
 
 fn user_table(row: &UserRow) -> Result<LiteLLMUserTable, Box<HelperError>> {
     let mut fields = BTreeMap::new();
-    fields.insert("user_id".to_owned(), JsonData::String(row.user_id.clone()));
-    if let Some(email) = &row.user_email {
-        fields.insert("user_email".to_owned(), JsonData::String(email.clone()));
+    fields.insert("user_id".to_owned(), JsonData::String(row.id.clone()));
+    if let Some(address) = &row.email {
+        fields.insert("user_email".to_owned(), JsonData::String(address.clone()));
     }
-    if let Some(alias) = &row.user_alias {
-        fields.insert("user_alias".to_owned(), JsonData::String(alias.clone()));
+    if let Some(name) = &row.alias {
+        fields.insert("user_alias".to_owned(), JsonData::String(name.clone()));
     }
     let text = serde_json::to_string(&JsonData::Object(fields))?;
     Ok(serde_json::from_str(&text)?)
@@ -156,17 +157,14 @@ struct FakeRows {
 }
 
 impl UserRows for FakeRows {
-    fn users_by_id(
-        &self,
-        ids: &[String],
-    ) -> impl Future<Output = Result<Vec<LiteLLMUserTable>, UserRowsError>> + Send {
+    fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_> {
         let selected = self
             .users
             .iter()
             .filter(|row| ids.contains(&row.user_id))
             .cloned()
             .collect::<Vec<_>>();
-        async move { Ok(selected) }
+        Box::pin(async move { Ok(selected) })
     }
 }
 

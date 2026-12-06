@@ -37,14 +37,14 @@ pub struct PostgresUserRows {
 impl UserRows for PostgresUserRows {
     fn users_by_id(&self, ids: &[String]) -> UserRowsFuture<'_> {
         let store = self.store.clone();
-        let ids = ids.to_vec();
+        let user_ids = ids.to_vec();
         Box::pin(async move {
             let client = store.session().await?;
             Repository {
                 client: Some(&client),
                 table: USER_TABLE,
             }
-            .find_many_in(KeyColumn::Id, ids)
+            .find_many_in(KeyColumn::Id, user_ids)
             .await
             .map_err(UserRowsError::Lookup)
         })
@@ -82,6 +82,7 @@ impl UserMetadataResolver {
                 Err(error) => {
                     let mut slot = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
                     *slot = Some(error.to_string());
+                    drop(slot);
                     UserMetadata::new()
                 }
             }
