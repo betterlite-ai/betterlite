@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use crate::sections::complexity_sessions::{ClassificationMode, mode};
 use crate::sections::settings::JsonValue;
 
 mod tests;
@@ -12,6 +13,7 @@ const RETURN_RAW_MODEL_NAME_KEY: &str = "return_raw_model_name";
 const MAX_TOKENS_FROM_TIER_MODEL_KEY: &str = "max_tokens_from_tier_model";
 const DEPLOYMENT_AFFINITY_KEY: &str = "deployment_affinity";
 const SESSION_AFFINITY_KEY: &str = "session_affinity";
+const CLASSIFICATION_MODE_KEY: &str = "classification_mode";
 const ENV_MARKER: &str = "os.environ/";
 
 pub const DEFAULT_RETURN_RAW_MODEL_NAME: bool = false;
@@ -46,7 +48,7 @@ struct RawRouterConfig {
     #[serde(default)]
     session_affinity: Option<RawFlag>,
     #[serde(default)]
-    classification_mode: Option<ClassificationMode>,
+    classification_mode: Option<String>,
     #[serde(default)]
     plugins: Option<Vec<JsonValue>>,
 }
@@ -56,14 +58,6 @@ struct RawRouterConfig {
 enum RawFlag {
     Literal(bool),
     Text(String),
-}
-
-// ComplexityRouterConfig.classification_mode's declared values
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ClassificationMode {
-    EveryRequest,
-    UserTurn,
 }
 
 // ComplexityRouter._uses_deployment_pin: whether the router stamps the session-affinity marker before routing
@@ -153,7 +147,10 @@ impl RawRouterConfig {
             lookup,
         )?
         .unwrap_or(false);
-        let user_turn = self.classification_mode == Some(ClassificationMode::UserTurn);
+        // the same text-or-environment resolution and every_request/user_turn check the sessions view uses
+        let mode_path = format!("{prefix}.{CLASSIFICATION_MODE_KEY}");
+        let user_turn =
+            mode(self.classification_mode, &mode_path, lookup)? == ClassificationMode::UserTurn;
         // LiteLLM reads a configured plugin list by truthiness, and plugins replace the pin machinery
         let plugins = self.plugins.is_some_and(|plugins| !plugins.is_empty());
         let pin = if !plugins && (deployment_affinity || session_affinity || user_turn) {
