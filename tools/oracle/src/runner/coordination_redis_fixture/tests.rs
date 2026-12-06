@@ -55,6 +55,6 @@ fn substitution_replaces_only_the_typed_placeholder() {
 fn an_unimplemented_command_is_reported() {
     let fixture = OracleRedis::start().expect("the fixture starts");
     let outcome = redis::cmd("INFO").query::<String>(&mut fixture.connection().expect("connect"));
-    assert!(outcome.is_err());
+    outcome.unwrap_err();
     assert_eq!(fixture.unsupported(), Some("INFO".to_owned()));
 }

@@ -29,8 +29,8 @@ impl RedisUrl {
 }
 
 impl fmt::Display for RedisUrl {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -45,17 +45,14 @@ pub enum OracleRedisError {
 // B1690's OracleRedis: an in-process Redis per fixture, torn down when the fixture drops.
 pub struct OracleRedis {
     url: RedisUrl,
-    _server: RedisServer,
+    server: RedisServer,
 }
 
 impl OracleRedis {
     pub fn start() -> Result<Self, OracleRedisError> {
         let server = RedisServer::start()?;
         let url = RedisUrl(server.url());
-        Ok(Self {
-            url,
-            _server: server,
-        })
+        Ok(Self { url, server })
     }
 
     // Two peers in one case get independent instances, never one shared namespace.
@@ -77,7 +74,7 @@ impl OracleRedis {
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<(), OracleRedisError> {
-        let _stored = redis::cmd("SET")
+        redis::cmd("SET")
             .arg(key)
             .arg(value)
             .query::<()>(&mut self.connection()?)?;
@@ -93,7 +90,7 @@ impl OracleRedis {
     // The fixture reports a command it does not implement instead of pretending it served it.
     #[must_use]
     pub fn unsupported(&self) -> Option<String> {
-        self._server.unsupported()
+        self.server.unsupported()
     }
 }
 

@@ -15,7 +15,9 @@ pub mod dashboard_fixture;
 pub mod dashboard_governance_fixture;
 pub mod discovery_http;
 pub mod finops_fixture;
-pub mod fixtures;
+pub mod fixtures {
+    pub mod redis;
+}
 mod gateway;
 #[expect(
     clippy::disallowed_methods,

@@ -152,8 +152,12 @@ impl CaseDatabase {
     }
 
     pub(crate) fn last_write(&self) -> Value {
-        let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        writes.last().cloned().unwrap_or(Value::Null)
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 }
 
