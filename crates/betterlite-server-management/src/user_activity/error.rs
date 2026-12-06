@@ -33,11 +33,6 @@ impl UserActivityError {
             },
         }
     }
-
-    #[must_use]
-    pub fn detail(&self) -> String {
-        self.to_string()
-    }
 }
 
 pub fn scope_failure(error: UserActivityScopeError) -> UserActivityError {

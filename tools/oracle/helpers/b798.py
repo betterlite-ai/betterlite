@@ -2,33 +2,31 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, TypeAlias, TypedDict, cast
-from unittest import mock
 
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.management_endpoints import internal_user_endpoints
 from litellm.proxy.management_endpoints.common_daily_activity import (
+    CanonicalDateRange,
     DailySpendRecord,
     InvalidDateRange,
     parse_canonical_date_range,
     raise_public,
 )
-from litellm.proxy.management_endpoints.internal_user_endpoints import (  # noqa: E501  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2878-L2889
-    _resolve_user_email_metadata,
+from litellm.proxy.management_endpoints.internal_user_endpoints import (
+    _resolve_user_email_metadata,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2878-L2889
     get_user_daily_activity,
 )
 from litellm.proxy.utils import PrismaClient
 from litellm.types.proxy.management_endpoints.common_daily_activity import (
-    SpendAnalyticsPaginatedResponse,
+    SpendAnalyticsPaginatedResponse as AnalyticsPage,
 )
 from pydantic import JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 
 JSON: Final = TypeAdapter(JsonValue)
-NO_DB_CONNECTED: Final = (
-    "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys"
-)
+NO_DB: Final = "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys"
 
 Role: TypeAlias = Literal[
     "proxy_admin",
@@ -40,17 +38,31 @@ Role: TypeAlias = Literal[
     "customer",
 ]
 
-ResolveMetadata: TypeAlias = Callable[
-    [Sequence[DailySpendRecord]], Awaitable[dict[str, dict[str, object]]]
-]
-MetadataResolver: TypeAlias = Callable[
-    [PrismaClient, Sequence[DailySpendRecord]],
-    Awaitable[dict[str, dict[str, object]]],
-]
-ActivityEndpoint: TypeAlias = Callable[..., Awaitable[SpendAnalyticsPaginatedResponse]]
 
-RESOLVE_METADATA: Final[MetadataResolver] = cast(MetadataResolver, _resolve_user_email_metadata)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2878-L2889
-ACTIVITY_ENDPOINT: Final[ActivityEndpoint] = cast(ActivityEndpoint, get_user_daily_activity)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2892-L3004
+MetadataMap: TypeAlias = dict[str, dict[str, JsonValue]]
+ResolveMetadata: TypeAlias = Callable[[Sequence[DailySpendRecord]], Awaitable[MetadataMap]]
+MetadataResolver: TypeAlias = Callable[
+    [PrismaClient, Sequence[DailySpendRecord]], Awaitable[MetadataMap]
+]
+# LiteLLM's get_user_daily_activity parameter list, in order
+ActivityEndpoint: TypeAlias = Callable[
+    [
+        str | None,
+        str | None,
+        str | None,
+        str | None,
+        str | None,
+        int,
+        int,
+        int | None,
+        bool,
+        UserAPIKeyAuth,
+    ],
+    Awaitable[AnalyticsPage],
+]
+
+RESOLVE_METADATA: Final[MetadataResolver] = cast(MetadataResolver, _resolve_user_email_metadata)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2878-L2889
+ACTIVITY_ENDPOINT: Final[ActivityEndpoint] = cast(ActivityEndpoint, get_user_daily_activity)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2892-L3004
 
 
 class Caller(TypedDict):
@@ -95,11 +107,11 @@ class Input(TypedDict):
 
 
 class ForwardedCall(TypedDict):
-    prisma_client: object
+    prisma_client: PrismaClient | None
     table_name: str
     entity_id_field: str
     entity_id: str | None
-    entity_metadata_field: Mapping[str, dict[str, object]] | None
+    entity_metadata_field: Mapping[str, dict[str, JsonValue]] | None
     start_date: str | None
     end_date: str | None
     model: str | None
@@ -109,6 +121,18 @@ class ForwardedCall(TypedDict):
     timezone_offset_minutes: int | None
     include_current_utc_day: bool
     resolve_entity_metadata: ResolveMetadata | None
+
+
+class Forwarded(TypedDict):
+    entity_ids: list[str] | None
+    start_date: str | None
+    end_date: str | None
+    model: str | None
+    api_key: str | None
+    page: int
+    page_size: int
+    timezone_offset_minutes: int | None
+    include_current_utc_day: bool
 
 
 class UserFilter(TypedDict):
@@ -132,23 +156,23 @@ class RowsTable:
         self.records = tuple(records)
 
     async def find_many(
-        self, *, where: Mapping[str, object] | None = None
+        self, *, where: Mapping[str, JsonValue] | None = None
     ) -> Sequence[UserRecord]:
         await asyncio.sleep(0)
         if where is None:
             raise TypeError("the fake user table needs a user_id filter")
-        filters = cast("UserFilter", where)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2888
+        filters = cast("UserFilter", where)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2888
         ids = filters["user_id"]["in"]
         return [record for record in self.records if record.user_id in ids]
 
 
 class BrokenTable:
     async def find_many(
-        self, *, where: Mapping[str, object] | None = None
+        self, *, where: Mapping[str, JsonValue] | None = None
     ) -> Sequence[UserRecord]:
         await asyncio.sleep(0)
         if where is not None:
-            raise RuntimeError(NO_DB_CONNECTED)
+            raise RuntimeError(NO_DB)
         raise TypeError("the fake user table needs a user_id filter")
 
 
@@ -168,29 +192,30 @@ class ScriptedPage:
         self.failure = failure
         self.result: JsonValue | None = None
 
-    async def __call__(self, **kwargs: object) -> SpendAnalyticsPaginatedResponse:
-        call = cast("ForwardedCall", kwargs)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L873-L976
-        date_range = parse_canonical_date_range(
-            call["start_date"], call["end_date"]
-        )
-        if isinstance(date_range, InvalidDateRange):
-            raise_public(date_range)
+    async def __call__(self, **kwargs: JsonValue) -> AnalyticsPage:
+        call = cast("ForwardedCall", kwargs)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L886-L976
+        date_range = parse_canonical_date_range(call["start_date"], call["end_date"])
+        match date_range:
+            case InvalidDateRange():
+                raise_public(date_range)
+            case CanonicalDateRange():
+                pass
         if self.failure is not None:
             raise RuntimeError(self.failure)
-        metadata: dict[str, dict[str, object]] = {}
+        metadata: MetadataMap = {}
         resolve = call["resolve_entity_metadata"]
         if resolve is not None:
             records = tuple(Record(user_id) for user_id in self.records)
             metadata = await resolve(
-                cast("Sequence[DailySpendRecord]", records)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L96-L143
+                cast("Sequence[DailySpendRecord]", records)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L96-L143
             )
-        self.result = JSON.validate_python(
+        self.result = JSON.validate_python(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L886-L976
             {"endpoint": endpoint_payload(call), "metadata": metadata}
         )
-        return SpendAnalyticsPaginatedResponse(results=[])
+        return AnalyticsPage(results=[])
 
 
-def endpoint_payload(call: ForwardedCall) -> dict[str, object]:
+def endpoint_payload(call: ForwardedCall) -> Forwarded:
     entity_id = call["entity_id"]
     return {
         "entity_ids": None if entity_id is None else [entity_id],
@@ -222,7 +247,7 @@ async def metadata_answer(call: MetadataCall) -> JsonValue:
     client = FakePrismaClient(FakeWrapper(RowsTable(users)))
     metadata = await RESOLVE_METADATA(
         client,
-        cast("Sequence[DailySpendRecord]", records)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L96-L143
+        cast("Sequence[DailySpendRecord]", records)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L96-L143
     )
     return {"metadata": JSON.validate_python(metadata)}
 
@@ -233,30 +258,28 @@ async def endpoint_answer(call: EndpointCall) -> JsonValue:
     client: PrismaClient | None = None
     if call["database"]:
         client = FakePrismaClient(FakeWrapper(BrokenTable()))
-    with (
-        mock.patch.object(internal_user_endpoints, "get_daily_activity", page),
-        mock.patch.object(proxy_server, "prisma_client", client),
-    ):
-        try:
-            _ = await ACTIVITY_ENDPOINT(
-                start_date=call["start_date"],
-                end_date=call["end_date"],
-                model=call["model"],
-                api_key=call["api_key"],
-                user_id=call["user_id"],
-                page=call["page"],
-                page_size=call["page_size"],
-                timezone=call["timezone"],
-                include_current_utc_day=call["include_current_utc_day"],
-                user_api_key_dict=auth,
-            )
-        except HTTPException as error:
-            return {
-                "raised": {
-                    "status_code": error.status_code,
-                    "detail": JSON.validate_python(error.detail),
-                }
+    internal_user_endpoints.get_daily_activity = page  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L886-L976
+    proxy_server.prisma_client = client
+    try:
+        _ = await ACTIVITY_ENDPOINT(
+            call["start_date"],
+            call["end_date"],
+            call["model"],
+            call["api_key"],
+            call["user_id"],
+            call["page"],
+            call["page_size"],
+            call["timezone"],
+            call["include_current_utc_day"],
+            auth,
+        )
+    except HTTPException as error:
+        return {
+            "raised": {
+                "status_code": error.status_code,
+                "detail": JSON.validate_python(error.detail),
             }
+        }
     result = page.result
     if result is None:
         raise RuntimeError("the scripted page never ran")

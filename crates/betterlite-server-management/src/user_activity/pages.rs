@@ -12,7 +12,7 @@ pub struct UserActivityPageRequest {
     pub start_date: String,
     pub end_date: String,
     pub model: Option<String>,
-    pub api_key: Option<String>,
+    pub api_key_hash: Option<String>,
     pub page: i64,
     pub page_size: i64,
     pub timezone_offset_minutes: Option<i64>,

@@ -5,7 +5,7 @@ pub mod query;
 
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -40,7 +40,7 @@ where
         start_date: start_date.clone(),
         end_date: end_date.clone(),
         model: query.model.clone(),
-        api_key: query.api_key.clone(),
+        api_key_hash: query.api_key_hash.clone(),
         page: query.page,
         page_size: query.page_size,
         timezone_offset_minutes: query.timezone,
@@ -59,19 +59,20 @@ where
             });
         }
         Err(PageFailure::Failed { message }) => {
-            log_failure(&message);
+            tracing::error!("/spend/daily/analytics: Exception occured - {message}");
             return Err(UserActivityError::Analytics { message });
         }
     };
-    match users.take_failure() {
+    let failure = users
+        .failure
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    match failure {
         Some(message) => {
-            log_failure(&message);
+            tracing::error!("/spend/daily/analytics: Exception occured - {message}");
             Err(UserActivityError::Analytics { message })
         }
         None => Ok(page),
     }
-}
-
-fn log_failure(message: &str) {
-    tracing::error!("/spend/daily/analytics: Exception occured - {message}");
 }

@@ -12,7 +12,7 @@ pub struct UserActivityQuery {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub model: Option<String>,
-    pub api_key: Option<String>,
+    pub api_key_hash: Option<String>,
     pub user_id: Option<String>,
     pub page: i64,
     pub page_size: i64,
@@ -39,7 +39,7 @@ impl UserActivityQuery {
             start_date: None,
             end_date: None,
             model: None,
-            api_key: None,
+            api_key_hash: None,
             user_id: None,
             page: PAGE,
             page_size: PAGE_SIZE,
@@ -58,7 +58,7 @@ pub fn decode(raw_query: Option<&str>) -> Result<UserActivityQuery, QueryIssues>
             "start_date" => query.start_date = Some(value),
             "end_date" => query.end_date = Some(value),
             "model" => query.model = Some(value),
-            "api_key" => query.api_key = Some(value),
+            "api_key" => query.api_key_hash = Some(value),
             "user_id" => query.user_id = Some(value),
             "page" => query.page = integer(&mut issues, "page", &value).unwrap_or(query.page),
             "page_size" => {
@@ -66,16 +66,37 @@ pub fn decode(raw_query: Option<&str>) -> Result<UserActivityQuery, QueryIssues>
                     integer(&mut issues, "page_size", &value).unwrap_or(query.page_size);
             }
             "timezone" => query.timezone = integer(&mut issues, "timezone", &value),
-            "include_current_utc_day" => {
-                query.include_current_utc_day =
-                    boolean(&mut issues, "include_current_utc_day", &value)
-                        .unwrap_or(query.include_current_utc_day);
-            }
+            "include_current_utc_day" => match boolean(&value) {
+                Some(flag) => query.include_current_utc_day = flag,
+                None => issues.push(issue(
+                    "bool_parsing",
+                    "include_current_utc_day",
+                    BOOL_MESSAGE,
+                )),
+            },
             _ => {}
         }
     }
-    bounded(&mut issues, "page", query.page);
-    bounded(&mut issues, "page_size", query.page_size);
+    if query.page < 1 {
+        issues.push(issue(
+            "greater_than_equal",
+            "page",
+            "Input should be greater than or equal to 1",
+        ));
+    }
+    if query.page_size < 1 {
+        issues.push(issue(
+            "greater_than_equal",
+            "page_size",
+            "Input should be greater than or equal to 1",
+        ));
+    } else if query.page_size > PAGE_SIZE_LIMIT {
+        issues.push(issue(
+            "less_than_equal",
+            "page_size",
+            "Input should be less than or equal to 1000",
+        ));
+    }
     if issues.is_empty() {
         Ok(query)
     } else {
@@ -93,30 +114,13 @@ fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: &str) -> Opt
     }
 }
 
-fn boolean(issues: &mut Vec<QueryIssue>, name: &'static str, value: &str) -> Option<bool> {
+fn boolean(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {
+        // ast-grep-ignore: no-python-habits - pydantic's bool_parsing spells out these literals; betterlite_env::flag drops t, f, y and n and reads an empty value as unset
         "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
+        // ast-grep-ignore: no-python-habits - the same bool_parsing list for true values
         "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
-        _ => {
-            issues.push(issue("bool_parsing", name, BOOL_MESSAGE));
-            None
-        }
-    }
-}
-
-fn bounded(issues: &mut Vec<QueryIssue>, name: &'static str, value: i64) {
-    if value < 1 {
-        issues.push(issue(
-            "greater_than_equal",
-            name,
-            "Input should be greater than or equal to 1",
-        ));
-    } else if name == "page_size" && value > PAGE_SIZE_LIMIT {
-        issues.push(issue(
-            "less_than_equal",
-            name,
-            "Input should be less than or equal to 1000",
-        ));
+        _ => None,
     }
 }
 

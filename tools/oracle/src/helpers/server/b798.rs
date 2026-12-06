@@ -132,8 +132,9 @@ async fn metadata_answer(call: &MetadataCall) -> HelperResult {
         .iter()
         .map(user_table)
         .collect::<Result<Vec<_>, _>>()?;
-    let resolver = UserMetadataResolver::new(Arc::new(FakeRows { users }));
-    let metadata = resolver.resolve(call.records.clone()).await;
+    let metadata = UserMetadataResolver::new(Arc::new(FakeRows { users }))
+        .resolve(call.records.clone())
+        .await;
     Ok(json!({"metadata": metadata}))
 }
 
@@ -186,7 +187,7 @@ async fn endpoint_answer(call: &EndpointCall) -> HelperResult {
         start_date: call.start_date.clone(),
         end_date: call.end_date.clone(),
         model: call.model.clone(),
-        api_key: call.api_key.clone(),
+        api_key_hash: call.api_key.clone(),
         user_id: call.user_id.clone(),
         page: call.page,
         page_size: call.page_size,
@@ -208,7 +209,7 @@ fn raised(error: &UserActivityError) -> Value {
     json!({
         "raised": {
             "status_code": error.status_code(),
-            "detail": {"error": error.detail()},
+            "detail": {"error": error.to_string()},
         }
     })
 }
@@ -232,7 +233,7 @@ impl Forwarded {
             start_date: request.start_date.clone(),
             end_date: request.end_date.clone(),
             model: request.model.clone(),
-            api_key: request.api_key.clone(),
+            api_key: request.api_key_hash.clone(),
             page: request.page,
             page_size: request.page_size,
             timezone_offset_minutes: request.timezone_offset_minutes,

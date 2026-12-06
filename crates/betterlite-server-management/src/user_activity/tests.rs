@@ -218,8 +218,9 @@ async fn unknown_user_empty() {
     assert!(metadata.is_empty());
     assert!(rows.requested().is_empty());
     let pages = FakePages {
+        failure: None,
         resolve_ids: Some(Vec::new()),
-        ..FakePages::default()
+        seen: Arc::new(Mutex::new(None)),
     };
     let auth = caller(None, Some(UserRole::ProxyAdmin));
     let page = run(&dated_query(Some("ghost")), &auth, &pages)
@@ -235,7 +236,7 @@ async fn service_account_denied() {
     let auth = caller(None, None);
     let error = run(&dated_query(None), &auth, &pages).await.unwrap_err();
     assert_eq!(error.status_code(), 403);
-    assert_eq!(error.detail(), SERVICE_ACCOUNT);
+    assert_eq!(error.to_string(), SERVICE_ACCOUNT);
     assert!(matches!(
         error,
         UserActivityError::Caller(ManagementGuardError::ServiceAccountAnalytics)
@@ -250,7 +251,7 @@ async fn cross_user_denied() {
         .await
         .unwrap_err();
     assert_eq!(error.status_code(), 403);
-    assert_eq!(error.detail(), REASON);
+    assert_eq!(error.to_string(), REASON);
     assert!(matches!(
         error,
         UserActivityError::Public {
@@ -269,7 +270,7 @@ async fn missing_database() {
         .unwrap_err();
     assert_eq!(error.status_code(), 500);
     assert_eq!(
-        error.detail(),
+        error.to_string(),
         CommonProxyErrors::DbNotConnectedError.as_str()
     );
 }
@@ -284,7 +285,7 @@ async fn missing_start_date() {
     };
     let error = run(&query, &auth, &pages).await.unwrap_err();
     assert_eq!(error.status_code(), 400);
-    assert_eq!(error.detail(), "Please provide start_date and end_date");
+    assert_eq!(error.to_string(), "Please provide start_date and end_date");
 }
 
 #[tokio::test]
@@ -297,7 +298,7 @@ async fn missing_end_date() {
     };
     let error = run(&query, &auth, &pages).await.unwrap_err();
     assert_eq!(error.status_code(), 400);
-    assert_eq!(error.detail(), "Please provide start_date and end_date");
+    assert_eq!(error.to_string(), "Please provide start_date and end_date");
 }
 
 #[test]
@@ -308,7 +309,7 @@ fn query_defaults() {
     assert_eq!(decoded.page_size, 50);
     assert!(!decoded.include_current_utc_day);
     assert_eq!(decoded.model, None);
-    assert_eq!(decoded.api_key, None);
+    assert_eq!(decoded.api_key_hash, None);
     assert_eq!(decoded.timezone, None);
 
     let filtered = query::decode(Some(
@@ -316,7 +317,7 @@ fn query_defaults() {
     ))
     .unwrap();
     assert_eq!(filtered.model.as_deref(), Some("gpt-4o"));
-    assert_eq!(filtered.api_key.as_deref(), Some("sk-one"));
+    assert_eq!(filtered.api_key_hash.as_deref(), Some("sk-one"));
     assert_eq!(filtered.user_id.as_deref(), Some("alice"));
     assert_eq!(filtered.timezone, Some(480));
     assert!(!filtered.include_current_utc_day);
@@ -357,11 +358,11 @@ async fn model_key_filters() {
     let auth = caller(None, Some(UserRole::ProxyAdmin));
     let mut query = dated_query(None);
     query.model = Some(String::from("gpt-4o"));
-    query.api_key = Some(String::from("sk-one"));
+    query.api_key_hash = Some(String::from("sk-one"));
     run(&query, &auth, &pages).await.unwrap();
     let request = pages.seen();
     assert_eq!(request.model.as_deref(), Some("gpt-4o"));
-    assert_eq!(request.api_key.as_deref(), Some("sk-one"));
+    assert_eq!(request.api_key_hash.as_deref(), Some("sk-one"));
 }
 
 #[tokio::test]
@@ -389,13 +390,14 @@ async fn http_error_preserved() {
                 error: String::from("start_date and end_date must be valid YYYY-MM-DD dates"),
             },
         })),
-        ..FakePages::default()
+        resolve_ids: None,
+        seen: Arc::new(Mutex::new(None)),
     };
     let auth = caller(None, Some(UserRole::ProxyAdmin));
     let error = run(&dated_query(None), &auth, &pages).await.unwrap_err();
     assert_eq!(error.status_code(), 400);
     assert_eq!(
-        error.detail(),
+        error.to_string(),
         "start_date and end_date must be valid YYYY-MM-DD dates"
     );
     assert!(matches!(
@@ -411,8 +413,9 @@ async fn http_error_preserved() {
 async fn analytics_failure_logged() {
     let (logs, _guard) = capture_error_logs();
     let pages = FakePages {
+        failure: None,
         resolve_ids: Some(vec![Some(String::from("alice"))]),
-        ..FakePages::default()
+        seen: Arc::new(Mutex::new(None)),
     };
     let auth = caller(None, Some(UserRole::ProxyAdmin));
     let store = PostgresStore { pool: None };
@@ -422,7 +425,7 @@ async fn analytics_failure_logged() {
     assert_eq!(error.status_code(), 500);
     assert!(
         error
-            .detail()
+            .to_string()
             .starts_with("Failed to fetch analytics: No DB Connected"),
         "{error}"
     );
@@ -510,7 +513,6 @@ async fn email_alias_nulls() {
         metadata["carol"]["user_alias"],
         Json::Text(String::from("Carol"))
     );
-    drop(resolver);
     close(fixture, pool).await;
 }
 
@@ -528,7 +530,6 @@ async fn missing_metadata_user() {
     assert_eq!(metadata.len(), 1);
     assert!(metadata.contains_key("alice"));
     assert!(!metadata.contains_key("ghost"));
-    drop(resolver);
     close(fixture, pool).await;
 }
 

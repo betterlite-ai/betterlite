@@ -15,7 +15,6 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::user_activity::error::UserActivityError;
 use betterlite_server_management::user_activity::get_user_daily_activity;
@@ -48,6 +47,7 @@ const PATH: &str = "/user/daily/activity";
 const FUNCTION: &str = "get_user_daily_activity";
 
 pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
+    // user_api_key_auth has no layer here: the handler rejects a caller that carries no AuthContext
     Router::new().route(PATH, get(user_activity))
 }
 
@@ -116,7 +116,11 @@ async fn wrapped(
         get_user_daily_activity(database.as_deref(), query, &source_key, pages)
             .await
             .map_err(|error| ManagementFailure {
-                exception: facts(&error),
+                exception: failure_facts(
+                    "HTTPException",
+                    error.to_string(),
+                    Some(error.status_code()),
+                ),
                 error,
             })
     })
@@ -146,16 +150,15 @@ impl UserActivityPages for SpendPages {
         let start_date = request.start_date.clone();
         let end_date = request.end_date.clone();
         let model = request.model.clone();
-        let api_key = request.api_key.clone();
+        let api_key = request.api_key_hash.clone();
         let page = request.page;
         let page_size = request.page_size;
         let timezone = request.timezone_offset_minutes;
         let current_day = request.include_current_utc_day;
         async move {
-            let client = store
-                .session()
-                .await
-                .map_err(|error| failed(error.to_string()))?;
+            let client = store.session().await.map_err(|error| PageFailure::Failed {
+                message: error.to_string(),
+            })?;
             let repository = daily_activity_repository(
                 PostgresDailyActivityDatabase {
                     writer: &client,
@@ -208,16 +211,10 @@ fn page_failure(error: PagesError) -> PageFailure {
         | PagesError::Date { .. }
         | PagesError::Overflow
         | PagesError::Task { .. }
-        | PagesError::TaskMissing) => failed(error.to_string()),
+        | PagesError::TaskMissing) => PageFailure::Failed {
+            message: error.to_string(),
+        },
     }
-}
-
-fn failed(message: String) -> PageFailure {
-    PageFailure::Failed { message }
-}
-
-fn facts(error: &UserActivityError) -> ExceptionFacts {
-    failure_facts("HTTPException", error.detail(), Some(error.status_code()))
 }
 
 fn render(error: UserActivityError) -> Response {
@@ -227,7 +224,7 @@ fn render(error: UserActivityError) -> Response {
         status,
         Json(ErrorBody {
             detail: ErrorText {
-                error: error.detail(),
+                error: error.to_string(),
             },
         }),
     )

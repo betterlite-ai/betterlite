@@ -58,7 +58,7 @@ impl UserRows for PostgresUserRows {
 #[derive(Clone)]
 pub struct UserMetadataResolver {
     rows: Arc<dyn UserRows>,
-    failure: Arc<Mutex<Option<String>>>,
+    pub(crate) failure: Arc<Mutex<Option<String>>>,
 }
 
 impl UserMetadataResolver {
@@ -90,12 +90,6 @@ impl UserMetadataResolver {
             }
         })
     }
-
-    #[must_use]
-    pub fn take_failure(&self) -> Option<String> {
-        let mut slot = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.take()
-    }
 }
 
 fn distinct_page_users(user_ids: Vec<Option<String>>) -> Vec<String> {
@@ -113,13 +107,15 @@ fn user_metadata(users: Vec<LiteLLMUserTable>) -> UserMetadata {
     let mut metadata = UserMetadata::new();
     for user in users {
         let mut fields = IndexMap::new();
-        fields.insert("user_email".to_owned(), text(user.user_email));
-        fields.insert("user_alias".to_owned(), text(user.user_alias));
+        fields.insert(
+            "user_email".to_owned(),
+            user.user_email.map_or(Json::Null, Json::Text),
+        );
+        fields.insert(
+            "user_alias".to_owned(),
+            user.user_alias.map_or(Json::Null, Json::Text),
+        );
         metadata.insert(user.user_id, fields);
     }
     metadata
-}
-
-fn text(value: Option<String>) -> Json {
-    value.map_or(Json::Null, Json::Text)
 }
