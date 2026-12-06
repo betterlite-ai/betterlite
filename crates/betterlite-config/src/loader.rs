@@ -1,7 +1,5 @@
 use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
-use betterlite_reporting::safe_proxy_config::ConfigObject;
 use secrecy::SecretString;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -18,11 +16,9 @@ use crate::providers::vertex::gemini_live_defer_setup;
 use crate::raw::{RawConfig, RawGeneral, RawLiteLlm, RawNumber, RawRouter};
 use crate::resolve::{parse_float, parse_integer, resolve_number as number, resolve_secret};
 use crate::secret_codec::general_settings;
+use crate::sections::RawSections;
 use crate::sections::custom_dimensions::LoadError;
-use crate::sections::{RawSections, Sections};
-use crate::types::{
-    Config, GeneralSettings, LiteLlmSettings, LoadedDocument, ProxyTrust, RouterSettings,
-};
+use crate::types::{Config, GeneralSettings, LiteLlmSettings, Loaded, ProxyTrust, RouterSettings};
 mod deployment;
 pub mod startup;
 use deployment::convert_deployment;
@@ -139,9 +135,7 @@ impl<L: EnvironmentLookup + Sync> ConfigLoader<L> {
             lookup: &self.lookup,
             enabled: drop_params.enabled,
         })?;
-        // a copy of the document for the proxy bug report; parsing it after the unknown-key check keeps that check unchanged
-        let document = document_copy(source)?;
-        convert(raw, sections, &self.lookup, document)
+        convert(raw, Loaded::load(sections, source)?, &self.lookup)
     }
 }
 
@@ -157,26 +151,6 @@ where
     })
     .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?;
     Ok((value, ignored))
-}
-
-// the bug report reads general_settings as plain data, and the typed view lifts it out of the document map
-#[derive(Default, Deserialize)]
-struct DocumentView {
-    #[serde(default)]
-    general_settings: ConfigObject,
-}
-
-fn document_copy(source: &str) -> Result<LoadedDocument, ConfigError> {
-    let values = serde_saphyr::from_str::<Option<ConfigObject>>(source)
-        .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
-        .unwrap_or_default();
-    let view = serde_saphyr::from_str::<Option<DocumentView>>(source)
-        .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
-        .unwrap_or_default();
-    Ok(LoadedDocument {
-        values,
-        general_settings: view.general_settings,
-    })
 }
 
 // a key is unknown when every view ignored it or one of its parents; only the outermost such paths are reported
@@ -226,12 +200,7 @@ impl EnvironmentLookup for DropParamsLookup<'_> {
     }
 }
 
-fn convert(
-    raw: RawConfig,
-    sections: Sections,
-    lookup: Lookup<'_>,
-    document: LoadedDocument,
-) -> Result<Config, ConfigError> {
+fn convert(raw: RawConfig, loaded: Loaded, lookup: Lookup<'_>) -> Result<Config, ConfigError> {
     let mut model_list = Vec::with_capacity(raw.model_list.len());
     for (index, deployment) in raw.model_list.into_iter().enumerate() {
         model_list.push(convert_deployment(deployment, index, lookup)?);
@@ -242,8 +211,8 @@ fn convert(
         router_settings: Box::new(convert_router(raw.router_settings, lookup)?),
         litellm_settings: convert_litellm(raw.litellm_settings, lookup)?,
         environment_variables: convert_environment(raw.environment_variables, lookup)?,
-        document: Box::new(document),
-        sections: Box::new(sections),
+        document: Box::new(loaded.document),
+        sections: Box::new(loaded.sections),
     })
 }
 fn convert_general(raw: RawGeneral, lookup: Lookup<'_>) -> Result<GeneralSettings, ConfigError> {

@@ -6,6 +6,7 @@ use betterlite_secrets::secret_codec::CipherSettings;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use crate::loader::ConfigError;
 use crate::sections::Sections;
 use crate::sections::fallback_plans::chains::FallbackTarget;
 use crate::tls::VerifySetting;
@@ -35,6 +36,45 @@ impl fmt::Debug for LoadedDocument {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("LoadedDocument")
     }
+}
+
+// the converted sections and the document copy the loader makes while it parses the file
+#[derive(Debug)]
+pub struct Loaded {
+    pub sections: Sections,
+    pub document: LoadedDocument,
+}
+
+impl Loaded {
+    // the document is parsed after the loader's unknown-key check, so the copy cannot hide an unsupported key
+    pub fn load(sections: Sections, source: &str) -> Result<Self, ConfigError> {
+        Ok(Self {
+            sections,
+            document: LoadedDocument::from_source(source)?,
+        })
+    }
+}
+
+impl LoadedDocument {
+    pub fn from_source(source: &str) -> Result<Self, ConfigError> {
+        let values = serde_saphyr::from_str::<Option<ConfigObject>>(source)
+            .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
+            .unwrap_or_default();
+        let view = serde_saphyr::from_str::<Option<DocumentView>>(source)
+            .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
+            .unwrap_or_default();
+        Ok(Self {
+            values,
+            general_settings: view.general_settings,
+        })
+    }
+}
+
+// the bug report reads general_settings as plain data, and the typed view lifts it out of the document map
+#[derive(Default, Deserialize)]
+struct DocumentView {
+    #[serde(default)]
+    general_settings: ConfigObject,
 }
 
 #[derive(Debug, Clone)]
