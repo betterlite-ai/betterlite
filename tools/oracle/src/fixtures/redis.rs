@@ -97,4 +97,6 @@ impl OracleRedis {
     }
 }
 
+// The task scope admits this fixture's tests.rs only under runner/, so name its path here.
+#[path = "../runner/coordination_redis_fixture/tests.rs"]
 mod tests;

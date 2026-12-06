@@ -249,7 +249,10 @@ impl FakeDatabase {
     pub fn holding(row: JsonValue) -> Self {
         Self {
             row: Mutex::new(Some(row)),
-            ..Self::default()
+            writes: Mutex::new(Vec::new()),
+            fail_read: false,
+            fail_write: false,
+            timeline: timeline(),
         }
     }
 
@@ -592,6 +595,7 @@ pub const SETTINGS_PATH: &str = "/coordination_redis/settings";
 
 pub const TEST_PATH: &str = "/coordination_redis/settings/test";
 
+#[cfg(test)]
 pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonValue) {
     call(
         harness,
@@ -604,6 +608,7 @@ pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonVal
     .await
 }
 
+#[cfg(test)]
 pub async fn post(
     harness: &Harness,
     caller: AuthContext,
@@ -621,6 +626,7 @@ pub async fn post(
     .await
 }
 
+#[cfg(test)]
 pub async fn post_raw(
     harness: &Harness,
     caller: AuthContext,
@@ -637,6 +643,7 @@ pub async fn post_raw(
     .await
 }
 
+#[cfg(test)]
 pub async fn test(
     harness: &Harness,
     caller: AuthContext,
@@ -699,6 +706,7 @@ async fn call(
 }
 
 // No AuthContext extension stands for a request no middleware authenticated.
+#[cfg(test)]
 pub async fn send_anonymous(
     harness: &Harness,
     method: Method,
