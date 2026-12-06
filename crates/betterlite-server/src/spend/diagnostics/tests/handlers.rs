@@ -5,6 +5,7 @@ use chrono::{DateTime, Days, TimeZone as _, Utc};
 use rstest::rstest;
 
 use crate::cache_activity_routes::error::DATABASE_MISSING_ERROR;
+use crate::spend::diagnostics::MAX_REQUEST_BYTES;
 use crate::spend::diagnostics::rows::{
     DeploymentExceptionChart, DeploymentExceptionRow, ExceptionChart,
 };
@@ -440,6 +441,22 @@ async fn a_body_over_two_kilobytes_is_read_the_same() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_body_over_one_mebibyte_is_rejected_before_decoding() {
+    let store = Arc::new(fake_store());
+    let body = format!("{{}}{}", " ".repeat(MAX_REQUEST_BYTES));
+    let reply = call(
+        Method::POST,
+        END_USERS_SPEND_PATH,
+        &body,
+        Some(&master_key()),
+        state(Some(&store), None, fixed_now()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(store.calls().is_empty());
 }
 
 #[tokio::test]

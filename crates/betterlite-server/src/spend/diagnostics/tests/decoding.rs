@@ -65,10 +65,12 @@ fn the_end_user_body_equality_reads_the_key_and_the_times() {
         br#"{"api_key":"first","startTime":1704164645,"endTime":1704164646}"#,
     )
     .unwrap();
+    let no_key = decode_end_users_body(br#"{"startTime":1704164645}"#).unwrap();
     assert_eq!(base, same);
     assert_ne!(base, key);
     assert_ne!(base, start);
     assert_ne!(base, end);
+    assert_ne!(base, no_key);
 }
 
 #[test]
