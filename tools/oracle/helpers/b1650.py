@@ -2,14 +2,16 @@ import copy
 import json
 import sys
 import types
-from typing import Final, NotRequired, TypedDict
+from collections.abc import Awaitable, Callable
+from typing import Final, NotRequired, TypeAlias, TypedDict, TypeVar, overload
 
 import litellm
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.management_endpoints import cost_tracking_settings
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
+from typing_extensions import override
 
 litellm.suppress_debug_info = True
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
@@ -58,6 +60,9 @@ class Answer(TypedDict):
 JSON: Final = TypeAdapter(JsonValue)
 OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 ISSUES: Final = TypeAdapter(list[Issue])
+AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
+AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
+_Default = TypeVar("_Default")
 
 
 class Config:
@@ -83,8 +88,13 @@ class Config:
         self.saved.append(copy.deepcopy(new_config))
 
 
+# the database connection the routes only test for presence, since every config read is faked
+class Database:
+    pass
+
+
 class ProxyServer(types.ModuleType):
-    prisma_client: object | None
+    prisma_client: Database | None
     proxy_config: Config
     store_model_in_db: bool
     master_key: str | None
@@ -101,15 +111,41 @@ PROXY: Final = ProxyServer(PROXY_MODULE)
 sys.modules[PROXY_MODULE] = PROXY
 
 
-def authorized_caller() -> UserAPIKeyAuth:
-    return UserAPIKeyAuth()
+# the lookup FastAPI makes for the key check, answered for every callback the routes declare
+class Overrides(dict[AuthCheck, AuthAnswer]):
+    def __init__(self, answer: AuthAnswer) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def __bool__(self) -> bool:
+        return True
+
+    @overload
+    def get(self, key: AuthCheck, default: None = None, /) -> AuthAnswer | None: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: AuthAnswer, /) -> AuthAnswer: ...
+
+    @overload
+    def get(self, key: AuthCheck, default: _Default, /) -> AuthAnswer | _Default: ...
+
+    @override
+    def get(self, key: AuthCheck, default: _Default | None = None, /) -> AuthAnswer | _Default:
+        del key, default
+        return self.answer
 
 
-def app() -> FastAPI:
-    application = FastAPI()
-    application.dependency_overrides[cost_tracking_settings.user_api_key_auth] = authorized_caller
-    application.include_router(cost_tracking_settings.router)
-    return application
+# the cost settings routes with a signed-in master caller in place of the key check
+class App(FastAPI):
+    dependency_overrides: dict[AuthCheck, AuthAnswer]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dependency_overrides = Overrides(self.answer)
+        self.include_router(cost_tracking_settings.router)
+
+    def answer(self) -> UserAPIKeyAuth:
+        return UserAPIKeyAuth()
 
 
 def install(call: Call) -> None:
@@ -119,7 +155,7 @@ def install(call: Call) -> None:
         call.get("reload_failure"),
         call.get("save_failure"),
     )
-    PROXY.prisma_client = object() if call["database_connected"] else None
+    PROXY.prisma_client = Database() if call["database_connected"] else None
     PROXY.store_model_in_db = call["store_model_in_db"]
     litellm.cost_discount_config = {}
     litellm.cost_margin_config = {}
@@ -160,17 +196,18 @@ def runtime_value(key: str) -> JsonValue:
 
 
 def project(body: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    detail = body.get("detail")
-    if not isinstance(detail, list):
+    try:
+        issues = ISSUES.validate_python(body.get("detail"))
+    except ValidationError:
         return body
-    body["detail"] = JSON.validate_python(ISSUES.validate_python(detail))
+    body["detail"] = JSON.validate_python(issues)
     return body
 
 
 def answer_for(call: Call) -> Answer:
     install(call)
     key = setting_key(call["path"])
-    response = TestClient(app(), raise_server_exceptions=False).request(
+    response = TestClient(App(), raise_server_exceptions=False).request(
         call["method"],
         call["path"],
         content=request_payload(call),
