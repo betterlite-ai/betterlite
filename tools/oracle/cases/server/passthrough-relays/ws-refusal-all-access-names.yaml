@@ -1,0 +1,13 @@
+kind: helper
+name: passthrough-relays-ws-refusal-all-access-names
+call:
+  b3628:
+    function: ws_refusal
+    value: true
+    allowlists:
+      - - all-proxy-models
+        - all-team-models
+        - "*"
+env: {}
+compare:
+  ignore: []
