@@ -409,7 +409,7 @@ async fn route_serves_a_langfuse_method(#[case] method: Method, #[case] expected
 async fn route_answers_method_not_allowed_for_another_method() {
     let harness = Harness::default();
     let authorization = basic("pk-lf:sk-lf");
-    let (status, _, _) = call(
+    let (status, _, body) = call(
         harness.router(),
         request(
             Method::OPTIONS,
@@ -419,6 +419,7 @@ async fn route_answers_method_not_allowed_for_another_method() {
     )
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(body.is_empty());
     assert!(harness.relay.relay_calls().is_empty());
 }
 
