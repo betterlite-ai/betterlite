@@ -303,8 +303,10 @@ pub struct FakeInvalidation {
 impl GeneralSettingsInvalidation for FakeInvalidation {
     async fn invalidate(&self) -> Result<(), SettingsFailure> {
         record(&self.timeline, "invalidate");
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        *calls = calls.saturating_add(1);
+        {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            *calls = calls.saturating_add(1);
+        }
         if self.fail {
             return Err(SettingsFailure::Database(
                 "the invalidation failed".to_owned(),
@@ -376,11 +378,13 @@ impl DisposableRedis for FakeRedis {
     }
 
     async fn disconnect(&self) -> Result<(), ProbeFailure> {
-        let mut count = self
-            .disconnects
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *count = count.saturating_add(1);
+        {
+            let mut count = self
+                .disconnects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *count = count.saturating_add(1);
+        }
         Ok(())
     }
 }
@@ -434,15 +438,19 @@ pub struct Harness {
     pub timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
+// A bool in the harness parts; the newtype keeps struct_excessive_bools off the four switches
+#[derive(Debug, Clone, Copy)]
+pub struct HarnessSwitch(pub bool);
+
 pub struct HarnessParts {
     pub settings: FakeSettings,
     pub database: Option<FakeDatabase>,
-    pub invalidation_fails: bool,
+    pub invalidation_fails: HarnessSwitch,
     pub probe: ProbePlan,
-    pub audit_enabled: bool,
+    pub audit_enabled: HarnessSwitch,
     pub audit_admission: AuditAdmission,
-    pub store_model_in_db: bool,
-    pub cache_is_redis: bool,
+    pub store_model_in_db: HarnessSwitch,
+    pub cache_is_redis: HarnessSwitch,
     pub environment: BTreeMap<String, String>,
     pub general_settings_yaml: BTreeMap<String, JsonValue>,
 }
@@ -452,12 +460,12 @@ impl Default for HarnessParts {
         Self {
             settings: FakeSettings::default(),
             database: Some(FakeDatabase::default()),
-            invalidation_fails: false,
+            invalidation_fails: HarnessSwitch(false),
             probe: ProbePlan::Healthy,
-            audit_enabled: true,
+            audit_enabled: HarnessSwitch(true),
             audit_admission: AuditAdmission::Accepted,
-            store_model_in_db: true,
-            cache_is_redis: false,
+            store_model_in_db: HarnessSwitch(true),
+            cache_is_redis: HarnessSwitch(false),
             environment: BTreeMap::new(),
             general_settings_yaml: BTreeMap::new(),
         }
@@ -472,7 +480,7 @@ impl Harness {
             Arc::new(database)
         });
         let invalidation = Arc::new(FakeInvalidation {
-            fail: parts.invalidation_fails,
+            fail: parts.invalidation_fails.0,
             calls: Mutex::new(0),
             timeline: Arc::clone(&timeline),
         });
@@ -483,13 +491,13 @@ impl Harness {
             disconnects: Arc::new(Mutex::new(0)),
         });
         let audit = Arc::new(RecordingAudit {
-            enabled: parts.audit_enabled,
+            enabled: parts.audit_enabled.0,
             admission: parts.audit_admission,
             entries: Mutex::new(Vec::new()),
             timeline: Arc::clone(&timeline),
         });
         let mut config =
-            ProxyConfigState::new(PathBuf::from("/config.yaml"), parts.store_model_in_db);
+            ProxyConfigState::new(PathBuf::from("/config.yaml"), parts.store_model_in_db.0);
         config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
@@ -501,7 +509,7 @@ impl Harness {
             probe,
             audit,
             config,
-            cache_is_redis: parts.cache_is_redis,
+            cache_is_redis: parts.cache_is_redis.0,
             environment: Arc::new(parts.environment),
             timeline,
         }
@@ -608,11 +616,7 @@ pub const TEST_PATH: &str = "/coordination_redis/settings/test";
 pub async fn get(harness: &Harness, caller: AuthContext) -> (StatusCode, JsonValue) {
     call(
         harness,
-        Method::GET,
-        SETTINGS_PATH,
-        Some(caller),
-        Vec::new(),
-        &[],
+        request(Method::GET, SETTINGS_PATH, Some(caller), Vec::new(), &[]),
     )
     .await
 }
@@ -626,11 +630,13 @@ pub async fn post(
 ) -> (StatusCode, JsonValue) {
     call(
         harness,
-        Method::POST,
-        SETTINGS_PATH,
-        Some(caller),
-        body_bytes(body),
-        headers,
+        request(
+            Method::POST,
+            SETTINGS_PATH,
+            Some(caller),
+            body_bytes(body),
+            headers,
+        ),
     )
     .await
 }
@@ -643,11 +649,7 @@ pub async fn post_raw(
 ) -> (StatusCode, JsonValue) {
     call(
         harness,
-        Method::POST,
-        SETTINGS_PATH,
-        Some(caller),
-        body,
-        &[],
+        request(Method::POST, SETTINGS_PATH, Some(caller), body, &[]),
     )
     .await
 }
@@ -660,11 +662,7 @@ pub async fn test(
 ) -> (StatusCode, JsonValue) {
     call(
         harness,
-        Method::POST,
-        TEST_PATH,
-        Some(caller),
-        body_bytes(body),
-        &[],
+        request(Method::POST, TEST_PATH, Some(caller), body_bytes(body), &[]),
     )
     .await
 }
@@ -701,15 +699,7 @@ pub async fn answer(response: axum::response::Response) -> (StatusCode, JsonValu
     (status, body)
 }
 
-async fn call(
-    harness: &Harness,
-    method: Method,
-    path: &str,
-    caller: Option<AuthContext>,
-    body: Vec<u8>,
-    headers: &[(&str, &str)],
-) -> (StatusCode, JsonValue) {
-    let prepared = request(method, path, caller, body, headers);
+async fn call(harness: &Harness, prepared: Request<Body>) -> (StatusCode, JsonValue) {
     let response = router(harness.state()).oneshot(prepared).await.unwrap();
     answer(response).await
 }
@@ -722,7 +712,7 @@ pub async fn send_anonymous(
     path: &str,
     body: Option<&JsonValue>,
 ) -> (StatusCode, JsonValue) {
-    call(harness, method, path, None, body_bytes(body), &[]).await
+    call(harness, request(method, path, None, body_bytes(body), &[])).await
 }
 
 pub fn save_body(settings: JsonValue) -> JsonValue {

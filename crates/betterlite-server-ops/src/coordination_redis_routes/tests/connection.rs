@@ -5,7 +5,9 @@ use betterlite_config::sections::settings::JsonValue;
 use secrecy::ExposeSecret as _;
 use serde_json::json;
 
-use super::support::{Harness, HarnessParts, ProbePlan, REDACTED, admin, events, save_body, test};
+use super::support::{
+    Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin, events, save_body, test,
+};
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
 fn settings() -> JsonValue {
@@ -38,7 +40,7 @@ async fn a_healthy_connection_is_a_200_with_a_null_error() {
 async fn the_connection_test_needs_no_database_and_no_storage_enabled() {
     let mut parts = healthy_parts();
     parts.database = None;
-    parts.store_model_in_db = false;
+    parts.store_model_in_db = HarnessSwitch(false);
     let harness = Harness::start(parts);
     let (status, body) = test(
         &harness,

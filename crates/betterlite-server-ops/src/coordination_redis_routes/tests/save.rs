@@ -7,8 +7,8 @@ use betterlite_server_base::audit_events::enums::AuditAction;
 use serde_json::json;
 
 use super::support::{
-    FakeDatabase, Harness, HarnessParts, REDACTED, admin, audit_entry, events, post, save_body,
-    timeline,
+    FakeDatabase, Harness, HarnessParts, HarnessSwitch, REDACTED, admin, audit_entry, events, post,
+    save_body, timeline,
 };
 use crate::coordination_redis_routes::audit::AuditAdmission;
 use crate::coordination_redis_routes::settings::SettingsFailure;
@@ -40,7 +40,7 @@ async fn a_save_without_a_database_is_a_500_and_reads_no_settings() {
 #[tokio::test]
 async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
     let mut parts = HarnessParts::default();
-    parts.store_model_in_db = false;
+    parts.store_model_in_db = HarnessSwitch(false);
     parts.settings.current = Err(SettingsFailure::Database("settings were read".to_owned()));
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
@@ -52,7 +52,7 @@ async fn a_save_without_store_model_in_db_is_a_500_and_reads_no_settings() {
 async fn the_database_guard_runs_before_the_storage_guard() {
     let mut parts = HarnessParts::default();
     parts.database = None;
-    parts.store_model_in_db = false;
+    parts.store_model_in_db = HarnessSwitch(false);
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -189,7 +189,7 @@ async fn a_failed_write_returns_500_and_submits_no_audit() {
 #[tokio::test]
 async fn a_failed_invalidation_returns_500_and_submits_no_audit() {
     let mut parts = HarnessParts::default();
-    parts.invalidation_fails = true;
+    parts.invalidation_fails = HarnessSwitch(true);
     let harness = Harness::start(parts);
     let (status, body) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

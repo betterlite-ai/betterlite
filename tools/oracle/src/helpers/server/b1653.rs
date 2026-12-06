@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use self::fixtures::harness::{World, context};
+use self::fixtures::harness::{CaseDatabase, World, context};
 use self::fixtures::records::audit_row;
 
 const SETTINGS_PATH: &str = "/coordination_redis/settings";
@@ -115,13 +115,18 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         .await
         .or_value_error()?;
     let body = serde_json::from_slice::<Value>(&bytes).or_value_error()?;
-    let stored = match world.database.as_ref() {
-        Some(database) => database.last_write(),
-        None => Value::Null,
+    let stored = world
+        .database
+        .as_deref()
+        .map_or(Value::Null, CaseDatabase::last_write);
+    let rows: Vec<Value> = {
+        let records = world
+            .audit
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        records.iter().map(audit_row).collect()
     };
-    let audit = world.audit.records.lock();
-    let records = audit.unwrap_or_else(PoisonError::into_inner);
-    let rows: Vec<Value> = records.iter().map(audit_row).collect();
     Ok(json!({
         "status": status.as_u16(),
         "body": body,

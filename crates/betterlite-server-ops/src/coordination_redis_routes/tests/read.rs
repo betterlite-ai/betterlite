@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use serde_json::json;
 
-use super::support::{Harness, HarnessParts, REDACTED, admin, get};
+use super::support::{Harness, HarnessParts, HarnessSwitch, REDACTED, admin, get};
 use crate::coordination_redis_routes::settings::SettingsFailure;
 
 fn with_current(value: JsonValue) -> HarnessParts {
@@ -63,7 +63,7 @@ async fn the_field_catalog_carries_the_masked_value_for_every_setting() {
 #[tokio::test]
 async fn the_source_falls_back_to_a_redis_cache_backend() {
     let mut parts = HarnessParts::default();
-    parts.cache_is_redis = true;
+    parts.cache_is_redis = HarnessSwitch(true);
     let harness = Harness::start(parts);
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);

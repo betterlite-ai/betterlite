@@ -41,16 +41,7 @@ impl World {
     pub(crate) fn build(call: &Call) -> Self {
         let db = call.db.unwrap_or(true);
         let persisted = if db { call.persisted_row.clone() } else { None };
-        let current = persisted
-            .as_ref()
-            .and_then(|row| row.get("coordination_redis"))
-            .filter(|block| block.is_object())
-            .or_else(|| {
-                call.file_general_settings
-                    .get("coordination_redis")
-                    .filter(|block| block.is_object())
-            })
-            .cloned();
+        let current = Self::coordination_block(call, persisted.as_ref());
         let mut config = ProxyConfigState::new(
             PathBuf::from("/config.yaml"),
             call.store_model_in_db.unwrap_or(true),
@@ -82,15 +73,26 @@ impl World {
         }
     }
 
+    fn coordination_block(call: &Call, persisted: Option<&Value>) -> Option<Value> {
+        persisted
+            .and_then(|row| row.get("coordination_redis"))
+            .filter(|block| block.is_object())
+            .or_else(|| {
+                call.file_general_settings
+                    .get("coordination_redis")
+                    .filter(|block| block.is_object())
+            })
+            .cloned()
+    }
+
     pub(crate) fn state(&self) -> CoordinationRedisRoutesState {
         let settings: Arc<dyn CoordinationSettings> = Arc::<CaseSettings>::clone(&self.settings);
-        let database = match &self.database {
-            Some(database) => {
-                let rows: Arc<dyn GeneralSettingsRows> = Arc::<CaseDatabase>::clone(database);
-                Some(rows)
-            }
-            None => None,
-        };
+        let database = self
+            .database
+            .as_ref()
+            .map(|database| -> Arc<dyn GeneralSettingsRows> {
+                Arc::<CaseDatabase>::clone(database)
+            });
         let invalidation: Arc<dyn GeneralSettingsInvalidation> =
             Arc::<CountInvalidation>::clone(&self.invalidation);
         let probe: Arc<dyn DisposableRedisFactory> = Arc::<CaseProbe>::clone(&self.probe);
@@ -142,7 +144,7 @@ pub(crate) struct CaseDatabase {
 }
 
 impl CaseDatabase {
-    pub(crate) fn new(row: Option<Value>) -> Self {
+    pub(crate) const fn new(row: Option<Value>) -> Self {
         Self {
             row: Mutex::new(row),
             writes: Mutex::new(Vec::new()),
@@ -151,10 +153,7 @@ impl CaseDatabase {
 
     pub(crate) fn last_write(&self) -> Value {
         let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        match writes.last() {
-            Some(row) => row.clone(),
-            None => Value::Null,
-        }
+        writes.last().cloned().unwrap_or(Value::Null)
     }
 }
 

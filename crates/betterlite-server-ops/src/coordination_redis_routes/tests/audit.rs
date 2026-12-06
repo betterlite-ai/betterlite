@@ -7,7 +7,8 @@ use secrecy::ExposeSecret as _;
 use serde_json::json;
 
 use super::support::{
-    Harness, HarnessParts, REDACTED, admin, audit_entry, keyed_principal, post, save_body,
+    Harness, HarnessParts, HarnessSwitch, REDACTED, admin, audit_entry, keyed_principal, post,
+    save_body,
 };
 use crate::coordination_redis_routes::audit::{
     COORDINATION_REDIS_OBJECT_ID, CoordinationRedisAuditEntry, pending_record,
@@ -139,7 +140,7 @@ async fn the_audit_text_masks_every_before_and_after_value() {
 #[tokio::test]
 async fn a_save_without_audit_logging_still_saves_but_submits_nothing() {
     let mut parts = HarnessParts::default();
-    parts.audit_enabled = false;
+    parts.audit_enabled = HarnessSwitch(false);
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
     assert_eq!(status, StatusCode::OK);
