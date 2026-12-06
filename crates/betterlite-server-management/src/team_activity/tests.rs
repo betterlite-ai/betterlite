@@ -15,6 +15,7 @@ use crate::team_activity::date_range::{
     SpendByUserQuery, aggregated_date_range_error, validate_spend_by_user,
 };
 use crate::team_activity::error::TeamActivityError;
+use crate::team_activity::reads::find_teams;
 use crate::team_activity::scope::{
     ApiKeyFilter, TeamDailyActivityScope, TeamScopeRequest, resolve_team_daily_activity_scope,
     team_alias_metadata,
@@ -351,6 +352,43 @@ async fn empty_or_missing_team_rows() {
             .get("team_alias"),
         Some(&Json::Null)
     );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn empty_team_filter_reads_every_team() {
+    let seed = [
+        team_insert("team-red", "Red", &[]),
+        team_insert("team-blue", "Blue", &[]),
+    ]
+    .concat();
+    let fixture = database(&seed).await;
+    let empty: Vec<String> = Vec::new();
+
+    let teams = find_teams(Some(fixture.client()), Some(empty.as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(teams.len(), 2);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn no_teams_keeps_the_unrestricted_key_list() {
+    let seed = [
+        user_insert("nora", &[]),
+        team_insert("team-red", "Red", &[]),
+        team_insert("team-blue", "Blue", &[]),
+    ]
+    .concat();
+    let fixture = database(&seed).await;
+    let users = lookup(&fixture.store);
+    let caller = member_caller("nora");
+
+    let scope = scope_of(&fixture, &users, &caller, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(scope.team_ids, Some(Vec::new()));
+    assert_eq!(scope.api_key_filter, None);
     fixture.close().await;
 }
 
