@@ -68,29 +68,26 @@ pub fn uploads_directory() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(UPLOADS_DIRECTORY))
 }
 
-// Fuzz entry point: "j" a theme body, "m" a multipart logo body, other bytes a content-type line then the body
+// Fuzz entry point: "j" a theme body, "m" a multipart logo body, other bytes a content-type line then the body; true when the selected decoder accepted it
 #[cfg(any(test, feature = "testing"))]
-pub fn fuzz_ui_theme_input(input: &[u8]) {
+#[must_use]
+pub fn fuzz_ui_theme_input(input: &[u8]) -> bool {
     let Some((mode, rest)) = input.split_first() else {
-        return;
+        return false;
     };
     match *mode {
-        b'j' => {
-            let _decoded = model::decode_ui_theme_request(rest);
-        }
-        b'm' => {
-            let _decoded = logo::decode_logo_upload(Some("multipart/form-data; boundary=b"), rest);
-        }
+        b'j' => model::decode_ui_theme_request(rest).is_ok(),
+        b'm' => logo::decode_logo_upload(Some("multipart/form-data; boundary=b"), rest).is_ok(),
         _ => {
             let Some(position) = rest.iter().position(|byte| *byte == b'\n') else {
-                return;
+                return false;
             };
             let (content_type, remainder) = rest.split_at(position);
             let body = remainder.get(1..).unwrap_or_default();
             let Ok(content_type_text) = str::from_utf8(content_type) else {
-                return;
+                return false;
             };
-            let _decoded = logo::decode_logo_upload(Some(content_type_text), body);
+            logo::decode_logo_upload(Some(content_type_text), body).is_ok()
         }
     }
 }

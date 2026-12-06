@@ -133,7 +133,8 @@ fn boundary_position(
     kind: BoundaryKind,
 ) -> Result<usize, ThemeError> {
     let mut search = from;
-    loop {
+    // each rejected marker moves the search forward, so the body length bounds the loop
+    for _ in 0..=body.len() {
         let position = find(body, needle, search).ok_or(ThemeError::Multipart)?;
         let after = position.saturating_add(needle.len());
         let rest = body.get(after..).ok_or(ThemeError::Multipart)?;
@@ -155,6 +156,7 @@ fn boundary_position(
             }
         }
     }
+    Err(ThemeError::Multipart)
 }
 
 fn boundary_parameter(content_type: &str) -> Option<&str> {

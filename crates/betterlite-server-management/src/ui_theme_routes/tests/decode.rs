@@ -105,6 +105,11 @@ fn reports_invalid_ipv6_brackets(#[case] value: &str) {
     assert_eq!(error, UrlSyntaxError, "{value}");
 }
 
+#[test]
+fn does_not_treat_a_scheme_that_starts_with_a_digit_as_a_scheme() {
+    assert!(!is_public_http_url("1http://[broken").unwrap());
+}
+
 #[rstest]
 #[case::null(None)]
 #[case::empty(Some(""))]
@@ -220,6 +225,22 @@ fn picks_the_file_part_among_others() {
 }
 
 #[test]
+fn keeps_the_first_name_parameter_of_a_file_part() {
+    let body = b"--testboundary\r\nContent-Disposition: form-data; name=\"file\"; name=\"other\"\r\n\r\nbytes\r\n--testboundary--\r\n";
+    let upload =
+        decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), body).unwrap();
+    assert_eq!(upload.content, b"bytes");
+}
+
+#[test]
+fn keeps_the_first_filename_parameter_of_a_file_part() {
+    let body = b"--testboundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"; filename=\"b.png\"\r\n\r\nbytes\r\n--testboundary--\r\n";
+    let upload =
+        decode_logo_upload(Some("multipart/form-data; boundary=testboundary"), body).unwrap();
+    assert_eq!(upload.filename, Some("a.png"));
+}
+
+#[test]
 fn accepts_quoted_and_unquoted_boundaries() {
     let body = multipart(Some("logo.png"), b"bytes");
     let quoted = decode_logo_upload(
@@ -247,9 +268,23 @@ fn rejects_missing_or_invalid_boundaries(#[case] content_type: Option<&str>) {
 
 #[test]
 fn rejects_a_boundary_over_the_limit() {
-    let body = multipart(Some("logo.png"), b"bytes");
-    let long_boundary = format!("multipart/form-data; boundary={}", "x".repeat(71));
-    let error = decode_logo_upload(Some(long_boundary.as_str()), &body).unwrap_err();
+    let boundary = "x".repeat(71);
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"logo.png\"\r\n\r\nbytes\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let error = decode_logo_upload(Some(content_type.as_str()), body.as_bytes()).unwrap_err();
+    assert!(matches!(error, ThemeError::Multipart));
+}
+
+#[test]
+fn rejects_a_control_byte_boundary_that_matches_the_body() {
+    let boundary = "a\rb";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"logo.png\"\r\n\r\nbytes\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let error = decode_logo_upload(Some(content_type.as_str()), body.as_bytes()).unwrap_err();
     assert!(matches!(error, ThemeError::Multipart));
 }
 
