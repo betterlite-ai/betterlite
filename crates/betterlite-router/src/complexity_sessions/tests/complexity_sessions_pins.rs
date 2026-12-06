@@ -20,6 +20,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_predicates::JsonMap;
 use crate::tier_definitions::model::TierDefinition;
 
+use super::super::pins::parse_session_affinity_pin;
 use super::super::ports::SessionRequest;
 use super::support::{
     CannedClassify, LAST_SAMPLE, MemoryCache, ScriptedRng, World, ZERO, cache_key, classified,
@@ -623,4 +624,13 @@ fn a_raw_model_name_request_marks_its_metadata() {
         | None => None,
     };
     assert_eq!(marked, Some(Json::Bool(true)));
+}
+
+#[test]
+fn a_pin_retains_its_model_and_tier_for_the_replay_draw() {
+    let parsed =
+        parse_session_affinity_pin(&pin("cheap-a", Some("SIMPLE")), &["SIMPLE", "MEDIUM"]).unwrap();
+    let retained = parsed.retained();
+    assert_eq!(retained.model, "cheap-a");
+    assert_eq!(retained.tier.as_deref(), Some("SIMPLE"));
 }
