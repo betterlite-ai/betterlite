@@ -89,6 +89,8 @@ async fn clear_existing_session(
 // Starlette's delete_cookie passes expires=0, which CPython's cookie writer renders as the request clock, so the header carries that time.
 #[must_use]
 pub fn clear_session_cookie(at: DateTime<Utc>) -> String {
-    let expires = at.format("%a, %d %b %Y %H:%M:%S GMT");
-    format!("token=\"\"; expires={expires}; Max-Age=0; Path=/; SameSite=lax")
+    format!(
+        "token=\"\"; expires={}; Max-Age=0; Path=/; SameSite=lax",
+        at.format("%a, %d %b %Y %H:%M:%S GMT")
+    )
 }
