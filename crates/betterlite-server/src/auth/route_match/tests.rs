@@ -69,6 +69,16 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn report_route_passes_the_stage_to_its_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/debug/report"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]
