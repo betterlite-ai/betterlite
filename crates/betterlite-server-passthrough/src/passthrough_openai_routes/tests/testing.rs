@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -14,7 +15,7 @@ use crate::passthrough_openai_routes::socket::{
     ClientSocket, RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketArgs,
     WebSocketRelayPort,
 };
-use crate::passthrough_openai_routes::testing::{ScriptedSocket, lock};
+use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent, lock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ServedRequest {
@@ -166,4 +167,21 @@ pub(crate) fn credentials(environment: &[(&str, &str)]) -> PassthroughEndpointRo
 
 pub(crate) fn user_key() -> Result<UserAPIKeyAuth, AuthError> {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+}
+
+#[tokio::test]
+async fn scripted_socket_records_accept_and_sent_bytes() {
+    let socket = ScriptedSocket::new("/openai/v1/realtime", "", None);
+    socket.accept().await.expect("the scripted socket accepts");
+    socket
+        .send_bytes(Bytes::from_static(b"frame"))
+        .await
+        .expect("the scripted socket sends bytes");
+    assert_eq!(
+        socket.events(),
+        vec![
+            SocketEvent::Accepted(None),
+            SocketEvent::SentBytes(b"frame".to_vec()),
+        ]
+    );
 }
