@@ -1,0 +1,13 @@
+task: B821
+deviations:
+  - what: >-
+      GET /v1/access_group, GET /v1/access_group/{access_group_id} and their /v1/unified_access_group
+      aliases answer 404 {"detail":"Not Found"} on the production router: betterlite's route admission
+      does not list these paths, so the route-match gate refuses them before authentication. The handlers
+      are mounted and are reached through the router's direct mount, which is how the native tests and
+      the b821 oracle helper call them.
+    why: >-
+      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
+      that own route admission. The access-group read routes cannot be listed there from here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L580-L613
+kept_bugs: []
