@@ -472,6 +472,7 @@ fn canonical_dates_and_400_boundary() {
         }
     );
 
+    aggregated_date_range_error(Some("2024-01-10"), Some("2024-01-10")).unwrap();
     aggregated_date_range_error(Some("2024-01-01"), Some("2025-02-04")).unwrap();
     let too_wide = aggregated_date_range_error(Some("2024-01-01"), Some("2025-02-05")).unwrap_err();
     assert_eq!(

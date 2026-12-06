@@ -261,3 +261,6 @@ fn pages_error(error: PagesError) -> TeamActivityError {
         message: range.reason,
     }
 }
+
+#[cfg(test)]
+mod tests;
