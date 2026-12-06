@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod name_concurrency;
 mod postgres_read;
 mod postgres_support;
 mod support;
