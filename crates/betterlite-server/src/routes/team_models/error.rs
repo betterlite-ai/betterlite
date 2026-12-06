@@ -4,19 +4,9 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_management::team_models::decode::Issue;
 use betterlite_server_management::team_models::error::TeamModelsError;
 use serde::Serialize;
-
-use super::LocSegment;
-
-// FastAPI's request validation issue: type, loc and msg, with the input field left out
-#[derive(Serialize)]
-pub(super) struct Issue {
-    #[serde(rename = "type")]
-    pub(super) kind: &'static str,
-    pub(super) loc: Vec<LocSegment>,
-    pub(super) msg: &'static str,
-}
 
 #[derive(Serialize)]
 pub(super) struct IssuesBody {

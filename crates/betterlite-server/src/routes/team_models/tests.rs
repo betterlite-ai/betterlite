@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
@@ -8,14 +10,13 @@ use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_management::team_models::decode::{LocSegment, decode_request};
 use betterlite_server_management::team_models::error::TeamModelsError;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
+use rstest::rstest;
 
 use super::error::RouteError;
-use super::{
-    ADD_PATH, DELETE_PATH, LocSegment, Operation, TeamModelsState, decode_request, run,
-    team_model_handler,
-};
+use super::{ADD_PATH, DELETE_PATH, Operation, TeamModelsState, run, team_model_handler};
 
 fn state() -> Arc<TeamModelsState> {
     Arc::new(TeamModelsState {
@@ -188,4 +189,12 @@ async fn internal_errors_answer_the_unhandled_handler_body() {
         body.as_ref(),
         br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
     );
+}
+
+#[rstest]
+fn replays_the_team_models_request_corpus(
+    #[files("fuzz/corpus/team_models_request/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).unwrap();
+    drop(decode_request(&bytes));
 }
