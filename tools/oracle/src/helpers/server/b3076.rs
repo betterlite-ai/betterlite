@@ -107,17 +107,13 @@ impl CloudZeroBackend for FakeCloudZero {
     }
 }
 
-fn roles_for(role: &str) -> Result<Vec<Role>, ScenarioError> {
-    match role {
-        "proxy_admin" => Ok(vec![Role::PlatformAdmin]),
-        "admin_view" => Ok(vec![Role::PlatformViewer]),
-        "internal_user" => Ok(Vec::new()),
-        other => Err(ScenarioError::Role(other.to_owned())),
-    }
-}
-
 fn auth_context(role: &str) -> Result<AuthContext, ScenarioError> {
-    let roles = roles_for(role)?;
+    let roles = match role {
+        "proxy_admin" => vec![Role::PlatformAdmin],
+        "admin_view" => vec![Role::PlatformViewer],
+        "internal_user" => Vec::new(),
+        other => return Err(ScenarioError::Role(other.to_owned())),
+    };
     Ok(AuthContext {
         principal: Principal {
             principal_type: PrincipalType::Human,
@@ -151,39 +147,27 @@ fn method_and_uri(route: &str) -> Result<(Method, &'static str), ScenarioError> 
     }
 }
 
-fn route_request(
-    scenario: &Scenario,
-) -> Result<(Method, &'static str, Option<String>), Box<HelperError>> {
+fn request_of(scenario: &Scenario) -> Result<Request<Body>, Box<HelperError>> {
+    let (method, uri) = method_and_uri(&scenario.route).or_value_error()?;
+    let bodyless = method == Method::GET || method == Method::DELETE;
+    let context = auth_context(&scenario.role).or_value_error()?;
     let body = match (&scenario.body_text, &scenario.body) {
         (Some(text), _) => Some(text.clone()),
         (None, Some(value)) => Some(serde_json::to_string(value)?),
         (None, None) => None,
     };
-    let (method, uri) = method_and_uri(&scenario.route).or_value_error()?;
-    let body = if method == Method::GET || method == Method::DELETE {
-        None
-    } else {
-        Some(body.unwrap_or_else(|| String::from("{}")))
-    };
-    Ok((method, uri, body))
-}
-
-fn request_of(
-    method: Method,
-    uri: &str,
-    body: Option<String>,
-    role: &str,
-) -> Result<Request<Body>, Box<HelperError>> {
-    let context = auth_context(role).or_value_error()?;
-    let mut builder = Request::builder()
+    let builder = Request::builder()
         .method(method)
         .uri(uri)
         .extension(context);
-    if let Some(text) = body {
-        builder = builder.header("content-type", "application/json");
-        return builder.body(Body::from(text)).or_value_error();
+    if bodyless {
+        return builder.body(Body::empty()).or_value_error();
     }
-    builder.body(Body::empty()).or_value_error()
+    let text = body.unwrap_or_else(|| String::from("{}"));
+    builder
+        .header("content-type", "application/json")
+        .body(Body::from(text))
+        .or_value_error()
 }
 
 async fn answer_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
@@ -201,8 +185,7 @@ async fn answer_scenario(scenario: &Scenario) -> Result<Value, Box<HelperError>>
         None
     };
     let state = CloudZeroRoutesState { backend };
-    let (method, uri, body) = route_request(scenario)?;
-    let request = request_of(method, uri, body, &scenario.role)?;
+    let request = request_of(scenario)?;
     let response = routes(state).oneshot(request).await.or_value_error()?;
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), usize::MAX)
