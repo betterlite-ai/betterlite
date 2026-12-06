@@ -7,6 +7,7 @@ use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::resource_repository::config::ConfigError;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
@@ -14,7 +15,7 @@ use thiserror::Error;
 use crate::env_value_codec::EnvValueCodecError;
 
 use super::decode::StoredSsoSettingsError;
-use super::state::ConfigOverlayPortError;
+use super::state::{ConfigOverlayPortError, EnvironmentInvalidationError};
 
 pub const DATABASE_NOT_CONNECTED: &str = "Database not connected. Please connect a database.";
 pub const STORAGE_DISABLED: &str =
@@ -44,8 +45,25 @@ pub enum SsoSettingsError {
     Overlay(#[from] ConfigOverlayPortError),
     #[error(transparent)]
     Store(#[from] TableError),
-    #[error("{0}")]
-    Cleanup(String),
+    #[error(transparent)]
+    Cleanup(#[from] EnvironmentCleanupError),
+}
+
+// The legacy environment_variables cleanup's own failures, under LiteLLM's one detail prefix.
+#[derive(Debug, Error)]
+pub enum EnvironmentCleanupError {
+    #[error("Error updating environment_variables: {0}")]
+    Config(#[from] ConfigError),
+    #[error("Error updating environment_variables: {0}")]
+    Invalidation(#[from] EnvironmentInvalidationError),
+    #[error(
+        "Error updating environment_variables: the environment_variables row is not valid JSON"
+    )]
+    InvalidJson,
+    #[error(
+        "Error updating environment_variables: the environment_variables row is not a JSON object"
+    )]
+    NotAnObject,
 }
 
 impl IntoResponse for SsoSettingsError {
@@ -54,7 +72,7 @@ impl IntoResponse for SsoSettingsError {
             Self::DatabaseNotConnected => detail_error(DATABASE_NOT_CONNECTED),
             Self::StorageDisabled => detail_error(STORAGE_DISABLED),
             Self::Request(source) => validation_error(&source.to_string()),
-            Self::Cleanup(detail) => detail_error(detail),
+            Self::Cleanup(source) => detail_error(&source.to_string()),
             Self::Overlay(ConfigOverlayPortError::DatabaseUnavailable) => database_unavailable(),
             Self::Overlay(ConfigOverlayPortError::Reload | ConfigOverlayPortError::PassThrough) => {
                 unhandled_error(&self)

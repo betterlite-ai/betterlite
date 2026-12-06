@@ -181,7 +181,7 @@ async fn database_environment_variables_reads_and_writes_the_config_row() {
 async fn database_environment_variables_invalidates_the_config_row() {
     let database = TestDatabase::start().await;
     let invalidator = Arc::new(RecordingInvalidator::default());
-    let handle: Arc<dyn ConfigParamInvalidator> = Arc::clone(&invalidator);
+    let handle = Arc::clone(&invalidator);
     let variables = DatabaseEnvironmentVariables {
         store: Arc::clone(&database.store),
         availability: Arc::clone(&database.availability),

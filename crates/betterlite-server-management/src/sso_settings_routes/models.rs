@@ -15,7 +15,8 @@ pub struct SsoSettingsResponse {
 }
 
 // update_sso_settings' answer: the full submitted record, client secrets included on this authorized echo.
-#[derive(Debug, Serialize)]
+// No Debug: the record's client secrets are only ever written to this one authorized response body.
+#[derive(Serialize)]
 pub struct SsoUpdateResponse {
     pub message: &'static str,
     pub status: &'static str,

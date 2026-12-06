@@ -33,8 +33,8 @@ use super::super::UPDATE_SSO_SETTINGS_PATH;
 use super::super::routes;
 use super::super::state::{
     ConfigOverlayPort, ConfigOverlayPortError, EnvironmentInvalidationError,
-    EnvironmentVariablesStore, SharedRuntimeEnvironment, SsoEnvironment, SsoSettingsDatabase,
-    SsoSettingsState, SsoSettingsWriter, StoreModelInDb,
+    EnvironmentVariablesStore, SharedRuntimeEnvironment, SsoSettingsDatabase, SsoSettingsState,
+    SsoSettingsWriter, StoreModelInDb,
 };
 use crate::audit::service::AuditSubmission;
 use crate::config_override_support::audit::ConfigOverrideAudit;
@@ -90,18 +90,20 @@ pub(crate) struct FakeSso {
 
 impl FakeSso {
     pub(crate) fn failing_read(failure: Failure) -> Self {
-        let base = Self::default();
         Self {
+            row: Mutex::new(None),
             read_failure: Some(failure),
-            ..base
+            write_failure: None,
+            written: Mutex::new(Vec::new()),
         }
     }
 
     pub(crate) fn failing_write(failure: Failure) -> Self {
-        let base = Self::default();
         Self {
+            row: Mutex::new(None),
+            read_failure: None,
             write_failure: Some(failure),
-            ..base
+            written: Mutex::new(Vec::new()),
         }
     }
 }
@@ -146,18 +148,22 @@ pub(crate) struct FakeEnvironmentVariables {
 
 impl FakeEnvironmentVariables {
     pub(crate) fn failing_update(failure: Failure) -> Self {
-        let base = Self::default();
         Self {
+            row: Mutex::new(None),
             update_failure: Some(failure),
-            ..base
+            invalidation_failure: None,
+            updated: Mutex::new(Vec::new()),
+            invalidations: Mutex::new(Vec::new()),
         }
     }
 
     pub(crate) fn failing_invalidation(message: &str) -> Self {
-        let base = Self::default();
         Self {
+            row: Mutex::new(None),
+            update_failure: None,
             invalidation_failure: Some(message.to_owned()),
-            ..base
+            updated: Mutex::new(Vec::new()),
+            invalidations: Mutex::new(Vec::new()),
         }
     }
 }
@@ -309,11 +315,11 @@ impl Harness {
         let environment_variables = Arc::new(environment_variables);
         let environment = Arc::new(SharedRuntimeEnvironment::default());
         let audit = Arc::new(FakeAudit::default());
-        let rows: Arc<dyn SsoSettingsRows> = Arc::clone(&sso);
-        let writer: Arc<dyn SsoSettingsWriter> = Arc::clone(&sso);
-        let variables: Arc<dyn EnvironmentVariablesStore> = Arc::clone(&environment_variables);
-        let shared: Arc<dyn SsoEnvironment> = Arc::clone(&environment);
-        let audit_port: Arc<dyn ConfigOverrideAudit> = Arc::clone(&audit);
+        let rows = Arc::clone(&sso);
+        let writer = Arc::clone(&sso);
+        let variables = Arc::clone(&environment_variables);
+        let shared = Arc::clone(&environment);
+        let audit_port = Arc::clone(&audit);
         let state = SsoSettingsState {
             database: Some(SsoSettingsDatabase {
                 rows,
@@ -403,7 +409,8 @@ impl Harness {
     }
 
     pub(crate) fn router(&self) -> Router {
-        routes(self.state.clone(), Arc::clone(&self.overlay))
+        let overlay = Arc::clone(&self.overlay);
+        routes(self.state.clone(), overlay)
     }
 }
 

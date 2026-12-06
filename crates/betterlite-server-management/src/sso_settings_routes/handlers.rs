@@ -6,7 +6,6 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::sso_mappings::repository::SsoSettingsRows as _;
 use betterlite_auth::sso_resolution::{resolve_sso_config, sso_field_env_vars};
 use betterlite_auth::sso_types::decode::decode_sso_record;
 use betterlite_config::sections::settings::JsonValue;
@@ -20,12 +19,12 @@ use crate::config_override_support::environment::{EnvironmentBatch, EnvironmentS
 use crate::env_value_codec::{decrypt_env, encrypt_env};
 
 use super::decode::{decode_mapping_row, decode_stored_sso_settings};
-use super::error::SsoSettingsError;
+use super::error::{EnvironmentCleanupError, SsoSettingsError};
 use super::masking::mask_sso_secrets;
 use super::models::{SsoSettingsResponse, SsoUpdateResponse};
 use super::schema::sso_field_schema;
 use super::state::{
-    EnvironmentVariablesStore, SsoAuditEntry, SsoEnvironment, SsoRouteState, SsoSettingsDatabase,
+    EnvironmentVariablesStore, SsoAuditEntry, SsoRouteState, SsoSettingsDatabase,
     audit_caller_identity, submit_sso_audit_log,
 };
 
@@ -46,7 +45,7 @@ async fn read(state: &SsoRouteState) -> Result<SsoSettingsResponse, SsoSettingsE
     let stored = database.rows.stored_sso_settings().await?;
     let settings = stored
         .as_deref()
-        .map(decode_mapping_row)
+        .map(|text| decode_mapping_row(text.as_bytes()))
         .transpose()?
         .flatten();
     let environment = environment_values(&state.settings.environment.snapshot());
@@ -55,11 +54,9 @@ async fn read(state: &SsoRouteState) -> Result<SsoSettingsResponse, SsoSettingsE
         &environment,
         state.settings.cipher.as_ref(),
     )?;
-    let JsonValue::Object(values) = serde_json::to_value(&resolved.config)? else {
-        return Err(SsoSettingsError::ModelDump);
-    };
+    let dump = serde_json::to_value(&resolved.config)?;
     Ok(SsoSettingsResponse {
-        values: mask_sso_secrets(values),
+        values: mask_sso_secrets(&dump)?,
         provenance: resolved.provenance,
         field_schema: sso_field_schema(),
     })
@@ -137,7 +134,7 @@ async fn read_before_image(
     let stored = database.rows.stored_sso_settings().await?;
     let entries = stored
         .as_deref()
-        .map(decode_stored_sso_settings)
+        .map(|text| decode_stored_sso_settings(text.as_bytes()))
         .transpose()?
         .flatten();
     Ok(entries.map(|mapping| {
@@ -171,42 +168,44 @@ fn environment_batch(settings: &JsonMap) -> EnvironmentBatch {
 // The cleanup runs after the SSO row and the runtime values changed, so its failure never rolls them back.
 async fn cleanup_environment_variables(
     store: &dyn EnvironmentVariablesStore,
-) -> Result<(), SsoSettingsError> {
-    let Some(stored) = store.environment_variables().await.map_err(|error| {
-        SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
-    })?
-    else {
+) -> Result<(), EnvironmentCleanupError> {
+    let Some(stored) = store.environment_variables().await? else {
         return Ok(());
     };
-    let mut entries = match stored {
-        JsonData::Null => BTreeMap::new(),
-        JsonData::Object(entries) => entries,
-        // a legacy row stores the mapping as JSON text
-        JsonData::String(text) => match decode_stored_sso_settings(text.as_bytes()) {
-            Ok(Some(entries)) => entries,
-            Ok(None) => BTreeMap::new(),
-            Err(_) => {
-                return Err(SsoSettingsError::Cleanup(String::from(
-                    "Error updating environment_variables: the environment_variables row is not valid JSON",
-                )));
-            }
-        },
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) => {
-            return Err(SsoSettingsError::Cleanup(String::from(
-                "Error updating environment_variables: the environment_variables row is not a JSON object",
-            )));
-        }
-    };
+    let mut entries = stored_environment_entries(stored)?;
     let names = sso_field_env_vars();
     entries.retain(|name, _| !names.values().any(|env_var| *env_var == name.as_str()));
-    store
-        .update_environment_variables(&entries)
-        .await
-        .map_err(|error| {
-            SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
-        })?;
-    store.invalidate_environment().await.map_err(|error| {
-        SsoSettingsError::Cleanup(format!("Error updating environment_variables: {error}"))
-    })?;
+    store.update_environment_variables(&entries).await?;
+    store.invalidate_environment().await?;
     Ok(())
+}
+
+fn stored_environment_entries(
+    stored: JsonData,
+) -> Result<BTreeMap<String, JsonData>, EnvironmentCleanupError> {
+    match stored {
+        JsonData::Null => Ok(BTreeMap::new()),
+        JsonData::Object(entries) => Ok(entries),
+        // a legacy row stores the mapping as JSON text
+        JsonData::String(text) => legacy_environment_entries(&text),
+        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) => {
+            Err(EnvironmentCleanupError::NotAnObject)
+        }
+    }
+}
+
+fn legacy_environment_entries(
+    text: &str,
+) -> Result<BTreeMap<String, JsonData>, EnvironmentCleanupError> {
+    match serde_json::from_str::<JsonData>(text) {
+        Ok(JsonData::Object(entries)) => Ok(entries),
+        Ok(
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::String(_),
+        ) => Err(EnvironmentCleanupError::NotAnObject),
+        Err(_) => Err(EnvironmentCleanupError::InvalidJson),
+    }
 }

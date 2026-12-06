@@ -491,6 +491,82 @@ async fn update_parses_a_legacy_string_environment_variables_row() {
 }
 
 #[tokio::test]
+async fn update_refuses_a_legacy_string_environment_variables_row_that_is_not_an_object() {
+    for row in ["[1]", "null"] {
+        let harness = Harness::new();
+        harness.set_environment_variables(JsonValue::String(row.to_owned()));
+
+        let (status, body) = update(&harness, json!({"google_client_id": "new"})).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            at(&body, "/detail/error"),
+            json!(
+                "Error updating environment_variables: the environment_variables row is not a JSON object"
+            )
+        );
+        assert_eq!(harness.written().len(), 1);
+        assert!(harness.updated_rows().is_empty());
+        assert!(harness.invalidations().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn update_refuses_a_non_object_environment_variables_row() {
+    for row in [json!(true), json!(1), json!([1])] {
+        let harness = Harness::new();
+        harness.set_environment_variables(row);
+
+        let (status, body) = update(&harness, json!({"google_client_id": "new"})).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            at(&body, "/detail/error"),
+            json!(
+                "Error updating environment_variables: the environment_variables row is not a JSON object"
+            )
+        );
+        assert!(harness.updated_rows().is_empty());
+        assert!(harness.invalidations().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn update_treats_a_null_environment_variables_row_as_empty() {
+    let harness = Harness::new();
+    harness.set_environment_variables(JsonValue::Null);
+
+    let (status, _body) = update(&harness, json!({"google_client_id": "new"})).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let rows = harness.updated_rows();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_empty());
+    assert_eq!(
+        harness.invalidations(),
+        vec![String::from("environment_variables")]
+    );
+}
+
+#[tokio::test]
+async fn update_answers_a_legacy_string_environment_variables_row_that_is_not_json() {
+    let harness = Harness::new();
+    harness.set_environment_variables(JsonValue::String(String::from("not json")));
+
+    let (status, body) = update(&harness, json!({"google_client_id": "new"})).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        at(&body, "/detail/error"),
+        json!(
+            "Error updating environment_variables: the environment_variables row is not valid JSON"
+        )
+    );
+    assert!(harness.updated_rows().is_empty());
+    assert!(harness.invalidations().is_empty());
+}
+
+#[tokio::test]
 async fn update_answers_the_cleanup_failure_after_its_other_changes_land() {
     let harness = Harness::with_environment_variables(
         FakeEnvironmentVariables::failing_invalidation("redis down"),
