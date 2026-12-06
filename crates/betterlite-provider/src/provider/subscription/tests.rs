@@ -727,13 +727,7 @@ async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimen
     )
     .await
     .expect("the copilot headers");
-    let authorization = authenticated
-        .headers
-        .get(AUTHORIZATION)
-        .expect("the authorization header");
-    assert!(authorization.is_sensitive());
-    let sent = &authenticated.headers;
-    assert!(!format!("{sent:?}").contains("copilot-key"));
+    assert_authorization_is_sensitive(&authenticated);
 }
 
 #[tokio::test]
@@ -752,6 +746,10 @@ async fn copilot_embedding_marks_the_authorization_header_sensitive() {
     let authenticated = headers::copilot_embedding(subscription, &built, "text-embedding-3-small")
         .await
         .expect("the copilot embedding headers");
+    assert_authorization_is_sensitive(&authenticated);
+}
+
+fn assert_authorization_is_sensitive(authenticated: &headers::Authenticated) {
     let authorization = authenticated
         .headers
         .get(AUTHORIZATION)
