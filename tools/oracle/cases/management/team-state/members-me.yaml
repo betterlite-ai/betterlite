@@ -27,13 +27,17 @@ scenario:
         request:
           method: GET
           path: /team/team-a/members/me
-          headers: {authorization: Bearer sk-oracle-master}
+          headers:
+            authorization: Bearer sk-oracle-master
+            connection: close
           body: null
         compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
     - http:
         request:
           method: GET
           path: /team/team-b/members/me
-          headers: {authorization: Bearer sk-oracle-master}
+          headers:
+            authorization: Bearer sk-oracle-master
+            connection: close
           body: null
         compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
