@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::too_many_lines,
+        reason = "each case walks a route's decisions in order and asserts what the request and the fake saw, so splitting it would hide the sequence"
+    )
+)]
+
 use betterlite_config::sections::key_access::KeyGeneration;
 use betterlite_config::sections::org_admin_keys::Settings as OrgAdminKeySettings;
 
@@ -24,9 +32,7 @@ async fn no_database500_both_routes() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            None,
+            &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap_err();
@@ -52,10 +58,7 @@ async fn org_scope_before_hook() {
     let error = generate_key(
         &fake,
         &mut data,
-        &admin(),
-        &principal(true),
-        &settings,
-        None,
+        &route_with(&admin(), &principal(true), settings.clone(), None),
     )
     .await
     .unwrap_err();
@@ -73,10 +76,7 @@ async fn org_scope_before_hook() {
         &fake,
         Some(&Teams { exists: true }),
         &mut data,
-        &admin(),
-        &principal(true),
-        &settings,
-        None,
+        &route_with(&admin(), &principal(true), settings, None),
     )
     .await
     .unwrap_err();
@@ -186,9 +186,7 @@ async fn soft_budget_before_custom_hook() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            Some(&hook),
+            &route(&admin(), &principal(true), Some(&hook)),
         )
         .await
         .unwrap_err();
@@ -505,9 +503,7 @@ async fn admin_missing_team_continues_nonadmin400() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            None,
+            &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap();
@@ -577,10 +573,7 @@ async fn changed_by_forwarded_to_common_generation() {
     generate_key(
         &fake,
         &mut data,
-        &admin(),
-        &principal(true),
-        &settings,
-        Some("actor-1"),
+        &route_with(&admin(), &principal(true), settings, Some("actor-1")),
     )
     .await
     .unwrap();
@@ -595,10 +588,7 @@ async fn changed_by_forwarded_to_common_generation() {
         &fake,
         Some(&Teams { exists: true }),
         &mut data,
-        &admin(),
-        &principal(true),
-        &settings,
-        Some("actor-2"),
+        &route_with(&admin(), &principal(true), settings, Some("actor-2")),
     )
     .await
     .unwrap();
@@ -635,9 +625,7 @@ async fn normal_catch_error_fields_service_no_local_wrapper() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            None,
+            &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap_err();
@@ -713,9 +701,7 @@ async fn generated_raw_key_authenticates_stored_hash_only() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            None,
+            &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap();

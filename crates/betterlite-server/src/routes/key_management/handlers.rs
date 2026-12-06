@@ -17,7 +17,7 @@ use betterlite_db::team_repository::repository::{
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_management::caller::KeyCaller;
 use betterlite_server_management::key_management::flow::{
-    KeyManagementSettings, generate_key, generate_service_account_key,
+    KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
 use serde::Deserialize;
 
@@ -134,33 +134,24 @@ async fn body(
     let effects = ProductionEffects::new(call.state, call.auth, call.principal);
     let caller =
         key_caller(call.auth).map_err(|error| failure(call, service, error.to_string()))?;
+    let route = RouteCall {
+        caller: &caller,
+        principal: call.principal,
+        settings: call.settings.clone(),
+        changed_by,
+    };
     let response = if service {
         let directory = team_directory(call.state);
         let teams = directory
             .as_ref()
             .map(|repository| repository as &dyn TeamDirectory);
-        generate_service_account_key(
-            &effects,
-            teams,
-            &mut data,
-            &caller,
-            call.principal,
-            call.settings,
-            changed_by,
-        )
-        .await
-        .map_err(|error| management_failure(RouteError::Service(error)))?
+        generate_service_account_key(&effects, teams, &mut data, &route)
+            .await
+            .map_err(|error| management_failure(RouteError::Service(error)))?
     } else {
-        generate_key(
-            &effects,
-            &mut data,
-            &caller,
-            call.principal,
-            call.settings,
-            changed_by,
-        )
-        .await
-        .map_err(|proxy| management_failure(RouteError::Normal(proxy)))?
+        generate_key(&effects, &mut data, &route)
+            .await
+            .map_err(|proxy| management_failure(RouteError::Normal(proxy)))?
     };
     response
         .project()

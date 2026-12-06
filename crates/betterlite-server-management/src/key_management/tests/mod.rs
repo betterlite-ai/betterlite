@@ -41,7 +41,7 @@ use super::caller::KeyCaller;
 use super::effects::KeyManagementEffects;
 use super::error::{CaughtFailure, DetailValue};
 use super::flow::{
-    DATABASE_MESSAGE, KeyManagementSettings, generate_key, generate_service_account_key,
+    DATABASE_MESSAGE, KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
     guard_amount,
 };
 use super::hooks::GENERATE_NOT_COROUTINE;
@@ -342,6 +342,28 @@ fn management_settings(hook: Option<&LoadedHook>) -> KeyManagementSettings<'_> {
     }
 }
 
+fn route<'call, 'hook>(
+    caller: &'call KeyCaller,
+    principal: &'call Principal,
+    hook: Option<&'hook LoadedHook>,
+) -> RouteCall<'call, 'hook> {
+    route_with(caller, principal, management_settings(hook), None)
+}
+
+fn route_with<'call, 'hook>(
+    caller: &'call KeyCaller,
+    principal: &'call Principal,
+    settings: KeyManagementSettings<'hook>,
+    changed_by: Option<&'call str>,
+) -> RouteCall<'call, 'hook> {
+    RouteCall {
+        caller,
+        principal,
+        settings,
+        changed_by,
+    }
+}
+
 fn principal(admin: bool) -> Principal {
     let text = if admin {
         r#"{"principal_type":"human","subject":"admin","roles":["platform_admin"],"auth_method":"api_key"}"#
@@ -370,8 +392,7 @@ async fn normal(
     principal: &Principal,
     hook: Option<&LoadedHook>,
 ) -> Result<GenerateKeyResponse, ProxyException> {
-    let settings = management_settings(hook);
-    generate_key(fake, data, caller, principal, &settings, None).await
+    generate_key(fake, data, &route(caller, principal, hook)).await
 }
 
 impl Fake {
@@ -379,20 +400,9 @@ impl Fake {
         &self,
         teams: Option<&dyn TeamDirectory>,
         data: &mut GenerateKeyRequest,
-        caller: &KeyCaller,
-        principal: &Principal,
-        hook: Option<&LoadedHook>,
+        route: &RouteCall<'_, '_>,
     ) -> Result<GenerateKeyResponse, CaughtFailure> {
-        generate_service_account_key(
-            self,
-            teams,
-            data,
-            caller,
-            principal,
-            &management_settings(hook),
-            None,
-        )
-        .await
+        generate_service_account_key(self, teams, data, route).await
     }
 }
 

@@ -47,6 +47,8 @@ use crate::state::ServerState;
 // The per-call collaborators: the writer, the pinned settings, the retry ports and the team and limit reads.
 struct Locals<'deps> {
     store: &'deps PostgresStore,
+    availability: Availability,
+    deployments: Option<DeploymentSet>,
     settings: KeyPersistenceSettings,
     database_tz: TimeZoneDatabase,
     jitter: SystemJitter,
@@ -64,6 +66,8 @@ fn resolve_locals<'deps>(
     };
     Ok(Locals {
         store,
+        availability: Availability::default(),
+        deployments: DeploymentSet::from_config(&effects.state.config).ok(),
         settings: KeyPersistenceSettings::from_config(&effects.state.config),
         database_tz: TimeZoneDatabase::from_env(),
         jitter: SystemJitter::try_new().map_err(|error| exception_failure(error.to_string()))?,
@@ -88,68 +92,20 @@ pub(super) async fn run_create(
     changed_by: Option<&str>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
     let locals = resolve_locals(effects)?;
-    let availability = Availability::default();
     let prisma = PrismaClient {
         writer: locals.store,
         reader: locals.store,
-        availability: &availability,
+        availability: &locals.availability,
     };
-    let cipher = StoredCipher {
-        settings: effects.state.config.general_settings.cipher.clone(),
-        nonces: OsNonces,
-        diagnostics: TracingDiagnostics,
-    };
-    let models = ModelRepository::new(
-        Some(prisma),
-        redis_config_change_publisher(None),
-        None,
-        cipher,
-    );
-    let deployments = DeploymentSet::from_config(&effects.state.config).ok();
+    let models = model_repository(prisma, stored_cipher(effects));
     let membership = PostgresKeyMembership {
         client: Some(prisma),
     };
     let cache = NoCache;
-    let persistence = KeyPersistenceState {
-        database: Some(locals.store),
-        models: Some(&models),
-        configured: deployments.as_ref().map(|set| &set.catalog),
-        membership: &membership,
-        cache: &cache,
-        settings: &locals.settings,
-        ports: WritePorts {
-            clock: &SystemWriteClock,
-            jitter: &locals.jitter,
-            pause: &TokioPause,
-            sink: &locals.sink,
-        },
-        clock: KeyClock {
-            now: Utc::now(),
-            reset: &effects.state.config.sections.budget_reset,
-            database: &locals.database_tz,
-        },
-    };
+    let persistence = persistence_state(effects, &locals, &models, (&membership, &cache));
     let rows = McpTableStore::new(Some(prisma), redis_config_change_publisher(None)).ok();
-    let create = ServerKeyCreateEffects {
-        prisma: Some(prisma),
-        caller: &locals.caller,
-        auth: effects.auth,
-        teams: Some(&locals.teams),
-        policy_hook: None,
-        cipher: effects.cipher,
-        clock: persistence.clock,
-        persistence: &persistence,
-        random: &OsNonces,
-        reads: &locals.reads,
-        orgs: &locals.reads.projects,
-        registry: effects.registry,
-        rows: rows.as_ref(),
-        unified: None,
-    };
-    let events = SupervisedCreateEvents {
-        tasks: effects.tasks,
-        delivery: Arc::new(KeyEventLog),
-    };
+    let create = create_effects(effects, &locals, &persistence, rows.as_ref());
+    let events = create_events(effects);
     let run = CreateRun {
         settings: create_settings(effects.state, &locals.database_tz),
         caller: &locals.caller,
@@ -164,6 +120,97 @@ pub(super) async fn run_create(
         .await
         .map(|created| created.response)
         .map_err(CaughtFailure::from)
+}
+
+fn stored_cipher(effects: &ProductionEffects<'_>) -> StoredCipher<OsNonces, TracingDiagnostics> {
+    StoredCipher {
+        settings: effects.state.config.general_settings.cipher.clone(),
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    }
+}
+
+fn model_repository<'graph>(
+    prisma: PrismaClient<'graph>,
+    cipher: StoredCipher<OsNonces, TracingDiagnostics>,
+) -> ModelRepository<'graph> {
+    ModelRepository::new(
+        Some(prisma),
+        redis_config_change_publisher(None),
+        None,
+        cipher,
+    )
+}
+
+// The persistence inputs: the route's two borrowed collaborators travel as one pair, the rest comes from the locals.
+fn persistence_state<'graph>(
+    effects: &'graph ProductionEffects<'_>,
+    locals: &'graph Locals<'_>,
+    models: &'graph ModelRepository<'graph>,
+    tables: (&'graph PostgresKeyMembership<'graph>, &'graph NoCache),
+) -> KeyPersistenceState<'graph, PostgresKeyMembership<'graph>, NoCache> {
+    KeyPersistenceState {
+        database: Some(locals.store),
+        models: Some(models),
+        configured: locals.deployments.as_ref().map(|set| &set.catalog),
+        membership: tables.0,
+        cache: tables.1,
+        settings: &locals.settings,
+        ports: WritePorts {
+            clock: &SystemWriteClock,
+            jitter: &locals.jitter,
+            pause: &TokioPause,
+            sink: &locals.sink,
+        },
+        clock: KeyClock {
+            now: Utc::now(),
+            reset: &effects.state.config.sections.budget_reset,
+            database: &locals.database_tz,
+        },
+    }
+}
+
+fn create_effects<'graph>(
+    effects: &'graph ProductionEffects<'_>,
+    locals: &'graph Locals<'_>,
+    persistence: &'graph KeyPersistenceState<'graph, PostgresKeyMembership<'graph>, NoCache>,
+    rows: Option<&'graph McpTableStore<'graph>>,
+) -> ServerKeyCreateEffects<
+    'graph,
+    'graph,
+    OsNonces,
+    TracingDiagnostics,
+    PostgresKeyMembership<'graph>,
+    NoCache,
+    McpTableStore<'graph>,
+> {
+    ServerKeyCreateEffects {
+        prisma: Some(PrismaClient {
+            writer: locals.store,
+            reader: locals.store,
+            availability: &locals.availability,
+        }),
+        caller: &locals.caller,
+        auth: effects.auth,
+        teams: Some(&locals.teams),
+        policy_hook: None,
+        cipher: effects.cipher,
+        clock: persistence.clock,
+        persistence,
+        random: &OsNonces,
+        reads: &locals.reads,
+        orgs: &locals.reads.projects,
+        registry: effects.registry,
+        rows,
+        unified: None,
+    }
+}
+
+fn create_events<'graph>(effects: &'graph ProductionEffects<'_>) -> SupervisedCreateEvents<'graph> {
+    SupervisedCreateEvents {
+        tasks: effects.tasks,
+        delivery: Arc::new(KeyEventLog),
+    }
 }
 
 fn create_settings<'settings>(

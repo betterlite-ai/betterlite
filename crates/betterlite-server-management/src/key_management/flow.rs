@@ -31,25 +31,31 @@ mod service;
 pub const DATABASE_MESSAGE: &str = "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys";
 
 // The settings both routes read: B10015's org-admin switch, B771's key generation policy and B1224's custom hook.
+#[derive(Clone)]
 pub struct KeyManagementSettings<'hook> {
     pub org_admin: OrgAdminKeySettings,
     pub key_generation: KeyGeneration,
     pub hook: Option<&'hook LoadedHook>,
 }
 
+// What a flow reads besides the effects and the request: the caller, the principal, the settings and the changed-by value.
+pub struct RouteCall<'call, 'hook> {
+    pub caller: &'call KeyCaller,
+    pub principal: &'call Principal,
+    pub settings: KeyManagementSettings<'hook>,
+    pub changed_by: Option<&'call str>,
+}
+
 // generate_key_fn: every failure is caught and handed to B2400, so the caller only ever sees a ProxyException.
 pub async fn generate_key<E>(
     effects: &E,
     data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    settings: &KeyManagementSettings<'_>,
-    changed_by: Option<&str>,
+    call: &RouteCall<'_, '_>,
 ) -> Result<GenerateKeyResponse, ProxyException>
 where
     E: KeyManagementEffects + ?Sized,
 {
-    match run_normal(effects, data, caller, principal, settings, changed_by).await {
+    match run_normal(effects, data, call).await {
         Ok(response) => Ok(response),
         Err(failure) => {
             tracing::error!(
@@ -64,28 +70,25 @@ where
 async fn run_normal<E>(
     effects: &E,
     data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    settings: &KeyManagementSettings<'_>,
-    changed_by: Option<&str>,
+    call: &RouteCall<'_, '_>,
 ) -> Result<GenerateKeyResponse, CaughtFailure>
 where
     E: KeyManagementEffects + ?Sized,
 {
     require_database(effects)?;
     tracing::debug!("entered /key/generate");
-    check_org_admin(caller, settings)?;
+    check_org_admin(call.caller, &call.settings)?;
     validate_normal_budgets(&*data)?;
-    enforce_key_generate_hook(settings.hook, &*data).await?;
-    route_checks(&*data, caller, principal)?;
-    assign_owner(data, caller);
-    let team = lookup_team_normal(effects, &*data, caller).await?;
+    enforce_key_generate_hook(call.settings.hook, &*data).await?;
+    route_checks(&*data, call.caller, call.principal)?;
+    assign_owner(data, call.caller);
+    let team = lookup_team_normal(effects, &*data, call.caller).await?;
     policy_check(
-        caller,
+        call.caller,
         team.as_ref(),
         &*data,
         KeyManagementRoute::KeyGenerate,
-        settings,
+        &call.settings,
     )?;
     let project_id = data
         .base
@@ -96,7 +99,9 @@ where
     effects
         .key_limits(team.as_ref(), project_id, &*data)
         .await?;
-    effects.generate(&*data, team.as_ref(), changed_by).await
+    effects
+        .generate(&*data, team.as_ref(), call.changed_by)
+        .await
 }
 
 // generate_service_account_key_fn: no local catch, so an HTTPException keeps its FastAPI shape and only B2400's callers map the rest.
@@ -104,17 +109,14 @@ pub async fn generate_service_account_key<E>(
     effects: &E,
     teams: Option<&dyn TeamDirectory>,
     data: &mut GenerateKeyRequest,
-    caller: &KeyCaller,
-    principal: &Principal,
-    settings: &KeyManagementSettings<'_>,
-    changed_by: Option<&str>,
+    call: &RouteCall<'_, '_>,
 ) -> Result<GenerateKeyResponse, CaughtFailure>
 where
     E: KeyManagementEffects + ?Sized,
 {
     require_database(effects)?;
-    check_org_admin(caller, settings)?;
-    route_checks(&*data, caller, principal)?;
+    check_org_admin(call.caller, &call.settings)?;
+    route_checks(&*data, call.caller, call.principal)?;
     validate_service_account_team(
         data.base.base.team_id.as_ref().and_then(Option::as_deref),
         teams,
@@ -122,18 +124,20 @@ where
     .await?;
     service::stamp_service_account_id(data);
     tracing::debug!("entered /key/generate");
-    enforce_key_generate_hook(settings.hook, &*data).await?;
-    let team = service::lookup_team(effects, &*data, caller).await;
+    enforce_key_generate_hook(call.settings.hook, &*data).await?;
+    let team = service::lookup_team(effects, &*data, call.caller).await;
     effects.key_limits(team.as_ref(), None, &*data).await?;
     policy_check(
-        caller,
+        call.caller,
         team.as_ref(),
         &*data,
         KeyManagementRoute::KeyGenerateServiceAccount,
-        settings,
+        &call.settings,
     )?;
     data.base.base.user_id = Some(None);
-    effects.generate(&*data, team.as_ref(), changed_by).await
+    effects
+        .generate(&*data, team.as_ref(), call.changed_by)
+        .await
 }
 
 fn check_org_admin(

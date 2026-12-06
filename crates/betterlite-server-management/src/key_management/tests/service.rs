@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::too_many_lines,
+        reason = "the alias and metadata case enumerates every stamping branch in one scenario, and splitting it would hide the order"
+    )
+)]
+
 use super::*;
 
 #[tokio::test]
@@ -8,9 +16,7 @@ async fn service_team_validation_before_stamp() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            None,
+            &route(&admin(), &principal(true), None),
         )
         .await
         .unwrap_err();
@@ -26,7 +32,7 @@ async fn service_team_validation_before_stamp() {
     let fake = Fake::default();
     let mut data = request(r#"{"team_id":"team-1"}"#);
     let failure = fake
-        .service(None, &mut data, &admin(), &principal(true), None)
+        .service(None, &mut data, &route(&admin(), &principal(true), None))
         .await
         .unwrap_err();
     let (status, _detail) = http(&failure);
@@ -41,9 +47,13 @@ async fn service_metadata(text: &str) -> JsonData {
         .with_generation(generated("sk-service"));
     let teams = Teams { exists: true };
     let mut data = request(text);
-    fake.service(Some(&teams), &mut data, &admin(), &principal(true), None)
-        .await
-        .unwrap();
+    fake.service(
+        Some(&teams),
+        &mut data,
+        &route(&admin(), &principal(true), None),
+    )
+    .await
+    .unwrap();
     data.base
         .base
         .metadata
@@ -124,9 +134,7 @@ async fn service_hook_sees_stamp_and_original_owner() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &admin(),
-            &principal(true),
-            Some(&hook),
+            &route(&admin(), &principal(true), Some(&hook)),
         )
         .await
         .unwrap_err();
@@ -147,9 +155,7 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
     fake.service(
         Some(&Teams { exists: true }),
         &mut data,
-        &admin(),
-        &principal(true),
-        None,
+        &route(&admin(), &principal(true), None),
     )
     .await
     .unwrap();
@@ -171,9 +177,7 @@ async fn service_team_error_tolerated_then_limits_before_policy() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &member("member-1"),
-            &principal(false),
-            None,
+            &route(&member("member-1"), &principal(false), None),
         )
         .await
         .unwrap_err();
@@ -193,9 +197,7 @@ async fn service_owner_cleared_only_after_policy() {
         .service(
             Some(&Teams { exists: true }),
             &mut data,
-            &member("svc-user"),
-            &principal(false),
-            None,
+            &route(&member("svc-user"), &principal(false), None),
         )
         .await
         .unwrap_err();
@@ -215,9 +217,7 @@ async fn service_owner_cleared_only_after_policy() {
     fake.service(
         Some(&Teams { exists: true }),
         &mut data,
-        &member("svc-user"),
-        &principal(false),
-        None,
+        &route(&member("svc-user"), &principal(false), None),
     )
     .await
     .unwrap();
@@ -238,9 +238,7 @@ async fn service_no_added_project_or_budget_route_check() {
     fake.service(
         Some(&Teams { exists: true }),
         &mut data,
-        &admin(),
-        &principal(true),
-        None,
+        &route(&admin(), &principal(true), None),
     )
     .await
     .unwrap();
