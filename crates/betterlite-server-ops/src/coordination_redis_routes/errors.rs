@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_server_mcp::proxy_config_state::error::ConfigOwnedDetail;
 use serde::Serialize;
 use thiserror::Error;

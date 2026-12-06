@@ -1,3 +1,4 @@
+use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
@@ -81,7 +82,7 @@ async fn the_route_passes_the_changed_by_header_into_the_audit_entry() {
         &[("litellm-changed-by", "header-user")],
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
     let entries = harness.audit.taken();
     let entry = audit_entry(&entries);
     assert_eq!(entry.litellm_changed_by.as_deref(), Some("header-user"));
@@ -100,7 +101,7 @@ async fn the_route_passes_the_callers_user_id_and_key_into_the_audit_entry() {
         &[],
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
     let entries = harness.audit.taken();
     let entry = audit_entry(&entries);
     assert_eq!(entry.user_id.as_deref(), Some("user-1"));
@@ -118,7 +119,7 @@ async fn the_audit_text_masks_every_before_and_after_value() {
     })));
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
-    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
     let entries = harness.audit.taken();
     let entry = audit_entry(&entries);
     let before: JsonValue = serde_json::from_str(&entry.before_value).unwrap();
@@ -141,7 +142,7 @@ async fn a_save_without_audit_logging_still_saves_but_submits_nothing() {
     parts.audit_enabled = false;
     let harness = Harness::start(parts);
     let (status, _answer) = post(&harness, admin(), Some(&save_body(settings())), &[]).await;
-    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
     assert!(harness.audit.taken().is_empty());
     assert_eq!(
         super::support::events(&harness.timeline),
@@ -160,7 +161,7 @@ async fn the_audit_entry_carries_the_callers_key_as_a_secret() {
         &[],
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
     let entries = harness.audit.taken();
     let entry = audit_entry(&entries);
     let secret = entry.api_key.as_ref().unwrap();

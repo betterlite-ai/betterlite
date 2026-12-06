@@ -79,6 +79,7 @@ impl Default for FakeSettings {
 }
 
 // The route's half of B1652 for the tests: the same merge, redaction, masking and scrub rules.
+#[async_trait]
 impl CoordinationSettings for FakeSettings {
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         match serde_json::from_slice::<JsonValue>(bytes) {
@@ -363,7 +364,7 @@ impl DisposableRedisFactory for FakeProbe {
 impl DisposableRedis for FakeRedis {
     async fn ping(&self) -> Result<(), ProbeFailure> {
         match &self.plan {
-            ProbePlan::Healthy | ProbePlan::BuildError(_unreachable) => Ok(()),
+            ProbePlan::Healthy | ProbePlan::BuildError(_) => Ok(()),
             ProbePlan::PingError(message) => Err(ProbeFailure {
                 message: message.clone(),
             }),
