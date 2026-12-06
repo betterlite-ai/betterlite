@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 
 use crate::key_policy_fields::model_budget::validate_model_max_budget;
 use crate::member_request_contracts::MemberContractError;
-use crate::member_request_contracts::PresentFields;
 use crate::member_request_contracts::organization::OrganizationUpdateRequestV2;
+use crate::member_request_contracts::organization::PresentFields;
 
 use super::error::PatchError;
 use super::projection::{ALIAS_FIELD, MODELS_FIELD, PERMISSION_FIELD, permission_fields};

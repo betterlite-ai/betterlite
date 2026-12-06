@@ -110,13 +110,13 @@ fn organization_write(
     prepared_id: Option<String>,
     user_id: &str,
 ) -> BTreeMap<String, JsonData> {
-    if let Some(object_permission_id) = prepared_id {
-        updates.insert(
-            String::from("object_permission_id"),
-            JsonData::String(object_permission_id),
-        );
-    } else if matches!(permission, PermissionChange::Cleared) {
-        updates.insert(String::from("object_permission_id"), JsonData::Null);
+    let permission_link = match prepared_id {
+        Some(object_permission_id) => Some(JsonData::String(object_permission_id)),
+        None if matches!(permission, PermissionChange::Cleared) => Some(JsonData::Null),
+        None => None,
+    };
+    if let Some(link) = permission_link {
+        updates.insert(String::from("object_permission_id"), link);
     }
     updates.insert(
         String::from("updated_by"),
@@ -176,10 +176,10 @@ fn reset_value(timestamp: Timestamp) -> Result<JsonData, PatchError> {
     Err(PatchError::ResetValue)
 }
 
-struct ClockReset<'a> {
-    settings: &'a BudgetResetSettings,
+struct ClockReset<'state> {
+    settings: &'state BudgetResetSettings,
     now: DateTime<Utc>,
-    database: &'a TimeZoneDatabase,
+    database: &'state TimeZoneDatabase,
 }
 
 impl BudgetResetCalculator for ClockReset<'_> {

@@ -152,8 +152,8 @@ const BUDGET_ROW_SQL: &str =
 const PERMISSION_ROW_SQL: &str = r#"SELECT row_to_json(t)::text FROM "LiteLLM_ObjectPermissionTable" AS t WHERE t."object_permission_id" = $1"#;
 const PERMISSION_COUNT_SQL: &str =
     r#"SELECT count(*)::bigint FROM "LiteLLM_ObjectPermissionTable""#;
-const WRITE_LOG_SQL: &str = r#"SELECT table_name FROM write_log ORDER BY seq"#;
-const CLEAR_WRITE_LOG_SQL: &str = r#"DELETE FROM write_log"#;
+const WRITE_LOG_SQL: &str = "SELECT table_name FROM write_log ORDER BY seq";
+const CLEAR_WRITE_LOG_SQL: &str = "DELETE FROM write_log";
 const SEED_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, tpm_limit, budget_duration, budget_reset_at, created_by, updated_by) VALUES ($1, $2, 10, '1d', '2026-01-02T00:00:00', 'seed', 'seed')"#;
 const SEED_ORGANIZATION_SQL: &str = r#"INSERT INTO "LiteLLM_OrganizationTable" (organization_id, organization_alias, budget_id, metadata, models, created_by, updated_by, object_permission_id) VALUES ($1, $2, 'budget-1', '{"a":1}'::jsonb, ARRAY['gpt-4'], 'seed', 'seed', $3)"#;
 const SEED_ORPHAN_ORGANIZATION_SQL: &str = r#"INSERT INTO "LiteLLM_OrganizationTable" (organization_id, organization_alias, budget_id, metadata, models, created_by, updated_by) VALUES ($1, 'existing', 'gone', '{"a":1}'::jsonb, ARRAY['gpt-4'], 'seed', 'seed')"#;

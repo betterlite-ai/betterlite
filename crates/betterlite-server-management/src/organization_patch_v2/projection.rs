@@ -5,8 +5,8 @@ use betterlite_models::decisions::Json;
 use betterlite_server_base::key_fields::values::LiteLLMObjectPermissionBase;
 use serde::Serialize;
 
-use crate::member_request_contracts::PresentFields;
 use crate::member_request_contracts::organization::OrganizationUpdateRequestV2;
+use crate::member_request_contracts::organization::PresentFields;
 
 use super::error::PatchError;
 
