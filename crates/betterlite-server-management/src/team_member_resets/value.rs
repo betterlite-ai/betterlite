@@ -9,7 +9,6 @@ use super::error::{NOT_A_FLOAT, NOT_FINITE, ResetError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetTarget {
     Number(Decimal),
-    Boolean(bool),
     NonFinite,
 }
 
@@ -22,7 +21,7 @@ impl ResetTarget {
             }
         })?;
         match data {
-            JsonData::Bool(flag) => Ok(Self::Boolean(flag)),
+            JsonData::Bool(flag) => Ok(Self::Number(Decimal::from(u8::from(flag)))),
             JsonData::Number(number) => number
                 .to_string()
                 .parse::<Decimal>()
@@ -39,11 +38,9 @@ impl ResetTarget {
     }
 
     #[must_use]
-    pub fn decimal(self) -> Option<Decimal> {
+    pub const fn decimal(self) -> Option<Decimal> {
         match self {
             Self::Number(value) => Some(value),
-            Self::Boolean(true) => Some(Decimal::ONE),
-            Self::Boolean(false) => Some(Decimal::ZERO),
             Self::NonFinite => None,
         }
     }
@@ -79,12 +76,12 @@ pub fn validate_reset_spend(
             message: format!("reset_to ({reset_to}) must be <= current spend ({current_spend})"),
         });
     }
-    if let Some(max_budget) = membership_max_budget(membership) {
-        if reset_to > max_budget {
-            return Err(ResetError::BadRequest {
-                message: format!("reset_to ({reset_to}) must be <= budget ({max_budget})"),
-            });
-        }
+    if let Some(max_budget) = membership_max_budget(membership)
+        && reset_to > max_budget
+    {
+        return Err(ResetError::BadRequest {
+            message: format!("reset_to ({reset_to}) must be <= budget ({max_budget})"),
+        });
     }
     Ok(reset_to)
 }

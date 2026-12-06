@@ -6,6 +6,7 @@ use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 use tokio_util::task::TaskTracker;
 
@@ -71,14 +72,14 @@ impl Harness {
         PostgresMemberResets::new(Arc::new(self.store.clone()), 5.0_f64, TaskTracker::new())
     }
 
-    async fn exec(&self, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
+    async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
         let client = self.pool.get().await.unwrap();
         client.execute(sql, params).await.unwrap();
     }
 
-    async fn one<T>(&self, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) -> T
+    async fn one<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> T
     where
-        T: for<'row> tokio_postgres::types::FromSql<'row>,
+        T: for<'row> FromSql<'row>,
     {
         let client = self.pool.get().await.unwrap();
         client.query_one(sql, params).await.unwrap().get(0)
@@ -91,7 +92,7 @@ impl Harness {
         spend: f64,
         budget_id: Option<&str>,
     ) {
-        let metadata = serde_json::json!({"team_member_budget_id": "default-1"}).to_string();
+        let metadata = r#"{"team_member_budget_id": "default-1"}"#;
         self.exec(INSERT_TEAM, &[&team_id, &metadata]).await;
         self.exec(INSERT_MEMBERSHIP, &[&user_id, &team_id, &spend, &budget_id])
             .await;

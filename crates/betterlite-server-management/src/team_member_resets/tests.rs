@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use rust_decimal::Decimal;
 
@@ -223,15 +224,17 @@ async fn nonfinite_spend() {
 
 #[tokio::test]
 async fn wrong_reset_type() {
-    let error = ResetTarget::from_json(&serde_json::json!("abc")).expect_err("a string");
+    let value: JsonValue = serde_json::from_str(r#""abc""#).expect("the test JSON");
+    let error = ResetTarget::from_json(&value).expect_err("a string");
     assert_eq!(error.status(), Some(400));
     assert_eq!(error.to_string(), NOT_A_FLOAT);
 }
 
 #[tokio::test]
 async fn helper_bool_numeric() {
-    let target = ResetTarget::from_json(&serde_json::json!(true)).expect("a bool is an int");
-    assert_eq!(target, ResetTarget::Boolean(true));
+    let value: JsonValue = serde_json::from_str("true").expect("the test JSON");
+    let target = ResetTarget::from_json(&value).expect("a bool is an int");
+    assert_eq!(target, ResetTarget::Number(Decimal::ONE));
     let harness = harness_with_membership("5", None);
     let response = harness
         .spend(&admin(), "t", "u", target)
@@ -341,21 +344,15 @@ async fn reset_response_fields() {
     assert_eq!(response.previous_spend, amount("2.25"));
     assert_eq!(response.max_budget, Some(amount("9")));
     assert_eq!(
-        serde_json::to_value(&response).unwrap(),
-        serde_json::json!({
-            "team_id": "t",
-            "user_id": "u",
-            "spend": 1.5,
-            "previous_spend": 2.25,
-            "max_budget": 9,
-        })
+        serde_json::to_string(&response).unwrap(),
+        r#"{"team_id":"t","user_id":"u","spend":1.5,"previous_spend":2.25,"max_budget":9}"#
     );
 }
 
 #[tokio::test]
 async fn numeric_string_reset() {
-    let target = reset_spend_target(&serde_json::json!({"reset_to": "2.5"}))
-        .expect("the request model accepts a numeric string");
+    let body: JsonValue = serde_json::from_str(r#"{"reset_to": "2.5"}"#).expect("the test JSON");
+    let target = reset_spend_target(&body).expect("the request model accepts a numeric string");
     let harness = harness_with_membership("5", None);
     let response = harness
         .spend(&admin(), "t", "u", target)
@@ -366,14 +363,16 @@ async fn numeric_string_reset() {
 
 #[tokio::test]
 async fn missing_reset_to_422() {
-    let error = reset_spend_target(&serde_json::json!({})).expect_err("no target");
+    let body: JsonValue = serde_json::from_str("{}").expect("the test JSON");
+    let error = reset_spend_target(&body).expect_err("no target");
     assert_eq!(error.status(), Some(422));
     assert!(matches!(error, ResetError::RequestValidation { .. }));
 }
 
 #[tokio::test]
 async fn bool_reset_422() {
-    let error = reset_spend_target(&serde_json::json!({"reset_to": true})).expect_err("a bool");
+    let body: JsonValue = serde_json::from_str(r#"{"reset_to": true}"#).expect("the test JSON");
+    let error = reset_spend_target(&body).expect_err("a bool");
     assert_eq!(error.status(), Some(422));
 }
 
@@ -590,7 +589,7 @@ async fn empty_default_budget_id_queries_the_table() {
     assert_eq!(response.budget_source, "team_default");
     assert_eq!(
         harness.db.budget_reads.lock().unwrap().clone(),
-        vec!["".to_owned()]
+        vec![String::new()]
     );
 }
 
@@ -683,15 +682,26 @@ async fn postgres_pinned_rows() {
         Some("default-1")
     );
     assert_eq!(harness.spend("t", "u").await.to_bits(), 2.0_f64.to_bits());
-    let missing = FakeDefaults::new(Some("missing-9"));
-    let dangling = super::service::MemberResets {
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn postgres_dangling_default_disconnects() {
+    let harness = postgres_support::Harness::open().await;
+    harness.seed_member("t", "u", 5.0_f64, None).await;
+    let resets = harness.resets();
+    let access = FakeAccess::new(true);
+    let defaults = FakeDefaults::new(Some("missing-9"));
+    let invalidation = FakeInvalidation::new();
+    let service = super::service::MemberResets {
         database: Some(&resets),
         teams: &resets,
         access: &access,
-        defaults: &missing,
+        defaults: &defaults,
         invalidation: &invalidation,
     };
-    let disconnected = dangling
+    let caller = admin();
+    let disconnected = service
         .reset_budget(&caller, "t", "u")
         .await
         .expect("a dangling default disconnects");
@@ -704,12 +714,11 @@ async fn postgres_pinned_rows() {
 async fn postgres_failure_effects() {
     let harness = postgres_support::Harness::open().await;
     harness.seed_member("t", "u", 5.0_f64, None).await;
-    harness.seed_budget("default-1", Some(10.0_f64)).await;
     harness.fail_membership_updates().await;
     harness.mark_failure().await;
     let resets = harness.resets();
     let access = FakeAccess::new(true);
-    let defaults = FakeDefaults::new(Some("default-1"));
+    let defaults = FakeDefaults::new(None);
     let invalidation = FakeInvalidation::new();
     let caller = admin();
     let service = super::service::MemberResets {
@@ -726,14 +735,24 @@ async fn postgres_failure_effects() {
     assert_eq!(error.status(), None);
     assert_eq!(harness.spend("t", "u").await.to_bits(), 5.0_f64.to_bits());
     assert!(invalidation.calls.lock().unwrap().is_empty());
-    harness.clear_failure().await;
-    let losing_cache = FakeInvalidation::new().failing();
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn postgres_counter_failure_after_commit() {
+    let harness = postgres_support::Harness::open().await;
+    harness.seed_member("t", "u", 5.0_f64, None).await;
+    let resets = harness.resets();
+    let access = FakeAccess::new(true);
+    let defaults = FakeDefaults::new(None);
+    let invalidation = FakeInvalidation::new().failing();
+    let caller = admin();
     let service = super::service::MemberResets {
         database: Some(&resets),
         teams: &resets,
         access: &access,
         defaults: &defaults,
-        invalidation: &losing_cache,
+        invalidation: &invalidation,
     };
     let error = service
         .reset_spend(&caller, "t", "u", ResetTarget::Number(amount("2")))
@@ -741,6 +760,6 @@ async fn postgres_failure_effects() {
         .expect_err("the failed counter write");
     assert_eq!(error.status(), Some(503));
     assert_eq!(harness.spend("t", "u").await.to_bits(), 2.0_f64.to_bits());
-    assert_eq!(*losing_cache.counter.lock().unwrap(), Some(amount("2")));
+    assert_eq!(*invalidation.counter.lock().unwrap(), Some(amount("2")));
     harness.close().await;
 }

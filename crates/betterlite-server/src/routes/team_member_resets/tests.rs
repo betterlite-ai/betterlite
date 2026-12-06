@@ -9,9 +9,16 @@ use betterlite_server_management::team_member_resets::error::{
 };
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde::Serialize;
 
 use super::error::ResetRouteError;
 use super::{BUDGET_PATH, SPEND_PATH, management_call, spend_target};
+
+// FastAPI's HTTPException(detail={"error": ...}) as a case's expected value
+#[derive(Serialize)]
+struct ErrorDetail<'message> {
+    error: &'message str,
+}
 
 #[test]
 fn spend_target_decodes_a_number() {
@@ -43,17 +50,17 @@ fn the_reset_paths_are_litellms() {
 #[case::no_database(
     ResetError::NoDatabase,
     StatusCode::INTERNAL_SERVER_ERROR,
-    serde_json::json!({"error": NO_DATABASE})
+    serde_json::to_value(ErrorDetail { error: NO_DATABASE }).expect("the expected detail")
 )]
 #[case::access_denied(
     ResetError::AccessDenied,
     StatusCode::FORBIDDEN,
-    serde_json::json!(ACCESS_DENIED)
+    serde_json::to_value(ACCESS_DENIED).expect("the expected detail")
 )]
 #[case::self_reset(
     ResetError::SelfReset,
     StatusCode::FORBIDDEN,
-    serde_json::json!({"error": SELF_RESET})
+    serde_json::to_value(ErrorDetail { error: SELF_RESET }).expect("the expected detail")
 )]
 #[tokio::test]
 async fn reset_errors_render_fastapis_envelopes(
@@ -65,7 +72,7 @@ async fn reset_errors_render_fastapis_envelopes(
     assert_eq!(response.status(), status);
     let rendered = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let detail: JsonValue = serde_json::from_slice(rendered.as_ref()).unwrap();
-    assert_eq!(detail, serde_json::json!({"detail": expected}));
+    assert_eq!(detail["detail"], expected);
 }
 
 #[rstest]

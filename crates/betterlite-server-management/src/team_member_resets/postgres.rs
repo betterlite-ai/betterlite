@@ -63,19 +63,7 @@ impl PostgresMemberResets {
             tracker: Arc::clone(&tracker),
             tasks: tasks.clone(),
         };
-        let permission = Arc::new(BoundedPermissionStore {
-            table: Arc::new(PermissionTable {
-                reader: store.as_ref().clone(),
-                writer: store.as_ref().clone(),
-                availability: Arc::new(Availability::default()),
-                use_writer: false,
-            }),
-            context: ReadContext {
-                default_deadline_seconds: deadline_seconds,
-                tracker,
-                tasks,
-            },
-        });
+        let permission = permission_store(store.as_ref(), deadline_seconds, tracker, tasks);
         let teams = TeamLookup {
             cache: Arc::new(NoTeamCache),
             permission_cache: Arc::new(NoPermissionCache),
@@ -122,6 +110,28 @@ impl PostgresMemberResets {
     }
 }
 
+// the permission lookup over the same store, with the deadline and stall tracker both lookups share
+fn permission_store(
+    store: &PostgresStore,
+    deadline_seconds: f64,
+    tracker: Arc<DbLookupStallTracker>,
+    tasks: TaskTracker,
+) -> Arc<BoundedPermissionStore<PermissionTable>> {
+    Arc::new(BoundedPermissionStore {
+        table: Arc::new(PermissionTable {
+            reader: store.clone(),
+            writer: store.clone(),
+            availability: Arc::new(Availability::default()),
+            use_writer: false,
+        }),
+        context: ReadContext {
+            default_deadline_seconds: deadline_seconds,
+            tracker,
+            tasks,
+        },
+    })
+}
+
 #[async_trait]
 impl ResetTeams for PostgresMemberResets {
     async fn team(&self, team_id: &str) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
@@ -147,8 +157,14 @@ impl ResetMembershipDb for PostgresMemberResets {
         self.execute(SPEND_SQL, &[&user_id, &team_id, &spend]).await
     }
 
-    async fn set_budget_id(&self, user_id: &str, team_id: &str, link: Option<&str>) -> WriteResult {
-        self.execute(BUDGET_SQL, &[&user_id, &team_id, &link]).await
+    async fn set_budget_id(
+        &self,
+        user_id: &str,
+        team_id: &str,
+        budget_id: Option<&str>,
+    ) -> WriteResult {
+        self.execute(BUDGET_SQL, &[&user_id, &team_id, &budget_id])
+            .await
     }
 
     async fn budget_exists(&self, budget_id: &str) -> Result<bool, ResetDatabaseError> {

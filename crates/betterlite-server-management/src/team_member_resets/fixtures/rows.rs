@@ -4,15 +4,23 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::{Counter, LiteLLMTeamMembership, MembershipBudget};
 use rust_decimal::Decimal;
+use serde::Serialize;
+
+// the two LiteLLM_TeamTable fields the reset reads, in the row's own JSON shape
+#[derive(Serialize)]
+struct TeamWire<'row> {
+    team_id: &'row str,
+    metadata: Option<&'row BTreeMap<String, JsonData>>,
+}
 
 // a team row with the metadata member tests seed; the caller's roster decides team admin access
 pub fn team_object(
     team_id: &str,
-    metadata: Option<BTreeMap<String, JsonData>>,
+    metadata: Option<&BTreeMap<String, JsonData>>,
 ) -> Result<LiteLLMTeamTableCachedObj, serde_json::Error> {
-    let value = serde_json::json!({"team_id": team_id, "metadata": metadata});
-    let row = serde_json::from_value(value)?;
-    Ok(row)
+    let wire = TeamWire { team_id, metadata };
+    let text = serde_json::to_string(&wire)?;
+    Ok(serde_json::from_str(&text)?)
 }
 
 // the membership row as the spend include and the plain budget read hand it over

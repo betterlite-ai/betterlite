@@ -94,7 +94,7 @@ fn build_harness(input: &Input) -> Result<Harness, Box<HelperError>> {
         )
     });
     let budgets: Vec<&str> = input.budgets.iter().map(String::as_str).collect();
-    let team = team_object(&input.team_id, Some(metadata))?;
+    let team = team_object(&input.team_id, Some(&metadata))?;
     Ok(Harness {
         teams: FakeTeams::new(Some(team)),
         access: FakeAccess::new(input.allowed),

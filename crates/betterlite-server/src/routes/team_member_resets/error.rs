@@ -5,6 +5,7 @@ use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_management::team_member_resets::error::ResetError;
+use serde::Serialize;
 
 use crate::error_handlers::request::failure_facts;
 
@@ -15,6 +16,37 @@ pub(super) enum ResetRouteError {
     Reset(#[from] ResetError),
     #[error("the management default auth could not be built")]
     DefaultAuth(#[source] AuthError),
+}
+
+// FastAPI's HTTPException(detail=<string>)
+#[derive(Serialize)]
+struct TextDetail {
+    detail: String,
+}
+
+// FastAPI's HTTPException(detail={"error": <string>})
+#[derive(Serialize)]
+struct ObjectDetail {
+    detail: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    error: String,
+}
+
+// FastAPI's request-validation handler sends one issue per failed field, with the body prefix.
+#[derive(Serialize)]
+struct IssuesDetail {
+    detail: Vec<ValidationIssue>,
+}
+
+#[derive(Serialize)]
+struct ValidationIssue {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    loc: [&'static str; 2],
+    msg: String,
 }
 
 // The facts the management wrapper's failure span carries; the reset raises HTTPException.
@@ -70,39 +102,45 @@ fn detail(status: Option<u16>, object: bool, message: String) -> Response {
     let Some(status) = status else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
-    let detail = if object {
-        serde_json::json!({ "error": message })
-    } else {
-        serde_json::json!(message)
-    };
-    (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(serde_json::json!({ "detail": detail })),
-    )
-        .into_response()
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if object {
+        return (
+            status,
+            Json(ObjectDetail {
+                detail: ErrorDetail { error: message },
+            }),
+        )
+            .into_response();
+    }
+    (status, Json(TextDetail { detail: message })).into_response()
 }
 
-// FastAPI's request-validation handler sends one issue per failed field, with the body prefix.
 #[cfg_attr(test, mutants::skip)]
 fn validation(message: &str) -> Response {
     let issue = if message.contains("missing field") {
-        serde_json::json!({"type": "missing", "loc": ["body", "reset_to"], "msg": "Field required"})
+        ValidationIssue {
+            kind: "missing",
+            loc: ["body", "reset_to"],
+            msg: "Field required".to_owned(),
+        }
     } else if message.contains("not a boolean") {
-        serde_json::json!({
-            "type": "value_error",
-            "loc": ["body", "reset_to"],
-            "msg": format!("Value error, {message}"),
-        })
+        ValidationIssue {
+            kind: "value_error",
+            loc: ["body", "reset_to"],
+            msg: format!("Value error, {message}"),
+        }
     } else {
-        serde_json::json!({
-            "type": "float_parsing",
-            "loc": ["body", "reset_to"],
-            "msg": "Input should be a valid number",
-        })
+        ValidationIssue {
+            kind: "float_parsing",
+            loc: ["body", "reset_to"],
+            msg: "Input should be a valid number".to_owned(),
+        }
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(serde_json::json!({ "detail": [issue] })),
+        Json(IssuesDetail {
+            detail: vec![issue],
+        }),
     )
         .into_response()
 }

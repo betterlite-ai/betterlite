@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::io;
+use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -16,7 +17,7 @@ use crate::team_member_resets::ports::{
     ResetAccess, ResetInvalidation, ResetMembershipDb, ResetTeamDefaults, ResetTeams,
 };
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -30,7 +31,7 @@ pub struct FakeTeams {
 
 impl FakeTeams {
     #[must_use]
-    pub fn new(team: Option<LiteLLMTeamTableCachedObj>) -> Self {
+    pub const fn new(team: Option<LiteLLMTeamTableCachedObj>) -> Self {
         Self {
             team,
             reads: Mutex::new(Vec::new()),
@@ -72,9 +73,17 @@ impl ResetAccess for FakeAccess {
         _caller: &TeamCaller,
         _team: &LiteLLMTeamTableCachedObj,
     ) -> Result<bool, TeamAccessError> {
-        *lock(&self.calls) += 1;
+        let mut calls = lock(&self.calls);
+        *calls = calls.saturating_add(1);
         Ok(self.allowed)
     }
+}
+
+// The membership write both trait methods share; the gate runs once, then the row and the log change.
+#[derive(Clone, Copy)]
+enum MemberWrite<'link> {
+    Spend(Decimal),
+    Budget(Option<&'link str>),
 }
 
 pub struct FakeDb {
@@ -89,7 +98,7 @@ pub struct FakeDb {
 
 impl FakeDb {
     #[must_use]
-    pub fn new(membership: Option<LiteLLMTeamMembership>) -> Self {
+    pub const fn new(membership: Option<LiteLLMTeamMembership>) -> Self {
         Self {
             membership: Mutex::new(membership),
             budgets: Mutex::new(BTreeSet::new()),
@@ -109,7 +118,7 @@ impl FakeDb {
     }
 
     #[must_use]
-    pub fn failing_writes(mut self) -> Self {
+    pub const fn failing_writes(mut self) -> Self {
         self.fail_writes = true;
         self
     }
@@ -117,7 +126,7 @@ impl FakeDb {
     fn written(&self) -> Result<(), ResetDatabaseError> {
         if self.fail_writes {
             return Err(ResetDatabaseError::Decode(serde_json::Error::io(
-                std::io::Error::other("injected membership write failure"),
+                io::Error::other("injected membership write failure"),
             )));
         }
         Ok(())
@@ -126,10 +135,27 @@ impl FakeDb {
     #[must_use]
     pub fn spend(&self) -> Option<Decimal> {
         let membership = lock(&self.membership);
-        match membership.as_ref() {
-            Some(row) => row.spend.0,
-            None => None,
+        let row = membership.as_ref()?;
+        Some(row.spend.0)
+    }
+
+    fn record(&self, write: MemberWrite<'_>) -> Result<(), ResetDatabaseError> {
+        self.written()?;
+        match write {
+            MemberWrite::Spend(spend) => {
+                lock(&self.spend_writes).push(spend);
+                if let Some(row) = lock(&self.membership).as_mut() {
+                    row.spend = Counter(Some(spend));
+                }
+            }
+            MemberWrite::Budget(budget_id) => {
+                lock(&self.budget_writes).push(budget_id.map(str::to_owned));
+                if let Some(row) = lock(&self.membership).as_mut() {
+                    row.budget_id = budget_id.map(str::to_owned);
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -215,7 +241,7 @@ pub struct FakeInvalidation {
 
 impl FakeInvalidation {
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
             counter: Mutex::new(None),
@@ -224,7 +250,7 @@ impl FakeInvalidation {
     }
 
     #[must_use]
-    pub fn failing(mut self) -> Self {
+    pub const fn failing(mut self) -> Self {
         self.fail = true;
         self
     }
@@ -252,33 +278,6 @@ impl ResetInvalidation for FakeInvalidation {
             return Err(InvalidationError::SpendResetUnavailable(Box::new(
                 RedisCacheValuesError::TtlOutOfRange { seconds: 60.0_f64 },
             )));
-        }
-        Ok(())
-    }
-}
-
-// The membership write both trait methods share; the gate runs once, then the row and the log change.
-enum MemberWrite<'link> {
-    Spend(Decimal),
-    Budget(Option<&'link str>),
-}
-
-impl FakeDb {
-    fn record(&self, write: MemberWrite<'_>) -> Result<(), ResetDatabaseError> {
-        self.written()?;
-        match write {
-            MemberWrite::Spend(spend) => {
-                lock(&self.spend_writes).push(spend);
-                if let Some(row) = lock(&self.membership).as_mut() {
-                    row.spend = Counter(Some(spend));
-                }
-            }
-            MemberWrite::Budget(budget_id) => {
-                lock(&self.budget_writes).push(budget_id.map(str::to_owned));
-                if let Some(row) = lock(&self.membership).as_mut() {
-                    row.budget_id = budget_id.map(str::to_owned);
-                }
-            }
         }
         Ok(())
     }

@@ -151,7 +151,7 @@ async fn membership(
 }
 
 // Only the failed Redis counter write is LiteLLM's 503; every other cache fault is an uncaught 500.
-fn invalidation_error(error: InvalidationError) -> ResetError {
+const fn invalidation_error(error: InvalidationError) -> ResetError {
     if matches!(&error, InvalidationError::SpendResetUnavailable(_)) {
         return ResetError::SpendResetUnavailable(error);
     }
