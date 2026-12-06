@@ -11,6 +11,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::query::{decode_legacy_query, decode_ui_query, decode_v2_query, query_int};
+use super::wrapper::{managed_route, management_failure};
 use super::*;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -204,10 +205,70 @@ async fn managed_list_answers_each_route_without_a_database() {
         lookup: None,
         availability: Availability::default(),
     };
-    let v2 = managed_list(&state, None, ManagedParams::V2(V2Params::default())).await;
+    let v2 = managed_list(&state, None, None, ManagedParams::V2(V2Params::default())).await;
     assert_eq!(v2.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let legacy = managed_list(&state, None, ManagedParams::Legacy(LegacyParams::default())).await;
+    let legacy = managed_list(
+        &state,
+        None,
+        None,
+        ManagedParams::Legacy(LegacyParams::default()),
+    )
+    .await;
     assert_eq!(legacy.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn managed_route_runs_the_handler_through_the_wrapper() {
+    let auth = default_management_auth(None).unwrap();
+    let call = ManagementCall {
+        function_name: "list_team",
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: None,
+        parent_otel_span: None,
+        http_request: None,
+    };
+    let served: Result<u8, TeamListError> = managed_route(call, &auth, async { Ok(7_u8) }).await;
+    assert_eq!(served.unwrap(), 7);
+    let call = ManagementCall {
+        function_name: "list_team_v2",
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: None,
+        parent_otel_span: None,
+        http_request: None,
+    };
+    let failed: Result<u8, TeamListError> =
+        managed_route(call, &auth, async { Err(TeamListError::InvalidStatus) }).await;
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        "Invalid status value. Currently only 'deleted' is supported."
+    );
+}
+
+#[test]
+fn management_failure_names_each_exception() {
+    let invalid = management_failure(TeamListError::InvalidStatus);
+    assert_eq!(invalid.exception.class_name, "HTTPException");
+    assert_eq!(invalid.exception.status_code, Some(400));
+    assert_eq!(invalid.exception.response_status_code, Some(400));
+    assert_eq!(
+        invalid.exception.message.as_deref(),
+        Some("Invalid status value. Currently only 'deleted' is supported.")
+    );
+    let refused = management_failure(TeamListError::Query(TeamListQueryError::Rejected(
+        TeamListRejection::OrgScope,
+    )));
+    assert_eq!(refused.exception.class_name, "HTTPException");
+    assert_eq!(refused.exception.status_code, Some(403));
+    let broken_row = serde_json::from_str::<JsonData>("{").unwrap_err();
+    let internal = management_failure(TeamListError::KeyRow(broken_row));
+    assert_eq!(internal.exception.class_name, "Exception");
+    assert_eq!(internal.exception.status_code, Some(500));
+    assert_eq!(
+        internal.exception.message.as_deref(),
+        Some("a stored team key row cannot be read")
+    );
 }
 
 #[tokio::test]

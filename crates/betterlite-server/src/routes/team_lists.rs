@@ -10,6 +10,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_list_query::TeamListRejectionDetail;
 use betterlite_server_management::team_lists::legacy::list_team;
 use betterlite_server_management::team_lists::params::{LegacyParams, UiParams, V2Params};
@@ -21,10 +23,12 @@ use betterlite_server_management::team_lists::{
 use serde::Serialize;
 
 use self::query::{decode_legacy_query, decode_ui_query, decode_v2_query};
+use self::wrapper::managed_route;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
-use crate::management_effects::wrapper::default_management_auth;
+use crate::management_effects::wrapper::{ManagementCall, default_management_auth};
+use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
 
 struct TeamListState {
@@ -103,24 +107,28 @@ fn router(team_list: TeamListState) -> Router {
 async fn team_list_route(
     State(state): State<Arc<TeamListState>>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
     matched: MatchedPath,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
     match matched.as_str() {
         "/v2/team/list" => {
             let source = context.principal.source_key.0.as_ref();
             match decode_v2_query(raw.as_deref()) {
-                Ok(params) => managed_list(&state, source, ManagedParams::V2(params)).await,
+                Ok(params) => {
+                    managed_list(&state, source, parent_span, ManagedParams::V2(params)).await
+                }
                 Err(body) => (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response(),
             }
         }
         "/team/list" => {
             let source = context.principal.source_key.0.as_ref();
             let params = ManagedParams::Legacy(decode_legacy_query(raw.as_deref()));
-            managed_list(&state, source, params).await
+            managed_list(&state, source, parent_span, params).await
         }
         "/team/filter/ui" => match decode_ui_query(raw.as_deref()) {
             Ok(params) => ui_list(&state, &params).await,
@@ -133,6 +141,7 @@ async fn team_list_route(
 async fn managed_list(
     state: &TeamListState,
     source: Option<&UserAPIKeyAuth>,
+    parent: Option<&LiveSpan>,
     params: ManagedParams,
 ) -> Response {
     let Ok(client) = state.client() else {
@@ -144,12 +153,26 @@ async fn managed_list(
     let Ok(auth) = default_management_auth(source) else {
         return internal_error();
     };
+    let function_name = match &params {
+        ManagedParams::V2(_) => "list_team_v2",
+        ManagedParams::Legacy(_) => "list_team",
+    };
+    let call = ManagementCall {
+        function_name,
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: source,
+        parent_otel_span: parent,
+        http_request: None,
+    };
     match params {
         ManagedParams::V2(params) => {
-            teams_response(list_team_v2(lookup, &auth, client, &params).await)
+            let page = list_team_v2(lookup, &auth, client, &params);
+            teams_response(managed_route(call, &auth, page).await)
         }
         ManagedParams::Legacy(params) => {
-            teams_response(list_team(lookup, &auth, client, &params).await)
+            let page = list_team(lookup, &auth, client, &params);
+            teams_response(managed_route(call, &auth, page).await)
         }
     }
 }
@@ -249,3 +272,5 @@ fn status_of(code: u16) -> StatusCode {
 mod query;
 
 mod tests;
+
+mod wrapper;

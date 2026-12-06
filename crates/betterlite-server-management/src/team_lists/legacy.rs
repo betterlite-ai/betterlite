@@ -1,8 +1,7 @@
-use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
@@ -14,6 +13,7 @@ use tokio_postgres::types::ToSql;
 use crate::team_limits::memberships::all_team_memberships;
 use crate::team_list_query::TeamListQueryError;
 use crate::team_list_query::TeamListRejection;
+use crate::team_list_query::lookup::org_admin_org_ids;
 
 use super::params::LegacyParams;
 use super::{TeamListError, team_session};
@@ -24,7 +24,6 @@ const ALL_TEAMS_SQL: &str = "SELECT row_to_json(x)::text FROM (SELECT t.*, to_js
 // _tokens_db(prisma_client).find_many(where={"team_id": team.team_id}), no expiry filter and no token stripping; a Prisma row without includes carries its relations as null
 const TEAM_KEYS_SQL: &str = "SELECT (to_jsonb(t) || jsonb_build_object('litellm_budget_table', NULL, 'litellm_organization_table', NULL, 'litellm_project_table', NULL, 'object_permission', NULL, 'jwt_key_mappings', NULL))::text FROM \"LiteLLM_VerificationToken\" t WHERE t.\"team_id\" = $1";
 
-const ORG_ADMIN_ROLE: &str = "org_admin";
 const DEFAULT_ORGANIZATION: &str = "default_organization";
 
 // TeamListResponseObject: the team row, its memberships and every stored key row
@@ -143,11 +142,11 @@ async fn legacy_org_scope(
     if user_api_key_has_admin_view(caller) {
         return Ok(None);
     }
-    if let Some(owner) = identity.user_id.as_deref() {
-        let scope = administered_scope(lookup, owner).await?;
-        if scope.is_some() {
-            return Ok(scope);
-        }
+    // the caller's org-admin orgs, with a missing user row read as no scope at all
+    if let Some(owner) = identity.user_id.as_deref()
+        && let Some(org_ids) = org_admin_org_ids(lookup, owner).await?
+    {
+        return Ok(Some(org_ids));
     }
     if is_own_query {
         return Ok(None);
@@ -158,34 +157,6 @@ async fn legacy_org_scope(
     Err(TeamListError::Query(TeamListQueryError::Rejected(
         TeamListRejection::OtherTeams { role },
     )))
-}
-
-async fn administered_scope(
-    lookup: &UserLookup,
-    owner: &str,
-) -> Result<Option<Vec<String>>, TeamListQueryError> {
-    let request = UserLookupRequest {
-        user_id: Some(owner),
-        sso_user_id: None,
-        user_email: None,
-        user_id_upsert: false,
-        check_db_only: None,
-    };
-    let found = lookup
-        .get_user_object(request)
-        .await
-        .map_err(TeamListQueryError::from)?;
-    let org_ids = found.as_ref().map(administered_org_ids).unwrap_or_default();
-    Ok((!org_ids.is_empty()).then_some(org_ids))
-}
-
-fn administered_org_ids(user: &LiteLLMUserTable) -> Vec<String> {
-    let memberships = user.organization_memberships.as_deref().unwrap_or(&[]);
-    memberships
-        .iter()
-        .filter(|membership| membership.user_role.as_deref() == Some(ORG_ADMIN_ROLE))
-        .map(|membership| membership.organization_id.clone())
-        .collect()
 }
 
 async fn read_records(

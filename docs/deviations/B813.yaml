@@ -18,6 +18,17 @@ deviations:
       the request answers the generic 500, while betterlite keeps the query and echoes the largest
       representable page. The route's own bounds (page >= 1, 1 <= page_size <= 100) are unaffected.
     link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5684'
+  - what: >-
+      GET /team/list with a caller whose user row is absent reads the caller as having no
+      org-admin scope: an explicit own-user query answers that user's (empty) page, and any other
+      query answers 401.
+    why: >-
+      LiteLLM's _authorize_and_filter_teams calls get_user_object outside a try, so the
+      UserNotFoundError it raises for a missing row reaches the unhandled-exception handler as a
+      500. B1209's _get_org_admin_org_ids treats the same missing row as no org-admin scope, and
+      the legacy authorization now reuses that lookup, as the v2 access check already does; a
+      missing user row is a data condition no working setup relies on as a server failure.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5805-L5815'
 kept_bugs:
   - what: >-
       The legacy /team/list embeds every stored key row for a team, including the hashed token,

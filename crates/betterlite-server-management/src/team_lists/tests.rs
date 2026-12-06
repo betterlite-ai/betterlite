@@ -512,6 +512,13 @@ async fn assert_legacy_scope(users: &UserLookup, fixture: &Fixture) {
         (regular("u3"), Some("u1"), LegacyScopeCase::Refused),
         (regular("u3"), Some("u3"), LegacyScopeCase::Teams(vec![])),
         (regular("u3"), None, LegacyScopeCase::Refused),
+        // a caller row that is absent is no org-admin scope, not an error
+        (
+            regular("ghost"),
+            Some("ghost"),
+            LegacyScopeCase::Teams(vec![]),
+        ),
+        (regular("ghost"), None, LegacyScopeCase::Refused),
         (
             viewer(),
             None,
