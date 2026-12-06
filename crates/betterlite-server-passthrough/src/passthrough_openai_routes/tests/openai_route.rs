@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use betterlite_config::sections::passthrough_websocket::Settings;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -111,6 +111,24 @@ async fn openai_route_reads_openai_api_base() {
 }
 
 #[tokio::test]
+async fn openai_route_empty_api_base_uses_the_default() {
+    let harness = harness(
+        &[("OPENAI_API_KEY", "sk-test"), ("OPENAI_API_BASE", "")],
+        Settings::default(),
+        idle_socket(),
+    );
+    let response = harness
+        .router
+        .clone()
+        .oneshot(authenticated("POST", "/openai/v1/models"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let routes = harness.handler.routes();
+    assert_eq!(routes[0].target, "https://api.openai.com/v1/models");
+}
+
+#[tokio::test]
 async fn openai_route_missing_key_is_500_with_the_message() {
     let harness = harness(&[], Settings::default(), idle_socket());
     let response = harness
@@ -136,6 +154,28 @@ async fn openai_route_plain_get_is_http() {
         .router
         .clone()
         .oneshot(authenticated("GET", "/openai/v1/models"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(harness.handler.routes().len(), 1);
+    assert!(harness.serve.seen().is_empty());
+}
+
+#[tokio::test]
+async fn openai_route_partial_upgrade_headers_stay_http() {
+    let harness = harness(
+        &[("OPENAI_API_KEY", "sk-test")],
+        Settings::default(),
+        idle_socket(),
+    );
+    let mut request = authenticated("GET", "/openai/v1/models");
+    request
+        .headers_mut()
+        .insert("connection", HeaderValue::from_static("upgrade"));
+    let response = harness
+        .router
+        .clone()
+        .oneshot(request)
         .await
         .expect("the router answers");
     assert_eq!(response.status(), StatusCode::CREATED);
