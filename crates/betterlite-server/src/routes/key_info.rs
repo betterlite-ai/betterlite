@@ -30,7 +30,7 @@ use crate::auth::auth_resource_grants::denial_response;
 use crate::key_info::access_support::team_lookup;
 use crate::key_info::info::{KeyInfoError, KeyInfoResponse, info, not_found_exception};
 use crate::key_info::spend::DatabaseSpend;
-use crate::key_info::v2::info_v2;
+use crate::key_info::v2::{info_v2, malformed_request_exception};
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
@@ -42,7 +42,6 @@ const GET_PATH: &str = "/key/info";
 const V2_PATH: &str = "/v2/key/info";
 const FORBIDDEN_STATUS: u16 = 403;
 const NO_DATABASE: &str = "Database not connected. Connect a database to your proxy - https://docs.litellm.ai/docs/simple_proxy#managing-auth---virtual-keys";
-const MALFORMED: &str = "Malformed request. No keys passed in.";
 
 #[derive(Clone)]
 struct RouteState {
@@ -280,12 +279,13 @@ fn validation_error(detail: &str) -> Response {
 
 // info_key_fn_v2's explicit 422 is caught by the route's except block and becomes the 500-shaped error.
 fn malformed_body() -> Response {
+    let exception = malformed_request_exception();
     let body: JsonData = serde_json::json!({
         "error": {
-            "message": MALFORMED,
-            "type": "internal_server_error",
-            "param": JsonData::Null,
-            "code": "422",
+            "message": exception.message,
+            "type": exception.error_type,
+            "param": exception.param,
+            "code": exception.code,
         }
     });
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

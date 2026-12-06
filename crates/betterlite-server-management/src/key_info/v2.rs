@@ -4,6 +4,7 @@ use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret as _;
@@ -16,6 +17,20 @@ use super::info::{KeyInfoError, KeyInfoResponse, decode_live, resolved_model_max
 use super::source::KeyInfoSource;
 use super::spend::KeySpend;
 use super::usage::build_budget_limits_usage;
+
+pub const MALFORMED_REQUEST: &str = "Malformed request. No keys passed in.";
+
+// info_key_fn_v2's missing-body answer, which the route's except block turns into this 422 identity
+#[must_use]
+pub fn malformed_request_exception() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: String::from(MALFORMED_REQUEST),
+        error_type: String::from("internal_server_error"),
+        param: None,
+        code: ExceptionCode::Status(422),
+        ..ProxyExceptionInit::default()
+    })
+}
 
 // info_key_fn_v2: resolve aliases to tokens, run no query for an empty list, and drop inaccessible rows
 pub async fn info_v2<S, W>(

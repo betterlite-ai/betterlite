@@ -2,7 +2,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 
 use super::super::info::info;
-use super::super::v2::{dump_or_row, info_v2};
+use super::super::v2::{dump_or_row, info_v2, malformed_request_exception};
 use super::support::{
     Hours, caller, fake_source, fake_spend, info_fields, json, no_teams, now, row, sha256, text,
     v2_fields,
@@ -177,6 +177,15 @@ impl serde::Serialize for Unwritable {
     {
         Err(<S::Error as serde::ser::Error>::custom("unwritable"))
     }
+}
+
+#[test]
+fn v2_null_body_422() {
+    let exception = malformed_request_exception();
+    assert_eq!(exception.message, "Malformed request. No keys passed in.");
+    assert_eq!(exception.error_type, "internal_server_error");
+    assert!(exception.param.is_none());
+    assert_eq!(exception.code, "422");
 }
 
 #[test]

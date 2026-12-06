@@ -123,3 +123,18 @@ pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64) -> TeamLookup {
         in_memory_ttl: 0,
     }
 }
+
+// the same empty caches with no database behind them, for a caller whose key has no team row to read
+pub fn empty_team_lookup() -> TeamLookup {
+    let caches = Arc::new(NoCaches);
+    let cache: Arc<dyn TeamCache> = Arc::clone(&caches);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&caches);
+    TeamLookup {
+        cache,
+        permission_cache,
+        database: None,
+        provisioner: None,
+        cadence: Arc::new(Cadence::new(1_000, Arc::new(WallClock))),
+        in_memory_ttl: 0,
+    }
+}

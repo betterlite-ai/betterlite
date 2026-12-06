@@ -4,6 +4,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_server_management::key_info::access_support::empty_team_lookup;
 use betterlite_server_management::key_info::info::info;
 use betterlite_server_management::key_info::v2::info_v2;
 use betterlite_server_management::proxy_request_contracts::key::KeyRequest;
@@ -67,7 +68,7 @@ async fn scenario(input: &Input) -> Result<JsonData, Box<HelperError>> {
     let caller = caller(input)?;
     let source = support::ScriptedSource::new(input);
     let spend = support::ScriptedSpend::new(input);
-    let teams = support::no_teams();
+    let teams = empty_team_lookup();
     let durations = support::OracleDurations;
     let result = match input.route {
         Route::Get => {

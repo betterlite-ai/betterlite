@@ -1,19 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use async_trait::async_trait;
-use betterlite_auth::auth_prefetch::permission::lookup::{
-    ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
-};
-use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
-use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
-use betterlite_auth::auth_team_lookup::ports::{TeamCache, TeamCacheError};
-use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::usage_report::ModelBudgetUsage;
-use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
-use betterlite_db::resource_rows::access_group::AccessGroupTable;
-use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_management::key_info::source::{
     KeyInfoRow, KeyInfoSource, KeyInfoSourceError,
 };
@@ -151,90 +140,5 @@ impl DurationParser for OracleDurations {
         } else {
             None
         }
-    }
-}
-
-struct NoCaches;
-
-#[async_trait]
-impl TeamCache for NoCaches {
-    async fn read_team(
-        &self,
-        _key: &str,
-    ) -> Result<Option<LiteLLMTeamTableCachedObj>, TeamCacheError> {
-        Ok(None)
-    }
-
-    async fn write_team(
-        &self,
-        _key: &str,
-        _team: &LiteLLMTeamTableCachedObj,
-        _ttl: f64,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-
-    async fn cache_team(
-        &self,
-        _team_id: &str,
-        _team: &mut LiteLLMTeamTableCachedObj,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-
-    async fn read_access_group(
-        &self,
-        _key: &str,
-    ) -> Result<Option<AccessGroupTable>, TeamCacheError> {
-        Ok(None)
-    }
-
-    async fn cache_access_group(
-        &self,
-        _access_group_id: &str,
-        _table: &AccessGroupTable,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl ObjectPermissionCache for NoCaches {
-    async fn read(&self, _key: &str) -> PermissionAnswer {
-        Ok(None)
-    }
-
-    async fn write(
-        &self,
-        _key: &str,
-        _permission: &LiteLLMObjectPermissionTable,
-        _ttl: f64,
-    ) -> Result<(), PermissionCacheError> {
-        Ok(())
-    }
-
-    fn management_ttl(&self) -> f64 {
-        0.0_f64
-    }
-}
-
-#[async_trait]
-impl ObjectPermissionStore for NoCaches {
-    async fn find_permission(&self, _id: &str) -> Result<Option<JsonData>, PermissionError> {
-        Ok(None)
-    }
-}
-
-pub(super) fn no_teams() -> TeamLookup {
-    let caches = Arc::new(NoCaches);
-    let cache: Arc<dyn TeamCache> = Arc::clone(&caches);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&caches);
-    TeamLookup {
-        cache,
-        permission_cache,
-        database: None,
-        provisioner: None,
-        cadence: Arc::new(Cadence::new(1_000, Arc::new(WallClock))),
-        in_memory_ttl: 0,
     }
 }
