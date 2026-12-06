@@ -37,7 +37,7 @@ fn session_build_rejects_malformed_settings() {
 fn session_scope_keeps_the_session_mcp_runner() {
     let core = SessionCore::build(r#"{"environment": {}}"#).unwrap();
     let scope = core.scope(GlobalCredentials::default());
-    assert!(ptr::eq(scope.mcp, &core.mcp));
+    assert!(ptr::addr_eq(scope.mcp, &core.mcp));
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn session_target_keeps_the_scope_mcp_runner() {
     let target = core
         .target(&scope, CompletionSettings::default(), Vec::new())
         .unwrap();
-    assert!(ptr::eq(target.mcp, scope.mcp));
+    assert!(ptr::addr_eq(target.mcp, scope.mcp));
 }
 
 #[tokio::test]
