@@ -203,7 +203,7 @@ fn bool_type_issue(loc: Vec<LocPart>) -> DecodeError {
 
 fn json_position(text: &str, error: &serde_json::Error) -> usize {
     let mut position = error.column().saturating_sub(1);
-    if error.line() > 1 {
+    if error.line() != 1 {
         for line in text.split('\n').take(error.line().saturating_sub(1)) {
             position = position.saturating_add(line.len()).saturating_add(1);
         }
