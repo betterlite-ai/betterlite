@@ -36,7 +36,7 @@ use crate::tracing_routes::router::unauthenticated;
 struct ModelBlockState {
     database: Option<Arc<PostgresStore>>,
     store_model_in_db: bool,
-    config_model_ids: Arc<Vec<String>>,
+    config_model_ids: Arc<[String]>,
     environment: Option<String>,
     cipher: CipherSettings,
 }
@@ -52,7 +52,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .get("STORE_MODEL_IN_DB")
             .and_then(|value| text_to_bool(value))
             == Some(true),
-        config_model_ids: Arc::new(config_model_ids(state)),
+        config_model_ids: Arc::from(config_model_ids(state)),
         environment: state.shared.environment.get("LITELLM_ENVIRONMENT").cloned(),
         cipher: state.config.general_settings.cipher.clone(),
     };
@@ -84,10 +84,10 @@ fn config_model_ids(state: &Arc<ServerState>) -> Vec<String> {
 async fn block_or_unblock(
     State(state): State<ModelBlockState>,
     Extension(blocked): Extension<BlockedState>,
-    caller: Option<Extension<AuthContext>>,
+    auth: Option<Extension<AuthContext>>,
     Json(request): Json<BlockModelRequest>,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
+    let Some(Extension(context)) = auth else {
         return unauthenticated();
     };
     let Some(store) = state.database.as_deref() else {
@@ -115,7 +115,7 @@ async fn block_or_unblock(
     let dependencies = Dependencies {
         store: &row_store,
         store_model_in_db: state.store_model_in_db,
-        config_model_ids: state.config_model_ids.as_slice(),
+        config_model_ids: state.config_model_ids.as_ref(),
         catalog: None,
         environment: state.environment.as_deref(),
         now: Utc::now(),
