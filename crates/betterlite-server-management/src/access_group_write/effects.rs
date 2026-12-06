@@ -21,11 +21,11 @@ pub enum MemberTarget {
 
 // The four values one membership write needs, bundled so the effects take a single argument
 #[derive(Clone, Copy, Debug)]
-pub struct MembershipEdit<'a> {
+pub struct MembershipEdit<'edit> {
     pub target: MemberTarget,
     pub direction: MembershipDirection,
-    pub ids: &'a [String],
-    pub access_group_id: &'a str,
+    pub ids: &'edit [String],
+    pub access_group_id: &'edit str,
 }
 
 // B2340's transaction-scoped effects, run on the caller's transaction through its table view
