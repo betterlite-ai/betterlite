@@ -700,24 +700,27 @@ async fn page_size_101_is_rejected_before_the_database_check() {
 }
 
 #[tokio::test]
-async fn handler_page_past_the_native_offset_is_500_without_a_query() {
+async fn handler_page_past_the_native_offset_answers_the_empty_page() {
     let store = recording_store(values(0));
     let uri = users_uri("&page=1000000000000000000");
     let (status, _, body) = call(state(Some(Arc::clone(&store)), None), &uri, Some(admin())).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        problem_body(&body).r#type,
-        "urn:litellm:error:internal-server-error"
-    );
+    assert_eq!(status, StatusCode::OK);
+    let response = list_body(&body);
+    assert!(response.data.is_empty());
+    assert!(!response.meta.has_more);
+    assert_eq!(response.meta.page, 1_000_000_000_000_000_000);
     assert!(store.seen.lock().expect("the store lock").is_empty());
 }
 
 #[tokio::test]
-async fn handler_page_past_u64_saturates_into_the_same_500() {
+async fn handler_page_past_u64_answers_the_empty_page() {
     let store = recording_store(values(0));
     let uri = users_uri("&page=18446744073709551616");
-    let (status, _, _) = call(state(Some(Arc::clone(&store)), None), &uri, Some(admin())).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, _, body) = call(state(Some(Arc::clone(&store)), None), &uri, Some(admin())).await;
+    assert_eq!(status, StatusCode::OK);
+    let response = list_body(&body);
+    assert!(response.data.is_empty());
+    assert_eq!(response.meta.page, u64::MAX);
     assert!(store.seen.lock().expect("the store lock").is_empty());
 }
 

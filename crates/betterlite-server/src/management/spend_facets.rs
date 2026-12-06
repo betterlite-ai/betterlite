@@ -130,10 +130,6 @@ async fn execute(request: FacetRequest<'_>) -> Response {
         }
     };
     let visibility = scope::visibility(request.state.scope.as_deref(), &caller).await;
-    if store::native_offset(facet.page, facet.page_size).is_none() {
-        // the reference binds the offset as a bigint, so this page makes its query fail
-        return problem_response(&problem::internal(request.column));
-    }
     let facet_query = store::FacetQuery {
         column: request.column,
         window: facet.window,
@@ -142,6 +138,11 @@ async fn execute(request: FacetRequest<'_>) -> Response {
         page: facet.page,
         page_size: facet.page_size,
     };
+    if store::native_offset(facet_query.page, facet_query.page_size).is_none() {
+        // LiteLLM binds this offset as a bigint, so its query raises and its catch-all answers
+        // 500; the inner scan is capped at 10000 rows, so betterlite answers the empty page
+        return page_response(&facet_query, &decoded.pairs, request.path, Vec::new());
+    }
     match store.facet_values(&facet_query).await {
         Ok(values) => page_response(&facet_query, &decoded.pairs, request.path, values),
         Err(error) => {
