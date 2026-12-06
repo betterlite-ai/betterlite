@@ -39,12 +39,15 @@ pub trait AliasStore: Send + Sync {
 }
 
 // GET /key/aliases: the route-local try body, in LiteLLM's order
-pub async fn run_aliases(
-    store: Option<&dyn AliasStore>,
+pub async fn run_aliases<S>(
+    store: Option<&S>,
     scope: &dyn AliasScope,
     caller: &TeamCaller,
     params: AliasesParams,
-) -> Result<KeyAliasesResponse, ProxyException> {
+) -> Result<KeyAliasesResponse, ProxyException>
+where
+    S: AliasStore + ?Sized,
+{
     let Some(store) = store else {
         return Err(http_exception(
             String::from("Authentication Error, Database not connected"),
@@ -95,11 +98,14 @@ async fn alias_filters(
 }
 
 // an empty result row means zero; any other failure is the generic 500
-async fn read_count(
-    store: &dyn AliasStore,
+async fn read_count<S>(
+    store: &S,
     where_sql: &str,
     bound: Vec<SqlValue>,
-) -> Result<i64, ProxyException> {
+) -> Result<i64, ProxyException>
+where
+    S: AliasStore + ?Sized,
+{
     let sql = format!("SELECT COUNT(*) AS count FROM \"{TOKEN_TABLE}\" WHERE {where_sql}");
     match store.count(&RenderedQuery { sql, params: bound }).await {
         Ok(found) => Ok(found.unwrap_or(0)),
@@ -111,12 +117,15 @@ async fn read_count(
 }
 
 // the second read binds the page size and the offset after every filter value
-async fn read_page(
-    store: &dyn AliasStore,
+async fn read_page<S>(
+    store: &S,
     where_sql: &str,
     bound: Vec<SqlValue>,
     params: &AliasesParams,
-) -> Result<Vec<String>, ProxyException> {
+) -> Result<Vec<String>, ProxyException>
+where
+    S: AliasStore + ?Sized,
+{
     let skip = params
         .page
         .checked_sub(1)

@@ -1,4 +1,11 @@
 #![cfg(test)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::too_many_lines,
+        reason = "one pass-through case reads top to bottom as its argument list"
+    )
+)]
 
 mod support;
 
@@ -15,7 +22,7 @@ use crate::key_list::query::{
 use crate::key_query_plan::filters::{KeyColumn, KeyScalar, Where};
 use crate::key_query_plan::plan::KeyTable;
 use crate::key_query_plan::response::KeyListEntry;
-use crate::key_query_plan::sort::{SortBy, SortColumn, SortOrder};
+use crate::key_query_plan::sort::{SortColumn, SortOrder};
 use crate::key_query_plan::sql::SqlValue;
 
 use support::{
@@ -130,29 +137,22 @@ fn aliases_query_parsing() {
 async fn list_selector_forwarding() {
     let source = FakeSource {
         total: 1,
-        page_fault: None,
-        count_fault: None,
-        plans: Mutex::new(Vec::new()),
         rows: vec![key_row("alice")],
         users: vec![serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice"}"#).unwrap()],
+        ..FakeSource::default()
     };
-    let scope = FakeScope::default();
-    let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&expand=user&return_full_object=true&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
+    let raw = "page=2&size=25&user_id=alice&team_id=team-a&organization_id=org-1&key_hash=hash-1&key_alias=alias-1&search=needle&sort_by=spend&sort_order=asc&return_full_object=true&status=active&project_id=proj&access_group_id=group&agent_id=agent&expires=active";
     let params = parse_key_list_query(raw).unwrap();
+    let scope = FakeScope::default();
     let response = run_list(Some(&source), &scope, &admin(), params, fixed_now())
         .await
         .unwrap();
     let plan = only_plan(&source);
     assert_eq!(plan.table, KeyTable::Live);
-    assert_eq!(plan.skip, 25);
-    assert_eq!(plan.take, 25);
-    assert_eq!(
-        plan.sort,
-        [SortBy {
-            column: SortColumn::Spend,
-            order: SortOrder::Asc,
-        }]
-    );
+    assert_eq!((plan.skip, plan.take), (25, 25));
+    assert_eq!(plan.sort.len(), 1);
+    assert_eq!(plan.sort[0].column, SortColumn::Spend);
+    assert_eq!(plan.sort[0].order, SortOrder::Asc);
     let clause = &plan.where_clause;
     assert!(holds(clause, &equals(KeyColumn::UserId, "alice")));
     assert!(holds(clause, &equals(KeyColumn::TeamId, "team-a")));
@@ -167,39 +167,22 @@ async fn list_selector_forwarding() {
     let blocked = Where::Equals(KeyColumn::Blocked, KeyScalar::Bool(false));
     assert!(holds(clause, &blocked));
     assert!(holds(clause, &Where::IsNull(KeyColumn::Expires)));
-    // expand=user reaches the helper, which attaches the owner object it looks up
-    assert_eq!(response.keys.len(), 1);
+    // return_full_object alone answers a full object without expanding the owner
     assert!(matches!(response.keys[0], KeyListEntry::Auth(_)));
     let fields = entry_fields(&response.keys[0]);
-    let Some(JsonData::Object(user)) = fields.get("user") else {
+    assert_eq!(fields.get("user"), Some(&JsonData::Null));
+    let expand = parse_key_list_query("expand=user").unwrap();
+    let expanded = run_list(Some(&source), &scope, &admin(), expand, fixed_now())
+        .await
+        .unwrap();
+    let expanded_fields = entry_fields(&expanded.keys[0]);
+    let Some(JsonData::Object(user)) = expanded_fields.get("user") else {
         panic!("expand=user attaches the owner's user object");
     };
     assert_eq!(
         user.get("user_id"),
         Some(&JsonData::String(String::from("alice")))
     );
-    // return_full_object alone also answers objects, which expand=user would otherwise mask
-    let full_source = FakeSource {
-        total: 1,
-        page_fault: None,
-        count_fault: None,
-        plans: Mutex::new(Vec::new()),
-        rows: vec![key_row("alice")],
-        users: vec![serde_json::from_str::<LiteLLMUserTable>(r#"{"user_id":"alice"}"#).unwrap()],
-    };
-    let full = parse_key_list_query("return_full_object=true").unwrap();
-    let full_response = run_list(
-        Some(&full_source),
-        &FakeScope::default(),
-        &admin(),
-        full,
-        fixed_now(),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(full_response.keys[0], KeyListEntry::Auth(_)));
-    let full_fields = entry_fields(&full_response.keys[0]);
-    assert_eq!(full_fields.get("user"), Some(&JsonData::Null));
 }
 
 #[tokio::test]
@@ -354,12 +337,12 @@ async fn list_team_fetch_once() {
     .unwrap();
     assert_eq!(both.calls(), ["validate", "teams"]);
     let creator = FakeScope::default();
-    let params = parse_key_list_query("include_created_by_keys=true").unwrap();
+    let creator_params = parse_key_list_query("include_created_by_keys=true").unwrap();
     run_list(
         Some(&source),
         &creator,
         &internal("alice"),
-        params,
+        creator_params,
         fixed_now(),
     )
     .await
@@ -418,46 +401,41 @@ async fn list_creator_member_scope() {
 async fn list_permission_team_union() {
     let source = FakeSource::default();
     let scope = FakeScope {
-        fault: None,
-        user: false,
-        teams: Vec::new(),
-        member: Vec::new(),
         admin: vec![String::from("team-admin")],
         permitted: vec![String::from("team-permitted"), String::from("team-admin")],
-        calls: Mutex::new(Vec::new()),
-        selectors: Mutex::new(Vec::new()),
+        ..FakeScope::default()
     };
-    let mut params = defaults();
-    params.include_team_keys = KeyFlag(true);
-    run_list(Some(&source), &scope, &admin(), params, fixed_now())
+    let mut union_params = defaults();
+    union_params.include_team_keys = KeyFlag(true);
+    run_list(Some(&source), &scope, &admin(), union_params, fixed_now())
         .await
         .unwrap();
-    let clause = only_plan(&source).where_clause;
+    let union_clause = only_plan(&source).where_clause;
     let union = vec![String::from("team-admin"), String::from("team-permitted")];
     assert!(holds(
-        clause.as_slice(),
+        union_clause.as_slice(),
         &Where::In(KeyColumn::TeamId, union)
     ));
     let plain = FakeSource::default();
     let only_admin = FakeScope {
-        fault: None,
-        user: false,
-        teams: Vec::new(),
-        member: Vec::new(),
         admin: vec![String::from("team-admin")],
-        permitted: Vec::new(),
-        calls: Mutex::new(Vec::new()),
-        selectors: Mutex::new(Vec::new()),
+        ..FakeScope::default()
     };
-    let mut params = defaults();
-    params.include_team_keys = KeyFlag(true);
-    run_list(Some(&plain), &only_admin, &admin(), params, fixed_now())
-        .await
-        .unwrap();
-    let clause = only_plan(&plain).where_clause;
+    let mut admin_params = defaults();
+    admin_params.include_team_keys = KeyFlag(true);
+    run_list(
+        Some(&plain),
+        &only_admin,
+        &admin(),
+        admin_params,
+        fixed_now(),
+    )
+    .await
+    .unwrap();
+    let admin_clause = only_plan(&plain).where_clause;
     let only = vec![String::from("team-admin")];
     assert!(holds(
-        clause.as_slice(),
+        admin_clause.as_slice(),
         &Where::In(KeyColumn::TeamId, only)
     ));
     assert_eq!(only_admin.calls(), ["validate", "teams"]);
@@ -508,9 +486,9 @@ async fn list_admin_unscoped() {
     let clause = only_plan(&source).where_clause;
     assert!(!names_column(clause.as_slice(), KeyColumn::UserId));
     let empty = FakeSource::default();
-    let mut params = defaults();
-    params.user_id = Some(String::new());
-    run_list(Some(&empty), &scope, &admin(), params, fixed_now())
+    let mut empty_params = defaults();
+    empty_params.user_id = Some(String::new());
+    run_list(Some(&empty), &scope, &admin(), empty_params, fixed_now())
         .await
         .unwrap();
     assert!(!names_column(
@@ -518,9 +496,9 @@ async fn list_admin_unscoped() {
         KeyColumn::UserId
     ));
     let scoped = FakeSource::default();
-    let mut params = defaults();
-    params.user_id = Some(String::from("bob"));
-    run_list(Some(&scoped), &scope, &admin(), params, fixed_now())
+    let mut bob_params = defaults();
+    bob_params.user_id = Some(String::from("bob"));
+    run_list(Some(&scoped), &scope, &admin(), bob_params, fixed_now())
         .await
         .unwrap();
     assert!(holds(
@@ -680,9 +658,7 @@ async fn aliases_defaults() {
     let store = FakeAliasStore {
         total: Some(2),
         rows: vec![String::from("alpha"), String::from("beta")],
-        fail: false,
-        count_queries: Mutex::new(Vec::new()),
-        page_queries: Mutex::new(Vec::new()),
+        ..FakeAliasStore::default()
     };
     let scope = FakeAliasScope::default();
     let response = run_aliases(
@@ -905,9 +881,10 @@ async fn aliases_out_of_range_page() {
 #[tokio::test]
 async fn aliases_database_error() {
     let scope = FakeAliasScope::default();
-    let error = run_aliases(None, &scope, &admin(), parse_aliases_query("").unwrap())
-        .await
-        .unwrap_err();
+    let error =
+        run_aliases::<FakeAliasStore>(None, &scope, &admin(), parse_aliases_query("").unwrap())
+            .await
+            .unwrap_err();
     assert_eq!(error.error_type, "internal_server_error");
     assert_eq!(error.param, Some(String::from("None")));
     assert_eq!(error.code, "500");
@@ -920,7 +897,7 @@ async fn aliases_database_error() {
         count_queries: Mutex::new(Vec::new()),
         page_queries: Mutex::new(Vec::new()),
     };
-    let error = run_aliases(
+    let store_error = run_aliases(
         Some(&failing),
         &scope,
         &admin(),
@@ -928,9 +905,9 @@ async fn aliases_database_error() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.error_type, "internal_server_error");
-    assert_eq!(error.param, Some(String::from("None")));
-    assert_eq!(error.code, "500");
+    assert_eq!(store_error.error_type, "internal_server_error");
+    assert_eq!(store_error.param, Some(String::from("None")));
+    assert_eq!(store_error.code, "500");
 }
 
 #[tokio::test]

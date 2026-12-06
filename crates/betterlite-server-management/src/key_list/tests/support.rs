@@ -316,18 +316,18 @@ impl FakeAliasStore {
 impl AliasStore for FakeAliasStore {
     async fn count(&self, query: &RenderedQuery) -> Result<Option<i64>, AliasStoreError> {
         self.count_queries.lock().unwrap().push(query.clone());
-        match self.fail {
-            true => Err(AliasStoreError::Database(DbError::NoDbConnected)),
-            false => Ok(self.total),
+        if self.fail {
+            return Err(AliasStoreError::Database(DbError::NoDbConnected));
         }
+        Ok(self.total)
     }
 
     async fn aliases(&self, query: &RenderedQuery) -> Result<Vec<String>, AliasStoreError> {
         self.page_queries.lock().unwrap().push(query.clone());
-        match self.fail {
-            true => Err(AliasStoreError::Database(DbError::NoDbConnected)),
-            false => Ok(self.rows.clone()),
+        if self.fail {
+            return Err(AliasStoreError::Database(DbError::NoDbConnected));
         }
+        Ok(self.rows.clone())
     }
 }
 

@@ -7,9 +7,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_server_management::key_list::aliases::{
-    AliasStore, KeyAliasesResponse, run_aliases,
-};
+use betterlite_server_management::key_list::aliases::{KeyAliasesResponse, run_aliases};
 use betterlite_server_management::key_list::error::http_exception;
 use betterlite_server_management::key_list::query::{AliasesParams, parse_aliases_query};
 
@@ -80,6 +78,5 @@ async fn execute_aliases(
         caller: &caller,
         filters: filters.as_ref(),
     };
-    let source = alias_store.as_ref().map(|store| store as &dyn AliasStore);
-    run_aliases(source, &scope, &caller, params).await
+    run_aliases(alias_store.as_ref(), &scope, &caller, params).await
 }

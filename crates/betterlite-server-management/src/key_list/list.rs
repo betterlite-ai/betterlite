@@ -140,13 +140,11 @@ fn build_filters(
     is_proxy_admin: bool,
     teams: ReachedTeams,
 ) -> KeyFilters {
-    let user_id = if is_proxy_admin {
-        params.user_id.clone()
-    } else if params
+    let user_requested = params
         .user_id
         .as_deref()
-        .is_some_and(|text| !text.is_empty())
-    {
+        .is_some_and(|text| !text.is_empty());
+    let user_id = if is_proxy_admin || user_requested {
         params.user_id.clone()
     } else {
         caller.user_id.clone()

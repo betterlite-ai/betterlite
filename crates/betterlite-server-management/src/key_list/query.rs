@@ -101,7 +101,16 @@ pub fn parse_key_list_query(raw: &str) -> Result<KeyListParams, Vec<QueryIssue>>
         LIST_SIZE_BOUNDS,
         &mut issues,
     );
-    let flags = match read_query(Some(raw), LIST_FLAGS) {
+    let flags = parse_flags(raw, &mut issues);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    Ok(list_params(&values, raw, flags, page, size))
+}
+
+// the four boolean parameters, each unparsable value its own issue
+fn parse_flags(raw: &str, issues: &mut Vec<QueryIssue>) -> [bool; 4] {
+    match read_query(Some(raw), LIST_FLAGS) {
         Ok((_, flags)) => flags,
         Err(ModelError::InvalidFlags(names)) => {
             for name in names {
@@ -110,11 +119,18 @@ pub fn parse_key_list_query(raw: &str) -> Result<KeyListParams, Vec<QueryIssue>>
             [false; 4]
         }
         Err(ModelError::Detail(_, _) | ModelError::Unsupported(_)) => [false; 4],
-    };
-    if !issues.is_empty() {
-        return Err(issues);
     }
-    Ok(KeyListParams {
+}
+
+// every scalar keeps its last wire value; expand keeps every value in order
+fn list_params(
+    values: &BTreeMap<String, String>,
+    raw: &str,
+    flags: [bool; 4],
+    page: i64,
+    size: i64,
+) -> KeyListParams {
+    KeyListParams {
         page,
         size,
         user_id: values.get("user_id").cloned(),
@@ -138,7 +154,7 @@ pub fn parse_key_list_query(raw: &str) -> Result<KeyListParams, Vec<QueryIssue>>
         agent_id: values.get("agent_id").cloned(),
         substring_matching: KeyFlag(flags[3]),
         expires: values.get("expires").cloned(),
-    })
+    }
 }
 
 pub fn parse_aliases_query(raw: &str) -> Result<AliasesParams, Vec<QueryIssue>> {

@@ -125,20 +125,24 @@ fn answer(call: &Call) -> Result<Value, CallFailed> {
     };
     let store_ref: &dyn AliasStore = &store;
     let response = runtime()?.block_on(run_aliases(Some(store_ref), &scope, &caller, params))?;
-    let effect_values: Vec<Value> = store
+    Ok(json!({
+        "value": serde_json::to_value(&response)?,
+        "error": null,
+        "warnings": [],
+        "effects": call_effects(&store),
+    }))
+}
+
+// the two alias reads the endpoint made, as the script reports them back
+fn call_effects(store: &ScriptAliasStore) -> Vec<Value> {
+    store
         .queries()
         .iter()
         .map(|query| {
             let params: Vec<Value> = query.params.iter().map(param_value).collect();
             json!({"sql": &query.sql, "params": params})
         })
-        .collect();
-    Ok(json!({
-        "value": serde_json::to_value(&response)?,
-        "error": null,
-        "warnings": [],
-        "effects": effect_values,
-    }))
+        .collect()
 }
 
 // the caller's user row is the only read the non-admin alias scope makes
