@@ -44,6 +44,8 @@ scope:
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_management.rs
     - crates/betterlite-server/src/routes/model_management/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/model-management-*
     - tools/oracle/cases/management/model-management/**
