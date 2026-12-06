@@ -129,6 +129,9 @@ async fn patch_creates_litellm_settings_only_when_absent() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"enabled": true}));
+    let (runtime, switch_body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(runtime, StatusCode::OK);
+    assert_eq!(switch_body, json!({"enabled": true}));
     let saved = port.saved.lock().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(
@@ -142,10 +145,6 @@ async fn patch_creates_litellm_settings_only_when_absent() {
         published[0].key,
         "block_requests_for_models_without_pricing"
     );
-    drop(published);
-    let (runtime, switch_body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
-    assert_eq!(runtime, StatusCode::OK);
-    assert_eq!(switch_body, json!({"enabled": true}));
 }
 
 #[tokio::test]
