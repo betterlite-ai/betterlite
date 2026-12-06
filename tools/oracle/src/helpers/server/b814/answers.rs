@@ -8,6 +8,7 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::team_models::error::TeamModelsError;
 use betterlite_server_management::team_models::request::TeamModelsRequest;
 use betterlite_server_management::team_models::service::{team_model_add, team_model_delete};
+use betterlite_server_management::team_models::store::TeamModelStore;
 use chrono::Utc;
 use serde_json::{Value, json};
 
@@ -29,6 +30,10 @@ async fn answer_call(call: &Call) -> HelperResult {
 }
 async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
     let store = FakeStore::new(call.team.as_ref());
+    let database = call
+        .has_database
+        .then_some(&store)
+        .map(|found| found as &dyn TeamModelStore);
     let cache = FakeCache::new();
     let access = access(&call.caller);
     let team_caller = team_caller(&call.caller)?;
@@ -38,7 +43,7 @@ async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
     };
     let result = if delete {
         team_model_delete(
-            Some(&store),
+            database,
             Some(&access),
             &cache,
             &team_caller,
@@ -48,7 +53,7 @@ async fn mutation_answer(call: &MutationCall, delete: bool) -> HelperResult {
         .await
     } else {
         team_model_add(
-            Some(&store),
+            database,
             Some(&access),
             &cache,
             &team_caller,
