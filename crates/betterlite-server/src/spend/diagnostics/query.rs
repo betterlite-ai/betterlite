@@ -51,11 +51,11 @@ impl PartialEq for EndUserSpendBody {
     fn eq(&self, other: &Self) -> bool {
         self.start_time == other.start_time
             && self.end_time == other.end_time
-            && same_api_key(&self.api_key, &other.api_key)
+            && same_api_key(self.api_key.as_ref(), other.api_key.as_ref())
     }
 }
 
-fn same_api_key(left: &Option<SecretString>, right: &Option<SecretString>) -> bool {
+fn same_api_key(left: Option<&SecretString>, right: Option<&SecretString>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left), Some(right)) => left.expose_secret() == right.expose_secret(),
@@ -83,10 +83,10 @@ enum TimeInput {
 
 // pydantic reads a datetime from an ISO string, a date, a numeric epoch or null
 fn optional_time(
-    value: Option<TimeInput>,
+    time: Option<TimeInput>,
     field: &'static str,
 ) -> Result<Option<DateTime<Utc>>, BodyError> {
-    let Some(value) = value else {
+    let Some(value) = time else {
         return Ok(None);
     };
     parse_time(value).map(Some).map_err(|source| BodyError {

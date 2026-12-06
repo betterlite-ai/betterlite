@@ -84,8 +84,12 @@ fn a_numeric_epoch_counts_as_seconds() {
 
 #[test]
 fn an_invalid_end_user_time_is_a_body_error() {
-    assert!(decode_end_users_body(br#"{"endTime":"not a time"}"#).is_err());
-    assert!(decode_end_users_body(br#"{"startTime":true}"#).is_err());
+    let text_error = decode_end_users_body(br#"{"endTime":"not a time"}"#)
+        .expect_err("a malformed datetime text is rejected");
+    assert!(!text_error.to_string().is_empty());
+    let type_error =
+        decode_end_users_body(br#"{"startTime":true}"#).expect_err("a boolean is not a datetime");
+    assert!(!type_error.to_string().is_empty());
 }
 
 #[test]

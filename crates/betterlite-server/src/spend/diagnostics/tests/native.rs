@@ -203,7 +203,11 @@ async fn a_team_reset_failure_keeps_the_key_write() {
         .await
         .unwrap();
     drop(client);
-    assert!(store.reset_team_spends().await.is_err());
+    let failure = store
+        .reset_team_spends()
+        .await
+        .expect_err("the dropped team table makes the update fail");
+    assert!(!failure.to_string().is_empty());
     let verify = store.store.session().await.unwrap();
     let remaining: f64 = verify
         .query_one(
