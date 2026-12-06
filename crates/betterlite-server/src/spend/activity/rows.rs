@@ -69,11 +69,3 @@ pub struct ProviderSpend {
     )]
     pub spend: Decimal,
 }
-
-// get_global_activity answers [] when the query returns None and the empty aggregate when it returns no rows
-#[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-pub enum ActivityBody {
-    Empty(Vec<ActivityReport>),
-    Report(ActivityReport),
-}

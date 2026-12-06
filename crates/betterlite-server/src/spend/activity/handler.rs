@@ -14,7 +14,7 @@ use crate::tracing_routes::router::unauthenticated;
 use super::aggregate::{activity_report, model_reports, provider_spending};
 use super::error::{CaughtError, RequestFailure, Route, caught, request_failure};
 use super::query::decode_activity_query;
-use super::rows::{ActivityBody, ActivityReport, ModelReport, ProviderSpend};
+use super::rows::{ActivityReport, ModelReport, ProviderSpend};
 use super::store::{ActivityScope, ActivityState, ActivityWindow};
 
 // start and end are required strings; both parse before the database check, and a malformed one is the proxy's internal error
@@ -67,7 +67,7 @@ pub(super) async fn activity_respond(
     match store.activity(&scope, &window).await {
         Ok(None) => Json(Vec::<ActivityReport>::new()).into_response(),
         Ok(Some(rows)) => match activity_report(&rows) {
-            Ok(report) => Json(ActivityBody::Report(report)).into_response(),
+            Ok(report) => Json(report).into_response(),
             Err(error) => caught(Route::Activity, CaughtError::Aggregate(error)),
         },
         Err(error) => caught(Route::Activity, CaughtError::Store(error)),
