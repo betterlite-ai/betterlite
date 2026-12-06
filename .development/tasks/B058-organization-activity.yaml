@@ -33,6 +33,9 @@ description: >-
   B1100 registers routes/organization_activity.rs as a stub, so fill only crates/betterlite-server/src/routes/organization_activity.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/spend/totals/query.rs"
+    - "crates/betterlite-server/src/spend/sessions/query.rs"
+    - "crates/betterlite-server-management/src/list_api/plan/coerce/numeric.rs"
     - crates/betterlite-server-management/src/organization_activity.rs
     - crates/betterlite-server-management/src/organization_activity/**
     - crates/betterlite-server/Cargo.toml
