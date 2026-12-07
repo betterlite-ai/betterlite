@@ -902,3 +902,9 @@ pub(super) fn capture_debug() -> DebugCapture {
         _guard: guard,
     }
 }
+
+// A provider config without its own stream map leaves the checked stream alone
+#[test]
+fn the_trait_default_answers_no_stream_item_ids() {
+    assert!(Config::default().stream_item_ids().is_none());
+}
