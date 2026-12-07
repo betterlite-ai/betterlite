@@ -11,6 +11,7 @@ use crate::complexity_placement::error::TierPlacementError;
 use crate::complexity_placement_gates::eligibility::{ProbeBatch, can_serve_all};
 use crate::complexity_placement_gates::error::{GateError, PickError};
 use crate::complexity_placement_gates::vision::{Verdict, model_declares_vision_support};
+use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::router_predicates::JsonMap;
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,7 @@ enum Case {
     UnknownCause,
     PickerRefusedContinuesToDefault,
     PickerDrawFails,
+    PlacementPickerDelegates,
     ExpiredDeadlineReadsAsCapacity,
     CancelledGateDropsProbe,
     SemaphoreBoundsFanOut,
@@ -41,6 +43,7 @@ enum Case {
 #[case::unknown_cause(Case::UnknownCause)]
 #[case::picker_refused_continues_to_default(Case::PickerRefusedContinuesToDefault)]
 #[case::picker_draw_fails(Case::PickerDrawFails)]
+#[case::placement_picker_delegates(Case::PlacementPickerDelegates)]
 #[case::expired_deadline_reads_as_capacity(Case::ExpiredDeadlineReadsAsCapacity)]
 #[case::cancelled_gate_drops_probe(Case::CancelledGateDropsProbe)]
 #[case::semaphore_bounds_fan_out(Case::SemaphoreBoundsFanOut)]
@@ -66,6 +69,7 @@ async fn run(case: Case) {
         Case::UnknownCause => unknown_cause().await,
         Case::PickerRefusedContinuesToDefault => picker_refused_continues_to_default().await,
         Case::PickerDrawFails => picker_draw_fails().await,
+        Case::PlacementPickerDelegates => placement_picker_delegates().await,
         Case::ExpiredDeadlineReadsAsCapacity => expired_deadline_reads_as_capacity().await,
         Case::CancelledGateDropsProbe => cancelled_gate_drops_probe().await,
         Case::SemaphoreBoundsFanOut => semaphore_bounds_fan_out().await,
@@ -201,6 +205,24 @@ async fn picker_draw_fails() {
         GateError::Pick(PickError::Placement(TierPlacementError::Draw))
     ));
     assert_eq!(error.status_code(), 500);
+}
+
+async fn placement_picker_delegates() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["a", "b"])
+        .deployment("a", None)
+        .deployment("b", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let answers = Answers::new(&[]);
+    let run = Run::new(&world, &picker, &answers, &vision);
+    let allowed = vec!["a".to_owned(), "b".to_owned()];
+    let chosen = run
+        .pick(&Tier::BuiltIn(ComplexityTier::Simple), &allowed)
+        .await
+        .unwrap();
+    assert_eq!(chosen, "a");
 }
 
 async fn expired_deadline_reads_as_capacity() {

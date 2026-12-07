@@ -27,9 +27,12 @@ use crate::complexity_placement_gates::eligibility::{
 };
 use crate::complexity_placement_gates::error::{GateError, PickError};
 use crate::complexity_placement_gates::vision::{Verdict, VisionLookup};
-use crate::complexity_placement_gates::{GateRequest, PickRequest, PlacementGates, TierPicker};
+use crate::complexity_placement_gates::{
+    GateRequest, PickRequest, PlacementGates, PlacementTierPicker, TierPicker,
+};
 use crate::complexity_scoring::config::Config as ScoringConfig;
 use crate::complexity_scoring::decision::RoutingDecision;
+use crate::complexity_scoring::tier::Tier;
 use crate::complexity_turn_overrides::settings::Settings as TurnSettings;
 use crate::context_placement::ContextPlacement;
 use crate::context_placement::error::PlacementError;
@@ -590,23 +593,51 @@ impl<'run> Run<'run> {
         }
     }
 
+    fn placement<'gate>(
+        &'gate self,
+        context: &'gate ContextPlacement<'gate>,
+    ) -> TierPlacement<'gate> {
+        TierPlacement {
+            config: &self.placement_config,
+            tiers: &self.world.tiers,
+            default_model: self.world.default_model.as_deref(),
+            context,
+            claims: &self.claims,
+            model_name: PROBE,
+            tier_affinity_config: AFFINITY,
+            deployment_pin: false,
+            session_affinity_ttl_seconds: 3600,
+        }
+    }
+
+    pub async fn pick(&self, tier: &Tier, allowed: &[String]) -> Result<String, PickError> {
+        let context = self.context();
+        let placement = self.placement(&context);
+        let picker = PlacementTierPicker {
+            placement: &placement,
+        };
+        let mut kwargs = self.kwargs.clone();
+        let mut random = FirstRng;
+        picker
+            .pick(PickRequest {
+                tier,
+                messages: None,
+                resolved_messages: None,
+                request_kwargs: &mut kwargs,
+                random: &mut random,
+                allowed_models: allowed,
+                retained_pin: None,
+            })
+            .await
+    }
+
     async fn run_gate(
         &self,
         kind: GateKind,
         kwargs: &mut JsonMap,
     ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
         let context = self.context();
-        let placement = TierPlacement {
-            config: &self.placement_config,
-            tiers: &self.world.tiers,
-            default_model: self.world.default_model.as_deref(),
-            context: &context,
-            claims: &self.claims,
-            model_name: PROBE,
-            tier_affinity_config: AFFINITY,
-            deployment_pin: false,
-            session_affinity_ttl_seconds: 3600,
-        };
+        let placement = self.placement(&context);
         let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
         let gates = PlacementGates {
             config: self.world.gates,
