@@ -9,9 +9,10 @@ use crate::sections::auth_user_lookup;
 use crate::sections::team_limits;
 
 // list_available_teams reads litellm_settings.default_internal_user_params.available_teams, which auth_user_lookup already parses
+// transparent, not flatten: a flattened view loses its ignored keys and its null-block default in the loader
 #[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
 pub struct Raw {
-    #[serde(flatten)]
     users: auth_user_lookup::Raw,
 }
 

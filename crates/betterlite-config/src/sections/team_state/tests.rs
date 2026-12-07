@@ -97,3 +97,20 @@ fn empty_available_teams() {
     };
     assert!(entry_source.to_string().contains(AVAILABLE_TEAMS_PATH));
 }
+
+// this section's view must stay visible to the loader's unknown-key rule; a flattened view hid every ignored key
+#[test]
+fn an_unknown_litellm_settings_key_stays_unsupported() {
+    let error = failed("litellm_settings:\n  vendor_flag: true\n");
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("the unknown key must stay unsupported");
+    };
+    assert_eq!(paths, ["litellm_settings.vendor_flag".to_owned()]);
+}
+
+// a null litellm_settings block takes the defaults through the real parser, as docs/compatibility.md says
+#[test]
+fn a_null_litellm_settings_block_keeps_the_defaults() {
+    let settings = load_with("litellm_settings: null\n", BTreeMap::new());
+    assert_eq!(settings.available_teams, None);
+}
