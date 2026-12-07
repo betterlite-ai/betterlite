@@ -15,3 +15,6 @@ deviations:
   - what: "A transport error after output started raises `APIConnectionError` instead of the original transport exception."
     why: "The native stream carries a mapped error class across the boundary, and a transport exception has no JSON form. The class status and message stay as LiteLLM reports them."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L988-L992
+  - what: "`litellm_logging_obj` is dropped instead of being updated and handed to LiteLLM's logging callbacks."
+    why: "The Python package has no LiteLLM logging object to update and the handle cannot cross to Rust; the native side builds its own silent logging state."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1395-L1426

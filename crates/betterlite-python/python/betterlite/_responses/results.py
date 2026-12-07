@@ -40,7 +40,7 @@ def response_answer(text: str) -> ResponsesAPIResponse:
 def stamp_provider(response: ResponsesAPIResponse, hidden: HiddenParams) -> None:
     provider = hidden.get(HIDDEN_PARAMS_KEY)
     if provider is not None:
-        response._hidden_params[HIDDEN_PARAMS_KEY] = provider  # noqa: SLF001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
+        response._hidden_params[HIDDEN_PARAMS_KEY] = provider  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
 
 
 # The (kind, value) pair the native session answers: a body as JSON text, or the stream to iterate

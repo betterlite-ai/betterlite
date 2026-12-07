@@ -24,6 +24,7 @@ from betterlite._responses.results import ResponsesAnswer
 from betterlite.exceptions import AuthenticationError
 from betterlite.main import UnsupportedCallArgument
 from betterlite.responses.main import aresponses, aresponses_api_with_mcp, responses
+from betterlite.types.responses.api_response import ResponsesAPIResponse
 
 INPUT: Final = "hi"
 READ_SECONDS: Final = 1.5
@@ -157,6 +158,32 @@ def test_plain_matches_litellm() -> None:
     assert ours_call["path"] == RESPONSES_PATH
     assert ours_call["body"].get("model") == GOOD_MODEL
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+
+
+def test_plain_stamps_the_provider() -> None:
+    with ResponsesServer() as server:
+        answered = responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY
+        )
+    match answered:
+        case ResponsesAPIResponse() as response:
+            provider = response._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
+        case object():
+            raise AssertionError("the plain call did not answer with a response")
+    assert provider == "openai"
+
+
+def test_optional_logging_obj_is_dropped() -> None:
+    with ResponsesServer() as server:
+        answered = plain_dump(
+            responses(
+                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+                litellm_logging_obj=object(),
+            )
+        )
+        body = server.calls[-1]["body"]
+    assert body.get("litellm_logging_obj") is None
+    assert answered["model"] == GOOD_MODEL
 
 
 def test_optional_args_match_ref() -> None:
