@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fs::read_to_string;
 use std::sync::Arc;
 
@@ -381,7 +382,7 @@ fn serialization_failure_keeps_the_serde_source() {
         format!("An unexpected error occurred: {text}")
     );
     assert_eq!(failure.call_failure().error_type, "SerializationError");
-    let source = std::error::Error::source(&failure).expect("the serde source");
+    let source = failure.source().expect("the serde source");
     let serde_error = source
         .downcast_ref::<serde_json::Error>()
         .expect("the typed serde error");
