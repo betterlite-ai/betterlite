@@ -54,6 +54,16 @@ const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption/check",
 ];
 
+// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
+const BUDGET_ROUTES: [&str; 6] = [
+    "/budget/new",
+    "/budget/update",
+    "/budget/info",
+    "/budget/delete",
+    "/budget/settings",
+    "/budget/list",
+];
+
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2",
@@ -122,6 +132,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || BUDGET_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
