@@ -36,7 +36,7 @@ async def info_answer(step: InfoStep, client: FakePrismaClient) -> JsonValue:
     saved = install_proxy(database)
     try:
         response = await customer_endpoints.end_user_info(end_user_id=step["end_user_id"])
-    except ProxyException as raised:  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
+    except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return {"status": proxy_status(raised)}
     except HTTPException as raised:
         return {"status": raised.status_code}
@@ -54,7 +54,7 @@ async def list_answer(step: ListStep, client: FakePrismaClient) -> JsonValue:
         response = await customer_endpoints.list_end_user(
             http_request=Request(scope=scope), user_api_key_dict=caller_for(step["role"])
         )
-    except ProxyException as raised:  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
+    except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return {"status": proxy_status(raised)}
     except HTTPException as raised:
         return {"status": raised.status_code}
@@ -75,7 +75,7 @@ async def activity_answer(
     try:
         pending: asyncio.Future[activity_types.SpendAnalyticsPaginatedResponse] = (
             asyncio.ensure_future(
-                customer_endpoints.get_customer_daily_activity(  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L906
+                customer_endpoints.get_customer_daily_activity(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L906
                     end_user_ids=step["end_user_ids"],
                     exclude_end_user_ids=step["exclude_end_user_ids"],
                     start_date=step["start_date"],
@@ -92,7 +92,7 @@ async def activity_answer(
     except HTTPException as raised:
         events = list[JsonValue](board.events)
         return {"status": raised.status_code, "events": events}
-    except ProxyException as raised:
+    except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         events = list[JsonValue](board.events)
         return {"status": proxy_status(raised), "events": events}
     finally:
