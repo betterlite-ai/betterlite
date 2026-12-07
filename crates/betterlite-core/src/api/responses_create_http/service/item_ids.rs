@@ -59,28 +59,34 @@ mod tests {
             ])),
             ids: StreamItemIds::default(),
         };
-        source
+        let added_payload = source
             .next_payload()
             .await
             .expect("the added event")
             .expect("a payload");
-        let delta = source
+        let added_event: IndexMap<String, Json> =
+            serde_json::from_slice(&added_payload).expect("the added event parses");
+        assert_eq!(
+            added_event.get("type"),
+            Some(&Json::Text(String::from("response.output_item.added")))
+        );
+        let delta_payload = source
             .next_payload()
             .await
             .expect("the delta")
             .expect("a payload");
-        let delta: IndexMap<String, Json> =
-            serde_json::from_slice(&delta).expect("the delta parses");
+        let delta_event: IndexMap<String, Json> =
+            serde_json::from_slice(&delta_payload).expect("the delta parses");
         assert_eq!(
-            delta.get("item_id"),
+            delta_event.get("item_id"),
             Some(&Json::Text(String::from("anchor")))
         );
-        let text = source
+        let passed = source
             .next_payload()
             .await
             .expect("the text")
             .expect("a payload");
-        assert_eq!(text, b"upstream text".to_vec());
+        assert_eq!(passed, b"upstream text".to_vec());
         assert!(source.next_payload().await.is_none());
     }
 }

@@ -608,7 +608,11 @@ fn each_copilot_stream_gets_its_own_item_id_map() {
         ("output_index", Json::Number(Number::from(0_i32))),
         ("item_id", Json::Text(String::from("foreign"))),
     ]);
-    first.normalize(added);
+    let added_answer = first.normalize(added);
+    assert_eq!(
+        added_answer.get("type"),
+        Some(&Json::Text(String::from("response.output_item.added")))
+    );
     let second_answer = second.normalize(untouched.clone());
     assert_eq!(
         second_answer.get("item_id"),
