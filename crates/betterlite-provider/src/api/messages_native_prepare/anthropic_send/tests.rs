@@ -78,7 +78,7 @@ fn raw_class(status: u16) -> ErrorClass {
     dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor())
 }
 
-fn host(base: &str) -> AnthropicMessagesHost {
+pub(super) fn host(base: &str) -> AnthropicMessagesHost {
     let environment = BTreeMap::new();
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
@@ -109,7 +109,7 @@ fn host(base: &str) -> AnthropicMessagesHost {
     }
 }
 
-fn call(stream: bool) -> NativeMessagesCall<()> {
+pub(super) fn call(stream: bool) -> NativeMessagesCall<()> {
     NativeMessagesCall {
         target: NativeMessagesTarget::Provider(()),
         model: "claude-sonnet-4-5".to_owned(),
@@ -127,11 +127,11 @@ fn call(stream: bool) -> NativeMessagesCall<()> {
     }
 }
 
-fn base(address: SocketAddr) -> String {
+pub(super) fn base(address: SocketAddr) -> String {
     format!("http://{address}")
 }
 
-fn header(request: &Request, name: &str) -> Option<String> {
+pub(super) fn header(request: &Request, name: &str) -> Option<String> {
     request
         .head
         .lines()
