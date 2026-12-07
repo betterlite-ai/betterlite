@@ -3,8 +3,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use super::support::{
-    CacheCall, Calls, Config, DELETE_ROLE, JwtMode, TestApp, assert_refused, json,
-    row_organization_id,
+    CacheCall, Calls, Config, DB_NOT_CONNECTED, DELETE_ROLE, JwtMode, TestApp, assert_refused,
+    json, row_organization_id,
 };
 
 fn administrator() -> Config {
@@ -43,6 +43,15 @@ async fn delete_body_validated_before_role() {
     };
     assert_eq!(issue["type"], json(r#""missing""#));
     assert_eq!(issue["loc"], json(r#"["body","organization_ids"]"#));
+    app.close().await;
+}
+
+#[tokio::test]
+async fn delete_database_before_role() {
+    // the caller is no proxy admin, so a role check before the database would answer 401 instead
+    let app = TestApp::without_database(Calls::allowing("editor"));
+    let reply = app.delete(r#"{"organization_ids":["org-1"]}"#).await;
+    assert_refused(&reply, 500, DB_NOT_CONNECTED);
     app.close().await;
 }
 
