@@ -257,3 +257,5 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
         access_group_ttl: settings.management_object_ttl,
     })
 }
+
+mod tests;
