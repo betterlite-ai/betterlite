@@ -1,9 +1,14 @@
 mod engine;
 mod request;
 mod respond;
-
-use std::sync::Arc;
-
+use self::engine::Engine;
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
+use crate::management_effects::wrapper::{
+    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
+    management_endpoint_wrapper, no_effect_deps,
+};
+use crate::state::ServerState;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::HeaderMap;
@@ -30,30 +35,16 @@ use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDele
 use betterlite_server_management::team_delete::models::PostgresModelDeletion;
 use betterlite_server_management::team_delete::postgres::PostgresTeamDelete;
 use betterlite_server_management::team_delete::service::{TeamDelete, TeamDeleteResult};
-
-use crate::auth::auth_identity::AuthContext;
-use crate::error_body::unauthenticated;
-use crate::management_effects::wrapper::{
-    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
-    management_endpoint_wrapper, no_effect_deps,
-};
-use crate::state::ServerState;
-
-use self::engine::Engine;
-
+use std::sync::Arc;
 const TEAM_DELETE_PATH: &str = "/team/delete";
 const FUNCTION_NAME: &str = "team_delete";
-
 static ARCHIVE_CLOCK: SystemArchiveClock = SystemArchiveClock;
-
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
         .route(TEAM_DELETE_PATH, post(delete_teams))
         .with_state(Arc::new(engine::build(state)))
 }
-
-// LiteLLM hands the endpoint the token its auth dependency resolved; the dev-mode token carries no user
 fn source_key_of(
     caller: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
@@ -64,7 +55,6 @@ fn source_key_of(
     let Extension(resolved) = token?;
     Some(SourceKey(Some(resolved)))
 }
-
 async fn delete_teams(
     State(engine): State<Arc<Engine>>,
     caller: Option<Extension<AuthContext>>,
@@ -98,8 +88,7 @@ async fn delete_teams(
         &engine,
         wiring,
         &request,
-        &auth,
-        presented.as_ref(),
+        (&auth, presented.as_ref()),
         changed_by,
     )
     .await
@@ -108,7 +97,6 @@ async fn delete_teams(
         Err(error) => respond::respond_error(&error),
     }
 }
-
 #[derive(Clone, Copy)]
 struct Wiring<'engine> {
     store: &'engine PostgresStore,
@@ -117,7 +105,6 @@ struct Wiring<'engine> {
     invalidation: &'engine AuthInvalidation,
     audit: &'engine SinkTeamDeleteAudit,
 }
-
 fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
     let Some(store) = engine.store.as_deref() else {
         return Err(respond::rejection_response(
@@ -148,15 +135,62 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
         audit,
     })
 }
-
+struct Deletion<'engine> {
+    session: PostgresTeamDelete<'engine>,
+    models: PostgresModelDeletion<'engine>,
+    cache: AuthTeamDeleteCache<'engine>,
+    jwt: MappedJwtCacheKeys<'engine>,
+}
+impl<'engine> Deletion<'engine> {
+    fn new(engine: &'engine Engine, wiring: Wiring<'engine>) -> Self {
+        Self {
+            session: PostgresTeamDelete {
+                store: wiring.store,
+                cache: wiring.invalidation,
+                clock: &ARCHIVE_CLOCK,
+                timeout: engine.timeout,
+            },
+            models: PostgresModelDeletion {
+                store: wiring.store,
+                cache: None,
+                lock: &engine.reconcile_lock,
+            },
+            cache: AuthTeamDeleteCache {
+                invalidation: wiring.invalidation,
+                inflight: &engine.inflight,
+            },
+            jwt: MappedJwtCacheKeys { source: wiring.jwt },
+        }
+    }
+}
+fn service_for<'deps>(
+    engine: &'deps Engine,
+    wiring: Wiring<'deps>,
+    deletion: &'deps Deletion<'deps>,
+) -> TeamDelete<'deps, NoOpMetric> {
+    TeamDelete {
+        tables: &deletion.session,
+        models: &deletion.models,
+        access: wiring.access,
+        jwt: &deletion.jwt,
+        audit: wiring.audit,
+        cache: &deletion.cache,
+        gauge: Some(&engine.gauge),
+        labels: LabelSource::Values {
+            settings: &engine.labels,
+            end_user_settings: EndUserCostTrackingSettings::default(),
+        },
+        clock: &ARCHIVE_CLOCK,
+    }
+}
 async fn call_service(
     engine: &Engine,
     wiring: Wiring<'_>,
     request: &DeleteTeamRequest,
-    auth: &UserAPIKeyAuth,
-    source_key: Option<&UserAPIKeyAuth>,
+    caller: (&UserAPIKeyAuth, Option<&UserAPIKeyAuth>),
     litellm_changed_by: Option<&str>,
 ) -> Result<TeamDeleteResult, TeamDeleteError> {
+    let (auth, source_key) = caller;
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
@@ -169,36 +203,8 @@ async fn call_service(
         parent_otel_span: None,
         http_request: None,
     };
-    let session = PostgresTeamDelete {
-        store: wiring.store,
-        cache: wiring.invalidation,
-        clock: &ARCHIVE_CLOCK,
-        timeout: engine.timeout,
-    };
-    let models = PostgresModelDeletion {
-        store: wiring.store,
-        cache: None,
-        lock: &engine.reconcile_lock,
-    };
-    let cache = AuthTeamDeleteCache {
-        invalidation: wiring.invalidation,
-        inflight: &engine.inflight,
-    };
-    let jwt = MappedJwtCacheKeys { source: wiring.jwt };
-    let service = TeamDelete {
-        tables: &session,
-        models: &models,
-        access: wiring.access,
-        jwt: &jwt,
-        audit: wiring.audit,
-        cache: &cache,
-        gauge: Some(&engine.gauge),
-        labels: LabelSource::Values {
-            settings: &engine.labels,
-            end_user_settings: EndUserCostTrackingSettings::default(),
-        },
-        clock: &ARCHIVE_CLOCK,
-    };
+    let deletion = Deletion::new(engine, wiring);
+    let service = service_for(engine, wiring, &deletion);
     let future = async move {
         service
             .delete_teams(&request.team_ids, auth, litellm_changed_by)

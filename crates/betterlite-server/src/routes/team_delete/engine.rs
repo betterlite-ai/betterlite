@@ -1,6 +1,6 @@
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
+use crate::app::spend::cli_writer_store;
+use crate::state::ServerState;
+use crate::team_access::access::TeamAccess;
 use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
@@ -32,19 +32,13 @@ use betterlite_server_management::key_events::audit::{KeyEventAudit, SinkSchedul
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::team_delete::audit::SinkTeamDeleteAudit;
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
-
-use crate::app::spend::cli_writer_store;
-use crate::state::ServerState;
-use crate::team_access::access::TeamAccess;
-
-// betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
-
 type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;
-
 pub(crate) struct Engine {
     pub store: Option<Arc<PostgresStore>>,
     pub access: Option<TeamAccess>,
@@ -57,7 +51,6 @@ pub(crate) struct Engine {
     pub reconcile_lock: ModelReconcileLock,
     pub timeout: Duration,
 }
-
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
@@ -95,7 +88,6 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         timeout: MEMBER_TX_TIMEOUT,
     }
 }
-
 fn cache_clock() -> CacheClock {
     Arc::new(|| {
         SystemTime::now()
@@ -103,7 +95,6 @@ fn cache_clock() -> CacheClock {
             .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     })
 }
-
 fn dual_settings(state: &Arc<ServerState>) -> DualCacheSettings {
     let settings = &state.config.sections.auth_cache;
     DualCacheSettings {
@@ -114,8 +105,6 @@ fn dual_settings(state: &Arc<ServerState>) -> DualCacheSettings {
         redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
     }
 }
-
-// the server has no shared cache assembly yet, so the endpoint evicts the local tier it installs here
 fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     let settings = &state.config.sections.auth_cache;
     let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
@@ -146,14 +135,11 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
         access_group_ttl: settings.management_object_ttl,
     })
 }
-
 struct NoCallbacks;
-
 impl AuditCallbackRegistry for NoCallbacks {
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
         None
     }
-
     fn build_dedicated_s3_logger(
         &self,
         _params: &JsonValue,
@@ -161,7 +147,6 @@ impl AuditCallbackRegistry for NoCallbacks {
         Err(AuditCallbackError::Failed)
     }
 }
-
 fn team_audit(store: &Arc<PostgresStore>, state: &Arc<ServerState>) -> Arc<SinkTeamDeleteAudit> {
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
         config: state.config.sections.audit_events.clone(),

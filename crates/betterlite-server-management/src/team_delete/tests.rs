@@ -3,6 +3,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_auth::auth_cache::gateway_cache;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
+use betterlite_auth::auth_invalidation::ports::{
+    AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
+};
+use betterlite_auth::auth_invalidation::transport::PubSubTransport;
+use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
+use betterlite_auth::auth_pubsub::publish::PublishTasks;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_config::sections::auth_cache::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -12,13 +24,18 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::JoinSet;
 use tokio_postgres::NoTls;
 
+use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 use crate::member_request_contracts::team::DeleteTeamRequest;
 use crate::team_delete::archive::{DeletedTeam, deleted_records};
+use crate::team_delete::fixtures::decode::team_from_json;
 use crate::team_delete::fixtures::run::{FixedClock, Outcome, run, run_with_tables};
-use crate::team_delete::fixtures::world::{CallerSpec, Spec, team_from_json};
+use crate::team_delete::fixtures::world::{CallerSpec, Spec, Stage};
+use crate::team_delete::ports::TeamDeleteTables as _;
 use crate::team_delete::postgres::PostgresTeamDelete;
+use crate::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 
 const CALLEE: &str = "sk-admin-key";
 
@@ -33,21 +50,36 @@ fn row(text: &str) -> JsonValue {
 fn spec(team_ids: &[&str]) -> Spec {
     Spec {
         team_ids: team_ids.iter().map(|id| (*id).to_owned()).collect(),
+        teams: Vec::new(),
+        audit_teams: Vec::new(),
+        keys: Vec::new(),
+        jwt_cache_keys: Vec::new(),
+        users: Vec::new(),
+        memberships: Vec::new(),
+        audit_enabled: false,
+        fail_at: None,
         caller: CallerSpec {
             user_id: Some(String::from("admin-user")),
             user_role: Some(String::from("proxy_admin")),
             api_key: Some(String::from(CALLEE)),
-            ..CallerSpec::default()
+            team_id: None,
+            metadata: None,
+            team_metadata: None,
+            org_admin: false,
         },
-        ..Spec::default()
+        litellm_changed_by: None,
     }
 }
 
 fn as_user(mut spec: Spec, user_id: &str) -> Spec {
     spec.caller = CallerSpec {
         user_id: Some(user_id.to_owned()),
+        user_role: None,
         api_key: Some(String::from(CALLEE)),
-        ..CallerSpec::default()
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin: false,
     };
     spec
 }
@@ -81,7 +113,7 @@ fn membership(user_id: &str, team_id: &str) -> JsonData {
     ))
 }
 
-fn errors(outcome: &Outcome) -> (&str, u16) {
+const fn errors(outcome: &Outcome) -> (&str, u16) {
     (outcome.error.as_str(), outcome.status)
 }
 
@@ -190,7 +222,7 @@ async fn read_error_is_404() {
 
     let mut failing = spec(&["team-one"]);
     failing.teams = vec![team("team-one", "alias-one", "[]")];
-    failing.fail_at = Some(crate::team_delete::fixtures::world::Stage::Read);
+    failing.fail_at = Some(Stage::Read);
     let outcome = run(&failing).await.unwrap();
     assert_eq!(
         errors(&outcome),
@@ -211,8 +243,12 @@ async fn delete_scope_matrix() {
     };
     let admin = run(&seed(CallerSpec {
         user_id: Some(String::from("team-admin")),
+        user_role: None,
         api_key: Some(String::from(CALLEE)),
-        ..CallerSpec::default()
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin: false,
     }))
     .await
     .unwrap();
@@ -221,24 +257,34 @@ async fn delete_scope_matrix() {
         user_id: Some(String::from("proxy-admin")),
         user_role: Some(String::from("proxy_admin")),
         api_key: Some(String::from(CALLEE)),
-        ..CallerSpec::default()
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin: false,
     }))
     .await
     .unwrap();
     assert_eq!(proxy.status, 200);
     let organization = run(&seed(CallerSpec {
         user_id: Some(String::from("org-admin")),
-        org_admin: true,
+        user_role: None,
         api_key: Some(String::from(CALLEE)),
-        ..CallerSpec::default()
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin: true,
     }))
     .await
     .unwrap();
     assert_eq!(organization.status, 200);
     let outsider = run(&seed(CallerSpec {
         user_id: Some(String::from("outsider")),
+        user_role: None,
         api_key: Some(String::from(CALLEE)),
-        ..CallerSpec::default()
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin: false,
     }))
     .await
     .unwrap();
@@ -293,18 +339,11 @@ async fn archive_json() {
     let router: JsonValue =
         serde_json::from_str(records[0]["router_settings"].as_str().unwrap()).unwrap();
     assert_eq!(router["num_retries"], 2);
-    for discarded in [
-        "litellm_model_table",
-        "object_permission",
-        "id",
-        "budget_limits",
-        "default_team_member_models",
-    ] {
-        assert!(
-            records[0].get(discarded).is_none(),
-            "{discarded} is discarded"
-        );
-    }
+    assert!(records[0].get("litellm_model_table").is_none());
+    assert!(records[0].get("object_permission").is_none());
+    assert!(records[0].get("id").is_none());
+    assert!(records[0].get("budget_limits").is_none());
+    assert!(records[0].get("default_team_member_models").is_none());
 }
 
 #[tokio::test]
@@ -327,7 +366,11 @@ async fn audit_archive_identity_difference() {
     let audit = &allowed.audits[0];
     assert_eq!(audit["object_id"], "team-one");
     assert_eq!(audit["changed_by"], "header-actor");
-    assert_eq!(audit["changed_by_api_key"], CALLEE);
+    // UserAPIKeyAuth hashes an sk- caller key, and the audit stores that hash
+    assert_eq!(
+        audit["changed_by_api_key"],
+        "1d71265f679cf044facdd9cbfdc3483b1d401dc974733d739df8aab86934fd4c"
+    );
     assert_eq!(audit["updated_values"], "{}");
     assert_eq!(audit["before_value"]["metadata"]["audit_view"], true);
     assert!(audit["before_value"]["team_alias"].is_string());
@@ -376,7 +419,7 @@ async fn model_failure_leaves_prior_effects() {
     input.keys = vec![key("key-one", "team-one", "u1")];
     input.users = vec![user("u1", "one@example.com", &["team-one", "team-keep"])];
     input.memberships = vec![membership("u1", "team-one")];
-    input.fail_at = Some(crate::team_delete::fixtures::world::Stage::Models);
+    input.fail_at = Some(Stage::Models);
     let outcome = run(&input).await.unwrap();
     assert_eq!(outcome.status, 500);
     assert_eq!(outcome.archives.len(), 1);
@@ -464,7 +507,7 @@ async fn post_commit_cache_failure() {
         r#"[{"user_id":"u1","user_email":null,"role":"user"}]"#,
     )];
     input.users = vec![user("u1", "one@example.com", &["team-one"])];
-    input.fail_at = Some(crate::team_delete::fixtures::world::Stage::MemberSpend);
+    input.fail_at = Some(Stage::MemberSpend);
     let outcome = run(&input).await.unwrap();
     assert_eq!(outcome.status, 500);
     assert_eq!(outcome.deleted, vec!["team-one"]);
@@ -608,20 +651,8 @@ fn pg_spec() -> Spec {
     spec(&["team-a"])
 }
 
-fn invalidation() -> betterlite_auth::auth_invalidation::AuthInvalidation {
-    use betterlite_auth::auth_cache::gateway_cache;
-    use betterlite_auth::auth_invalidation::AuthInvalidation;
-    use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-    use betterlite_auth::auth_invalidation::ports::{
-        AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
-    };
-    use betterlite_auth::auth_invalidation::transport::PubSubTransport;
-    use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
-    use betterlite_auth::auth_pubsub::publish::PublishTasks;
-    use betterlite_cache::backend::memory::local::LocalMemoryOps;
-    use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-
-    let settings = betterlite_config::sections::auth_cache::Settings::default();
+fn invalidation() -> AuthInvalidation {
+    let settings = Settings::default();
     let dual = DualCacheSettings {
         default_in_memory_ttl: Some(settings.gateway_memory_ttl),
         default_redis_ttl: settings.gateway_redis_ttl,
@@ -665,7 +696,7 @@ async fn run_pg(db: &Db, spec: &Spec) -> Outcome {
         store: &db.store,
         cache: &invalidation,
         clock: &clock,
-        timeout: crate::team_member_delete::postgres::MEMBER_TX_TIMEOUT,
+        timeout: MEMBER_TX_TIMEOUT,
     };
     run_with_tables(spec, &tables).await.unwrap()
 }
@@ -688,9 +719,10 @@ async fn postgres_pinned_rows() {
             r#"SELECT concat_ws('|', team_alias, deleted_by, deleted_by_api_key, litellm_changed_by, deleted_at::text, members_with_roles->0->>'user_id', jsonb_array_length(members_with_roles)::text, metadata->>'cipher', model_spend->>'m1', router_settings->>'num_retries') FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#,
         )
         .await;
+    // LiteLLM's UserAPIKeyAuth validator hashes an sk- caller key before the tombstone stores it
     assert_eq!(
         archived,
-        "Alias A|admin-user|sk-admin-key||1970-01-01 00:00:00|u1|2|sealed-text|10.5|2"
+        "Alias A|admin-user|1d71265f679cf044facdd9cbfdc3483b1d401dc974733d739df8aab86934fd4c||1970-01-01 00:00:00|u1|2|sealed-text|10.5|2"
     );
     let id = db
         .scalar_text(r#"SELECT id FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#)
@@ -816,10 +848,7 @@ async fn postgres_member_add_delete_race() {
     let blocker = db.store.pool.as_ref().unwrap().get().await.unwrap();
     blocker.batch_execute("BEGIN").await.unwrap();
     blocker
-        .query(
-            crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL,
-            &[&"team-a"],
-        )
+        .query(TEAM_ADVISORY_LOCK_SQL, &[&"team-a"])
         .await
         .unwrap();
     blocker
@@ -832,14 +861,15 @@ async fn postgres_member_add_delete_race() {
     let store = db.store.clone();
     let started = Arc::new(tokio::sync::Notify::new());
     let in_task = Arc::clone(&started);
-    let handle = tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
         in_task.notify_one();
         let clock = FixedClock;
         let tables = PostgresTeamDelete {
             store: &store,
             cache: &invalidation,
             clock: &clock,
-            timeout: crate::team_member_delete::postgres::MEMBER_TX_TIMEOUT,
+            timeout: MEMBER_TX_TIMEOUT,
         };
         tables
             .delete_teams_and_resweep(&[String::from("team-a")])
@@ -847,9 +877,10 @@ async fn postgres_member_add_delete_race() {
     });
     started.notified().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!handle.is_finished());
+    assert_eq!(tasks.len(), 1);
     blocker.batch_execute("COMMIT").await.unwrap();
-    handle.await.unwrap().unwrap();
+    let outcome = tasks.join_next().await.unwrap().unwrap();
+    outcome.unwrap();
     assert_eq!(db.scalar_i64(TEAM_COUNT).await, 0);
     assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 0);
     assert_eq!(

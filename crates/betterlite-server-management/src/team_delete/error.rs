@@ -1,19 +1,16 @@
+use crate::access_group_sync::team::TeamSyncError;
+use crate::bulk_team_removal::error::BulkRemovalError;
+use crate::key_archive::KeyArchiveError;
+use crate::key_events::deleted::DeletedAuditError;
+use crate::model_team_assignment::error::ModelTeamAssignmentError;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::user_repository::RowDecodeError;
-
-use crate::access_group_sync::team::TeamSyncError;
-use crate::bulk_team_removal::error::BulkRemovalError;
-use crate::key_archive::KeyArchiveError;
-use crate::key_events::deleted::DeletedAuditError;
-use crate::model_team_assignment::error::ModelTeamAssignmentError;
 use betterlite_server_base::audit_events::record::AuditRecordError;
 use betterlite_server_base::team_access::error::TeamAccessError;
-
-// the HTTP status a rejection carries; the route maps it onto its own status type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureStatus {
     Internal,
@@ -21,7 +18,6 @@ pub enum FailureStatus {
     Forbidden,
     NotFound,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TeamDeleteRejection {
     #[error("No db connected")]
@@ -33,7 +29,6 @@ pub enum TeamDeleteRejection {
     #[error("You do not have access to this team")]
     Forbidden,
 }
-
 impl TeamDeleteRejection {
     #[must_use]
     pub const fn status(&self) -> FailureStatus {
@@ -45,8 +40,6 @@ impl TeamDeleteRejection {
         }
     }
 }
-
-// B784's hook error is crate-private, so the endpoint keeps the two public causes it can name
 #[derive(Debug, thiserror::Error)]
 pub enum TeamKeyAuditError {
     #[error("the key row cannot be encoded")]
@@ -54,7 +47,6 @@ pub enum TeamKeyAuditError {
     #[error("the key audit record cannot be built")]
     Audit(#[source] AuditRecordError),
 }
-
 impl From<DeletedAuditError> for TeamKeyAuditError {
     fn from(source: DeletedAuditError) -> Self {
         match source {
@@ -63,7 +55,6 @@ impl From<DeletedAuditError> for TeamKeyAuditError {
         }
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum TeamDeleteError {
     #[error(transparent)]

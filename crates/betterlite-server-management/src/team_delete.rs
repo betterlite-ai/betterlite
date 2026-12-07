@@ -9,5 +9,4 @@ pub mod models;
 pub mod ports;
 pub mod postgres;
 pub mod service;
-
 mod tests;

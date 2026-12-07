@@ -4,13 +4,10 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_models::decisions::Json;
 use betterlite_server_management::member_request_contracts::team::DeleteTeamRequest;
 use serde::Serialize;
-
-// FastAPI renders the body it could not validate as a list of issue objects, and B8412's contract keeps only the message
 #[derive(Serialize)]
 struct ValidationBody {
     detail: Vec<ValidationIssue>,
 }
-
 #[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
@@ -19,17 +16,14 @@ struct ValidationIssue {
     msg: &'static str,
     input: Json,
 }
-
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum Location {
     Field(&'static str),
     Index(usize),
 }
-
 const BODY: &[Location] = &[Location::Field("body")];
 const BODY_TEAM_IDS: &[Location] = &[Location::Field("body"), Location::Field("team_ids")];
-
 fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -> ValidationIssue {
     ValidationIssue {
         kind,
@@ -38,14 +32,12 @@ fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -
         input,
     }
 }
-
 fn unprocessable(problem: ValidationIssue) -> Response {
     let body = ValidationBody {
         detail: vec![problem],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
 }
-
 pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Response> {
     let value: Json = serde_json::from_slice(body).map_err(|_| unprocessable(invalid_json()))?;
     match DeleteTeamRequest::from_value(&value) {
@@ -53,8 +45,6 @@ pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Response> {
         Err(_) => Err(unprocessable(issue_for(&value))),
     }
 }
-
-// the four shapes DeleteTeamRequest.team_ids rejects, in pydantic's own issue types and locations
 fn issue_for(value: &Json) -> ValidationIssue {
     let Json::Object(fields) = value else {
         return issue(
@@ -75,11 +65,11 @@ fn issue_for(value: &Json) -> ValidationIssue {
             raw.clone(),
         );
     };
-    let not_text = items
+    let Some((index, item)) = items
         .iter()
         .enumerate()
-        .find(|(_, item)| !matches!(item, Json::Text(_)));
-    let Some((index, item)) = not_text else {
+        .find(|(_, item)| !matches!(item, Json::Text(_)))
+    else {
         return issue(
             "model_attributes_type",
             BODY,
@@ -87,11 +77,8 @@ fn issue_for(value: &Json) -> ValidationIssue {
             value.clone(),
         );
     };
-    let loc = vec![
-        Location::Field("body"),
-        Location::Field("team_ids"),
-        Location::Index(index),
-    ];
+    let mut loc = BODY_TEAM_IDS.to_vec();
+    loc.push(Location::Index(index));
     issue(
         "string_type",
         &loc,
@@ -99,7 +86,6 @@ fn issue_for(value: &Json) -> ValidationIssue {
         item.clone(),
     )
 }
-
 fn invalid_json() -> ValidationIssue {
     issue(
         "json_invalid",

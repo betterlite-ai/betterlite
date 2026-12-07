@@ -1,14 +1,3 @@
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::team_repository::repository::TeamQueryError;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
-use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
-use betterlite_prometheus::collector_factory::collector::Collector;
-use futures_util::future::join_all;
-use secrecy::ExposeSecret as _;
-use serde::Serialize;
-
 use super::archive::{DeletedTeam, deleted_records};
 use super::audit::{TeamAuditEntry, TeamDeleteAudit, team_audit_value};
 use super::cache::{JwtCacheKeys, TeamDeleteCache};
@@ -19,8 +8,17 @@ use crate::bulk_team_removal::caller::RemovalCaller;
 use crate::bulk_team_removal::removal::writes::key_tokens;
 use crate::key_archive::clock::ArchiveClock;
 use crate::team_membership_effects::metric::emit_team_members_metric;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::team_repository::repository::TeamQueryError;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
+use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
+use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
+use betterlite_prometheus::collector_factory::collector::Collector;
 use betterlite_server_base::team_access::access::{TEAM_OR_ORG_ADMIN, TeamAccess};
-
+use futures_util::future::join_all;
+use secrecy::ExposeSecret as _;
+use serde::Serialize;
 pub struct TeamDelete<'deps, Gauge: Collector> {
     pub tables: &'deps dyn TeamDeleteTables,
     pub models: &'deps dyn TeamModelDeletion,
@@ -32,12 +30,10 @@ pub struct TeamDelete<'deps, Gauge: Collector> {
     pub labels: LabelSource<'deps>,
     pub clock: &'deps dyn ArchiveClock,
 }
-
 #[derive(Debug, Clone, Serialize)]
 pub struct TeamDeleteResult {
     pub deleted_teams: Vec<String>,
 }
-
 impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
     pub async fn delete_teams(
         &self,
@@ -84,8 +80,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         self.emit_and_sync(&teams).await?;
         Ok(result)
     }
-
-    // LiteLLM catches every find_unique failure as a missing team, but model validation happens outside it
     async fn load_teams(
         &self,
         team_ids: &[String],
@@ -96,10 +90,9 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
             let team = match self.tables.find_team(team_id).await {
                 Ok(Some(team)) => team,
                 Ok(None) | Err(TeamQueryError::Database { .. }) => {
-                    return Err(TeamDeleteRejection::TeamNotFound {
+                    return Err(TeamDeleteError::from(TeamDeleteRejection::TeamNotFound {
                         team_id: team_id.clone(),
-                    }
-                    .into());
+                    }));
                 }
                 Err(error) => return Err(TeamDeleteError::from(error)),
             };
@@ -108,13 +101,12 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
                 .allows(&caller.team_caller(), &team.fields.base, &TEAM_OR_ORG_ADMIN)
                 .await?;
             if !allowed {
-                return Err(TeamDeleteRejection::Forbidden.into());
+                return Err(TeamDeleteError::from(TeamDeleteRejection::Forbidden));
             }
             teams.push(team);
         }
         Ok(teams)
     }
-
     async fn persist_deleted_records(
         &self,
         teams: &[LiteLLMTeamTable],
@@ -125,14 +117,14 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         let deleted_by_api_key = caller
             .api_key
             .as_ref()
-            .map(|api_key| api_key.expose_secret());
+            .map(|api_key| api_key.expose_secret().to_owned());
         let mut entries = Vec::with_capacity(teams.len());
         for team in teams {
             entries.push(DeletedTeam {
                 team,
                 deleted_at,
                 deleted_by: caller.user_id.as_deref(),
-                deleted_by_api_key,
+                deleted_by_api_key: deleted_by_api_key.as_deref(),
                 litellm_changed_by,
             });
         }
@@ -142,7 +134,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         }
         self.tables.archive_teams(&records).await
     }
-
     async fn schedule_team_audits(
         &self,
         team_ids: &[String],
@@ -168,7 +159,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         }
         Ok(())
     }
-
     async fn resolve_member_user_ids(
         &self,
         teams: &[LiteLLMTeamTable],
@@ -189,8 +179,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         }
         Ok(resolved)
     }
-
-    // _invalidate_deleted_team_cache: every eviction runs, and no failure is left for the route to raise
     async fn invalidate_team_cache(&self, teams: &[LiteLLMTeamTable]) {
         let evictions = teams.iter().map(|team| {
             self.cache.delete_team_object(
@@ -200,8 +188,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         });
         join_all(evictions).await;
     }
-
-    // _invalidate_deleted_team_member_cache: the user ids are evicted first, then the spend state of each
     async fn invalidate_member_cache(
         &self,
         member_ids: &[(String, Vec<String>)],
@@ -217,7 +203,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         }
         Ok(())
     }
-
     async fn emit_and_sync(&self, teams: &[LiteLLMTeamTable]) -> Result<(), TeamDeleteError> {
         for team in teams {
             emit_team_members_metric(

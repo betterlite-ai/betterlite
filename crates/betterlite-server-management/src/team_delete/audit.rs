@@ -1,5 +1,7 @@
-use std::sync::Arc;
-
+use super::error::TeamKeyAuditError;
+use crate::key_events::audit::KeyEventAudit;
+use crate::key_events::deleted::create_key_deleted_audit_logs;
+use crate::key_events::types::KeyEventCaller;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -8,15 +10,8 @@ use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 use serde::ser::Error as _;
-
-use super::error::TeamKeyAuditError;
-use crate::key_events::audit::KeyEventAudit;
-use crate::key_events::deleted::create_key_deleted_audit_logs;
-use crate::key_events::types::KeyEventCaller;
-
-// the relations Prisma's exclude_none recurses into; every other column is plain JSON and keeps its nulls
+use std::sync::Arc;
 const NESTED_MODELS: [&str; 2] = ["litellm_model_table", "object_permission"];
-
 pub struct TeamAuditEntry<'entry> {
     pub object_id: &'entry str,
     pub before_value: &'entry str,
@@ -24,7 +19,6 @@ pub struct TeamAuditEntry<'entry> {
     pub caller: &'entry CallerIdentity,
     pub litellm_proxy_admin_name: Option<&'entry str>,
 }
-
 pub trait TeamDeleteAudit: Send + Sync {
     fn is_enabled(&self) -> bool;
     fn schedule_team_deleted(&self, entry: &TeamAuditEntry<'_>);
@@ -35,18 +29,15 @@ pub trait TeamDeleteAudit: Send + Sync {
         litellm_changed_by: Option<&str>,
     ) -> Result<(), TeamKeyAuditError>;
 }
-
 pub struct SinkTeamDeleteAudit {
     pub sink: Arc<AuditEventSink>,
     pub spawner: Arc<dyn AuditTaskSpawner>,
     pub key_audit: KeyEventAudit,
 }
-
 impl TeamDeleteAudit for SinkTeamDeleteAudit {
     fn is_enabled(&self) -> bool {
         self.sink.settings.is_audit_logging_enabled(None)
     }
-
     fn schedule_team_deleted(&self, entry: &TeamAuditEntry<'_>) {
         let sink = Arc::clone(&self.sink);
         let object_id = entry.object_id.to_owned();
@@ -69,7 +60,6 @@ impl TeamDeleteAudit for SinkTeamDeleteAudit {
         });
         self.spawner.spawn(task);
     }
-
     fn schedule_key_deleted(
         &self,
         keys: &[LiteLLMVerificationToken],
@@ -87,8 +77,6 @@ impl TeamDeleteAudit for SinkTeamDeleteAudit {
         .map_err(TeamKeyAuditError::from)
     }
 }
-
-// team_row.json(exclude_none=True), as the re-read row Prisma hands get_data
 pub fn team_audit_value(team: &LiteLLMTeamTable) -> Result<String, serde_json::Error> {
     let mut value = serde_json::to_value(team)?;
     let JsonValue::Object(fields) = &mut value else {
