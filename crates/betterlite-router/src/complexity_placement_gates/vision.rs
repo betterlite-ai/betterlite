@@ -104,15 +104,27 @@ fn verdicts(
         .collect()
 }
 
+fn every_verdict(
+    vision: &dyn VisionLookup,
+    deployments: &DeploymentCatalog,
+    model_name: &str,
+    accept: fn(Verdict) -> bool,
+) -> bool {
+    verdicts(vision, deployments, model_name)
+        .iter()
+        .all(|verdict| accept(*verdict))
+}
+
 // _model_accepts_image_input: only an explicit false rules a group out, since the router picks inside it
 pub(crate) fn model_accepts_image_input(
     vision: &dyn VisionLookup,
     deployments: &DeploymentCatalog,
     model_name: &str,
 ) -> bool {
-    verdicts(vision, deployments, model_name)
-        .iter()
-        .all(|verdict| *verdict != Verdict::Disabled)
+    let found = verdicts(vision, deployments, model_name);
+    found
+        .into_iter()
+        .all(|verdict| matches!(verdict, Verdict::Supported | Verdict::Unknown))
 }
 
 // _model_declares_vision_support: every deployment serving the name is declared capable, B330's classifier reading
@@ -121,9 +133,9 @@ pub fn model_declares_vision_support(
     deployments: &DeploymentCatalog,
     model_name: &str,
 ) -> bool {
-    verdicts(vision, deployments, model_name)
-        .iter()
-        .all(|verdict| *verdict == Verdict::Supported)
+    every_verdict(vision, deployments, model_name, |verdict| {
+        verdict == Verdict::Supported
+    })
 }
 
 // _modality_eligible_models: every pool entry the map or a deployment lets carry an image, plus the default

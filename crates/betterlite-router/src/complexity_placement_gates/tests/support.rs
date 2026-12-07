@@ -95,7 +95,7 @@ impl ScriptedPicker {
     pub fn new(outcomes: Vec<Scripted>) -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
-            outcomes: Mutex::new(outcomes.into()),
+            outcomes: Mutex::new(VecDeque::from(outcomes)),
         }
     }
 
@@ -141,12 +141,11 @@ pub struct MapVision {
 
 impl MapVision {
     pub fn new(entries: &[(&str, Verdict)]) -> Self {
-        Self {
-            verdicts: entries
-                .iter()
-                .map(|(model, verdict)| ((*model).to_owned(), *verdict))
-                .collect(),
+        let mut verdicts = BTreeMap::new();
+        for (model, verdict) in entries {
+            verdicts.insert((*model).to_owned(), *verdict);
         }
+        Self { verdicts }
     }
 }
 
@@ -563,17 +562,21 @@ impl<'run> Run<'run> {
     pub async fn modality(
         &mut self,
     ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
-        let mut kwargs = std::mem::take(&mut self.kwargs);
-        let result = self.gate(&mut kwargs, GateKind::Modality).await;
-        self.kwargs = kwargs;
-        result
+        self.run_kind(GateKind::Modality).await
     }
 
     pub async fn health(
         &mut self,
     ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
+        self.run_kind(GateKind::Health).await
+    }
+
+    async fn run_kind(
+        &mut self,
+        kind: GateKind,
+    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
         let mut kwargs = std::mem::take(&mut self.kwargs);
-        let result = self.gate(&mut kwargs, GateKind::Health).await;
+        let result = self.run_gate(kind, &mut kwargs).await;
         self.kwargs = kwargs;
         result
     }
@@ -587,32 +590,28 @@ impl<'run> Run<'run> {
         }
     }
 
-    fn placement<'deps>(
-        &'deps self,
-        context: &'deps ContextPlacement<'deps>,
-    ) -> TierPlacement<'deps> {
-        TierPlacement {
+    async fn run_gate(
+        &self,
+        kind: GateKind,
+        kwargs: &mut JsonMap,
+    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
+        let context = self.context();
+        let placement = TierPlacement {
             config: &self.placement_config,
             tiers: &self.world.tiers,
             default_model: self.world.default_model.as_deref(),
-            context,
+            context: &context,
             claims: &self.claims,
             model_name: PROBE,
             tier_affinity_config: AFFINITY,
             deployment_pin: false,
             session_affinity_ttl_seconds: 3600,
-        }
-    }
-
-    fn gates<'deps>(
-        &'deps self,
-        placement: &'deps TierPlacement<'deps>,
-        scoring: &'deps ScoringConfig,
-    ) -> PlacementGates<'deps> {
-        PlacementGates {
+        };
+        let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
+        let gates = PlacementGates {
             config: self.world.gates,
-            scoring,
-            placement,
+            scoring: &scoring,
+            placement: &placement,
             deployments: &self.world.deployments,
             vision: self.vision,
             turn_settings: &self.turn,
@@ -620,18 +619,7 @@ impl<'run> Run<'run> {
             picker: self.picker,
             plugins: self.world.plugins,
             savings_baseline: None,
-        }
-    }
-
-    async fn gate(
-        &self,
-        kwargs: &mut JsonMap,
-        kind: GateKind,
-    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
-        let context = self.context();
-        let placement = self.placement(&context);
-        let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
-        let gates = self.gates(&placement, &scoring);
+        };
         let request = GateRequest {
             messages: Some(&self.messages),
             input: self.input.as_ref(),
@@ -657,40 +645,31 @@ impl<'run> Run<'run> {
     }
 }
 
-pub fn user_text(text: &str) -> ChatMessage {
+fn message(role: Role, content: MessageContent) -> ChatMessage {
     ChatMessage {
-        role: Role::User,
-        content: Some(MessageContent::Text(text.to_owned())),
+        role,
+        content: Some(content),
         name: None,
         tool_calls: None,
         tool_call_id: None,
         passthrough: IndexMap::new(),
     }
+}
+
+pub fn user_text(text: &str) -> ChatMessage {
+    message(Role::User, MessageContent::Text(text.to_owned()))
 }
 
 pub fn user_image() -> ChatMessage {
-    ChatMessage {
-        role: Role::User,
-        content: Some(MessageContent::Parts(vec![ContentPart {
-            kind: "image_url".to_owned(),
-            fields: IndexMap::new(),
-        }])),
-        name: None,
-        tool_calls: None,
-        tool_call_id: None,
-        passthrough: IndexMap::new(),
-    }
+    let part = ContentPart {
+        kind: "image_url".to_owned(),
+        fields: IndexMap::new(),
+    };
+    message(Role::User, MessageContent::Parts(vec![part]))
 }
 
 pub fn system_text(text: &str) -> ChatMessage {
-    ChatMessage {
-        role: Role::System,
-        content: Some(MessageContent::Text(text.to_owned())),
-        name: None,
-        tool_calls: None,
-        tool_call_id: None,
-        passthrough: IndexMap::new(),
-    }
+    message(Role::System, MessageContent::Text(text.to_owned()))
 }
 
 pub fn decision(model: &str, tier: Option<&str>, cause: &str) -> RoutingDecision {
@@ -774,22 +753,24 @@ pub fn metadata_chosen(model: &str) -> JsonMap {
     kwargs(&[("metadata", Json::Object(metadata))])
 }
 
-pub fn decision_tier(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
+fn decision_text(
+    response: &crate::cache_cost_routing::PreRoutingResponse,
+    key: &str,
+) -> Option<String> {
     let decision = response.routing_decision.as_ref()?;
-    match decision.get("tier") {
-        Some(Json::Text(tier)) => Some(tier.clone()),
+    match decision.get(key) {
+        Some(Json::Text(found)) => Some(found.clone()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
 }
 
+pub fn decision_tier(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
+    decision_text(response, "tier")
+}
+
 pub fn decision_cause(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
-    let decision = response.routing_decision.as_ref()?;
-    match decision.get("cause") {
-        Some(Json::Text(cause)) => Some(cause.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+    decision_text(response, "cause")
 }
 
 pub fn decision_signals(response: &crate::cache_cost_routing::PreRoutingResponse) -> Vec<String> {

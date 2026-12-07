@@ -62,16 +62,30 @@ async fn run(case: Case) {
     }
 }
 
-fn vision_world() -> World {
+fn world_with(tiers: &[(&str, &[&str])], deployments: &[(&str, Option<bool>)]) -> World {
     let mut world = World::new();
+    for (name, models) in tiers {
+        world.tier(name, models);
+    }
+    for (model, vision) in deployments {
+        world.deployment(model, *vision);
+    }
     world
-        .modality()
-        .tier("SIMPLE", &["vision-simple"])
-        .tier("MEDIUM", &["text-medium"])
-        .tier("REASONING", &["vision-reasoning"])
-        .deployment("vision-simple", Some(true))
-        .deployment("text-medium", Some(false))
-        .deployment("vision-reasoning", Some(true));
+}
+
+fn vision_world() -> World {
+    let tiers: &[(&str, &[&str])] = &[
+        ("SIMPLE", &["vision-simple"]),
+        ("MEDIUM", &["text-medium"]),
+        ("REASONING", &["vision-reasoning"]),
+    ];
+    let deployments: &[(&str, Option<bool>)] = &[
+        ("vision-simple", Some(true)),
+        ("text-medium", Some(false)),
+        ("vision-reasoning", Some(true)),
+    ];
+    let mut world = world_with(tiers, deployments);
+    world.modality();
     world
 }
 
@@ -129,26 +143,44 @@ async fn image_same_tier_repick() {
     assert_eq!(decision_signals(&response), vec!["modality:image"]);
 }
 
-async fn image_pin_retained() {
-    let world = vision_world();
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
+fn pin_run<'run>(
+    world: &'run World,
+    picker: &'run ScriptedPicker,
+    answers: &'run Answers,
+    vision: &'run MapVision,
+) -> Run<'run> {
+    Run::new(world, picker, answers, vision)
         .model("text-medium")
         .decision(decision(
             "text-medium",
             Some("MEDIUM"),
             "session_affinity_pin",
         ))
-        .resolved(vec![user_image()]);
-    let response = run.modality().await.unwrap();
+        .resolved(vec![user_image()])
+}
+
+async fn pin_response<'run>(
+    world: &'run World,
+    picker: &'run ScriptedPicker,
+    answers: &'run Answers,
+    vision: &'run MapVision,
+) -> crate::cache_cost_routing::PreRoutingResponse {
+    let mut run = pin_run(world, picker, answers, vision);
+    run.modality().await.unwrap()
+}
+
+async fn image_pin_retained() {
+    let world = vision_world();
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let answers = Answers::new(&[]);
+    let response = pin_response(&world, &picker, &answers, &vision).await;
+    assert!(picker.calls().is_empty());
     assert_eq!(response.model, "text-medium");
     assert_eq!(
         decision_cause(&response).as_deref(),
         Some("session_affinity_pin")
     );
-    assert!(picker.calls().is_empty());
 }
 
 async fn image_pin_override() {
@@ -157,33 +189,21 @@ async fn image_pin_override() {
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
     let answers = Answers::new(&[]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("text-medium")
-        .decision(decision(
-            "text-medium",
-            Some("MEDIUM"),
-            "session_affinity_pin",
-        ))
-        .resolved(vec![user_image()]);
-    let response = run.modality().await.unwrap();
+    let response = pin_response(&world, &picker, &answers, &vision).await;
+    let moved = vec!["modality:image", "modality_escalated_from:MEDIUM"];
+    assert_eq!(decision_signals(&response), moved);
     assert_eq!(response.model, "vision-reasoning");
     assert_eq!(
         decision_cause(&response).as_deref(),
         Some("modality_pin_override")
     );
-    assert_eq!(
-        decision_signals(&response),
-        vec!["modality:image", "modality_escalated_from:MEDIUM"]
-    );
 }
 
 fn recovery_world() -> World {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["small", "other"])
-        .deployment("small", Some(false))
-        .deployment("other", Some(true));
-    world
+    world_with(
+        &[("SIMPLE", &["small", "other"])],
+        &[("small", Some(false)), ("other", Some(true))],
+    )
 }
 
 async fn same_tier_health_recovery() {
