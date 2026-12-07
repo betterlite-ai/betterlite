@@ -164,7 +164,7 @@ pub(super) const fn world_gates<'gates>(
     }
 }
 
-pub(super) const fn world_request<'request>(
+pub(super) fn world_request<'request>(
     input: &'request Input,
     world: &'request World,
     kwargs: &'request mut JsonMap,
