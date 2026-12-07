@@ -78,7 +78,7 @@ pub(super) enum Call {
         header_auth: bool,
         forwarded: Forwarded,
     },
-    ToolCall {
+    ToolInvoke {
         name: String,
         arguments: Option<ToolArguments>,
         servers: Vec<String>,
@@ -233,7 +233,7 @@ enum Tool<'call> {
 
 fn tool_record(tool: Tool<'_>, reported: bool) -> Call {
     match tool {
-        Tool::Call(call) => Call::ToolCall {
+        Tool::Call(call) => Call::ToolInvoke {
             name: call.name.to_owned(),
             arguments: call.arguments.cloned(),
             servers: server_names(call.allowed_servers),

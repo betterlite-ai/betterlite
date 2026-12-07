@@ -142,7 +142,10 @@ fn tools_answer(listing: &ListToolsResult) -> Value {
     json!({"operation": "list_tools", "tools": names, "meta": listing.meta})
 }
 
-fn sorted_names<I: Iterator<Item = String>>(names: I) -> Vec<String> {
+fn sorted_names<I>(names: I) -> Vec<String>
+where
+    I: Iterator<Item = String>,
+{
     let mut names: Vec<String> = names.collect();
     names.sort();
     names

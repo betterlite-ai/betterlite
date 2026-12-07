@@ -163,7 +163,7 @@ async fn call_tool_passes_the_resolved_servers_to_the_backend() {
     );
     assert_eq!(
         calls[2],
-        Call::ToolCall {
+        Call::ToolInvoke {
             name: "srv-1-echo".to_owned(),
             arguments: Some(tool_arguments(r#"{"x":1}"#)),
             servers: vec!["srv-1".to_owned()],
@@ -221,7 +221,7 @@ async fn call_tool_forwards_the_request_credentials_to_the_backend() {
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::ToolCall { forwarded, .. } = &calls[3] else {
+    let Call::ToolInvoke { forwarded, .. } = &calls[3] else {
         panic!("expected the backend tool call")
     };
     assert_forwarded(forwarded);
@@ -315,7 +315,7 @@ async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
                 proxy_mode: false,
                 forwarded: Forwarded::default(),
             },
-            Call::ToolCall {
+            Call::ToolInvoke {
                 name: "echo".to_owned(),
                 arguments: None,
                 servers: Vec::new(),
@@ -446,7 +446,7 @@ async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::ToolCall {
+    let Call::ToolInvoke {
         request_data,
         wire_compat,
         ..
@@ -520,7 +520,7 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
 #[tokio::test]
 async fn call_tool_logs_the_enriched_body_without_the_bound_parameters() {
     let calls = run_enriched_call().await;
-    let Call::ToolCall { request_data, .. } = &calls[3] else {
+    let Call::ToolInvoke { request_data, .. } = &calls[3] else {
         panic!("expected the backend tool call")
     };
     assert_eq!(
@@ -563,7 +563,7 @@ async fn call_tool_formats_an_enrichment_failure() {
         !fake
             .calls()
             .iter()
-            .any(|call| matches!(call, Call::ToolCall { .. }))
+            .any(|call| matches!(call, Call::ToolInvoke { .. }))
     );
 }
 
@@ -586,7 +586,7 @@ async fn call_tool_forwards_the_gateway_host_progress_callback() {
         .unwrap();
     assert_eq!(progress.seen(), vec![(0.5_f64, Some(1.0_f64))]);
     let calls = fake.calls();
-    let Call::ToolCall {
+    let Call::ToolInvoke {
         progress: heard, ..
     } = &calls[2]
     else {

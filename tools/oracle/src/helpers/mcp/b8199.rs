@@ -56,7 +56,7 @@ async fn answer(input: &Input) -> HelperResult {
 }
 
 fn operation_for(input: &Input) -> Result<(GatewayOperation, Projection), Box<HelperError>> {
-    let (operation, project) = match input.operation.as_str() {
+    let (operation, project): (GatewayOperation, Projection) = match input.operation.as_str() {
         "discover" => (GatewayOperation::Discover, project_discover),
         "list_tools" => (GatewayOperation::ListTools, project_tools),
         "list_prompts" => (GatewayOperation::ListPrompts, project_prompts),
