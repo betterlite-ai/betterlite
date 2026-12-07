@@ -43,6 +43,7 @@ fn cleanup_batch_integer_values(#[case] environment: &[(&str, &str)], #[case] ex
 #[rstest]
 #[case::not_a_number("many")]
 #[case::not_an_integer("1.5")]
+#[case::outside_i64("99999999999999999999")]
 fn cleanup_batch_invalid_startup(#[case] text: &str) {
     let error = load(&[(VARIABLE, text)]).unwrap_err();
     let ConfigError::Environment { source } = error else {
