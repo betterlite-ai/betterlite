@@ -240,6 +240,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
             anthropic: None,
             regional: None,
             self_hosted: None,
+            subscription: None,
             azure: &azure,
         },
     )
@@ -321,7 +322,6 @@ async fn chat_stream_setup() -> (ChatExecutor, ChatDeployment, ChatRequest, Join
 #[tokio::test]
 async fn chat_stream_answer_decodes_the_chat_events() {
     let (executor, deployment, parsed, mut tasks) = chat_stream_setup().await;
-    let azure = Arc::new(Composition::default());
     let (result, headers) = provider_stream(
         &executor,
         &deployment,
@@ -332,7 +332,8 @@ async fn chat_stream_answer_decodes_the_chat_events() {
             anthropic: None,
             regional: None,
             self_hosted: None,
-            azure: &azure,
+            subscription: None,
+            azure: &Arc::new(Composition::default()),
         },
     )
     .await

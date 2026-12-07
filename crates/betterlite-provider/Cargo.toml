@@ -70,6 +70,7 @@ google-cloud-speech-v2 = "=1.15.0"
 mutants = "0.0.4"
 rstest = "=0.27.0"
 serde-saphyr = "2.0.0"
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
