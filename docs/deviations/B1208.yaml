@@ -11,3 +11,14 @@ deviations:
     empty roster or a complete member, so the oracle cannot show the difference.
     team_state::tests::block_scoped_admin asserts the explicit null email.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5173-L5178
+- what: >-
+    A litellm_settings.default_internal_user_params.available_teams value that is not a list of strings
+    fails GET /team/available with the generic 500 after the database check. LiteLLM casts the value and
+    iterates it, so a string contributes its characters and a mapping its keys as team ids (normally an
+    empty answer), while a number raises an exception its global handler also renders as a 500.
+  why: >-
+    docs/compatibility.md makes a value of the wrong type an error that names the field instead of
+    Python's duck typing. The loader keeps accepting the record because team_limits reads it only when
+    it is used, and the route answers the generic internal error with the field path in the log.
+    team_state::tests::available_invalid_setting_answers_internal_error asserts the 500 body.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5263-L5282

@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::team_fields::validation::TeamMetadataSchemaRegistry;
 use crate::team_request_contracts::metadata::TeamMetadataFieldSchema;
-use crate::team_state::available::{AvailableTeamsRequest, list_available_teams};
+use crate::team_state::available::{AvailableTeamsRequest, TeamsSetting, list_available_teams};
 use crate::team_state::block::set_block;
 use crate::team_state::caller::Caller;
 use crate::team_state::error::{
@@ -30,6 +30,9 @@ use crate::team_state::member_me::{MemberMeRequest, member_me};
 use crate::team_state::metadata::metadata_schema;
 use crate::team_state::ports::{AvailableReads, BlockStore, MemberMeReads, ReadError};
 use crate::team_state::response::TeamBlockResponse;
+
+// the message betterlite-config keeps for a value that is not a list of strings
+const AVAILABLE_TEAMS_ERROR: &str = "invalid YAML: litellm_settings.default_internal_user_params.available_teams: the value must be a list of strings";
 
 // Which read the fake fails, if any; one field keeps clippy's struct_excessive_bools off the fake
 #[derive(Clone, Copy, Debug, Default)]
@@ -698,7 +701,7 @@ async fn available_no_db_400() {
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: Some(&configured),
+            available_teams: TeamsSetting::Configured(&configured),
             caller_user_id: Some("alice"),
         },
     )
@@ -708,13 +711,51 @@ async fn available_no_db_400() {
     assert!(fake.calls().is_empty());
 }
 
+// the database check comes before the setting read, so an invalid setting still answers the 400 without a database
+#[tokio::test]
+async fn available_invalid_setting_still_checks_the_database() {
+    let fake = Fake::default();
+    let error = list_available_teams(
+        &fake,
+        AvailableTeamsRequest {
+            available_teams: TeamsSetting::Invalid(AVAILABLE_TEAMS_ERROR),
+            caller_user_id: Some("alice"),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_detail_error(&error, StatusCode::BAD_REQUEST, DB_NOT_CONNECTED_AVAILABLE);
+    assert!(fake.calls().is_empty());
+}
+
+// a setting that is not a list of strings is a plain Exception, so the caller sees LiteLLM's generic 500
+#[tokio::test]
+async fn available_invalid_setting_answers_internal_error() {
+    let fake = Fake::database();
+    let error = list_available_teams(
+        &fake,
+        AvailableTeamsRequest {
+            available_teams: TeamsSetting::Invalid(AVAILABLE_TEAMS_ERROR),
+            caller_user_id: Some("alice"),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        data(&error.body),
+        parse(r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#)
+    );
+    assert!(fake.calls().is_empty());
+}
+
 #[tokio::test]
 async fn available_unset_no_user_query() {
     let fake = Fake::database();
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: None,
+            available_teams: TeamsSetting::Absent,
             caller_user_id: Some("alice"),
         },
     )
@@ -731,7 +772,7 @@ async fn available_empty_missing_user_404() {
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: Some(&configured),
+            available_teams: TeamsSetting::Configured(&configured),
             caller_user_id: Some("alice"),
         },
     )
@@ -757,7 +798,7 @@ async fn available_excludes_memberships() {
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: Some(&configured),
+            available_teams: TeamsSetting::Configured(&configured),
             caller_user_id: Some("alice"),
         },
     )
@@ -788,7 +829,7 @@ async fn available_missing_rows() {
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: Some(&configured),
+            available_teams: TeamsSetting::Configured(&configured),
             caller_user_id: Some("alice"),
         },
     )

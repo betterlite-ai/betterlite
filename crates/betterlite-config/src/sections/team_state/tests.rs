@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::team_limits::AVAILABLE_TEAMS_PATH;
-use crate::sections::team_state::Settings;
+use crate::sections::team_state::{AvailableTeams, Settings};
 
 fn load_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
     let config = ConfigLoader { lookup }.load(source).unwrap();
@@ -42,7 +42,7 @@ litellm_settings:
     );
     assert_eq!(
         settings.available_teams,
-        Some(vec!["team-alpha".to_owned(), "team-beta".to_owned()])
+        AvailableTeams::Configured(vec!["team-alpha".to_owned(), "team-beta".to_owned()])
     );
 }
 
@@ -53,49 +53,48 @@ fn absent_available_teams() {
         "litellm_settings:\n  default_internal_user_params:\n    user_role: internal_user\n",
         BTreeMap::new(),
     );
-    assert_eq!(without_key.available_teams, None);
+    assert_eq!(without_key.available_teams, AvailableTeams::Absent);
     let without_record = load_with("litellm_settings: {}\n", BTreeMap::new());
-    assert_eq!(without_record.available_teams, None);
+    assert_eq!(without_record.available_teams, AvailableTeams::Absent);
     let null_record = load_with(
         "litellm_settings:\n  default_internal_user_params: null\n",
         BTreeMap::new(),
     );
-    assert_eq!(null_record.available_teams, None);
+    assert_eq!(null_record.available_teams, AvailableTeams::Absent);
     let null_value = load_with(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams: null\n",
         BTreeMap::new(),
     );
-    assert_eq!(null_value.available_teams, None);
+    assert_eq!(null_value.available_teams, AvailableTeams::Absent);
 }
 
-// an empty list is a configured value: it still makes the route check the caller, and a non-list fails startup
+// an empty list is a configured value, and a wrong-typed value stays a load success carrying the read error
 #[test]
 fn empty_available_teams() {
     let settings = load_with(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams: []\n",
         BTreeMap::new(),
     );
-    assert_eq!(settings.available_teams, Some(Vec::new()));
-    let error = failed(
+    assert_eq!(
+        settings.available_teams,
+        AvailableTeams::Configured(Vec::new())
+    );
+    let text = load_with(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams: everywhere\n",
+        BTreeMap::new(),
     );
-    let ConfigError::Yaml {
-        source: error_source,
-    } = error
-    else {
-        panic!("a non-list available_teams fails the production config load");
+    let AvailableTeams::Invalid(message) = text.available_teams else {
+        panic!("a non-list available_teams carries the read error");
     };
-    assert!(error_source.to_string().contains(AVAILABLE_TEAMS_PATH));
-    let entry = failed(
+    assert!(message.contains(AVAILABLE_TEAMS_PATH));
+    let entry = load_with(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams:\n      - team-alpha\n      - 7\n",
+        BTreeMap::new(),
     );
-    let ConfigError::Yaml {
-        source: entry_source,
-    } = entry
-    else {
-        panic!("a non-string entry fails the production config load");
+    let AvailableTeams::Invalid(message) = entry.available_teams else {
+        panic!("a non-string entry carries the read error");
     };
-    assert!(entry_source.to_string().contains(AVAILABLE_TEAMS_PATH));
+    assert!(message.contains(AVAILABLE_TEAMS_PATH));
 }
 
 // this section's view must stay visible to the loader's unknown-key rule; a flattened view hid every ignored key

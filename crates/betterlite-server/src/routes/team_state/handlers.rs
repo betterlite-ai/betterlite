@@ -6,10 +6,11 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
+use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_management::team_request_contracts::membership::TeamMemberInfoResponse;
 use betterlite_server_management::team_state::available::{
-    AvailableTeamsRequest, list_available_teams,
+    AvailableTeamsRequest, TeamsSetting, list_available_teams,
 };
 use betterlite_server_management::team_state::block::set_block as write_block;
 use betterlite_server_management::team_state::caller::Caller;
@@ -96,8 +97,13 @@ pub(crate) async fn available_teams(
         Some(key) => Caller::from_auth(key)?.user_id,
         None => None,
     };
+    let configured = match &routes.available_teams {
+        AvailableTeams::Absent => TeamsSetting::Absent,
+        AvailableTeams::Configured(teams) => TeamsSetting::Configured(teams),
+        AvailableTeams::Invalid(message) => TeamsSetting::Invalid(message),
+    };
     let request = AvailableTeamsRequest {
-        available_teams: routes.available_teams.as_deref(),
+        available_teams: configured,
         caller_user_id: user_id.as_deref(),
     };
     let teams = list_available_teams(routes.live.as_ref(), request).await?;

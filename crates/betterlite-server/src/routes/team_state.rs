@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::team_fields::validation::TeamMetadataSchemaRegistry;
@@ -43,7 +44,7 @@ mod tests;
 pub(crate) struct TeamStateRoutes {
     live: Arc<LiveDeps>,
     metadata: Arc<TeamMetadataSchemaRegistry>,
-    available_teams: Option<Vec<String>>,
+    available_teams: AvailableTeams,
 }
 
 // team_endpoints.py serves these five management routes behind user_api_key_auth

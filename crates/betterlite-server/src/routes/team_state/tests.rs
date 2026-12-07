@@ -13,6 +13,7 @@ use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::membership_load::cache::MembershipCache;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -171,11 +172,41 @@ async fn handler_error_response_keeps_status_and_body() {
 #[tokio::test]
 async fn available_teams_answers_bad_request_without_a_database() {
     let state = state_for(&empty_config());
-    let state_routes = team_state_routes(&state, Some(vec!["team-a".to_owned()]));
+    let state_routes = team_state_routes(
+        &state,
+        AvailableTeams::Configured(vec!["team-a".to_owned()]),
+    );
     let error = handlers::available_teams(State(state_routes), None)
         .await
         .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
+}
+
+// a wrong-typed setting is a plain Exception, so the route answers the generic 500 once the database is there
+#[tokio::test]
+async fn available_teams_with_a_malformed_setting_answers_internal_error() {
+    let (fixture, pool) = database().await;
+    let state = state_for(&config_with_database(fixture.options.url.expose_secret()));
+    let state_routes = TeamStateRoutes {
+        live: Arc::new(LiveDeps::resolve(&state)),
+        metadata: Arc::new(TeamMetadataSchemaRegistry::default()),
+        available_teams: AvailableTeams::Invalid(
+            "litellm_settings.default_internal_user_params.available_teams: the value must be a list of strings"
+                .to_owned(),
+        ),
+    };
+    let response = handlers::available_teams(State(state_routes), None)
+        .await
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        &*body,
+        br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+    pool.close();
+    fixture.close_async().await.expect("fixture close");
 }
 
 // every read reports the missing database instead of inventing an empty answer
@@ -287,7 +318,7 @@ async fn block_and_unblock_write_the_path_flag() {
     execute(&pool, TEAM_SEED).await;
     let config = config_with_database(fixture.options.url.expose_secret());
     let state = state_for(&config);
-    let state_routes = team_state_routes(&state, None);
+    let state_routes = team_state_routes(&state, AvailableTeams::Absent);
     let caller = Some(Extension(caller_context(
         r#"{"user_id":"admin","user_role":"proxy_admin"}"#,
     )));
@@ -335,10 +366,7 @@ fn team_base() -> TeamBase<String> {
         .base
 }
 
-fn team_state_routes(
-    state: &Arc<ServerState>,
-    available_teams: Option<Vec<String>>,
-) -> TeamStateRoutes {
+fn team_state_routes(state: &Arc<ServerState>, available_teams: AvailableTeams) -> TeamStateRoutes {
     TeamStateRoutes {
         live: Arc::new(LiveDeps::resolve(state)),
         metadata: Arc::new(TeamMetadataSchemaRegistry::default()),

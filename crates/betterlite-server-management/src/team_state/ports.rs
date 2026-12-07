@@ -38,6 +38,8 @@ pub enum ReadError {
     Access(#[source] TeamAccessError),
     #[error("the read has no data source in this server")]
     Unavailable,
+    #[error("the configured available_teams setting is invalid: {0}")]
+    Config(String),
 }
 
 impl From<ReadError> for TeamStateError {
