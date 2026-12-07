@@ -27,16 +27,13 @@ async fn answer_call(call: &CallInput) -> HelperResult {
         record: Arc::clone(&record),
         rows: token_rows(&call.rows).map_err(|error| failure("ValueError", error.to_string()))?,
     };
-    let lock: Option<Box<dyn SessionCleanupLock>> = match call.lock {
-        LockMode::Absent => None,
-        LockMode::NoCache
-        | LockMode::DeniedFalse
-        | LockMode::DeniedNull
-        | LockMode::Acquired
-        | LockMode::ReleaseFails => Some(Box::new(FakeLock {
+    let lock: Option<Box<dyn SessionCleanupLock>> = if matches!(call.lock, LockMode::Absent) {
+        None
+    } else {
+        Some(Box::new(FakeLock {
             record: Arc::clone(&record),
             mode: call.lock,
-        })),
+        }))
     };
     let deleter = FakeDeleter {
         record: Arc::clone(&record),
