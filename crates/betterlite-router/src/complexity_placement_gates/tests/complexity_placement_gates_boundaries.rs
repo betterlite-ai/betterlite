@@ -222,7 +222,7 @@ async fn cancelled_gate_drops_probe() {
     {
         let mut gate = Box::pin(run.health());
         assert!(poll_immediate(gate.as_mut()).await.is_none());
-    }
+    };
     assert!(answers.was_dropped());
 }
 
