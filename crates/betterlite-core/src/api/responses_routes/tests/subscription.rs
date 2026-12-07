@@ -10,9 +10,11 @@ use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_context::non_default_params::Params;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::request::Request as CapturedRequest;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -40,7 +42,7 @@ use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _
 use crate::api::responses_create_http::config::{
     CreateConfig, CreateParams, CreateTransformRequest, Headers,
 };
-use crate::api::responses_create_http::service::{CreateRequest, CreateTransport as _, SentReply};
+use crate::api::responses_create_http::service::{CreateRequest, CreateTransport, SentReply};
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
 use crate::api::subscription_dispatch::SubscriptionRuntime;
@@ -93,22 +95,27 @@ fn path_text(path: &Path) -> String {
     path.to_str().expect("a UTF-8 path").to_owned()
 }
 
-fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
-    let root = tempfile::tempdir().expect("a temp dir");
-    let chatgpt_dir = root.path().join("chatgpt");
-    let copilot_dir = root.path().join("copilot");
-    fs::create_dir_all(&chatgpt_dir).expect("the ChatGPT token dir");
-    fs::create_dir_all(&copilot_dir).expect("the Copilot token dir");
+fn seed_token_dirs(root: &Path) -> (PathBuf, PathBuf) {
+    let chatgpt = root.join("chatgpt");
+    let copilot = root.join("copilot");
+    fs::create_dir_all(&chatgpt).expect("the ChatGPT token dir");
+    fs::create_dir_all(&copilot).expect("the Copilot token dir");
     fs::write(
-        chatgpt_dir.join("auth.json"),
+        chatgpt.join("auth.json"),
         chatgpt_record("chatgpt-token", "acct-1"),
     )
     .expect("the ChatGPT auth file");
     fs::write(
-        copilot_dir.join("api-key.json"),
+        copilot.join("api-key.json"),
         copilot_record("copilot-token", COPILOT_ENDPOINT),
     )
     .expect("the Copilot key file");
+    (chatgpt, copilot)
+}
+
+fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (chatgpt_dir, copilot_dir) = seed_token_dirs(root.path());
     let environment = Environment(BTreeMap::from([
         (String::from("CHATGPT_TOKEN_DIR"), path_text(&chatgpt_dir)),
         (
@@ -440,7 +447,7 @@ impl Logging {
             },
             &redactor,
             || String::from("generated"),
-            Duration::default(),
+            Duration::default,
         )
         .expect("the logging state");
         Self {
@@ -490,18 +497,13 @@ impl Logging {
     }
 }
 
-#[tokio::test]
-async fn the_chatgpt_request_reaches_the_upstream_and_its_sse_body_becomes_one_response() {
-    let serving = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "text/event-stream")],
-            COMPLETED,
-        ),
-        Duration::ZERO,
-    )
-    .expect("the fixture serves");
-    let base = format!("http://{}", serving.address);
+struct ChatGptExchange {
+    received: CapturedRequest,
+    answer: UpstreamResponse,
+}
+
+async fn chatgpt_exchange(upstream: Serving) -> ChatGptExchange {
+    let base = format!("http://{}", upstream.address);
     let subscriptions = subscriptions_for(&base);
     let provider = provider(&subscriptions, "chatgpt", false);
     let params = CreateParams::default();
@@ -531,43 +533,77 @@ async fn the_chatgpt_request_reaches_the_upstream_and_its_sse_body_becomes_one_r
         body: RequestBody::Json(serde_json::to_vec(&body).expect("the body serializes")),
         timeout: Duration::from_secs(30),
     };
-    let sent = subscriptions
-        .client
-        .send(request, false)
+    let sent = CreateTransport::send(&subscriptions.client, request, false)
         .await
         .expect("the fixture answers");
     let SentReply::Buffered(answer) = sent else {
         panic!("the fixture answers in one body");
     };
-    let received = serving.finish().expect("the fixture received the request");
-    assert!(received.line.starts_with("POST /responses HTTP/1.1"));
-    let head = received.head.to_lowercase();
+    let received = upstream.finish().expect("the fixture received the request");
+    ChatGptExchange { received, answer }
+}
+
+#[tokio::test]
+async fn the_chatgpt_request_reaches_the_upstream_with_the_codex_body() {
+    let serving = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            COMPLETED,
+        ),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
+    let exchange = chatgpt_exchange(serving).await;
+    assert!(
+        exchange
+            .received
+            .line
+            .starts_with("POST /responses HTTP/1.1")
+    );
+    let head = exchange.received.head.to_lowercase();
     assert!(
         head.contains("authorization: bearer chatgpt-token"),
         "{}",
-        received.head
+        exchange.received.head
     );
     assert!(
         head.contains("chatgpt-account-id: acct-1"),
         "{}",
-        received.head
+        exchange.received.head
     );
     assert!(
-        received.body.contains("\"store\":false"),
+        exchange.received.body.contains("\"store\":false"),
         "{}",
-        received.body
+        exchange.received.body
     );
     assert!(
-        received.body.contains("\"stream\":true"),
+        exchange.received.body.contains("\"stream\":true"),
         "{}",
-        received.body
+        exchange.received.body
     );
-    let text = std::str::from_utf8(&answer.body).expect("the reply text");
+}
+
+#[tokio::test]
+async fn the_chatgpt_sse_body_becomes_one_response() {
+    let serving = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            COMPLETED,
+        ),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
+    let exchange = chatgpt_exchange(serving).await;
+    let subscriptions = subscriptions();
+    let provider = provider(&subscriptions, "chatgpt", false);
+    let text = std::str::from_utf8(&exchange.answer.body).expect("the reply text");
     let mut logging = Logging::new();
     let transformed = logging.transform(
         &provider,
-        answer.status,
-        &reply_headers(&answer.headers),
+        exchange.answer.status,
+        &reply_headers(&exchange.answer.headers),
         text,
     );
     let ReplyBody::Typed(response) = transformed.response else {
@@ -624,10 +660,21 @@ fn each_copilot_stream_gets_its_own_item_id_map() {
         first_answer.get("item_id"),
         Some(&Json::Text(String::from("item_a")))
     );
-    let chatgpt = provider(&subscriptions, "chatgpt", false);
-    assert!(chatgpt.stream_item_ids().is_none());
-    let openai = provider(&subscriptions, "openai", false);
-    assert!(openai.stream_item_ids().is_none());
+}
+
+#[test]
+fn only_the_copilot_binding_answers_a_stream_item_id_map() {
+    let subscriptions = subscriptions();
+    assert!(
+        provider(&subscriptions, "chatgpt", false)
+            .stream_item_ids()
+            .is_none()
+    );
+    assert!(
+        provider(&subscriptions, "openai", false)
+            .stream_item_ids()
+            .is_none()
+    );
 }
 
 #[test]

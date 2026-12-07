@@ -13,13 +13,8 @@ async fn a_stream_chunk_takes_the_anchor_its_first_event_registered() {
         .to_vec();
     let delta =
         br#"{"type":"response.output_text.delta","output_index":0,"item_id":"foreign"}"#.to_vec();
-    let text = b"upstream text".to_vec();
     let mut source = ItemIdSource {
-        inner: Box::new(PrefetchedSource::new(vec![
-            Ok(added),
-            Ok(delta),
-            Ok(text.clone()),
-        ])),
+        inner: Box::new(PrefetchedSource::new(vec![Ok(added), Ok(delta)])),
         ids: StreamItemIds::default(),
     };
     let added_payload = source
@@ -44,6 +39,15 @@ async fn a_stream_chunk_takes_the_anchor_its_first_event_registered() {
         delta_event.get("item_id"),
         Some(&Json::Text(String::from("anchor")))
     );
+}
+
+#[tokio::test]
+async fn a_chunk_that_is_not_json_reaches_the_client_unchanged() {
+    let text = b"upstream text".to_vec();
+    let mut source = ItemIdSource {
+        inner: Box::new(PrefetchedSource::new(vec![Ok(text)])),
+        ids: StreamItemIds::default(),
+    };
     let passed = source
         .next_payload()
         .await
