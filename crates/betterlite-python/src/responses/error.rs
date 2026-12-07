@@ -42,8 +42,8 @@ impl From<SessionError> for PyErr {
     fn from(error: SessionError) -> Self {
         match &error {
             SessionError::Json { .. } => PyValueError::new_err(error.to_string()),
-            SessionError::Config(_) => PyRuntimeError::new_err(error.to_string()),
-            SessionError::Completion(_)
+            SessionError::Config(_)
+            | SessionError::Completion(_)
             | SessionError::Mcp(_)
             | SessionError::Search(_)
             | SessionError::Redaction(_) => PyRuntimeError::new_err(error.to_string()),
