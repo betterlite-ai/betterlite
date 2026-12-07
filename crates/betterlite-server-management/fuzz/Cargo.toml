@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "jwt_mapping_api"
+path = "fuzz_targets/jwt_mapping_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "key_policy_json_column"
 path = "fuzz_targets/key_policy_json_column.rs"
 test = false
@@ -132,6 +139,13 @@ bench = false
 [[bin]]
 name = "sso_return_target"
 path = "fuzz_targets/sso_return_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_sso_settings"
+path = "fuzz_targets/stored_sso_settings.rs"
 test = false
 doc = false
 bench = false

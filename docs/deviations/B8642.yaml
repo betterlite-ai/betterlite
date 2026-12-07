@@ -1,0 +1,9 @@
+task: B8642
+deviations:
+  - what: The upstream socket is opened without permessage-deflate when tokio-tungstenite has no deflate support.
+    why: Compression only changes bytes between the gateway and the provider. The client sees the same frames.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2159-L2207
+  - what: A close before accept answers 403 with an empty body and no close code.
+    why: uvicorn does the same for a websocket.close before accept, so this matches LiteLLM as deployed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3105-L3180
+kept_bugs: []
