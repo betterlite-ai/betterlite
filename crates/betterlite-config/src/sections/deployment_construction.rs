@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::ptu_pricing::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
@@ -12,7 +12,11 @@ pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 mod tests;
 
 #[derive(Debug, Default, Deserialize)]
-pub struct Raw {}
+pub struct Raw {
+    // This section has no YAML keys; both values come from the environment.
+    #[serde(flatten)]
+    pub ignored: IgnoredAny,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
