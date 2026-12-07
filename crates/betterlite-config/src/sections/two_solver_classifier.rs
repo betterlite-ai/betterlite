@@ -135,47 +135,25 @@ impl Section for Raw {
     }
 }
 
+// the text settings of LLMV2Config, resolved from their raw values
+struct Texts {
+    efficient_tier: String,
+    capable_tier: String,
+    efficient_profile: Option<String>,
+    capable_profile: Option<String>,
+    harness: Option<String>,
+    efficient_profile_preset: Option<String>,
+    capable_profile_preset: Option<String>,
+    harness_preset: Option<String>,
+}
+
 impl RawLlmV2 {
     fn resolve<L>(self, index: usize, lookup: &L) -> Result<Config, ConfigError>
     where
         L: EnvironmentLookup,
     {
         let prefix = format!("model_list.{index}.{PATH_ROOT}");
-        let efficient_tier = optional_text(
-            self.efficient_tier,
-            &format!("{prefix}.efficient_tier"),
-            lookup,
-        )?
-        .unwrap_or_else(|| DEFAULT_EFFICIENT_TIER.to_owned());
-        let capable_tier =
-            optional_text(self.capable_tier, &format!("{prefix}.capable_tier"), lookup)?
-                .unwrap_or_else(|| DEFAULT_CAPABLE_TIER.to_owned());
-        let efficient_profile = optional_text(
-            self.efficient_profile,
-            &format!("{prefix}.efficient_profile"),
-            lookup,
-        )?;
-        let capable_profile = optional_text(
-            self.capable_profile,
-            &format!("{prefix}.capable_profile"),
-            lookup,
-        )?;
-        let harness = optional_text(self.harness, &format!("{prefix}.harness"), lookup)?;
-        let efficient_profile_preset = optional_text(
-            self.efficient_profile_preset,
-            &format!("{prefix}.efficient_profile_preset"),
-            lookup,
-        )?;
-        let capable_profile_preset = optional_text(
-            self.capable_profile_preset,
-            &format!("{prefix}.capable_profile_preset"),
-            lookup,
-        )?;
-        let harness_preset = optional_text(
-            self.harness_preset,
-            &format!("{prefix}.harness_preset"),
-            lookup,
-        )?;
+        let texts = self.texts(&prefix, lookup)?;
         let gap_path = format!("{prefix}.max_quality_gap");
         let max_quality_gap = resolve_number(self.max_quality_gap, &gap_path, lookup, parse_float)?
             .ok_or_else(|| invalid_scalar(&gap_path))?;
@@ -191,18 +169,56 @@ impl RawLlmV2 {
             .map(|settings| settings.resolve(&prefix, lookup))
             .transpose()?;
         Ok(Config {
-            efficient_tier,
-            capable_tier,
-            efficient_profile,
-            capable_profile,
-            harness,
-            efficient_profile_preset,
-            capable_profile_preset,
-            harness_preset,
+            efficient_tier: texts.efficient_tier,
+            capable_tier: texts.capable_tier,
+            efficient_profile: texts.efficient_profile,
+            capable_profile: texts.capable_profile,
+            harness: texts.harness,
+            efficient_profile_preset: texts.efficient_profile_preset,
+            capable_profile_preset: texts.capable_profile_preset,
+            harness_preset: texts.harness_preset,
             max_quality_gap,
             max_output_tokens,
             response_format: self.response_format.unwrap_or_default(),
             calibration,
+        })
+    }
+
+    fn texts<L>(&self, root: &str, env: &L) -> Result<Texts, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        Ok(Texts {
+            efficient_tier: text(self.efficient_tier.as_deref(), root, "efficient_tier", env)?
+                .unwrap_or_else(|| DEFAULT_EFFICIENT_TIER.to_owned()),
+            capable_tier: text(self.capable_tier.as_deref(), root, "capable_tier", env)?
+                .unwrap_or_else(|| DEFAULT_CAPABLE_TIER.to_owned()),
+            efficient_profile: text(
+                self.efficient_profile.as_deref(),
+                root,
+                "efficient_profile",
+                env,
+            )?,
+            capable_profile: text(
+                self.capable_profile.as_deref(),
+                root,
+                "capable_profile",
+                env,
+            )?,
+            harness: text(self.harness.as_deref(), root, "harness", env)?,
+            efficient_profile_preset: text(
+                self.efficient_profile_preset.as_deref(),
+                root,
+                "efficient_profile_preset",
+                env,
+            )?,
+            capable_profile_preset: text(
+                self.capable_profile_preset.as_deref(),
+                root,
+                "capable_profile_preset",
+                env,
+            )?,
+            harness_preset: text(self.harness_preset.as_deref(), root, "harness_preset", env)?,
         })
     }
 }
@@ -248,19 +264,20 @@ where
 }
 
 // an env reference that resolves to an empty string counts as unset, as every other setting's does
-fn optional_text<L>(
-    value: Option<String>,
-    path: &str,
-    lookup: &L,
+fn text<L>(
+    value: Option<&str>,
+    root: &str,
+    key: &str,
+    env: &L,
 ) -> Result<Option<String>, ConfigError>
 where
     L: EnvironmentLookup,
 {
-    let Some(text) = value else {
+    let Some(raw) = value else {
         return Ok(None);
     };
-    let from_environment = text.starts_with("os.environ/");
-    let resolved = resolve_string(text, path, lookup)?;
+    let from_environment = raw.starts_with("os.environ/");
+    let resolved = resolve_string(raw.to_owned(), &format!("{root}.{key}"), env)?;
     if from_environment && resolved.trim().is_empty() {
         return Ok(None);
     }
