@@ -50,7 +50,7 @@ fn production_policy(state: &Arc<ServerState>) -> ProductionPolicy {
         .expect("the request builds");
     let bytes = Bytes::from_static(br#"{"model":"gpt-4"}"#);
     let context = master_context();
-    let Ok(StageInput::AuthCommonChecks(stage)) =
+    let Ok(StageInput::AuthCommonChecks(common)) =
         stage_input(&request, Some(&context), Some(&bytes))
     else {
         panic!("the common-check stage input builds");
@@ -64,7 +64,7 @@ fn production_policy(state: &Arc<ServerState>) -> ProductionPolicy {
     ProductionPolicy {
         state: Arc::clone(state),
         ports,
-        stage: *stage,
+        stage: *common,
         release: None,
     }
 }
