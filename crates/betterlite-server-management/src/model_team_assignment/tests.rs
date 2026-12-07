@@ -24,6 +24,7 @@ async fn postgres_pinned_rows() {
     postgres::sibling_db_grant_retained(&db).await;
     postgres::first_public_name_add(&db).await;
     postgres::unchanged_name_no_op(&db).await;
+    postgres::mirror_pricing_on_read(&db).await;
     postgres::multi_team_delete_ids(&db).await;
     db.teardown().await;
 }

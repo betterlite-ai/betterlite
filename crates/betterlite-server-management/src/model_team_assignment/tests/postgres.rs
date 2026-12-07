@@ -38,7 +38,7 @@ use super::super::types::{
 };
 use super::support::{
     FakeCache, FakeCatalog, FakeDeployments, FakeModelTable, FakePublisher, FakeRouter, FakeStore,
-    FakeTeamRows, MergeSources, access, deployment_row, failing_cipher, object, opened,
+    FakeTeamRows, MergeSources, access, deployment_row, failing_cipher, number, object, opened,
     proxy_admin, text,
 };
 
@@ -533,6 +533,27 @@ pub(crate) async fn unchanged_name_no_op(db: &Database) {
     .await
     .expect("the unchanged name is a no-op");
     assert!(store.appended().is_empty());
+}
+
+// Deployment.__init__ mirrors each price in litellm_params onto model_info, and a null price stays unmirrored.
+pub(crate) async fn mirror_pricing_on_read(db: &Database) {
+    db.insert(
+        "mirror-1",
+        "mirror-name",
+        &object(vec![
+            ("model", text("m")),
+            ("input_cost_per_token", number(5)),
+            ("output_cost_per_token", Json::Null),
+        ]),
+        &object(vec![]),
+    )
+    .await;
+    let stored = stored_row(db, "mirror-1").await;
+    assert_eq!(
+        stored.model_info.get("input_cost_per_token"),
+        Some(&number(5))
+    );
+    assert!(!stored.model_info.contains_key("output_cost_per_token"));
 }
 
 pub(crate) async fn multi_team_delete_ids(db: &Database) {

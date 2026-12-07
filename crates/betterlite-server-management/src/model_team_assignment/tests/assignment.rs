@@ -701,6 +701,11 @@ async fn a_missing_old_public_name_adds_the_new_one() {
         .await
         .expect("the grant is added");
     assert_eq!(store.appended(), vec![vec![String::from("public-new")]]);
+    assert_eq!(
+        store.writes.lock().expect("the writes open").len(),
+        1,
+        "an empty stored name is not a rename from it"
+    );
 }
 
 #[tokio::test]
