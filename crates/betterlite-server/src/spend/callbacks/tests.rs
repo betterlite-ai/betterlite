@@ -227,7 +227,9 @@ impl FailureIdentityLookup for FakeIdentity {
         Ok(KeyFacts {
             key_alias: Some("alias-1".to_owned()),
             user_id: Some("owner-1".to_owned()),
-            ..KeyFacts::default()
+            team_id: None,
+            org_id: None,
+            project_id: None,
         })
     }
 

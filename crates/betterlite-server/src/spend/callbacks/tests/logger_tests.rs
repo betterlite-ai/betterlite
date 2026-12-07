@@ -15,6 +15,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -74,8 +75,12 @@ fn event(call_type: &str, response: Option<Json>, stream: bool) -> Arc<LoggerEve
 fn producer(tracker: &Arc<CostTracker>, tasks: &TaskTracker) -> Arc<Mutex<SpendEventProducer>> {
     let settings = CollectorSettings {
         enabled: true,
+        address: "unix:///var/run/litellm/collector.sock".to_owned(),
+        buffer_size: 1000,
         on_unavailable: UnavailablePolicy::Drop,
-        ..CollectorSettings::default()
+        drain_timeout_seconds: Decimal::TEN,
+        connect_timeout_seconds: Decimal::ONE,
+        job_role: None,
     };
     let started =
         SpendEventProducer::build(&settings, in_process_fallback(Arc::clone(tracker)), tasks)
