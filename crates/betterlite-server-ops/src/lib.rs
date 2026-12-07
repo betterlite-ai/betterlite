@@ -49,7 +49,6 @@ pub mod settings_services;
 pub mod speech_providers;
 pub mod subscription_dispatch;
 pub mod template_preview;
-pub mod terraform_openapi;
 pub mod tool_policy_routes;
 pub mod tool_reports;
 pub mod trace_lifecycle;
