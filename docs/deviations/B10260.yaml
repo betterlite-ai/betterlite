@@ -3,7 +3,7 @@ deviations:
 - what: 'ProxyRouter::model_info is a method of the RouterModelInfoLookup trait in crates/betterlite-router-ports/src/proxy_router/model_info.rs, not an inherent method on ProxyRouter.'
   why: The workspace denies clippy::multiple_inherent_impl and ProxyRouter's one inherent impl block lives in router.rs, outside this task's scope; the method name, arguments and answer are unchanged.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6416-L6500
-- what: 'ProxyRouter::model_info rebuilds the record on every call, where litellm.get_model_info returns the record cached under (model, custom_llm_provider, api_base) when no api_key is given.'
-  why: B2225's get_model_info caches whole records in a MetadataCaches it takes by value, and ModelInfoCache's get and put are private to betterlite-models, so router-ports cannot hand it the router's ModelInfoCache; the per-call disabled caches keep out every record built during construction, and the record content is the same.
+- what: 'The full model info read, full_model_info in model_info.rs, builds each record per call from disabled per-call caches, where litellm.get_model_info returns the record cached under (model, custom_llm_provider, api_base) when no api_key is given (utils.py L6407-L6413).'
+  why: 'B2225''s get_model_info reads records from a MetadataCaches, which owns two ModelInfoCache values; ModelInfoCache has no Clone and keeps get and put private to betterlite-models, so router-ports cannot share ProxyRouter''s model_info_cache with it, and that field and its construction live in router.rs outside this task''s scope. The disabled caches keep out every record built during construction, and the record content is the same.'
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6407-L6413
 kept_bugs: []
