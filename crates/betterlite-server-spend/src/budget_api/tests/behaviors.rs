@@ -427,7 +427,10 @@ async fn update_writes_updated_by_for_an_empty_patch() {
         .unwrap();
     assert_eq!(
         store.updated(),
-        vec![(String::from("b1"), values(r#"{"updated_by":"admin-user"}"#))]
+        vec![(
+            String::from("b1"),
+            values(r#"{"budget_id":"b1","updated_by":"admin-user"}"#)
+        )]
     );
 }
 
