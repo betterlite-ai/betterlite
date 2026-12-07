@@ -91,18 +91,14 @@ fn with_llm_v2_forecast(
     mut decision: RoutingDecision,
     forecast: &LlmV2Forecast,
 ) -> Result<RoutingDecision, DecisionError> {
-    decision.insert(
-        "classifier_efficient_p_solve".to_owned(),
-        number(forecast.efficient_p_solve, "classifier_efficient_p_solve")?,
-    );
-    decision.insert(
-        "classifier_capable_p_solve".to_owned(),
-        number(forecast.capable_p_solve, "classifier_capable_p_solve")?,
-    );
-    decision.insert(
-        "classifier_max_quality_gap".to_owned(),
-        number(forecast.max_quality_gap, "classifier_max_quality_gap")?,
-    );
+    let raw = [
+        ("classifier_efficient_p_solve", forecast.efficient_p_solve),
+        ("classifier_capable_p_solve", forecast.capable_p_solve),
+        ("classifier_max_quality_gap", forecast.max_quality_gap),
+    ];
+    for (field, value) in raw {
+        decision.insert(field.to_owned(), number(value, field)?);
+    }
     decision.insert(
         "classifier_prompt_version".to_owned(),
         Json::Text(LLM_V2_PROMPT_VERSION.to_owned()),
@@ -110,17 +106,16 @@ fn with_llm_v2_forecast(
     let Some(version) = &forecast.calibration_version else {
         return Ok(decision);
     };
-    decision.insert(
-        "classifier_calibrated_efficient_p_solve".to_owned(),
-        number(
-            forecast.efficient,
+    let calibrated = [
+        (
             "classifier_calibrated_efficient_p_solve",
-        )?,
-    );
-    decision.insert(
-        "classifier_calibrated_capable_p_solve".to_owned(),
-        number(forecast.capable, "classifier_calibrated_capable_p_solve")?,
-    );
+            forecast.efficient,
+        ),
+        ("classifier_calibrated_capable_p_solve", forecast.capable),
+    ];
+    for (field, value) in calibrated {
+        decision.insert(field.to_owned(), number(value, field)?);
+    }
     decision.insert(
         "classifier_calibration_version".to_owned(),
         Json::Text(version.clone()),

@@ -77,13 +77,22 @@ pub const fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
+// the wire spelling of each boundary, in Boundary's declaration order
+const BOUNDARY_NAMES: [(Boundary, &str); 4] = [
+    (Boundary::Supported, "supported"),
+    (Boundary::Uncertain, "uncertain"),
+    (Boundary::Unsupported, "unsupported"),
+    (Boundary::Unmatched, "unmatched"),
+];
+
 // the wire spelling of the boundary, as the signal and the routing decision carry it
 #[must_use]
-pub const fn boundary_name(boundary: Boundary) -> &'static str {
-    match boundary {
-        Boundary::Supported => "supported",
-        Boundary::Uncertain => "uncertain",
-        Boundary::Unsupported => "unsupported",
-        Boundary::Unmatched => "unmatched",
+pub fn boundary_name(boundary: Boundary) -> &'static str {
+    let mut name = "unmatched";
+    for (value, label) in BOUNDARY_NAMES {
+        if value == boundary {
+            name = label;
+        }
     }
+    name
 }

@@ -231,34 +231,43 @@ impl Fixture {
 }
 
 pub(super) fn classifier_config(spec: &Fixture) -> section::Config {
+    let vision = section::VisionConfig {
+        enabled: spec.vision,
+        max_images: 1,
+    };
+    let llm = section::LlmConfig {
+        model: JUDGE_MODEL.to_owned(),
+        vision,
+        reasoning_effort: spec.effort,
+        timeout_ms: spec.timeout_ms,
+        circuit_breaker_enabled: spec.cooldown.is_some(),
+        cooldown_seconds: spec.cooldown.unwrap_or(COOLDOWN_SECONDS),
+        classification_rubric: spec.rubric,
+        system_prompt: spec.system_prompt.clone(),
+    };
     section::Config {
         classifier_type: section::ClassifierType::Capability,
-        classifier_llm_config: spec.classifier_present.then_some(section::LlmConfig {
-            model: JUDGE_MODEL.to_owned(),
-            vision: section::VisionConfig {
-                enabled: spec.vision,
-                max_images: 1,
-            },
-            reasoning_effort: spec.effort,
-            timeout_ms: spec.timeout_ms,
-            circuit_breaker_enabled: spec.cooldown.is_some(),
-            cooldown_seconds: spec.cooldown.unwrap_or(COOLDOWN_SECONDS),
-            classification_rubric: spec.rubric,
-            system_prompt: spec.system_prompt.clone(),
-        }),
+        classifier_llm_config: spec.classifier_present.then_some(llm),
         classifier_fallback: spec.fallback,
     }
 }
 
 pub(super) fn capability_config(spec: &Fixture) -> Config {
+    let efficient_tier = spec.efficient_tier.clone();
+    let capable_tier = spec.capable_tier.clone();
+    let base_threshold = spec.base_threshold;
+    let threshold_step = spec.threshold_step;
+    let max_output_tokens = spec.max_output_tokens;
+    let calibration = spec.calibration.clone();
+    let response_format = spec.response_format;
     Config {
-        efficient_tier: spec.efficient_tier.clone(),
-        capable_tier: spec.capable_tier.clone(),
-        base_threshold: spec.base_threshold,
-        threshold_step: spec.threshold_step,
-        max_output_tokens: spec.max_output_tokens,
-        calibration: spec.calibration.clone(),
-        response_format: spec.response_format,
+        efficient_tier,
+        capable_tier,
+        base_threshold,
+        threshold_step,
+        max_output_tokens,
+        calibration,
+        response_format,
     }
 }
 
