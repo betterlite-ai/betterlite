@@ -1,4 +1,3 @@
-use betterlite_bedrock::aws_settings::AwsSessionTag;
 use betterlite_models::call_helpers::generic_params::{
     GenericParamsError, normalize_generic_params,
 };
@@ -22,6 +21,12 @@ struct ModelRequestPayload {
     model_info: Option<JsonObject>,
 }
 
+// The litellm_params keys the credential and session-tag checks read, decoded by ModelPatch's own serde contract.
+#[derive(Deserialize)]
+struct WriteFieldsPayload {
+    litellm_params: ModelPatch,
+}
+
 // add_new_model's built deployment and the two writes the credential checks judge.
 #[derive(Debug)]
 pub struct CreateModelRequest {
@@ -31,7 +36,8 @@ pub struct CreateModelRequest {
 
 pub fn decode(body: &[u8]) -> Result<CreateModelRequest, BodyError> {
     let payload = decode_body::<ModelRequestPayload>(body)?;
-    build(payload)
+    let fields = decode_body::<WriteFieldsPayload>(body)?.litellm_params;
+    build(payload, fields)
 }
 
 // ast-grep-ignore: no-custom-serde
@@ -49,11 +55,10 @@ where
     }
 }
 
-fn build(payload: ModelRequestPayload) -> Result<CreateModelRequest, BodyError> {
-    let fields = ModelPatch {
-        litellm_credential_name: credential(&payload.litellm_params)?,
-        aws_session_tags: session_tags(&payload.litellm_params)?,
-    };
+fn build(
+    payload: ModelRequestPayload,
+    fields: ModelPatch,
+) -> Result<CreateModelRequest, BodyError> {
     let params =
         normalize_generic_params(&payload.litellm_params).map_err(|error| match error {
             GenericParamsError::MaxRetries { value, .. } => BodyError::value_error(
@@ -80,63 +85,4 @@ fn build(payload: ModelRequestPayload) -> Result<CreateModelRequest, BodyError> 
         other => BodyError::value_error(&["body"], format!("Value error, {other}")),
     })?;
     Ok(CreateModelRequest { deployment, fields })
-}
-
-// an absent name leaves it alone, an explicit null is Some(None), a string is Some(Some(name))
-#[cfg_attr(test, mutants::skip)]
-fn credential(params: &JsonObject) -> Result<Option<Option<String>>, BodyError> {
-    match params.get("litellm_credential_name") {
-        None => Ok(None),
-        Some(Json::Null) => Ok(Some(None)),
-        Some(Json::Text(name)) => Ok(Some(Some(name.clone()))),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(BodyError::value_error(
-                &["body", "litellm_params", "litellm_credential_name"],
-                "Input should be a valid string".to_owned(),
-            ))
-        }
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn session_tags(params: &JsonObject) -> Result<Option<Vec<AwsSessionTag>>, BodyError> {
-    let Some(value) = params.get("aws_session_tags") else {
-        return Ok(None);
-    };
-    match value {
-        Json::Null => Ok(None),
-        Json::List(items) => {
-            let mut tags = Vec::with_capacity(items.len());
-            for item in items {
-                tags.push(session_tag(item)?);
-            }
-            Ok(Some(tags))
-        }
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
-            Err(BodyError::value_error(
-                &["body", "litellm_params", "aws_session_tags"],
-                "Input should be a valid list".to_owned(),
-            ))
-        }
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn session_tag(item: &Json) -> Result<AwsSessionTag, BodyError> {
-    let Json::Object(tag) = item else {
-        return Err(BodyError::value_error(
-            &["body", "litellm_params", "aws_session_tags"],
-            "Input should be a valid dictionary or instance of AwsSessionTag".to_owned(),
-        ));
-    };
-    match (tag.get("Key"), tag.get("Value")) {
-        (Some(Json::Text(key)), Some(Json::Text(value))) => Ok(AwsSessionTag {
-            key: key.clone(),
-            value: value.clone(),
-        }),
-        _ => Err(BodyError::value_error(
-            &["body", "litellm_params", "aws_session_tags"],
-            "Input should be a valid string".to_owned(),
-        )),
-    }
 }

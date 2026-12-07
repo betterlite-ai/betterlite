@@ -206,10 +206,6 @@ def request_body(input_value: Input) -> RequestBody:
     return body
 
 
-def model_info_report(info: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    return {key: value for key, value in info.items() if key != "id"}
-
-
 def row_report(record: StoredRow | None, sent: ApiKeyParams) -> RowReport | None:
     if record is None:
         return None
@@ -221,7 +217,11 @@ def row_report(record: StoredRow | None, sent: ApiKeyParams) -> RowReport | None
         encrypted = stored_key is not None and stored_key != sent_key
     return RowReport(
         model_name=record["model_name"],
-        model_info=model_info_report(record["model_info"]),
+        model_info={
+            key: value
+            for key, value in record["model_info"].items()
+            if key != "id"
+        },
         api_key_encrypted=encrypted,
     )
 
