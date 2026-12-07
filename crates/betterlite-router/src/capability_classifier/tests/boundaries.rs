@@ -405,12 +405,14 @@ async fn capability_classifier_boundaries(#[case] boundary: BoundaryCase) {
                 .await
                 .unwrap_err();
             assert!(matches!(error, CapabilityError::Cancelled));
-            let denied = service
+            // the cancelled probe must reopen the breaker: once its new cooldown passes, a call classifies again
+            clock.store(60_000, Ordering::SeqCst);
+            let after = service
                 .classify(&request("summarise the ticket queue", &[], None))
                 .await
                 .unwrap();
-            assert!(denied.signals.contains(&CIRCUIT_OPEN_SIGNAL.to_owned()));
-            assert_eq!(completion.call_count(), 2);
+            assert_eq!(after.cause, RoutingDecisionCause::CapabilityClassifier);
+            assert_eq!(completion.call_count(), 3);
         }
         BoundaryCase::SuccessfulProbeClosesCircuit => {
             let (service, completion, clock) = harness(

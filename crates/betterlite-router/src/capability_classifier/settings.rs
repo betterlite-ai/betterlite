@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 use betterlite_config::sections::llm_classifier as llm_section;
-use betterlite_models::decisions::Json;
 
-use crate::capability_forecast::config::Config;
-use crate::capability_forecast::prompt::{response_format, system_prompt};
+use crate::capability_forecast::config::{Config, ResponseFormat};
+use crate::capability_forecast::prompt::system_prompt;
 use crate::classifier_context::images::VisionSettings;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 
@@ -24,8 +23,8 @@ pub struct Settings {
 pub struct LlmSettings {
     pub model: String,
     pub system_prompt: String,
-    // the packaged response format wrapper, kept as the payload carries it
-    pub response_format: Json,
+    // the mode the provider's packaged response format is built from
+    pub response_format: ResponseFormat,
     pub reasoning_effort: Option<String>,
     pub timeout: Duration,
     pub vision: VisionSettings,
@@ -48,9 +47,7 @@ impl Settings {
             llm: LlmSettings {
                 model: llm.model.clone(),
                 system_prompt: system_prompt(mode)?,
-                response_format: serde_json::from_value(serde_json::to_value(response_format(
-                    mode,
-                ))?)?,
+                response_format: mode,
                 reasoning_effort: llm.reasoning_effort.map(|effort| effort.name().to_owned()),
                 timeout: Duration::from_millis(u64::try_from(llm.timeout_ms).unwrap_or(0)),
                 vision: VisionSettings {

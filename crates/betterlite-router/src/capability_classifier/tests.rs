@@ -7,13 +7,14 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
+use crate::capability_classifier::decision::{Forecasts, with_classifier_forecast};
 use crate::capability_classifier::outcome::CAPABILITY_FALLBACK_SIGNAL;
 use crate::capability_classifier::service::CapabilityRequest;
 use crate::capability_forecast::config::ResponseFormat;
 use crate::capability_forecast::prompt::{response_format, system_prompt};
 use crate::capability_forecast::verdict::{Boundary, Rule};
 use crate::classifier_context::payload::DELEGATED_TASK_TEXT;
-use crate::complexity_scoring::decision::RoutingDecisionCause;
+use crate::complexity_scoring::decision::{RoutingDecision, RoutingDecisionCause};
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::llm_classifier::outcome::CIRCUIT_OPEN_SIGNAL;
 
@@ -51,6 +52,7 @@ enum Behavior {
     SystemPromptIsThePackagedCard,
     JsonObjectModeUsesItsOwnCard,
     RequestContextReachesTheCall,
+    RuleSpelling(&'static str, &'static str),
 }
 
 #[rstest]
@@ -72,6 +74,16 @@ enum Behavior {
 #[case::system_prompt_is_the_packaged_card(Behavior::SystemPromptIsThePackagedCard)]
 #[case::json_object_mode_uses_its_own_card(Behavior::JsonObjectModeUsesItsOwnCard)]
 #[case::request_context_reaches_the_call(Behavior::RequestContextReachesTheCall)]
+#[case::sup1_spelling(Behavior::RuleSpelling("SUP-1", "supported"))]
+#[case::sup2_spelling(Behavior::RuleSpelling("SUP-2", "supported"))]
+#[case::sup3_spelling(Behavior::RuleSpelling("SUP-3", "supported"))]
+#[case::sup4_spelling(Behavior::RuleSpelling("SUP-4", "supported"))]
+#[case::sup5_spelling(Behavior::RuleSpelling("SUP-5", "supported"))]
+#[case::unc1_spelling(Behavior::RuleSpelling("UNC-1", "uncertain"))]
+#[case::unc2_spelling(Behavior::RuleSpelling("UNC-2", "uncertain"))]
+#[case::lim1_spelling(Behavior::RuleSpelling("LIM-1", "unsupported"))]
+#[case::lim2_spelling(Behavior::RuleSpelling("LIM-2", "unsupported"))]
+#[case::none_spelling(Behavior::RuleSpelling("none", "unmatched"))]
 #[tokio::test]
 async fn capability_classifier_behaviors(#[case] behavior: Behavior) {
     match behavior {
@@ -420,9 +432,12 @@ async fn capability_classifier_behaviors(#[case] behavior: Behavior) {
                     system_prompt(ResponseFormat::JsonSchema).expect("the packaged card")
                 ))
             );
+            assert_eq!(call.response_format, ResponseFormat::JsonSchema);
+            let proxy = object(&call.proxy_server_request);
+            let body = object(proxy.get("body").expect("the classifier body"));
             assert_eq!(
-                call.response_format,
-                format_json(ResponseFormat::JsonSchema)
+                body.get("response_format"),
+                Some(&format_json(ResponseFormat::JsonSchema))
             );
             assert_eq!(call.max_output_tokens, 512);
         }
@@ -446,9 +461,12 @@ async fn capability_classifier_behaviors(#[case] behavior: Behavior) {
                     system_prompt(ResponseFormat::JsonObject).expect("the object-mode card")
                 ))
             );
+            assert_eq!(call.response_format, ResponseFormat::JsonObject);
+            let proxy = object(&call.proxy_server_request);
+            let body = object(proxy.get("body").expect("the classifier body"));
             assert_eq!(
-                call.response_format,
-                format_json(ResponseFormat::JsonObject)
+                body.get("response_format"),
+                Some(&format_json(ResponseFormat::JsonObject))
             );
         }
         Behavior::RequestContextReachesTheCall => {
@@ -501,6 +519,48 @@ async fn capability_classifier_behaviors(#[case] behavior: Behavior) {
             );
             assert!(body.contains_key("messages"));
             assert!(body.contains_key("response_format"));
+        }
+        Behavior::RuleSpelling(rule, boundary) => {
+            let (service, _completion, _clock) = harness(
+                &Fixture::new(),
+                vec![verdict(
+                    "quote the ticket text",
+                    rule,
+                    boundary,
+                    "0.9",
+                    None,
+                )],
+            );
+            let classification = service
+                .classify(&request("summarise the ticket queue", &[], None))
+                .await
+                .unwrap();
+            assert_eq!(
+                classification.cause,
+                RoutingDecisionCause::CapabilityClassifier
+            );
+            assert_eq!(
+                classification.signals,
+                vec![
+                    format!("capability-boundary:{boundary}"),
+                    format!("capability-rule:{rule}"),
+                ]
+            );
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: None,
+                capability_forecast: classification.forecast,
+            };
+            let enriched = with_classifier_forecast(RoutingDecision::new(), &forecasts).unwrap();
+            assert_eq!(
+                enriched.get("classifier_primary_rule"),
+                Some(&Json::Text(rule.to_owned()))
+            );
+            assert_eq!(
+                enriched.get("classifier_capability_boundary"),
+                Some(&Json::Text(boundary.to_owned()))
+            );
         }
     }
 }

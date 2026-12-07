@@ -155,7 +155,7 @@ impl CapabilityService {
             kwargs: request.request_kwargs,
             model: &self.settings.llm.model,
             messages: &messages,
-            response_format: &self.settings.llm.response_format,
+            response_format: self.settings.llm.response_format,
             max_output_tokens: self.settings.capability.max_output_tokens,
             reasoning_effort: self.settings.llm.reasoning_effort.as_deref(),
             encrypted_task: request.encrypted_task,

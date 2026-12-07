@@ -8,6 +8,8 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Number;
 
+use crate::capability_forecast::config::ResponseFormat;
+use crate::capability_forecast::prompt::{ResponseFormatBody, response_format};
 use crate::classifier_context::images::ImagePart;
 use crate::classifier_context::native::{NativePayload, NativeRequest, native_payload};
 use crate::classifier_context::payload::TaskAsks;
@@ -29,7 +31,7 @@ pub trait CapabilityCompletion: Send + Sync {
 pub struct CapabilityCall {
     pub model: String,
     pub messages: Vec<ChatMessage>,
-    pub response_format: Json,
+    pub response_format: ResponseFormat,
     pub max_output_tokens: u32,
     pub reasoning_effort: Option<String>,
     // the Responses form a delegated task takes; None sends the chat-completions form
@@ -45,7 +47,7 @@ pub(super) struct CallRequest<'call> {
     pub kwargs: Option<&'call RequestKwargs>,
     pub model: &'call str,
     pub messages: &'call [ChatMessage],
-    pub response_format: &'call Json,
+    pub response_format: ResponseFormat,
     pub max_output_tokens: u32,
     pub reasoning_effort: Option<&'call str>,
     pub encrypted_task: Option<&'call Json>,
@@ -56,21 +58,23 @@ pub(super) struct CallRequest<'call> {
 pub(super) fn capability_call(
     request: &CallRequest<'_>,
 ) -> Result<CapabilityCall, CapabilityError> {
-    let native = request
-        .encrypted_task
-        .map(|task| {
-            native_payload(&NativeRequest {
+    let native = match request.encrypted_task {
+        Some(task) => {
+            let encoded = serde_json::to_value(response_format(request.response_format))?;
+            let format: Json = serde_json::from_value(encoded)?;
+            Some(native_payload(&NativeRequest {
                 messages: request.messages,
-                response_format: request.response_format,
+                response_format: &format,
                 encrypted_task: task,
                 reasoning_effort: request.reasoning_effort,
-            })
-        })
-        .transpose()?;
+            })?)
+        }
+        None => None,
+    };
     Ok(CapabilityCall {
         model: request.model.to_owned(),
         messages: request.messages.to_vec(),
-        response_format: request.response_format.clone(),
+        response_format: request.response_format,
         max_output_tokens: request.max_output_tokens,
         reasoning_effort: request.reasoning_effort.map(str::to_owned),
         // built before `native` moves, since it reads the Responses payload the move would take
@@ -106,9 +110,10 @@ fn payload_fields(
     native: Option<&NativePayload>,
 ) -> Result<IndexMap<String, Json>, CapabilityError> {
     let Some(payload) = native else {
+        let format = response_format(request.response_format);
         return Ok(serde_json::from_value(serde_json::to_value(ChatBody {
             messages: request.messages,
-            response_format: request.response_format,
+            response_format: &format,
             reasoning_effort: request.reasoning_effort,
             max_tokens: request.max_output_tokens,
         })?)?);
@@ -126,7 +131,7 @@ fn payload_fields(
 #[derive(Serialize)]
 struct ChatBody<'body> {
     messages: &'body [ChatMessage],
-    response_format: &'body Json,
+    response_format: &'body ResponseFormatBody,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'body str>,
     max_tokens: u32,
