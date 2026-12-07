@@ -26,7 +26,7 @@ use self::support::{
 };
 use super::convert::float_value;
 use crate::api::responses_compact_http::service::SharedSession;
-use crate::api::responses_create_http::config::CreateParams;
+use crate::api::responses_create_http::config::{CreateConfig, CreateParams};
 use crate::api::responses_create_http::error::CreateError;
 use crate::api::responses_create_http::service::{CreateCall, CreateLive, CreateOutcome};
 use crate::api::responses_hook_policy::callbacks::{CallbackLists, CallbackValue};
@@ -951,6 +951,12 @@ async fn create_agentic_followup_messages(#[case] items: bool) {
 #[tokio::test]
 async fn create_transport_failure() {
     failures::transport_failures().await;
+}
+
+// The trait's default hook keeps every config that has no per-stream ids out of the wrapper
+#[test]
+fn a_plain_config_answers_no_stream_item_ids() {
+    assert!(Config::default().stream_item_ids().is_none());
 }
 
 // The timeout text parser's seeds, replayed through the same float() the handler calls

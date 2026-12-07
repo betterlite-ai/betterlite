@@ -113,6 +113,13 @@ fn a_later_deployment_overwrites_an_earlier_overlay() {
             .and_then(|fields| fields.get("id")),
         Some(&Json::Text(String::from("second-id")))
     );
+    assert!(
+        !overlays
+            .get(RESPONSES_MODEL)
+            .expect("the deployment overlay")
+            .contains_key("access_groups"),
+        "an empty access group list adds no field"
+    );
 }
 
 #[test]

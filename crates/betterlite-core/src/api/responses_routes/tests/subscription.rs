@@ -244,6 +244,14 @@ async fn the_copilot_url_prefers_explicit_then_cached_then_the_environment() {
             .expect("the explicit base"),
         "http://explicit.test/v1/responses"
     );
+    params.api_base = Some(String::new());
+    assert_eq!(
+        config
+            .complete_url(&params)
+            .await
+            .expect("the empty base falls back"),
+        "http://copilot.test/responses"
+    );
     params.api_base = None;
     fs::write(
         subscriptions.copilot_key_file(),
@@ -355,6 +363,30 @@ async fn the_chatgpt_body_forces_store_false_and_stream_true() {
         item,
         BodyJson::Text(text) if text == "reasoning.encrypted_content"
     )));
+}
+
+#[test]
+fn the_copilot_body_is_the_shared_preparation() {
+    let subscriptions = subscriptions();
+    let config = provider(&subscriptions, "github_copilot", true);
+    let params = CreateParams::default();
+    let input = ResponsesInput::Text(String::from("hello"));
+    let optional = Object::new();
+    let body = config
+        .transform_request(&CreateTransformRequest {
+            model: "gpt-5.3-codex",
+            input: &input,
+            optional_params: &optional,
+            params: &params,
+            headers: &Headers::new(),
+        })
+        .expect("the shared body");
+    assert_eq!(
+        body.get("model"),
+        Some(&BodyJson::Text(String::from("gpt-5.3-codex")))
+    );
+    assert!(body.contains_key("input"));
+    assert!(!body.contains_key("store"));
 }
 
 fn wire_headers(values: &Headers) -> HttpHeaders {
