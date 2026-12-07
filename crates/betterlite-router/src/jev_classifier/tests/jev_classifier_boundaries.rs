@@ -166,7 +166,7 @@ fn confidence_and_probabilities_inside_the_interval_are_kept(
 #[rstest]
 #[case("1e400")]
 #[case("-1e400")]
-fn a_classifier_cost_outside_the_float_range_is_invalid_json(#[case] cost: &str) {
+fn a_classifier_cost_outside_the_decimal_range_is_invalid_json(#[case] cost: &str) {
     let body = format!("{{\"answers\":{{}},\"classifier_cost\":{cost}}}");
     match parse_verdict(body.as_bytes()).unwrap_err() {
         VerdictError::InvalidJson { .. } => {}
@@ -182,7 +182,7 @@ fn a_finite_classifier_cost_is_kept(#[case] cost: &str, #[case] expected: &str) 
     let body = format!("{{\"answers\":{{}},\"classifier_cost\":{cost}}}");
     assert_eq!(
         parsed_verdict(body.as_bytes()).classifier_cost,
-        Some(expected.parse::<f64>().unwrap())
+        Some(expected.parse::<Decimal>().unwrap())
     );
 }
 
@@ -682,7 +682,9 @@ fn decisions_response(choice: &str) -> DecisionsResponse {
         usage: Some(DecisionsUsage {
             input_tokens: TokenCount(Number::from(3_u64)),
             output_tokens: TokenCount(Number::from(4_u64)),
-            ..DecisionsUsage::default()
+            cached_tokens: TokenCount::default(),
+            cache_write_tokens: TokenCount::default(),
+            extra: IndexMap::new(),
         }),
         hidden_params: IndexMap::new(),
         extra: IndexMap::new(),
@@ -709,7 +711,10 @@ fn a_deployment_response_becomes_the_jev_response_shape() {
             .map(|answer| answer.choice.as_str()),
         Some("COMPLEX")
     );
-    assert_eq!(converted.classifier_cost, Some(0.5_f64));
+    assert_eq!(
+        converted.classifier_cost,
+        Some(Decimal::from_str("0.5").unwrap())
+    );
     assert_eq!(converted.classifier_provider.as_deref(), Some("typesafe"));
     assert_eq!(
         converted

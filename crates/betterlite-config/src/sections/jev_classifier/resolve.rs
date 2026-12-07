@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
@@ -52,8 +53,16 @@ where
     let model_path = format!("{prefix}.model");
     let model = choice(raw.model, &model_path, lookup)?.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
     let key_path = format!("{prefix}.api_key");
-    let api_key: Option<String> = choice(raw.api_key, &key_path, lookup)?;
-    if api_key.as_deref().is_some_and(|key| key.trim().is_empty()) {
+    let key_text: Option<String> = choice(
+        raw.api_key.map(|secret| secret.expose_secret().to_owned()),
+        &key_path,
+        lookup,
+    )?;
+    let api_key = key_text.map(SecretString::from);
+    if api_key
+        .as_ref()
+        .is_some_and(|key| key.expose_secret().trim().is_empty())
+    {
         return Err(invalid(&key_path));
     }
     let base_path = format!("{prefix}.api_base");
@@ -80,7 +89,7 @@ where
         DEFAULT_BREAKER_ENABLED,
     )?;
     let cooldown_path = format!("{prefix}.circuit_breaker_cooldown_seconds");
-    let cooldown = declared_number(raw.circuit_breaker_cooldown_seconds, &cooldown_path, lookup, parse_float)?;
+    let cooldown = declared_number(raw.cooldown_seconds, &cooldown_path, lookup, parse_float)?;
     if cooldown.is_some_and(|found| !found.is_finite() || found <= 0.0_f64) {
         return Err(invalid(&cooldown_path));
     }
@@ -93,12 +102,12 @@ where
     Ok(Config {
         deployment_name,
         model,
-        api_key: api_key.map(secrecy::SecretString::from),
+        api_key,
         api_base,
         timeout_ms,
         instructions,
         circuit_breaker_enabled,
-        circuit_breaker_cooldown_seconds: cooldown.unwrap_or(DEFAULT_COOLDOWN_SECONDS),
+        cooldown_seconds: cooldown.unwrap_or(DEFAULT_COOLDOWN_SECONDS),
     })
 }
 

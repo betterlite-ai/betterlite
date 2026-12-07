@@ -2,7 +2,6 @@ use std::time::SystemTime;
 
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::FromPrimitive as _;
 
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::complexity_scoring::tier::Tier;
@@ -57,9 +56,8 @@ pub(super) async fn evaluate(
         (Outbound::Http(http), JevReply::Http(reply)) => {
             service.http_reply(http, &reply, request, started_at, finished_at)
         }
-        (Outbound::Decisions(_), JevReply::Http(_)) | (Outbound::Http(_), JevReply::Decisions(_)) => {
-            Attempt::Failed { is_timeout: false }
-        }
+        (Outbound::Decisions(_), JevReply::Http(_))
+        | (Outbound::Http(_), JevReply::Decisions(_)) => Attempt::Failed { is_timeout: false },
     }
 }
 
@@ -77,8 +75,13 @@ impl JevClassifierService {
             return Attempt::Failed { is_timeout: false };
         }
         if let Some(observer) = self.observer.as_ref()
-            && let Ok(record) =
-                JevLogRecord::new(request, reply, parent.request_kwargs, started_at, finished_at)
+            && let Ok(record) = JevLogRecord::new(
+                request,
+                reply,
+                parent.request_kwargs,
+                started_at,
+                finished_at,
+            )
         {
             let _logged = observer.observe(&record);
         }
@@ -118,7 +121,7 @@ impl JevClassifierService {
             .clone()
             .unwrap_or_else(|| self.settings.model.clone());
         let cost = if deployed {
-            response.classifier_cost.and_then(Decimal::from_f64)
+            response.classifier_cost
         } else {
             super::cost::jev_classifier_cost(response, &self.settings.model, &self.catalog)
         };
@@ -187,8 +190,8 @@ pub(super) fn criteria(tiers: &TierSet) -> IndexMap<String, String> {
         Some(definitions) => definitions
             .iter()
             .map(|definition| {
-                let fallback =
-                    criterion(&definition.name).map_or_else(|| definition.name.clone(), str::to_owned);
+                let fallback = criterion(&definition.name)
+                    .map_or_else(|| definition.name.clone(), str::to_owned);
                 (
                     definition.name.clone(),
                     definition.description.clone().unwrap_or(fallback),

@@ -11,10 +11,14 @@ use std::time::Duration;
 use betterlite_config::sections::complexity_scoring as scoring_section;
 use betterlite_config::sections::jev_classifier as section;
 use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
+use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::price_fields::PriceFields;
-use betterlite_models::price_fields::values::{InputPricing, OutputPricing, PricingValues};
+use betterlite_models::price_fields::nested::{MetadataPricing, ProviderSpecificPricing};
+use betterlite_models::price_fields::values::{
+    CachePricing, InputPricing, OtherPricing, OutputPricing, PricingValues,
+};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -64,17 +68,16 @@ pub(super) fn section_config() -> section::Config {
         timeout_ms: 3000,
         instructions: Some("Pick the cheapest tier.".to_owned()),
         circuit_breaker_enabled: true,
-        circuit_breaker_cooldown_seconds: 30.0,
+        cooldown_seconds: 30.0,
     }
 }
 
 pub(super) fn deployment_config(deployment_name: &str) -> section::Config {
-    section::Config {
-        deployment_name: Some(deployment_name.to_owned()),
-        api_key: None,
-        api_base: None,
-        ..section_config()
-    }
+    let mut config = section_config();
+    config.deployment_name = Some(deployment_name.to_owned());
+    config.api_key = None;
+    config.api_base = None;
+    config
 }
 
 pub(super) fn settings(
@@ -160,8 +163,7 @@ pub(super) fn scorer() -> Scorer {
     Scorer::new(scoring_config::Config::resolve(&input).unwrap()).unwrap()
 }
 
-// the catalog's priced entries: jev-latest at 42e-9 per input token, jev-large at 1e-7/2e-7,
-// and jev-input-only with no output price at all
+// the catalog's priced entries: jev-latest at 42e-9 per input token, jev-large at 1e-7/2e-7, and jev-input-only with no output price
 pub(super) fn catalog() -> Arc<ModelCatalog> {
     let mut entries = BTreeMap::new();
     entries.insert(
@@ -183,15 +185,19 @@ pub(super) fn catalog() -> Arc<ModelCatalog> {
     Arc::new(ModelCatalog {
         entries,
         lookup,
-        ..ModelCatalog::default()
+        generalizations: CatalogGeneralizations::default(),
+        warnings: Vec::new(),
+        revision: None,
+        adopted_size: 0,
     })
 }
 
 pub(super) fn entry(name: &str, input: Option<&str>, output: Option<&str>) -> CatalogEntry {
     let mut values = PricingValues {
+        cache: CachePricing::default(),
         input: InputPricing::default(),
         output: OutputPricing::default(),
-        ..PricingValues::default()
+        other: OtherPricing::default(),
     };
     values.input.input_token = input.map(|price| Decimal::from_str(price).unwrap());
     values.output.output_token = output.map(|price| Decimal::from_str(price).unwrap());
@@ -200,7 +206,12 @@ pub(super) fn entry(name: &str, input: Option<&str>, output: Option<&str>) -> Ca
         fields: ModelFields::default(),
         prices: PriceFields {
             values,
-            ..PriceFields::default()
+            provider_specific: ProviderSpecificPricing::default(),
+            guardrail_units: None,
+            metadata: MetadataPricing::default(),
+            off_peak: None,
+            search_context: None,
+            tiers: Vec::new(),
         },
     }
 }

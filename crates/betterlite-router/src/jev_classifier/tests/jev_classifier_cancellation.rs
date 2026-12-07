@@ -83,7 +83,7 @@ async fn a_zero_timeout_fails_without_a_reply() {
         ClassifierFallback::Heuristic,
     );
     configured.timeout = std::time::Duration::ZERO;
-    let (service, mut transport, _clock) = harness(configured, vec![Reply::Hang]);
+    let (service, mut transport, _clock) = harness(configured, None, vec![Reply::Hang]);
     let outcome = service
         .classify(&request(PROMPT, None, None), &mut transport)
         .await

@@ -32,10 +32,7 @@ fn decisions_args(dispatch: &JevDispatch) -> Result<DecisionsArgs, JevTransportE
     let questions = serde_json::to_value(&dispatch.questions).map_err(unserializable)?;
     let questions = serde_json::from_value(questions).map_err(unserializable)?;
     let mut kwargs = dispatch.metadata.clone();
-    kwargs.insert(
-        "state".to_owned(),
-        Json::Text(dispatch.state.clone()),
-    );
+    kwargs.insert("state".to_owned(), Json::Text(dispatch.state.clone()));
     kwargs.insert(
         "proxy_server_request".to_owned(),
         dispatch.proxy_server_request.clone(),

@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use betterlite_models::decisions::Json;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
@@ -28,8 +26,13 @@ pub(super) struct Outcome {
 impl Outcome {
     pub(super) fn cancelled() -> Self {
         Self {
+            tier: None,
+            score: None,
+            signals: Vec::new(),
+            cause: None,
+            cost: None,
             cancelled: true,
-            ..Self::default()
+            verdict: None,
         }
     }
 }
@@ -60,6 +63,25 @@ pub(super) struct CallOut {
     turn_off_message_logging: Option<bool>,
     session_id: Option<String>,
     trace_id: Option<String>,
+}
+
+impl CallOut {
+    fn empty(kind: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            url: None,
+            authorization: None,
+            model: None,
+            state: None,
+            questions: Json::Null,
+            timeout_millis: 0,
+            metadata: Json::Null,
+            proxy_server_request: Json::Null,
+            turn_off_message_logging: None,
+            session_id: None,
+            trace_id: None,
+        }
+    }
 }
 
 // the attribution record the observer received, minus the two SystemTime instants
@@ -123,17 +145,13 @@ fn verdict_of(verdict: &JevVerdict) -> Verdict {
         probabilities: verdict
             .probabilities
             .iter()
-            .map(|(label, probability)| (label.clone(), six(*probability)))
+            .map(|(label, probability)| (label.clone(), format!("{probability:.6}")))
             .collect(),
-        confidence: six(verdict.confidence),
+        confidence: format!("{:.6}", verdict.confidence),
         model: verdict.model.clone(),
         cost: verdict.cost.map(|cost| format!("{cost:.6}")),
         provider: verdict.provider.to_owned(),
     }
-}
-
-fn six(value: f64) -> String {
-    format!("{value:.6}")
 }
 
 pub(super) fn call_out(call: JevCall<'_>) -> CallOut {
@@ -145,39 +163,30 @@ pub(super) fn call_out(call: JevCall<'_>) -> CallOut {
 
 fn http_call_out(call: &JevHttpCall) -> CallOut {
     let request = serde_json::from_slice::<JevSystemOneRequest>(&call.body).ok();
-    CallOut {
-        kind: "http".to_owned(),
-        url: Some(call.url.clone()),
-        authorization: Some(call.authorization.expose_secret().to_owned()),
-        model: request.as_ref().map(|request| request.model.clone()),
-        state: request.as_ref().map(|request| request.state.clone()),
-        questions: request
-            .as_ref()
-            .map_or(Json::Null, |request| json_of(&request.questions)),
-        timeout_millis: millis(call.timeout),
-        metadata: Json::Null,
-        proxy_server_request: Json::Null,
-        turn_off_message_logging: None,
-        session_id: None,
-        trace_id: None,
-    }
+    let mut out = CallOut::empty("http");
+    out.url = Some(call.url.clone());
+    out.authorization = Some(call.authorization.expose_secret().to_owned());
+    out.model = request.as_ref().map(|request| request.model.clone());
+    out.state = request.as_ref().map(|request| request.state.clone());
+    out.questions = request
+        .as_ref()
+        .map_or(Json::Null, |request| json_of(&request.questions));
+    out.timeout_millis = u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX);
+    out
 }
 
 fn dispatch_call_out(dispatch: &JevDispatch) -> CallOut {
-    CallOut {
-        kind: "deployment".to_owned(),
-        url: None,
-        authorization: None,
-        model: Some(dispatch.model.clone()),
-        state: Some(dispatch.state.clone()),
-        questions: json_of(&dispatch.questions),
-        timeout_millis: millis(dispatch.timeout),
-        metadata: Json::Object(dispatch.metadata.clone()),
-        proxy_server_request: dispatch.proxy_server_request.clone(),
-        turn_off_message_logging: dispatch.turn_off_message_logging,
-        session_id: session_field(&dispatch.session, "litellm_session_id"),
-        trace_id: session_field(&dispatch.session, "litellm_trace_id"),
-    }
+    let mut out = CallOut::empty("deployment");
+    out.model = Some(dispatch.model.clone());
+    out.state = Some(dispatch.state.clone());
+    out.questions = json_of(&dispatch.questions);
+    out.timeout_millis = u64::try_from(dispatch.timeout.as_millis()).unwrap_or(u64::MAX);
+    out.metadata = Json::Object(dispatch.metadata.clone());
+    out.proxy_server_request = dispatch.proxy_server_request.clone();
+    out.turn_off_message_logging = dispatch.turn_off_message_logging;
+    out.session_id = session_field(&dispatch.session, "litellm_session_id");
+    out.trace_id = session_field(&dispatch.session, "litellm_trace_id");
+    out
 }
 
 pub(super) fn log_out(record: &JevLogRecord) -> LogOut {
@@ -211,8 +220,4 @@ fn json_of<T: Serialize>(value: &T) -> Json {
         .ok()
         .and_then(|text| serde_json::from_str::<Json>(&text).ok())
         .unwrap_or(Json::Null)
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }

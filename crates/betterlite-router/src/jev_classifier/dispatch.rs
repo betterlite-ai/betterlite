@@ -5,7 +5,6 @@ use betterlite_models::decisions::systemone::DecisionsResponse;
 use betterlite_redact::structured::redact::redact_credentials_in_payload;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
 
 use crate::classifier_verdict::call::{
     RequestKwargs, effective_logging_off, parent_session_kwargs,
@@ -26,8 +25,7 @@ pub(super) fn dispatch(
 ) -> Result<JevDispatch, ClassifierError> {
     let metadata = forwarded_metadata(request.request_kwargs)?;
     let turn_off_message_logging = effective_logging_off(request.request_kwargs)?;
-    let proxy_server_request =
-        proxy_server_request(request.request_kwargs, body, deployment_name)?;
+    let proxy_server_request = proxy_server_request(request.request_kwargs, body, deployment_name)?;
     Ok(JevDispatch {
         model: deployment_name.to_owned(),
         state: body.state.clone(),
@@ -71,7 +69,10 @@ fn proxy_server_request(
         "originating_request_masked".to_owned(),
         masked_originating_request(request_kwargs),
     );
-    request_body.insert("body".to_owned(), json_of(&updated)?);
+    request_body.insert(
+        "body".to_owned(),
+        serde_json::from_value(serde_json::to_value(&updated)?)?,
+    );
     Ok(Json::Object(request_body))
 }
 
@@ -81,9 +82,15 @@ pub(super) fn deployment_verdict(response: &DecisionsResponse) -> Option<JevSyst
     if let Some(model) = &response.model {
         fields.insert("model".to_owned(), Json::Text(model.clone()));
     }
-    fields.insert("answers".to_owned(), json_of(&response.answers).ok()?);
+    fields.insert(
+        "answers".to_owned(),
+        serde_json::from_value(serde_json::to_value(&response.answers).ok()?).ok()?,
+    );
     if let Some(usage) = &response.usage {
-        fields.insert("usage".to_owned(), json_of(usage).ok()?);
+        fields.insert(
+            "usage".to_owned(),
+            serde_json::from_value(serde_json::to_value(usage).ok()?).ok()?,
+        );
     }
     for (source, target) in [
         ("response_cost", "classifier_cost"),
@@ -95,10 +102,6 @@ pub(super) fn deployment_verdict(response: &DecisionsResponse) -> Option<JevSyst
     }
     let bytes = serde_json::to_vec(&Json::Object(fields)).ok()?;
     parse_verdict(&bytes).ok()
-}
-
-fn json_of<T: Serialize>(value: &T) -> Result<Json, serde_json::Error> {
-    serde_json::from_value(serde_json::to_value(value)?)
 }
 
 // masked_originating_request: the parent body with every credential-named value replaced

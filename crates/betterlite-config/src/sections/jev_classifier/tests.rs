@@ -53,7 +53,7 @@ fn defaults() -> Config {
         timeout_ms: DEFAULT_TIMEOUT_MS,
         instructions: None,
         circuit_breaker_enabled: DEFAULT_BREAKER_ENABLED,
-        circuit_breaker_cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
+        cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
     }
 }
 
@@ -63,9 +63,9 @@ fn an_empty_jev_config_resolves_to_the_pinned_defaults() {
     assert_eq!(found.model, "jev-latest");
     assert_eq!(found.timeout_ms, 3000);
     assert!(found.circuit_breaker_enabled);
-    assert!((found.circuit_breaker_cooldown_seconds - 30.0_f64).abs() < f64::EPSILON);
+    assert!((found.cooldown_seconds - 30.0_f64).abs() < f64::EPSILON);
     assert_eq!(found.deployment_name, None);
-    assert_eq!(found.api_key, None);
+    assert!(found.api_key.is_none());
     assert_eq!(found.api_base, None);
     assert_eq!(found.instructions, None);
     assert_eq!(DEFAULT_MODEL, "jev-latest");
@@ -142,7 +142,7 @@ fn declared_values_replace_the_defaults() {
         Some("Pick the cheapest fitting tier.")
     );
     assert!(!found.circuit_breaker_enabled);
-    assert!((found.circuit_breaker_cooldown_seconds - 12.5_f64).abs() < f64::EPSILON);
+    assert!((found.cooldown_seconds - 12.5_f64).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -156,19 +156,16 @@ fn a_deployment_name_selects_the_router_deployment() {
         found.deployment_name.as_deref(),
         Some("typesafe-deployment")
     );
-    assert_eq!(found.api_key, None);
+    assert!(found.api_key.is_none());
     assert_eq!(found.api_base, None);
 }
 
-#[test]
-fn a_deployment_name_refuses_the_direct_connection() {
-    for extra in [
-        "          deployment_name: routed\n          api_key: sk\n",
-        "          deployment_name: routed\n          api_base: https://typesafe.internal\n",
-    ] {
-        let error = configured(&jev_fields(extra), &[]).unwrap_err();
-        assert!(error.contains("deployment_name"), "{error}");
-    }
+#[rstest]
+#[case("          deployment_name: routed\n          api_key: sk\n")]
+#[case("          deployment_name: routed\n          api_base: https://typesafe.internal\n")]
+fn a_deployment_name_refuses_the_direct_connection(#[case] extra: &str) {
+    let error = configured(&jev_fields(extra), &[]).unwrap_err();
+    assert!(error.contains("deployment_name"), "{error}");
 }
 
 #[test]
@@ -257,14 +254,12 @@ fn empty_environment_values_count_as_unset() {
     )
     .unwrap();
     assert_eq!(found.model, DEFAULT_MODEL);
-    assert_eq!(found.api_key, None);
+    assert!(found.api_key.is_none());
     assert_eq!(found.api_base, None);
     assert_eq!(found.timeout_ms, DEFAULT_TIMEOUT_MS);
     assert_eq!(found.instructions, None);
     assert_eq!(found.circuit_breaker_enabled, DEFAULT_BREAKER_ENABLED);
-    assert!(
-        (found.circuit_breaker_cooldown_seconds - DEFAULT_COOLDOWN_SECONDS).abs() < f64::EPSILON
-    );
+    assert!((found.cooldown_seconds - DEFAULT_COOLDOWN_SECONDS).abs() < f64::EPSILON);
 }
 
 #[test]

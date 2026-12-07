@@ -8,5 +8,4 @@ pub mod transport;
 pub mod verdict;
 pub mod wire;
 
-#[cfg(test)]
 mod tests;

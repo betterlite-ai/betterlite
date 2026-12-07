@@ -43,28 +43,17 @@ pub(super) async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
         markers: &[],
         encrypted_task: None,
     };
-    let outcomes = run_steps(&classifier, &request, &shared, &clock, &steps).await?;
+    let mut outcomes = Vec::with_capacity(steps.len());
+    for step in &steps {
+        clock.fetch_add(step.advance_ms, Ordering::SeqCst);
+        outcomes.push(run_step(&classifier, &request, &shared, step).await?);
+    }
     shared.release.notify_waiters();
     Ok(Fields {
         outcomes,
         calls: shared.calls(),
         logs: logs.records(),
     })
-}
-
-async fn run_steps(
-    classifier: &JevClassifierService,
-    request: &ClassifierRequest<'_>,
-    shared: &Arc<Shared>,
-    clock: &AtomicU64,
-    steps: &[Step],
-) -> Result<Vec<Outcome>, OperationError> {
-    let mut outcomes = Vec::with_capacity(steps.len());
-    for step in steps {
-        clock.fetch_add(step.advance_ms, Ordering::SeqCst);
-        outcomes.push(run_step(classifier, request, shared, step).await?);
-    }
-    Ok(outcomes)
 }
 
 // one call per step; a cancel step drops the future at its first await, as asyncio cancels a task

@@ -2,9 +2,9 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use self::resolve::router_config;
+use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::sections::Section;
-use crate::loader::{ConfigError, EnvironmentLookup};
 
 mod resolve;
 mod tests;
@@ -47,12 +47,13 @@ struct RawRouterConfig {
 struct RawJevConfig {
     deployment_name: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
+    api_key: Option<SecretString>,
     api_base: Option<String>,
     timeout_ms: Option<RawNumber>,
     instructions: Option<String>,
     circuit_breaker_enabled: Option<RawFlag>,
-    circuit_breaker_cooldown_seconds: Option<RawNumber>,
+    #[serde(rename = "circuit_breaker_cooldown_seconds")]
+    cooldown_seconds: Option<RawNumber>,
 }
 
 // a bool arrives as a literal or an os.environ reference the proxy resolves before pydantic reads it
@@ -73,7 +74,7 @@ pub struct Config {
     pub timeout_ms: i64,
     pub instructions: Option<String>,
     pub circuit_breaker_enabled: bool,
-    pub circuit_breaker_cooldown_seconds: f64,
+    pub cooldown_seconds: f64,
 }
 
 // index-aligned with model_list, plus the process-wide TypeSafe environment values read once here
@@ -91,8 +92,14 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let typesafe_api_key = environment(lookup, "TYPESAFE_API_KEY").map(SecretString::from);
-        let typesafe_api_base = environment(lookup, "TYPESAFE_API_BASE");
+        // an empty environment value counts as unset, as every os.environ reference does
+        let typesafe_api_key = lookup
+            .lookup("TYPESAFE_API_KEY")
+            .filter(|value| !value.is_empty())
+            .map(SecretString::from);
+        let typesafe_api_base = lookup
+            .lookup("TYPESAFE_API_BASE")
+            .filter(|value| !value.is_empty());
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             deployments.push(
@@ -110,12 +117,4 @@ impl Section for Raw {
             typesafe_api_base,
         })
     }
-}
-
-// an empty environment value counts as unset, as every os.environ reference does
-fn environment<L>(lookup: &L, name: &str) -> Option<String>
-where
-    L: EnvironmentLookup,
-{
-    lookup.lookup(name).filter(|value| !value.is_empty())
 }

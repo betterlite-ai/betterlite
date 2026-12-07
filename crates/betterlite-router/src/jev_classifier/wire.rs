@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -54,8 +55,11 @@ pub struct JevSystemOneResponse {
     #[serde(default)]
     pub model: Option<String>,
     pub answers: IndexMap<String, JevChoiceAnswer>,
-    #[serde(default)]
-    pub classifier_cost: Option<f64>,
+    #[serde(
+        default,
+        serialize_with = "rust_decimal::serde::arbitrary_precision_option::serialize"
+    )]
+    pub classifier_cost: Option<Decimal>,
     #[serde(default)]
     pub classifier_provider: Option<String>,
     #[serde(default)]

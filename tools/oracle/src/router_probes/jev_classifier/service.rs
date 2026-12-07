@@ -69,6 +69,12 @@ pub(super) fn service(
 }
 
 fn classifier_config(payload: &Payload) -> Result<section::Config, OperationError> {
+    // the probe writes the cooldown in milliseconds in both languages, and the config takes seconds
+    let cooldown_millis = payload.cooldown_millis.parse::<f64>().map_err(|_error| {
+        OperationError::InvalidRequest {
+            message: format!("{:?} is not a number", payload.cooldown_millis),
+        }
+    })?;
     Ok(section::Config {
         deployment_name: payload.deployment_name.clone(),
         model: payload.model.clone(),
@@ -80,18 +86,8 @@ fn classifier_config(payload: &Payload) -> Result<section::Config, OperationErro
         timeout_ms: i64::try_from(payload.timeout_ms).map_err(|error| invalid(&error))?,
         instructions: payload.instructions.clone(),
         circuit_breaker_enabled: payload.circuit_breaker_enabled,
-        circuit_breaker_cooldown_seconds: cooldown_seconds(payload)?,
+        cooldown_seconds: cooldown_millis.mul_add(0.001_f64, 0.0_f64),
     })
-}
-
-// the probe writes the cooldown in milliseconds in both languages, and the config takes seconds
-fn cooldown_seconds(payload: &Payload) -> Result<f64, OperationError> {
-    let millis = payload.cooldown_millis.parse::<f64>().map_err(|_error| {
-        OperationError::InvalidRequest {
-            message: format!("{:?} is not a number", payload.cooldown_millis),
-        }
-    })?;
-    Ok(millis.mul_add(0.001_f64, 0.0_f64))
 }
 
 // the caller's ladder: the custom definitions or none, and one pool per named tier
@@ -134,7 +130,7 @@ fn pools(tiers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, TierPool> {
 // HttpJevClassifierClient's response: a status, the encoded body and the URL it answered from
 pub(super) fn http_reply(reply: &Reply, call: &JevHttpCall) -> JevHttpReply {
     JevHttpReply {
-        status: reply.status,
+        status: reply.status.0,
         body: padded(reply),
         url: call.url.clone(),
     }
@@ -200,7 +196,9 @@ fn usage(reply: &Reply) -> Result<Option<DecisionsUsage>, JevTransportError> {
     Ok(Some(DecisionsUsage {
         input_tokens: TokenCount(Number::from(input)),
         output_tokens: TokenCount(Number::from(output)),
-        ..DecisionsUsage::default()
+        cached_tokens: TokenCount::default(),
+        cache_write_tokens: TokenCount::default(),
+        extra: IndexMap::new(),
     }))
 }
 

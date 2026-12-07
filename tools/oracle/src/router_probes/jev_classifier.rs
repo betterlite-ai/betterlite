@@ -71,10 +71,21 @@ struct Definition {
     description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// the scripted reply's HTTP status, 200 unless the case says otherwise
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Status(u16);
+
+impl Default for Status {
+    fn default() -> Self {
+        Self(200)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Reply {
-    status: u16,
+    status: Status,
     body: Option<String>,
     pad_to_bytes: Option<usize>,
     timeout: bool,
@@ -87,26 +98,6 @@ struct Reply {
     provider: Option<String>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
-}
-
-impl Default for Reply {
-    fn default() -> Self {
-        Self {
-            status: 200,
-            body: None,
-            pad_to_bytes: None,
-            timeout: false,
-            hang: false,
-            model: None,
-            choice: None,
-            confidence: None,
-            probabilities: IndexMap::new(),
-            cost: None,
-            provider: None,
-            input_tokens: None,
-            output_tokens: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

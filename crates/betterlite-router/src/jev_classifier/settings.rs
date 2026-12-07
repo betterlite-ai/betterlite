@@ -18,8 +18,13 @@ pub const DEFAULT_API_BASE: &str = "https://api.typesafe.ai";
 // the two clients _build_jev_client chooses between
 #[derive(Debug, Clone)]
 pub enum Transport {
-    Deployment { deployment_name: String },
-    Http { api_base: String, api_key: SecretString },
+    Deployment {
+        deployment_name: String,
+    },
+    Http {
+        api_base: String,
+        api_key: SecretString,
+    },
 }
 
 // everything one router's JEV path needs, resolved once from its config, environment and tier set
@@ -49,11 +54,15 @@ pub struct SettingsInputs<'input> {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SettingsError {
-    #[error("jev_classifier_config.deployment_name uses the deployment connection; omit api_key and api_base")]
+    #[error(
+        "jev_classifier_config.deployment_name uses the deployment connection; omit api_key and api_base"
+    )]
     DeploymentWithDirect,
     #[error("jev_classifier_config.api_base requires jev_classifier_config.api_key")]
     BaseRequiresKey,
-    #[error("jev_classifier_config.api_key or TYPESAFE_API_KEY is required for classifier_type 'jev'")]
+    #[error(
+        "jev_classifier_config.api_key or TYPESAFE_API_KEY is required for classifier_type 'jev'"
+    )]
     MissingApiKey,
     #[error("jev_classifier_config.timeout_ms must be at least 1")]
     InvalidTimeout,
@@ -69,11 +78,12 @@ impl Settings {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_JEV_INSTRUCTIONS.to_owned()),
             timeout: Duration::from_millis(
-                u64::try_from(classifier.timeout_ms).map_err(|_error| SettingsError::InvalidTimeout)?,
+                u64::try_from(classifier.timeout_ms)
+                    .map_err(|_error| SettingsError::InvalidTimeout)?,
             ),
             circuit_cooldown_seconds: classifier
                 .circuit_breaker_enabled
-                .then_some(classifier.circuit_breaker_cooldown_seconds),
+                .then_some(classifier.cooldown_seconds),
             transport: transport(classifier, input)?,
             tier_set: input.tiers.clone(),
             classifier_fallback: input.classifier_fallback,
