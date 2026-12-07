@@ -1,0 +1,82 @@
+name: copilot-messages-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: copilot-claude
+      litellm_params:
+        model: github_copilot/claude-sonnet-4-5
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_copilot_test
+      type: message
+      role: assistant
+      model: claude-sonnet-4-5
+      content:
+        - {type: text, text: hello from copilot}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_copilot_test
+      type: message
+      role: assistant
+      model: claude-sonnet-4-5
+      content:
+        - {type: text, text: hello from copilot}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+steps:
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: oracle-master
+        anthropic-version: "2023-06-01"
+      body:
+        model: copilot-claude
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      # x-request-id is a fresh random uuid on every call, so it is not compared
+      upstream_headers: [authorization, anthropic-version, content-type, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, user-agent, x-github-api-version, x-interaction-type, x-vscode-user-agent-library-version]
+      ignore: []
+  - request:
+      method: POST
+      path: /claude_code_gateway/v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: oracle-master
+        anthropic-version: "2023-06-01"
+      body:
+        model: copilot-claude
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      # x-request-id is a fresh random uuid on every call, so it is not compared
+      upstream_headers: [authorization, anthropic-version, content-type, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, user-agent, x-github-api-version, x-interaction-type, x-vscode-user-agent-library-version]
+      ignore: []

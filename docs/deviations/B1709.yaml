@@ -1,0 +1,6 @@
+task: B1709
+deviations:
+  - what: The collector uses the configured native database pools or external pooler and does not rewrite DATABASE_URL to an embedded pod PgBouncer; it starts as betterlite collector.
+    why: Reuse the earlier database task's native-pool/process decision and the Rust binary rather than adding a Python module launcher or subprocess pooler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/collector.py#L168-L220
+kept_bugs: []

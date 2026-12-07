@@ -9,10 +9,12 @@ use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::key_repository::table::columns::TokenColumn;
-use betterlite_db::key_repository::table::{RawTokenRow, TokenFilter, TokenValue};
+use betterlite_db::key_repository::table::{
+    RawTokenRow, TOKEN_TABLE_ATTRIBUTE, TokenFilter, TokenValue,
+};
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 
 use crate::key_fields::shared::hash_token_if_needed;
-use crate::key_list_filters::postgres::PostgresTokenClient;
 use crate::key_patch_fields::accessors::require_prisma_client;
 use crate::key_patch_fields::error::KeyPatchError;
 // ast-grep-ignore: no-long-names - the shared B726 attach keeps its name
@@ -85,7 +87,10 @@ async fn find_token_rows(
         client.reader
     };
     // the store is already the routed read side, so the repository needs no routing of its own
-    let token_client = PostgresTokenClient { store };
+    let token_client = StoreTableClient {
+        store,
+        attributes: &[TOKEN_TABLE_ATTRIBUTE],
+    };
     let repository = VerificationTokenRepository {
         database: Some(WriterPinnedClient::Writer(&token_client)),
     };

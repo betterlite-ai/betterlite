@@ -1,0 +1,6 @@
+litellm_settings:
+  public_model_groups:
+    - gpt-4o
+    - claude-3
+  public_model_groups_links:
+    Docs: https://docs.example.invalid

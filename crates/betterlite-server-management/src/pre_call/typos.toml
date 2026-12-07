@@ -1,0 +1,3 @@
+[default.extend-words]
+# LiteLLM names the A2A send route type "asend_message", and route_type.rs serializes that value.
+asend = "asend"
