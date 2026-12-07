@@ -9,7 +9,7 @@ deviations:
       data, so Python raises `got multiple values for keyword argument 'budget_id'`, which surfaces as an
       HTTP 500. A working setup cannot rely on that 500, and the call clearly intends to update the
       existing budget and then report the requested id.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L253
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L255
 kept_bugs:
   - what: >-
       An entity budget update writes only the ten fields BudgetNewRequest declares; allowed_models,
