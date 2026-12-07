@@ -8,12 +8,12 @@ use crate::api::responses_mcp_followup::records::McpStreamingPlan;
 use crate::api::responses_mcp_followup::streaming::{
     StreamingError, StreamingRequest, create_mcp_streaming_response,
 };
-use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 use crate::api::responses_mcp_stream_round::input::{RoundDeps, RoundInput};
 use crate::api::responses_mcp_stream_round::phase::PhaseOps as _;
 use crate::api::responses_mcp_stream_round::round::ResponsesMcpStreamRound;
 
 use super::GatewayCreate;
+use super::RefetchTools;
 use super::ResponsesMcpDispatch as Service;
 use super::error::DispatchError;
 use super::flow::RoundContext;
@@ -27,38 +27,48 @@ use super::records::{
 const SHORT_ID_LENGTH: usize = 8;
 
 // the stream branch's round and the diagnostics its discovery emitted before any event
-type BuiltRound<CreateFailure, FollowFailure> = Result<
+type BuiltRound<CreateFailure, FollowFailure, RefetchFailure> = Result<
     (ResponsesMcpStreamRound, Vec<DispatchDiagnostic>),
-    DispatchError<CreateFailure, FollowFailure>,
+    DispatchError<CreateFailure, FollowFailure, RefetchFailure>,
 >;
 
-pub(super) trait StreamingOps<CreateFailure, FollowFailure> {
+pub(super) trait StreamingOps<CreateFailure, FollowFailure, RefetchFailure> {
     async fn stream_round(
         &self,
         context: &RoundContext<'_>,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<CreateFailure, FollowFailure>>;
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<CreateFailure, FollowFailure, RefetchFailure>,
+    >;
 
-    fn build_round(&self, context: &RoundContext<'_>) -> BuiltRound<CreateFailure, FollowFailure>;
+    fn build_round(
+        &self,
+        context: &RoundContext<'_>,
+    ) -> BuiltRound<CreateFailure, FollowFailure, RefetchFailure>;
 
     fn streaming_plan(
         context: &RoundContext<'_>,
         outcome: &ListToolsOutcome,
-    ) -> Result<McpStreamingPlan, DispatchError<CreateFailure, FollowFailure>>;
+    ) -> Result<McpStreamingPlan, DispatchError<CreateFailure, FollowFailure, RefetchFailure>>;
 }
 
-impl<Create, Executor, FollowUp, Searches> StreamingOps<Create::Error, FollowUp::Error>
-    for Service<'_, Create, Executor, FollowUp, Searches>
+impl<Create, FollowUp, Searches, Refetch>
+    StreamingOps<Create::Error, FollowUp::Error, Refetch::Error>
+    for Service<'_, Create, FollowUp, Searches, Refetch>
 where
     Create: GatewayCreate,
-    Executor: ToolExecutor,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
+    Refetch: RefetchTools,
 {
     // the stream and gateway branch answers first with the round's iterator (main.py:244-L271)
     async fn stream_round(
         &self,
         context: &RoundContext<'_>,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<Create::Error, FollowUp::Error, Refetch::Error>,
+    > {
         let (mut round, diagnostics) = self.build_round(context)?;
         round.create_initial_stream().await;
         if let Some(error) = round.initial_creation_error.clone() {
@@ -75,7 +85,7 @@ where
     fn build_round(
         &self,
         context: &RoundContext<'_>,
-    ) -> BuiltRound<Create::Error, FollowUp::Error> {
+    ) -> BuiltRound<Create::Error, FollowUp::Error, Refetch::Error> {
         let generated = (self.ids)();
         let short: String = generated.chars().take(SHORT_ID_LENGTH).collect();
         let base_item_id = format!("mcp_{short}");
@@ -113,7 +123,8 @@ where
     fn streaming_plan(
         context: &RoundContext<'_>,
         outcome: &ListToolsOutcome,
-    ) -> Result<McpStreamingPlan, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<McpStreamingPlan, DispatchError<Create::Error, FollowUp::Error, Refetch::Error>>
+    {
         create_mcp_streaming_response(&StreamingRequest {
             input: &context.input.request.input,
             model: &context.input.request.model,
