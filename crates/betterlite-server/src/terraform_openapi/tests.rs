@@ -12,7 +12,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 use tower::ServiceExt as _;
 
 use crate::routes::router;
@@ -31,7 +31,7 @@ const FIXED_ENVIRONMENT: [(&str, Option<&str>); 7] = [
 
 #[derive(serde::Deserialize)]
 struct ServedDocument {
-    paths: BTreeMap<String, BTreeMap<String, IgnoredAny>>,
+    paths: BTreeMap<String, BTreeMap<String, Box<RawValue>>>,
 }
 
 #[must_use]
