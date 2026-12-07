@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
-use betterlite_redact::secret::Redactor;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
@@ -23,11 +22,14 @@ pub(crate) struct NativeResponsesSession {
 
 #[pymethods]
 impl NativeResponsesSession {
+    // building a session parses the catalog and the clients, so the calling thread's GIL is released
     #[new]
     #[cfg_attr(test, mutants::skip)]
-    fn new(settings: &str) -> PyResult<Self> {
+    fn new(py: Python<'_>, settings: &str) -> PyResult<Self> {
+        let settings = settings.to_owned();
+        let core = py.detach(move || SessionState::build(&settings))?;
         Ok(Self {
-            core: Arc::new(SessionState::build(settings)?),
+            core: Arc::new(core),
         })
     }
 
@@ -45,7 +47,7 @@ impl NativeResponsesSession {
         let created = py
             .detach(move || get_runtime().block_on(super::dispatch::run(&state, &call)))
             .map_err(|failure| native_error(&failure, &self.core.redactor))?;
-        answer_tuple(py, created, &self.core.redactor)
+        answer_tuple(py, created, &self.core)
     }
 
     // aresponses' awaitable route, handed back as a coroutine the caller awaits
@@ -80,12 +82,13 @@ async fn answer(state: Arc<SessionState>, call: ResponsesCreateCall) -> PyResult
     let created = super::dispatch::run(&state, &call)
         .await
         .map_err(|failure| native_error(&failure, &state.redactor))?;
-    Python::attach(|attached| answer_tuple(attached, created, &state.redactor))
+    Python::attach(|attached| answer_tuple(attached, created, &state))
 }
 
 // The (kind, value) pair Python reads: the response body as JSON text, or the stream it iterates.
 #[cfg_attr(test, mutants::skip)]
-fn answer_tuple(py: Python<'_>, created: Created<()>, redactor: &Redactor) -> PyResult<Py<PyAny>> {
+fn answer_tuple(py: Python<'_>, created: Created<()>, state: &SessionState) -> PyResult<Py<PyAny>> {
+    let redactor = &state.redactor;
     match created {
         Created::Responses(stamped) => response_tuple(
             py,
@@ -102,13 +105,14 @@ fn answer_tuple(py: Python<'_>, created: Created<()>, redactor: &Redactor) -> Py
             },
         ),
         Created::Live(live) => {
-            let stream = live_stream(live).map_err(|failure| native_error(&failure, redactor))?;
+            let stream = live_stream(live, &state.catalog)
+                .map_err(|failure| native_error(&failure, redactor))?;
             let handle = Py::new(py, stream)?;
             Ok(("stream", handle).into_pyobject(py)?.into_any().unbind())
         }
         Created::Synthetic(synthetic) => {
-            let stream =
-                synthetic_stream(synthetic).map_err(|failure| native_error(&failure, redactor))?;
+            let stream = synthetic_stream(synthetic, &state.catalog)
+                .map_err(|failure| native_error(&failure, redactor))?;
             let handle = Py::new(py, stream)?;
             Ok(("stream", handle).into_pyobject(py)?.into_any().unbind())
         }

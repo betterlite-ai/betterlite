@@ -8,6 +8,7 @@ use betterlite_core::api::responses_create_http::service::{
 };
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, PrefetchedSource};
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
@@ -25,14 +26,18 @@ pub(crate) struct NativeResponsesStream {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn live_stream(live: Box<CreateLive>) -> Result<NativeResponsesStream, Failure> {
+pub(crate) fn live_stream(
+    live: Box<CreateLive>,
+    catalog: &ModelCatalog,
+) -> Result<NativeResponsesStream, Failure> {
     let CreateLive { setup, source } = *live;
-    build_stream(setup, source)
+    build_stream(setup, source, catalog)
 }
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn synthetic_stream(
     synthetic: Box<CreateSynthetic>,
+    catalog: &ModelCatalog,
 ) -> Result<NativeResponsesStream, Failure> {
     let CreateSynthetic {
         setup,
@@ -45,17 +50,18 @@ pub(crate) fn synthetic_stream(
             serde_json::to_vec(&event).map_err(|source| Failure::Encode { source })?
         ));
     }
-    build_stream(setup, Box::new(PrefetchedSource::new(items)))
+    build_stream(setup, Box::new(PrefetchedSource::new(items)), catalog)
 }
 
 #[cfg_attr(test, mutants::skip)]
 fn build_stream(
     setup: StreamSetup,
     source: Box<dyn PayloadSource>,
+    catalog: &ModelCatalog,
 ) -> Result<NativeResponsesStream, Failure> {
     let metadata = affinity(setup.litellm_metadata.as_ref())?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(Failure::Redaction)?;
-    let state = StreamState::new(setup, source, metadata, redactor);
+    let state = StreamState::new(setup, source, metadata, redactor, catalog);
     Ok(NativeResponsesStream {
         stream: Arc::new(Mutex::new(Some(state))),
     })

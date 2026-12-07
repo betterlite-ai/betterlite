@@ -1,21 +1,19 @@
+mod failure;
+
 use std::str::from_utf8;
 
-use betterlite_core::api::decisions_send::error::visible_message;
 use betterlite_core::api::response_id_traversal::container::encode_container_id;
 use betterlite_core::api::response_id_traversal::metadata::AffinityMetadata;
 use betterlite_core::api::response_id_traversal::record::Record;
 use betterlite_core::api::response_id_traversal::response_id::rewrite_value;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_core::api::responses_stream_primitives::error_fields::StreamErrorObject;
-use betterlite_core::api::responses_stream_primitives::failure::{
-    map_stream_error_to_exception, mid_stream_fallback_eligible,
-};
-use betterlite_error::error::details::{MidStreamFallbackDetails, MidStreamStatus};
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use rust_decimal::prelude::ToPrimitive as _;
+use serde_json::Number;
 
 use super::super::convert::{ErrorPayload, event_kind};
 
@@ -32,9 +30,16 @@ pub(super) struct StreamState {
     setup: StreamSetup,
     metadata: AffinityMetadata,
     redactor: Redactor,
+    rates: Option<TokenRates>,
     terminal: bool,
     generated: String,
     progress: Progress,
+}
+
+// The model's per-token prices, kept in f64 because LiteLLM adds them as floats and the sum must match.
+struct TokenRates {
+    input: f64,
+    output: f64,
 }
 
 // What the early-end and transport failures read: whether anything was handed out and whether the body started
@@ -45,17 +50,21 @@ struct Progress {
 }
 
 impl StreamState {
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(
         setup: StreamSetup,
         source: Box<dyn PayloadSource>,
         metadata: AffinityMetadata,
         redactor: Redactor,
+        catalog: &ModelCatalog,
     ) -> Self {
+        let rates = token_rates(catalog, &setup.model);
         Self {
             source,
             setup,
             metadata,
             redactor,
+            rates,
             terminal: false,
             generated: String::new(),
             progress: Progress::default(),
@@ -118,10 +127,51 @@ impl StreamState {
         if failed {
             return Err(self.failure(&value, &kind));
         }
+        if matches!(kind.as_str(), "response.completed" | "response.incomplete") {
+            self.stamp_cost(&mut value);
+        }
         self.note_event(&kind);
         serde_json::to_string(&value).map(Some).map_err(|source| {
             ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
         })
+    }
+
+    // LiteLLM bills the terminal response and stamps the cost onto its usage (streaming_iterator.py L1582-L1598)
+    #[cfg_attr(test, mutants::skip)]
+    fn stamp_cost(&self, value: &mut Json) {
+        let Some(rates) = self.rates.as_ref() else {
+            return;
+        };
+        let Json::Object(fields) = value else {
+            return;
+        };
+        let Some(Json::Object(response)) = fields.get_mut("response") else {
+            return;
+        };
+        let Some(Json::Object(usage)) = response.get_mut("usage") else {
+            return;
+        };
+        if matches!(usage.get("cost"), Some(Json::Number(_))) {
+            return;
+        }
+        let (Some(input_tokens), Some(output_tokens)) = (
+            token_count(usage, "input_tokens"),
+            token_count(usage, "output_tokens"),
+        ) else {
+            return;
+        };
+        #[expect(
+            clippy::float_arithmetic,
+            reason = "LiteLLM bills the two float token products and the sum must round the same way"
+        )]
+        let cost = input_tokens * rates.input + output_tokens * rates.output;
+        if cost <= 0.0 {
+            return;
+        }
+        let Some(number) = Number::from_f64(cost) else {
+            return;
+        };
+        usage.insert(String::from("cost"), Json::Number(number));
     }
 
     // the nested response gets LiteLLM's managed-id rewrite, and the event's container ids its envelope
@@ -185,96 +235,24 @@ impl StreamState {
             self.progress.output_started = true;
         }
     }
+}
 
-    // the error and response.failed events become the exception LiteLLM maps them to
-    #[cfg_attr(test, mutants::skip)]
-    fn failure(&self, value: &Json, kind: &str) -> ErrorPayload {
-        let fields = match value {
-            Json::Object(fields) => Some(fields),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-        };
-        let error = match kind {
-            "error" => fields.and_then(|map| object(map.get("error"))),
-            "response.failed" => fields
-                .and_then(|map| object(map.get("response")))
-                .and_then(|response| object(response.get("error"))),
-            _ => None,
-        };
-        let mapping = error.cloned().unwrap_or_default();
-        let class = map_stream_error_to_exception(
-            StreamErrorObject::Mapping(&mapping),
-            &self.setup.model,
-            &self.setup.custom_llm_provider,
-            &self.redactor,
-        );
-        self.payload(&class)
-    }
+// LiteLLM prices a model from its cost map entry, which carries the input and output token rates.
+#[cfg_attr(test, mutants::skip)]
+fn token_rates(catalog: &ModelCatalog, model: &str) -> Option<TokenRates> {
+    let canonical = catalog.lookup.get(model)?;
+    let entry = catalog.entries.get(canonical.as_ref())?;
+    let input = entry.prices.values.input.input_token?.to_f64()?;
+    let output = entry.prices.values.output.output_token?.to_f64()?;
+    Some(TokenRates { input, output })
+}
 
-    // a stream that ends without a terminal event raises, or falls back before any output started
-    #[cfg_attr(test, mutants::skip)]
-    fn ended_early(&self) -> Result<Option<String>, ErrorPayload> {
-        if self.terminal {
-            return Ok(None);
-        }
-        let provider = if self.setup.custom_llm_provider.is_empty() {
-            "provider"
-        } else {
-            &self.setup.custom_llm_provider
-        };
-        let message = format!(
-            "{provider} closed the responses stream before any terminal event (response.completed, response.incomplete or response.failed)"
-        );
-        let class = ErrorClass::ApiConnection(Box::new(self.context(message)));
-        if self.progress.output_started {
-            return Err(ErrorPayload::from_class(&class, &self.setup));
-        }
-        let fallback = self.fallback(&class, 500, String::new());
-        Err(ErrorPayload::from_class(&fallback, &self.setup))
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn transport_failure(&self, message: &str) -> ErrorPayload {
-        let class = ErrorClass::ApiConnection(Box::new(self.context(message.to_owned())));
-        if self.progress.output_started {
-            return ErrorPayload::from_class(&class, &self.setup);
-        }
-        let fallback = self.fallback(&class, 503, String::new());
-        ErrorPayload::from_class(&fallback, &self.setup)
-    }
-
-    // LiteLLM wraps an error event in MidStreamFallbackError when the class is fallback eligible
-    #[cfg_attr(test, mutants::skip)]
-    fn payload(&self, class: &ErrorClass) -> ErrorPayload {
-        if !mid_stream_fallback_eligible(class, Some(class.metadata().status_code)) {
-            return ErrorPayload::from_class(class, &self.setup);
-        }
-        let fallback = self.fallback(class, class.metadata().status_code, self.generated.clone());
-        ErrorPayload::from_class(&fallback, &self.setup)
-    }
-
-    // MidStreamFallbackError: str(original), the original's status, and the content yielded so far
-    #[cfg_attr(test, mutants::skip)]
-    fn fallback(&self, original: &ErrorClass, status: u16, generated: String) -> ErrorClass {
-        ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
-            context: self.context(visible_message(original)),
-            original_status: MidStreamStatus(status),
-            generated_content: generated,
-            is_pre_first_chunk: !self.progress.yielded_first,
-        }))
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn context(&self, message: String) -> ErrorContext {
-        ErrorContext {
-            message,
-            model: Some(self.setup.model.clone()),
-            provider: Some(self.setup.custom_llm_provider.clone()),
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        }
+#[cfg_attr(test, mutants::skip)]
+fn token_count(usage: &IndexMap<String, Json>, key: &str) -> Option<f64> {
+    match usage.get(key) {
+        Some(Json::Number(number)) => number.as_f64(),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
     }
 }
 
@@ -283,14 +261,5 @@ fn annotations_of(part: &mut Json) -> Option<&mut Json> {
     match part {
         Json::Object(fields) => fields.get_mut("annotations"),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-const fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
-    match value {
-        Some(Json::Object(fields)) => Some(fields),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-        | None => None,
     }
 }

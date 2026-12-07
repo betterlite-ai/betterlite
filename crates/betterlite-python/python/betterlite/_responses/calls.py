@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Coroutine, Mapping
 from typing import Final, TypeAlias
@@ -112,7 +113,8 @@ def execute(values: Mapping[str, CallValue]) -> ResponsesAnswer:
 
 
 async def execute_async(values: Mapping[str, CallValue]) -> ResponsesAnswer:
-    payload, session = to_call_payload(values), NativeResponsesSession(session_settings())
+    payload = to_call_payload(values)
+    session = await asyncio.to_thread(NativeResponsesSession, session_settings())
     try:
         kind, value = await session.aresponses(payload.text, payload.blobs)
     except NativeResponsesError as failure:
@@ -121,7 +123,8 @@ async def execute_async(values: Mapping[str, CallValue]) -> ResponsesAnswer:
 
 
 async def execute_with_mcp(values: Mapping[str, CallValue]) -> ResponsesAnswer:
-    payload, session = to_call_payload(values), NativeResponsesSession(session_settings())
+    payload = to_call_payload(values)
+    session = await asyncio.to_thread(NativeResponsesSession, session_settings())
     try:
         kind, value = await session.aresponses_api_with_mcp(payload.text, payload.blobs)
     except NativeResponsesError as failure:
