@@ -13,9 +13,10 @@ deviations:
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5173-L5178
 - what: >-
     A litellm_settings.default_internal_user_params.available_teams value that is not a list of strings
-    fails GET /team/available with the generic 500 after the database check. LiteLLM casts the value and
-    iterates it, so a string contributes its characters and a mapping its keys as team ids (normally an
-    empty answer), while a number raises an exception its global handler also renders as a 500.
+    fails GET /team/available with the generic 500 as soon as the database check passes, before the
+    caller lookup. LiteLLM casts the value without checking it and reads it after the caller lookup, so
+    a string or mapping is iterated as team ids (normally an empty answer), a number raises an exception
+    its global handler also renders as a 500, and a missing caller row still answers 404 first.
   why: >-
     docs/compatibility.md makes a value of the wrong type an error that names the field instead of
     Python's duck typing. The loader keeps accepting the record because team_limits reads it only when
