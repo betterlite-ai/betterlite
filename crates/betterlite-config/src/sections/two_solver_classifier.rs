@@ -188,37 +188,42 @@ impl RawLlmV2 {
     where
         L: EnvironmentLookup,
     {
-        Ok(Texts {
-            efficient_tier: text(self.efficient_tier.as_deref(), root, "efficient_tier", env)?
-                .unwrap_or_else(|| DEFAULT_EFFICIENT_TIER.to_owned()),
-            capable_tier: text(self.capable_tier.as_deref(), root, "capable_tier", env)?
-                .unwrap_or_else(|| DEFAULT_CAPABLE_TIER.to_owned()),
-            efficient_profile: text(
-                self.efficient_profile.as_deref(),
-                root,
-                "efficient_profile",
-                env,
-            )?,
-            capable_profile: text(
-                self.capable_profile.as_deref(),
-                root,
-                "capable_profile",
-                env,
-            )?,
-            harness: text(self.harness.as_deref(), root, "harness", env)?,
-            efficient_profile_preset: text(
-                self.efficient_profile_preset.as_deref(),
-                root,
+        let raw = [
+            ("efficient_tier", self.efficient_tier.as_deref()),
+            ("capable_tier", self.capable_tier.as_deref()),
+            ("efficient_profile", self.efficient_profile.as_deref()),
+            ("capable_profile", self.capable_profile.as_deref()),
+            ("harness", self.harness.as_deref()),
+            (
                 "efficient_profile_preset",
-                env,
-            )?,
-            capable_profile_preset: text(
-                self.capable_profile_preset.as_deref(),
-                root,
+                self.efficient_profile_preset.as_deref(),
+            ),
+            (
                 "capable_profile_preset",
-                env,
-            )?,
-            harness_preset: text(self.harness_preset.as_deref(), root, "harness_preset", env)?,
+                self.capable_profile_preset.as_deref(),
+            ),
+            ("harness_preset", self.harness_preset.as_deref()),
+        ];
+        let mut resolved = Vec::with_capacity(raw.len());
+        for (key, value) in raw {
+            resolved.push(text(value, root, key, env)?);
+        }
+        let mut fields = resolved.into_iter();
+        Ok(Texts {
+            efficient_tier: fields
+                .next()
+                .flatten()
+                .unwrap_or_else(|| DEFAULT_EFFICIENT_TIER.to_owned()),
+            capable_tier: fields
+                .next()
+                .flatten()
+                .unwrap_or_else(|| DEFAULT_CAPABLE_TIER.to_owned()),
+            efficient_profile: fields.next().flatten(),
+            capable_profile: fields.next().flatten(),
+            harness: fields.next().flatten(),
+            efficient_profile_preset: fields.next().flatten(),
+            capable_profile_preset: fields.next().flatten(),
+            harness_preset: fields.next().flatten(),
         })
     }
 }
@@ -228,19 +233,20 @@ impl RawCalibration {
     where
         L: EnvironmentLookup,
     {
-        let version_path = format!("{prefix}.calibration.version");
-        let prompt_path = format!("{prefix}.calibration.prompt_version");
-        let efficient_path = format!("{prefix}.calibration.efficient");
-        let capable_path = format!("{prefix}.calibration.capable");
-        let version = resolve_string(self.version, &version_path, lookup)?;
-        let prompt_version = resolve_string(self.prompt_version, &prompt_path, lookup)?;
-        let efficient = probability_calibration(self.efficient, &efficient_path, lookup)?;
-        let capable = probability_calibration(self.capable, &capable_path, lookup)?;
+        let root = format!("{prefix}.calibration");
         Ok(Calibration {
-            version,
-            prompt_version,
-            efficient,
-            capable,
+            version: resolve_string(self.version, &format!("{root}.version"), lookup)?,
+            prompt_version: resolve_string(
+                self.prompt_version,
+                &format!("{root}.prompt_version"),
+                lookup,
+            )?,
+            efficient: probability_calibration(
+                self.efficient,
+                &format!("{root}.efficient"),
+                lookup,
+            )?,
+            capable: probability_calibration(self.capable, &format!("{root}.capable"), lookup)?,
         })
     }
 }
