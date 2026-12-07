@@ -13,7 +13,7 @@ use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::membership_load::cache::MembershipCache;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::team_state::AvailableTeams;
+use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -176,7 +176,7 @@ async fn available_teams_answers_bad_request_without_a_database() {
         &state,
         AvailableTeams::Configured(vec!["team-a".to_owned()]),
     );
-    let error = handlers::available_teams(State(state_routes), None)
+    let error = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
@@ -190,12 +190,9 @@ async fn available_teams_with_a_malformed_setting_answers_internal_error() {
     ));
     let state_routes = team_state_routes(
         &state,
-        AvailableTeams::Invalid(
-            "litellm_settings.default_internal_user_params.available_teams: the value must be a list of strings"
-                .to_owned(),
-        ),
+        AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
     );
-    let response = handlers::available_teams(State(state_routes), None)
+    let response = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err()
         .into_response();

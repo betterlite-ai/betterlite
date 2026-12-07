@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -19,7 +20,7 @@ use serde::Serialize;
 
 use crate::team_fields::validation::TeamMetadataSchemaRegistry;
 use crate::team_request_contracts::metadata::TeamMetadataFieldSchema;
-use crate::team_state::available::{AvailableTeamsRequest, TeamsSetting, list_available_teams};
+use crate::team_state::available::{AvailableTeamsRequest, list_available_teams};
 use crate::team_state::block::set_block;
 use crate::team_state::caller::Caller;
 use crate::team_state::error::{
@@ -30,9 +31,6 @@ use crate::team_state::member_me::{MemberMeRequest, member_me};
 use crate::team_state::metadata::metadata_schema;
 use crate::team_state::ports::{AvailableReads, BlockStore, MemberMeReads, ReadError};
 use crate::team_state::response::TeamBlockResponse;
-
-// the message betterlite-config keeps for a value that is not a list of strings
-const AVAILABLE_TEAMS_ERROR: &str = "invalid YAML: litellm_settings.default_internal_user_params.available_teams: the value must be a list of strings";
 
 // Which read the fake fails, if any; one field keeps clippy's struct_excessive_bools off the fake
 #[derive(Clone, Copy, Debug, Default)]
@@ -697,11 +695,11 @@ fn metadata_declared_fields() {
 #[tokio::test]
 async fn available_no_db_400() {
     let fake = Fake::default();
-    let configured = ["team-a".to_owned()];
+    let available_teams = AvailableTeams::Configured(vec!["team-a".to_owned()]);
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Configured(&configured),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -715,10 +713,11 @@ async fn available_no_db_400() {
 #[tokio::test]
 async fn available_invalid_setting_still_checks_the_database() {
     let fake = Fake::default();
+    let available_teams = AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Invalid(AVAILABLE_TEAMS_ERROR),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -732,10 +731,11 @@ async fn available_invalid_setting_still_checks_the_database() {
 #[tokio::test]
 async fn available_invalid_setting_answers_internal_error() {
     let fake = Fake::database();
+    let available_teams = AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings);
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Invalid(AVAILABLE_TEAMS_ERROR),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -752,10 +752,11 @@ async fn available_invalid_setting_answers_internal_error() {
 #[tokio::test]
 async fn available_unset_no_user_query() {
     let fake = Fake::database();
+    let available_teams = AvailableTeams::Absent;
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Absent,
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -768,11 +769,11 @@ async fn available_unset_no_user_query() {
 #[tokio::test]
 async fn available_empty_missing_user_404() {
     let fake = Fake::database();
-    let configured: [String; 0] = [];
+    let available_teams = AvailableTeams::Configured(Vec::new());
     let error = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Configured(&configured),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -790,15 +791,15 @@ async fn available_excludes_memberships() {
         row(&team_json("team-a", None, "[]")),
         row(&team_json("team-c", None, "[]")),
     ];
-    let configured = [
+    let available_teams = AvailableTeams::Configured(vec![
         "team-a".to_owned(),
         "team-b".to_owned(),
         "team-c".to_owned(),
-    ];
+    ]);
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Configured(&configured),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )
@@ -825,11 +826,12 @@ async fn available_missing_rows() {
     let mut fake = Fake::database();
     fake.user_row = Some(user_row(r#"{"user_id":"alice","teams":[]}"#));
     fake.teams = vec![row(&team_json("team-a", None, "[]"))];
-    let configured = ["team-a".to_owned(), "team-gone".to_owned()];
+    let available_teams =
+        AvailableTeams::Configured(vec!["team-a".to_owned(), "team-gone".to_owned()]);
     let teams = list_available_teams(
         &fake,
         AvailableTeamsRequest {
-            available_teams: TeamsSetting::Configured(&configured),
+            available_teams: &available_teams,
             caller_user_id: Some("alice"),
         },
     )

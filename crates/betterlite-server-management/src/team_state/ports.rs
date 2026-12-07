@@ -3,6 +3,7 @@ use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::team_state::AvailableTeamsDefect;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -38,8 +39,8 @@ pub enum ReadError {
     Access(#[source] TeamAccessError),
     #[error("the read has no data source in this server")]
     Unavailable,
-    #[error("the configured available_teams setting is invalid: {0}")]
-    Config(String),
+    #[error("the configured available_teams setting is invalid")]
+    Config(#[source] AvailableTeamsDefect),
 }
 
 impl From<ReadError> for TeamStateError {

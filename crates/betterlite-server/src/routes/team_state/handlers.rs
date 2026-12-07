@@ -6,11 +6,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
-use betterlite_config::sections::team_state::AvailableTeams;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_server_management::team_request_contracts::membership::TeamMemberInfoResponse;
 use betterlite_server_management::team_state::available::{
-    AvailableTeamsRequest, TeamsSetting, list_available_teams,
+    AvailableTeamsRequest, list_available_teams,
 };
 use betterlite_server_management::team_state::block::set_block as write_block;
 use betterlite_server_management::team_state::caller::Caller;
@@ -27,32 +24,45 @@ use crate::search_tool_routes::body::{BodyError, decode_body};
 
 use super::{TeamStateRoutes, manage};
 
-// GET /team/{team_id}/members/me: the wrapper runs after the path is read and the body is empty
-pub(crate) async fn member_me(
+// GET /team/{team_id}/members/me and GET /team/available: the path capture picks the read, and only members/me runs through the wrapper
+pub(crate) async fn team_state_get(
     State(routes): State<TeamStateRoutes>,
-    Path(team_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<Json<TeamMemberInfoResponse>, TeamStateError> {
-    let identity = caller_identity(caller.as_ref())?;
-    let live = Arc::clone(&routes.live);
-    let response = Box::pin(manage(
-        caller,
-        "team_member_me",
-        None,
-        move |_auth| async move {
-            read_own_membership(
-                live.as_ref(),
-                MemberMeRequest {
-                    team_id: &team_id,
-                    caller_user_id: identity.user_id.as_deref(),
-                    caller_user_email: identity.user_email.as_deref(),
+    path: Option<Path<String>>,
+) -> Result<Response, TeamStateError> {
+    match path {
+        Some(Path(team_id)) => {
+            let identity = caller_identity(caller.as_ref())?;
+            let live = Arc::clone(&routes.live);
+            let response = Box::pin(manage(
+                caller,
+                "team_member_me",
+                None,
+                move |_auth| async move {
+                    read_own_membership(
+                        live.as_ref(),
+                        MemberMeRequest {
+                            team_id: &team_id,
+                            caller_user_id: identity.user_id.as_deref(),
+                            caller_user_email: identity.user_email.as_deref(),
+                        },
+                    )
+                    .await
                 },
-            )
-            .await
-        },
-    ))
-    .await?;
-    Ok(Json(response))
+            ))
+            .await?;
+            Ok(Json(response).into_response())
+        }
+        None => {
+            let user_id = caller_identity(caller.as_ref())?.user_id;
+            let request = AvailableTeamsRequest {
+                available_teams: &routes.available_teams,
+                caller_user_id: user_id.as_deref(),
+            };
+            let teams = list_available_teams(routes.live.as_ref(), request).await?;
+            Ok(Json(teams).into_response())
+        }
+    }
 }
 
 // POST /team/block and /team/unblock: the path picks the value LiteLLM writes
@@ -83,25 +93,6 @@ pub(crate) async fn set_block(
         ))
         .await?;
     Ok(Json(response))
-}
-
-// GET /team/available: the configured list filtered by the caller's teams, with no wrapper
-pub(crate) async fn available_teams(
-    State(routes): State<TeamStateRoutes>,
-    caller: Option<Extension<AuthContext>>,
-) -> Result<Json<Vec<LiteLLMTeamTable>>, TeamStateError> {
-    let user_id = caller_identity(caller.as_ref())?.user_id;
-    let configured = match &routes.available_teams {
-        AvailableTeams::Absent => TeamsSetting::Absent,
-        AvailableTeams::Configured(teams) => TeamsSetting::Configured(teams),
-        AvailableTeams::Invalid(message) => TeamsSetting::Invalid(message),
-    };
-    let request = AvailableTeamsRequest {
-        available_teams: configured,
-        caller_user_id: user_id.as_deref(),
-    };
-    let teams = list_available_teams(routes.live.as_ref(), request).await?;
-    Ok(Json(teams))
 }
 
 // The UserAPIKeyAuth projection these handlers read: the caller's user_id and user_email

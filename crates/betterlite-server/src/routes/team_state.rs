@@ -66,7 +66,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         available_teams: state.config.sections.team_state.available_teams.clone(),
     };
     Router::new()
-        .route("/team/{team_id}/members/me", get(handlers::member_me))
+        .route("/team/{team_id}/members/me", get(handlers::team_state_get))
         .route("/team/block", post(handlers::set_block))
         .route("/team/unblock", post(handlers::set_block))
         .route(
@@ -75,7 +75,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 Json(read_metadata_schema(&state_routes.metadata))
             }),
         )
-        .route("/team/available", get(handlers::available_teams))
+        .route("/team/available", get(handlers::team_state_get))
         .with_state(routes)
 }
 

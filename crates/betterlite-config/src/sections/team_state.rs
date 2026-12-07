@@ -2,11 +2,12 @@
 mod tests;
 
 use serde::Deserialize;
+use thiserror::Error;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::auth_user_lookup;
-use crate::sections::team_limits;
+use crate::sections::team_limits::{self, AVAILABLE_TEAMS_PATH};
 
 // reuse auth_user_lookup's view for list_available_teams; transparent keeps serde_ignored reporting unknown keys
 #[derive(Debug, Default, Deserialize)]
@@ -15,13 +16,20 @@ pub struct Raw {
     users: auth_user_lookup::Raw,
 }
 
-// the setting as list_available_teams reads it: absent, a list, or a value that is not a list of strings
+// The malformed setting as list_available_teams reports it: team_limits names the field, and the route keeps the typed cause
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AvailableTeamsDefect {
+    #[error("{} must be a list of strings", AVAILABLE_TEAMS_PATH)]
+    NotAListOfStrings,
+}
+
+// the setting as list_available_teams reads it: absent, a list, or the typed cause it could not read
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AvailableTeams {
     #[default]
     Absent,
     Configured(Vec<String>),
-    Invalid(String),
+    Invalid(AvailableTeamsDefect),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,8 +49,8 @@ impl Section for Raw {
             match team_limits::available_teams(users.default_internal_user_params.as_ref()) {
                 Ok(Some(teams)) => AvailableTeams::Configured(teams),
                 Ok(None) => AvailableTeams::Absent,
-                // team_limits reads the record when it is used, so the loader keeps the read error for the route
-                Err(error) => AvailableTeams::Invalid(error.to_string()),
+                // team_limits reads the record when it is used, so the loader keeps the typed cause for the route
+                Err(_) => AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
             };
         Ok(Settings { available_teams })
     }

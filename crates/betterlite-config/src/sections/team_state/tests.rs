@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::team_limits::AVAILABLE_TEAMS_PATH;
-use crate::sections::team_state::{AvailableTeams, Settings};
+use crate::sections::team_state::{AvailableTeams, AvailableTeamsDefect, Settings};
 
 fn load_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
     let config = ConfigLoader { lookup }.load(source).unwrap();
@@ -83,18 +83,19 @@ fn empty_available_teams() {
         "litellm_settings:\n  default_internal_user_params:\n    available_teams: everywhere\n",
         BTreeMap::new(),
     );
-    let AvailableTeams::Invalid(message) = text.available_teams else {
-        panic!("a non-list available_teams carries the read error");
+    let AvailableTeams::Invalid(defect) = text.available_teams else {
+        panic!("a non-list available_teams carries the typed cause");
     };
-    assert!(message.contains(AVAILABLE_TEAMS_PATH));
+    assert_eq!(defect, AvailableTeamsDefect::NotAListOfStrings);
+    assert!(defect.to_string().contains(AVAILABLE_TEAMS_PATH));
     let entry = load_with(
         "litellm_settings:\n  default_internal_user_params:\n    available_teams:\n      - team-alpha\n      - 7\n",
         BTreeMap::new(),
     );
-    let AvailableTeams::Invalid(entry_message) = entry.available_teams else {
-        panic!("a non-string entry carries the read error");
+    let AvailableTeams::Invalid(entry_defect) = entry.available_teams else {
+        panic!("a non-string entry carries the typed cause");
     };
-    assert!(entry_message.contains(AVAILABLE_TEAMS_PATH));
+    assert_eq!(entry_defect, AvailableTeamsDefect::NotAListOfStrings);
 }
 
 // this section's view must stay visible to the loader's unknown-key rule; a flattened view hid every ignored key

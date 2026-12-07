@@ -1,18 +1,12 @@
 use axum::http::StatusCode;
+use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::team_state::error::{self, TeamStateError};
 use crate::team_state::ports::{AvailableReads, ReadError};
 
-// The configured setting after betterlite-config resolved it: absent, a list, or a value that is not a list
-pub enum TeamsSetting<'request> {
-    Absent,
-    Configured(&'request [String]),
-    Invalid(&'request str),
-}
-
 pub struct AvailableTeamsRequest<'request> {
-    pub available_teams: TeamsSetting<'request>,
+    pub available_teams: &'request AvailableTeams,
     pub caller_user_id: Option<&'request str>,
 }
 
@@ -31,10 +25,10 @@ where
         ));
     }
     let configured = match request.available_teams {
-        TeamsSetting::Absent => return Ok(Vec::new()),
-        TeamsSetting::Configured(teams) => teams,
-        TeamsSetting::Invalid(message) => {
-            return Err(TeamStateError::from(ReadError::Config(message.to_owned())));
+        AvailableTeams::Absent => return Ok(Vec::new()),
+        AvailableTeams::Configured(teams) => teams,
+        AvailableTeams::Invalid(defect) => {
+            return Err(TeamStateError::from(ReadError::Config(defect.clone())));
         }
     };
     let Some(user) = reads.user(request.caller_user_id).await? else {
