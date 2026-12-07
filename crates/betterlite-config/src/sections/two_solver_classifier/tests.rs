@@ -161,6 +161,13 @@ fn an_empty_environment_value_counts_as_unset() {
 }
 
 #[test]
+fn a_literal_whitespace_profile_stays_as_written() {
+    let config =
+        configure("          efficient_profile: \"   \"\n          max_quality_gap: 0.1\n");
+    assert_eq!(config.efficient_profile.as_deref(), Some("   "));
+}
+
+#[test]
 fn a_missing_environment_reference_names_the_variable_and_path() {
     let error = load(&[], "          max_quality_gap: os.environ/GAP\n").unwrap_err();
     let ConfigError::MissingEnvironment { variable, path } = error else {
