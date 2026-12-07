@@ -143,6 +143,10 @@ fn shadow_eval_route_admission(#[case] path: &str, #[case] method: &str, #[case]
 #[case::end_user_block("/end_user/block")]
 #[case::customer_unblock("/customer/unblock")]
 #[case::end_user_unblock("/end_user/unblock")]
+#[case::customer_update("/customer/update")]
+#[case::end_user_update("/end_user/update")]
+#[case::customer_delete("/customer/delete")]
+#[case::end_user_delete("/end_user/delete")]
 fn customer_write_routes_are_admitted(#[case] path: &str) {
     admit(path, "POST").unwrap();
 }
@@ -152,6 +156,26 @@ async fn customer_new_passes_the_route_match_stage() {
     let calls = Arc::new(AtomicUsize::new(0));
     let response = production_router(Arc::clone(&calls))
         .oneshot(request_to("/customer/new"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::customer_update("/customer/update")]
+#[case::end_user_update("/end_user/update")]
+#[case::customer_delete("/customer/delete")]
+#[case::end_user_delete("/end_user/delete")]
+#[tokio::test]
+async fn customer_update_and_delete_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request)
         .await
         .unwrap();
     assert_ne!(response.status(), StatusCode::NOT_FOUND);

@@ -1,0 +1,46 @@
+name: customer-update-permission-null
+config: |
+  general_settings:
+    master_key: oracle-master-update-permission-null
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-permission-null
+      body:
+        user_id: permission-null-customer
+        object_permission:
+          mcp_servers: [server-1]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /object_permission_id
+          why: both sides mint a fresh uuid for the created permission row
+        - pointer: /object_permission/object_permission_id
+          why: both sides mint a fresh uuid for the created permission row
+  # A null object_permission is filtered out, so the existing permission link survives.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-permission-null
+      body:
+        user_id: permission-null-customer
+        object_permission: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /object_permission_id
+          why: both sides minted a fresh uuid for the permission row at creation time
+        - pointer: /object_permission/object_permission_id
+          why: both sides minted a fresh uuid for the permission row at creation time

@@ -18,7 +18,6 @@ use crate::auth::auth_resource_grants::denial_response;
 
 use super::state::CustomerRouteState;
 
-pub(crate) const INVALID_BODY: &str = "JSON decode error";
 const BAD_REQUEST: &str = "bad_request";
 const USER_ID: &str = "user_id";
 const EXCEPTION: &str = "Exception";
@@ -35,19 +34,6 @@ struct DetailBody {
     detail: ErrorDetail,
 }
 
-#[derive(Serialize)]
-pub(crate) struct ValidationIssue {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    loc: Vec<&'static str>,
-    msg: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
 pub(crate) fn detail_error(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -55,20 +41,6 @@ pub(crate) fn detail_error(status: StatusCode, message: &str) -> Response {
             detail: ErrorDetail {
                 error: message.to_owned(),
             },
-        }),
-    )
-        .into_response()
-}
-
-pub(crate) fn validation_error(kind: &'static str, message: String) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
-            detail: vec![ValidationIssue {
-                kind,
-                loc: vec!["body"],
-                msg: message,
-            }],
         }),
     )
         .into_response()

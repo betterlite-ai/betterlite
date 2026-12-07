@@ -6,14 +6,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_management::customer_create::budget::BudgetContext;
 use betterlite_server_management::customer_create::rows::BlockUsersResponse;
 use betterlite_server_management::customer_create::service::{
     CreateContext, RouterModels, block_customers, create_customer, unblock_error_message,
 };
-use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::proxy_request_contracts::customer::NewCustomerRequest;
 use chrono::Utc;
 use serde::Deserialize;
@@ -21,8 +19,9 @@ use serde::Deserialize;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::organization_create::caller::OrgCaller;
+use crate::routes::customer_validation::{contract_message, decode_json, validation_error};
 
-use super::error::{INVALID_BODY, create_error, detail_error, validation_error};
+use super::error::{create_error, detail_error};
 use super::state::CustomerRouteState;
 
 pub(crate) const CUSTOMER_NEW_PATH: &str = "/customer/new";
@@ -153,18 +152,5 @@ fn decode_block(body: &[u8]) -> Result<BlockUsersRequest, Box<Response>> {
             "value_error",
             format!("Value error, {error}"),
         ))),
-    }
-}
-
-// FastAPI answers a body that is not JSON with the json_invalid issue before any model sees it.
-fn decode_json(body: &[u8]) -> Result<JsonValue, Box<Response>> {
-    serde_json::from_slice(body)
-        .map_err(|_error| Box::new(validation_error("json_invalid", INVALID_BODY.to_owned())))
-}
-
-fn contract_message(error: ContractError) -> String {
-    match error {
-        ContractError::Validation { message } => message,
-        ContractError::Decode { source } => source.to_string(),
     }
 }
