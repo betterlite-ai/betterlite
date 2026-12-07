@@ -28,6 +28,9 @@ description: >-
   The helper cases compare the deployments a Router keeps. The b10259 operation takes a model_list and answers four things: the kept deployments in list order as [model_name, model_info.id], model_names sorted, the model_name of every input queued as provider unresolved, and for every input model_info.id the entry litellm.model_cost holds under it with null fields dropped. The Python side builds `litellm.Router(model_list=..., ignore_invalid_deployments=True)` and reads get_model_list(), model_names, _provider_unresolved_deployments (each partial's _model_name keyword) and litellm.model_cost; the Rust side builds a ProxyRouter from the same entries and reads its catalog and registry. The Rust side is tools/oracle/src/helpers/server/b10259.rs in the betterlite-oracle-server group, which replaces the plan's not_built stub; add betterlite-router-ports to tools/oracle/src/helpers/server/Cargo.toml for it (betterlite-server already depends on it, so nothing new builds, and cargo shear refuses the line until the helper uses it). The Python side is tools/oracle/helpers/b10259.py.
 scope:
   paths:
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/*.py"
+    - "tools/oracle/helpers/b5360/__init__.py"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/build.rs
     - crates/betterlite-router-ports/src/proxy_router/router.rs
