@@ -1,0 +1,24 @@
+name: customer-create-new-no-router
+config: |
+  general_settings:
+    master_key: oracle-master-no-router
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-no-router
+  body:
+    user_id: no-router-customer
+    default_model: some-model
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the diagnostic names the configured model set, which each runtime spells differently
