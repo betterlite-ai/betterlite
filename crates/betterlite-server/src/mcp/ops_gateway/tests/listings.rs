@@ -3,6 +3,7 @@ use betterlite_mcp::faults::list_outcomes::{
     AggregateToolListing, ListFaultCategory, ServerListFault, ServerListOk, ServerOutcome,
 };
 use betterlite_prompts::arguments::json::Object;
+use rstest::rstest;
 
 use super::fake::{self, Call, Fake, Script};
 use crate::mcp::ops_gateway::error::GatewayError;
@@ -31,7 +32,7 @@ async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
                 ),
             ],
         }),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -85,7 +86,7 @@ async fn list_tools_turns_an_http_error_detail_into_an_invalid_request() {
             status: 403,
             detail,
         }),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -107,7 +108,7 @@ async fn list_tools_answers_an_empty_listing_for_a_non_http_failure() {
             error_type: "MCPError".to_owned(),
             message: "upstream down".to_owned(),
         }),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -177,42 +178,32 @@ async fn list_tools_with_tool_search_enabled_lists_the_virtual_definitions() {
     assert!(fake.calls().is_empty());
 }
 
+#[rstest]
+#[case::flag_false(r#"{"token":"key","object_permission":{"object_permission_id":"perm","mcp_tool_search_enabled":false}}"#)]
+#[case::flag_absent(r#"{"token":"key","object_permission":{"object_permission_id":"perm"}}"#)]
 #[tokio::test]
-async fn list_tools_needs_the_tool_search_flag_true_on_the_key() {
-    let fake = Fake::new(Script::default());
-    let operations = fake::operations(&fake);
-    for fields in [
-        r#"{"token":"key","object_permission":{"object_permission_id":"perm","mcp_tool_search_enabled":false}}"#,
-        r#"{"token":"key","object_permission":{"object_permission_id":"perm"}}"#,
-    ] {
-        let mut context = fake::context();
-        context.user_api_key_auth = Some(fake::auth(fields));
-        context.mcp_servers = Some(vec!["srv".to_owned()]);
-        context.client_ip = Some("10.0.0.7".to_owned());
-        let result = operations
-            .execute(GatewayOperation::ListTools, &context)
-            .await
-            .unwrap();
-        let GatewayResult::ListTools(listing) = result else {
-            panic!("expected a tool listing")
-        };
-        assert!(listing.tools.is_empty());
-    }
+async fn list_tools_needs_the_tool_search_flag_true_on_the_key(#[case] fields: &str) {
+    let fake = Fake::new(fake::script());
+    let operations = fake.operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(fields));
+    context.mcp_servers = Some(vec!["srv".to_owned()]);
+    context.client_ip = Some("10.0.0.7".to_owned());
+    let result = operations
+        .execute(GatewayOperation::ListTools, &context)
+        .await
+        .unwrap();
+    let GatewayResult::ListTools(listing) = result else {
+        panic!("expected a tool listing")
+    };
+    assert!(listing.tools.is_empty());
     assert_eq!(
         fake.calls(),
-        vec![
-            Call::ListTools {
-                log_to_spendlogs: true,
-                names: Some(vec!["srv".to_owned()]),
-                client_ip: Some("10.0.0.7".to_owned()),
-                proxy_mode: false,
-            },
-            Call::ListTools {
-                log_to_spendlogs: true,
-                names: Some(vec!["srv".to_owned()]),
-                client_ip: Some("10.0.0.7".to_owned()),
-                proxy_mode: false,
-            },
-        ]
+        vec![Call::ListTools {
+            log_to_spendlogs: true,
+            names: Some(vec!["srv".to_owned()]),
+            client_ip: Some("10.0.0.7".to_owned()),
+            proxy_mode: false,
+        }]
     );
 }

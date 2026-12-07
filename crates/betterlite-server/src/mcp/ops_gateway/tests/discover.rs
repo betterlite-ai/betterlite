@@ -1,6 +1,7 @@
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::ResultKind;
+use rstest::rstest;
 
 use super::fake::{self, Call, Fake, Script};
 use crate::mcp::ops_gateway::dispatch::GatewayOperations;
@@ -14,7 +15,7 @@ fn one_tool_script() -> Script {
             tools: vec![fake::tool("srv-echo", "Echo tool")],
             outcomes: Vec::new(),
         }),
-        ..Script::default()
+        ..fake::script()
     }
 }
 
@@ -27,7 +28,7 @@ async fn discover_reports_the_capabilities_of_the_non_empty_listings() {
         }),
         prompts: vec![fake::prompt("greet")],
         templates: vec![fake::template("file:///{name}")],
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -78,7 +79,7 @@ async fn discover_reports_the_capabilities_of_the_non_empty_listings() {
 async fn discover_reports_resources_from_a_resource_listing() {
     let script = Script {
         resources: vec![fake::resource("file:///one")],
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -154,20 +155,22 @@ async fn discover_takes_an_absent_revision_from_the_latest_handshake_version() {
     assert!(discovery.capabilities.tools.is_some());
 }
 
+#[rstest]
+#[case::empty("")]
+#[case::future("2026-07-28")]
+#[case::unknown("bogus")]
 #[tokio::test]
-async fn discover_uses_an_explicit_revision_as_given() {
-    for protocol_version in ["", "2026-07-28", "bogus"] {
-        let fake = Fake::new(one_tool_script());
-        let operations = fake::operations(&fake);
-        let mut context = fake::context();
-        context.protocol_version = Some(protocol_version.to_owned());
-        let result = operations
-            .execute(GatewayOperation::Discover, &context)
-            .await
-            .unwrap();
-        let GatewayResult::Discover(discovery) = result else {
-            panic!("expected a discovery result")
-        };
-        assert!(discovery.capabilities.tools.is_none(), "{protocol_version}");
-    }
+async fn discover_uses_an_explicit_revision_as_given(#[case] protocol_version: &str) {
+    let fake = Fake::new(one_tool_script());
+    let operations = fake.operations(&fake);
+    let mut context = fake::context();
+    context.protocol_version = Some(protocol_version.to_owned());
+    let result = operations
+        .execute(GatewayOperation::Discover, &context)
+        .await
+        .unwrap();
+    let GatewayResult::Discover(discovery) = result else {
+        panic!("expected a discovery result")
+    };
+    assert!(discovery.capabilities.tools.is_none(), "{protocol_version}");
 }

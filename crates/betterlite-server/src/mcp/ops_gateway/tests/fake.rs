@@ -147,6 +147,13 @@ pub(super) struct Fake {
     calls: Arc<Mutex<Vec<Call>>>,
 }
 
+// Which backend tool entry a call reached, so both share one scripted path
+#[derive(Clone, Copy)]
+enum Tool<'call> {
+    Call(&'call ToolCall<'call>),
+    Execute(&'call ExecuteCall<'call>),
+}
+
 impl Fake {
     pub(super) fn new(script: Script) -> Self {
         Self {
@@ -167,6 +174,62 @@ impl Fake {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
+    }
+
+    fn record_get_prompt(&self, call: &DetailCall<'_>, params: GetPromptRequestParams) {
+        self.record(Call::GetPrompt {
+            server: call.server.fields.name.clone(),
+            prompt: params.name,
+            arguments: params
+                .arguments
+                .map(|values| values.into_keys().collect::<Vec<_>>()),
+            header_auth: call.headers.auth.is_some(),
+        });
+    }
+
+    fn record_read_resource(&self, call: &DetailCall<'_>, url: Url) {
+        self.record(Call::ReadResource {
+            server: call.server.fields.name.clone(),
+            url: url.to_string(),
+            header_auth: call.headers.auth.is_some(),
+        });
+    }
+
+    async fn scripted(
+        &self,
+        tool: Tool<'_>,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<ToolCallResult, GatewayError> {
+        let (outcome, value, total) = match tool {
+            Tool::Call(call) => {
+                self.record(Call::CallTool {
+                    name: call.name.to_owned(),
+                    arguments: call.arguments.cloned(),
+                    servers: server_names(call.allowed_servers),
+                    request_data: call.request_data.clone(),
+                    wire_compat: call.wire_compat,
+                    progress: progress.is_some(),
+                });
+                (self.script.call_tool.clone(), 0.5, Some(1.0))
+            }
+            Tool::Execute(call) => {
+                self.record(Call::ExecuteTool {
+                    name: call.name.to_owned(),
+                    servers: server_names(call.allowed_servers),
+                    requested_server_id: call.requested_server_id.map(str::to_owned),
+                    guardrail: call.guardrail_context.is_some(),
+                    request_data: call.request_data.clone(),
+                    wire_compat: call.wire_compat,
+                    start_time: call.start_time,
+                    progress: progress.is_some(),
+                });
+                (self.script.execute_tool.clone(), 0.25, None)
+            }
+        };
+        if let Some(sink) = progress {
+            sink.report(value, total).await;
+        }
+        outcome
     }
 }
 
@@ -200,15 +263,18 @@ impl GatewayBackend for Fake {
         match kind {
             DiscoveryKind::Prompts => DiscoveryItems {
                 prompts: self.script.prompts.clone(),
-                ..DiscoveryItems::default()
+                resources: Vec::new(),
+                templates: Vec::new(),
             },
             DiscoveryKind::Resources => DiscoveryItems {
+                prompts: Vec::new(),
                 resources: self.script.resources.clone(),
-                ..DiscoveryItems::default()
+                templates: Vec::new(),
             },
             DiscoveryKind::Templates => DiscoveryItems {
+                prompts: Vec::new(),
+                resources: Vec::new(),
                 templates: self.script.templates.clone(),
-                ..DiscoveryItems::default()
             },
         }
     }
@@ -240,14 +306,7 @@ impl GatewayBackend for Fake {
         call: DetailCall<'_>,
         params: GetPromptRequestParams,
     ) -> Result<GetPromptResult, GatewayError> {
-        self.record(Call::GetPrompt {
-            server: call.server.fields.name.clone(),
-            prompt: params.name,
-            arguments: params
-                .arguments
-                .map(|values| values.into_keys().collect::<Vec<_>>()),
-            header_auth: call.headers.auth.is_some(),
-        });
+        self.record_get_prompt(&call, params);
         self.script.get_prompt.clone()
     }
 
@@ -256,11 +315,7 @@ impl GatewayBackend for Fake {
         call: DetailCall<'_>,
         url: Url,
     ) -> Result<ReadResourceResult, GatewayError> {
-        self.record(Call::ReadResource {
-            server: call.server.fields.name.clone(),
-            url: url.to_string(),
-            header_auth: call.headers.auth.is_some(),
-        });
+        self.record_read_resource(&call, url);
         self.script.read_resource.clone()
     }
 
@@ -269,18 +324,7 @@ impl GatewayBackend for Fake {
         call: ToolCall<'_>,
         progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, GatewayError> {
-        self.record(Call::CallTool {
-            name: call.name.to_owned(),
-            arguments: call.arguments.cloned(),
-            servers: server_names(call.allowed_servers),
-            request_data: call.request_data.clone(),
-            wire_compat: call.wire_compat,
-            progress: progress.is_some(),
-        });
-        if let Some(sink) = progress {
-            sink.report(0.5, Some(1.0)).await;
-        }
-        self.script.call_tool.clone()
+        self.scripted(Tool::Call(&call), progress).await
     }
 
     async fn execute_tool(
@@ -288,20 +332,7 @@ impl GatewayBackend for Fake {
         call: ExecuteCall<'_>,
         progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, GatewayError> {
-        self.record(Call::ExecuteTool {
-            name: call.name.to_owned(),
-            servers: server_names(call.allowed_servers),
-            requested_server_id: call.requested_server_id.map(str::to_owned),
-            guardrail: call.guardrail_context.is_some(),
-            request_data: call.request_data.clone(),
-            wire_compat: call.wire_compat,
-            start_time: call.start_time,
-            progress: progress.is_some(),
-        });
-        if let Some(sink) = progress {
-            sink.report(0.25, None).await;
-        }
-        self.script.execute_tool.clone()
+        self.scripted(Tool::Execute(&call), progress).await
     }
 
     async fn dispatch_virtual(
@@ -337,6 +368,11 @@ fn server_names(servers: &[MCPServer]) -> Vec<String> {
         .iter()
         .map(|server| server.fields.name.clone())
         .collect()
+}
+
+// The named base for a scripted case: every field is named above, so a test adds only what it scripts
+pub(super) fn script() -> Script {
+    Script::default()
 }
 
 pub(super) fn text_tool_result(text: &str) -> ToolCallResult {

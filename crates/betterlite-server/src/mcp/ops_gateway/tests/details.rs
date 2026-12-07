@@ -4,6 +4,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
@@ -13,29 +14,27 @@ use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
 use crate::mcp::ops_gateway::results::GatewayResult;
 
+#[rstest]
+#[case::list_prompts(GatewayOperation::ListPrompts)]
+#[case::list_resources(GatewayOperation::ListResources)]
+#[case::list_resource_templates(GatewayOperation::ListResourceTemplates)]
+#[case::get_prompt(GatewayOperation::GetPrompt(GetPromptRequestParams::default()))]
+#[case::read_resource(GatewayOperation::ReadResource(Url::parse("https://example.test/resource").unwrap()))]
 #[tokio::test]
-async fn prompt_and_resource_operations_reject_proxy_mode_with_method_not_found() {
+async fn prompt_and_resource_operations_reject_proxy_mode_with_method_not_found(
+    #[case] operation: GatewayOperation,
+) {
     let fake = Fake::new(Script::default());
-    let operations = fake::operations(&fake);
+    let operations = fake.operations(&fake);
     let mut context = fake::context();
     context.mcp_proxy_mode = true;
-    let url = Url::parse("https://example.test/resource").unwrap();
-    let requests = vec![
-        GatewayOperation::ListPrompts,
-        GatewayOperation::ListResources,
-        GatewayOperation::ListResourceTemplates,
-        GatewayOperation::GetPrompt(GetPromptRequestParams::default()),
-        GatewayOperation::ReadResource(url),
-    ];
-    for operation in requests {
-        let error = operations.execute(operation, &context).await.unwrap_err();
-        let GatewayError::Mcp { code, message } = error else {
-            panic!("expected a proxy rejection")
-        };
-        // literals, so a mutated constant cannot satisfy both sides of the assertion
-        assert_eq!(code, -32601);
-        assert_eq!(message, "Operation unavailable on /mcp/proxy");
-    }
+    let error = operations.execute(operation, &context).await.unwrap_err();
+    let GatewayError::Mcp { code, message } = error else {
+        panic!("expected a proxy rejection")
+    };
+    // literals, so a mutated constant cannot satisfy both sides of the assertion
+    assert_eq!(code, -32601);
+    assert_eq!(message, "Operation unavailable on /mcp/proxy");
     assert!(fake.calls().is_empty());
 }
 
@@ -43,7 +42,7 @@ async fn prompt_and_resource_operations_reject_proxy_mode_with_method_not_found(
 async fn list_prompts_returns_the_discovered_prompts() {
     let script = Script {
         prompts: vec![fake::prompt("greet")],
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -71,7 +70,7 @@ async fn list_prompts_returns_the_discovered_prompts() {
 async fn list_resources_returns_the_discovered_resources() {
     let script = Script {
         resources: vec![fake::resource("file:///one")],
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -91,7 +90,7 @@ async fn list_resources_returns_the_discovered_resources() {
 async fn list_resource_templates_returns_the_discovered_templates() {
     let script = Script {
         templates: vec![fake::template("file:///{name}")],
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -139,32 +138,33 @@ async fn get_prompt_requires_an_allowed_server() {
     );
 }
 
+#[rstest]
+#[case::bare_name("greet")]
+#[case::unknown_prefix("other-greet")]
 #[tokio::test]
-async fn get_prompt_rejects_a_name_whose_prefix_names_no_allowed_server() {
+async fn get_prompt_rejects_a_name_whose_prefix_names_no_allowed_server(#[case] name: &str) {
     let script = Script {
         request_scope: Ok(vec![fake::server("srv")]),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
-    let operations = fake::operations(&fake);
-    for name in ["greet", "other-greet"] {
-        let params = GetPromptRequestParams {
-            name: name.to_owned(),
-            arguments: None,
-        };
-        let error = operations
-            .execute(GatewayOperation::GetPrompt(params), &fake::context())
-            .await
-            .unwrap_err();
-        let GatewayError::Http { status, detail } = error else {
-            panic!("expected an HTTP rejection")
-        };
-        assert_eq!(status, 403);
-        assert_eq!(
-            detail,
-            JsonValue::String("User not allowed to get this prompt.".to_owned())
-        );
-    }
+    let operations = fake.operations(&fake);
+    let params = GetPromptRequestParams {
+        name: name.to_owned(),
+        arguments: None,
+    };
+    let error = operations
+        .execute(GatewayOperation::GetPrompt(params), &fake::context())
+        .await
+        .unwrap_err();
+    let GatewayError::Http { status, detail } = error else {
+        panic!("expected an HTTP rejection")
+    };
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        JsonValue::String("User not allowed to get this prompt.".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn get_prompt_splits_at_the_first_separator_and_reads_the_bare_name() {
         get_prompt: Ok(
             serde_json::from_str(r#"{"description":"the prompt","messages":[]}"#).unwrap(),
         ),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -215,7 +215,7 @@ async fn get_prompt_splits_at_the_first_separator_and_reads_the_bare_name() {
 async fn get_prompt_uses_the_configured_prefix_separator() {
     let script = Script {
         request_scope: Ok(vec![fake::server("srv")]),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = GatewayOperations::new(
@@ -253,7 +253,7 @@ async fn get_prompt_passes_a_backend_failure_on() {
             status: 404,
             detail: JsonValue::String("no such prompt".to_owned()),
         }),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -279,7 +279,7 @@ async fn get_prompt_maps_a_header_preparation_failure_to_an_auth_error() {
     broken.fields.upstream_token_header = Some("bad header".to_owned());
     let script = Script {
         request_scope: Ok(vec![broken]),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -332,7 +332,7 @@ async fn read_resource_requires_an_allowed_server() {
 async fn read_resource_rejects_more_than_one_allowed_server() {
     let script = Script {
         request_scope: Ok(vec![fake::server("one"), fake::server("two")]),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -362,7 +362,7 @@ async fn read_resource_reads_from_the_only_allowed_server() {
             r#"{"contents":[{"uri":"https://example.test/resource","text":"body"}]}"#,
         )
         .unwrap()),
-        ..Script::default()
+        ..fake::script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
