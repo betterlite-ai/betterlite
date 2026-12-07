@@ -1,0 +1,46 @@
+kind: helper
+name: allowed-ips-get-absent-and-configured
+call:
+  b1658:
+    operation: get
+    body: ""
+    general_settings: {}
+    database_row: null
+    config: {}
+    database_connected: true
+    store_model_in_db: true
+    user_id: user-1
+calls:
+  - b1658:
+      operation: get
+      body: ""
+      general_settings:
+        allowed_ips: ["10.0.0.1", "10.0.0.0/8"]
+      database_row: null
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: get
+      body: ""
+      general_settings: {}
+      database_row:
+        allowed_ips: ["10.0.0.2"]
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+  - b1658:
+      operation: get
+      body: ""
+      general_settings:
+        allowed_ips: null
+      database_row:
+        allowed_ips: ["10.0.0.2"]
+      config: {}
+      database_connected: true
+      store_model_in_db: true
+      user_id: user-1
+env: {}
+compare: {ignore: []}
