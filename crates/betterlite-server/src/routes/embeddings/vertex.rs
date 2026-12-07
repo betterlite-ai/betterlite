@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
@@ -21,6 +22,7 @@ struct EmbeddingCalls {
     azure: Arc<Composition>,
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
+    subscription: Option<Arc<SubscriptionRuntime>>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
 }
 
@@ -53,6 +55,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     anthropic: None,
                     regional: self.regional.as_ref(),
                     self_hosted: self.self_hosted.as_ref(),
+                    subscription: self.subscription.as_ref(),
                     azure: &self.azure,
                 },
             )
@@ -96,6 +99,7 @@ pub(super) fn calls(
         azure: Arc::clone(runtimes.azure),
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
+        subscription: runtimes.subscription.cloned(),
         vertex,
     })
 }

@@ -133,6 +133,7 @@ pub(super) fn deployment(
         anthropic: Some(runtime(client)),
         regional: None,
         self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }
