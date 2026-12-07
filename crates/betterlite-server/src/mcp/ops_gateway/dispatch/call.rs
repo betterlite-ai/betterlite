@@ -18,22 +18,28 @@ use crate::mcp::ops_gateway::results::GatewayResult;
 const TOOL_NOT_ALLOWED: &str = "User not allowed to call this tool.";
 
 // _execute_mcp_server_tool_call: every failure below turns into an isError result, never an error
-pub(super) async fn call_tool_operation<Backend: GatewayBackend>(
+pub(super) async fn call_tool_operation<Backend>(
     operations: &GatewayOperations<Backend>,
     params: &CallToolParams,
     context: &OperationContext,
-) -> GatewayResult {
+) -> GatewayResult
+where
+    Backend: GatewayBackend,
+{
     match execute_call(operations, params, context).await {
         Ok(result) => GatewayResult::ToolCall(result),
-        Err(error) => tool_call_failure(&error),
+        Err(error) => GatewayResult::ToolCall(tool_call_failure(&error)),
     }
 }
 
-async fn execute_call<Backend: GatewayBackend>(
+async fn execute_call<Backend>(
     operations: &GatewayOperations<Backend>,
     params: &CallToolParams,
     context: &OperationContext,
-) -> Result<ToolCallResult, GatewayError> {
+) -> Result<ToolCallResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if let Some(reply) = virtual_reply(operations, params, context).await? {
         return Ok(ToolCallResult::Complete(reply));
     }
@@ -59,11 +65,14 @@ async fn execute_call<Backend: GatewayBackend>(
 }
 
 // _dispatch_virtual_mcp_tool before any server is resolved
-async fn virtual_reply<Backend: GatewayBackend>(
+async fn virtual_reply<Backend>(
     operations: &GatewayOperations<Backend>,
     params: &CallToolParams,
     context: &OperationContext,
-) -> Result<Option<CallToolResult>, GatewayError> {
+) -> Result<Option<CallToolResult>, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     let call = VirtualCall {
         name: &params.name,
         arguments: params.arguments.as_ref(),
@@ -77,11 +86,14 @@ async fn virtual_reply<Backend: GatewayBackend>(
 }
 
 // The body call_mcp_tool logs with: the call fields, the trace ids and add_litellm_data_to_request
-async fn call_request_data<Backend: GatewayBackend>(
+async fn call_request_data<Backend>(
     backend: &Backend,
     params: &CallToolParams,
     context: &OperationContext,
-) -> Result<RequestData, GatewayError> {
+) -> Result<RequestData, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     let body = call_body(params, context);
     let Some(auth) = context.user_api_key_auth.as_ref() else {
         return Ok(call_logging_data(body));
@@ -93,10 +105,13 @@ async fn call_request_data<Backend: GatewayBackend>(
 }
 
 // call_mcp_tool's own resolution: the union without the client-IP filter, then the requested names
-async fn resolve_call_servers<Backend: GatewayBackend>(
+async fn resolve_call_servers<Backend>(
     operations: &GatewayOperations<Backend>,
     context: &OperationContext,
-) -> Result<Vec<MCPServer>, GatewayError> {
+) -> Result<Vec<MCPServer>, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     let allowed = operations
         .backend
         .call_scope(ScopedCall::from_context(context))
@@ -121,11 +136,14 @@ async fn resolve_call_servers<Backend: GatewayBackend>(
 }
 
 // The GatewayOperations AuthorizedToolCall arm: _execute_mcp_tool raises, so execute passes the error on
-pub(super) async fn authorized_operation<Backend: GatewayBackend>(
+pub(super) async fn authorized_operation<Backend>(
     operations: &GatewayOperations<Backend>,
     operation: &AuthorizedCall,
     context: &OperationContext,
-) -> Result<ToolCallResult, GatewayError> {
+) -> Result<ToolCallResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     let call = ExecuteCall {
         name: &operation.name,
         arguments: &operation.arguments,

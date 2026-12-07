@@ -17,10 +17,13 @@ use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::ops_listing::backend::DiscoveryKind;
 
 // Proxy mode advertises only the tools it answers itself; every other listing feeds the capabilities
-pub(super) async fn discovery_capabilities<Backend: GatewayBackend>(
+pub(super) async fn discovery_capabilities<Backend>(
     operations: &GatewayOperations<Backend>,
     context: &OperationContext,
-) -> Result<ServerCapabilities, GatewayError> {
+) -> Result<ServerCapabilities, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if context.mcp_proxy_mode {
         let tools = list_tools_result(operations, context, false).await?;
         return Ok(ServerCapabilities {

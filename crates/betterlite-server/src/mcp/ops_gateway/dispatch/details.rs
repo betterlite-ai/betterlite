@@ -31,11 +31,14 @@ pub(super) enum ListingKind {
 }
 
 // _execute_list_prompts, _execute_list_resources and _execute_list_resource_templates
-pub(super) async fn listing<Backend: GatewayBackend>(
+pub(super) async fn listing<Backend>(
     operations: &GatewayOperations<Backend>,
     kind: ListingKind,
     context: &OperationContext,
-) -> Result<GatewayResult, GatewayError> {
+) -> Result<GatewayResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if context.mcp_proxy_mode {
         return Err(proxy_rejection());
     }
@@ -67,11 +70,14 @@ pub(super) async fn listing<Backend: GatewayBackend>(
 }
 
 // _execute_get_prompt: address one server by its name, then read the bare prompt from it
-pub(super) async fn get_prompt_operation<Backend: GatewayBackend>(
+pub(super) async fn get_prompt_operation<Backend>(
     operations: &GatewayOperations<Backend>,
     params: GetPromptRequestParams,
     context: &OperationContext,
-) -> Result<GatewayResult, GatewayError> {
+) -> Result<GatewayResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if context.mcp_proxy_mode {
         return Err(proxy_rejection());
     }
@@ -106,11 +112,14 @@ pub(super) async fn get_prompt_operation<Backend: GatewayBackend>(
 }
 
 // _execute_read_resource: exactly one allowed server, addressed by the request's URI
-pub(super) async fn read_resource_operation<Backend: GatewayBackend>(
+pub(super) async fn read_resource_operation<Backend>(
     operations: &GatewayOperations<Backend>,
     url: Url,
     context: &OperationContext,
-) -> Result<GatewayResult, GatewayError> {
+) -> Result<GatewayResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if context.mcp_proxy_mode {
         return Err(proxy_rejection());
     }
@@ -136,11 +145,14 @@ pub(super) async fn read_resource_operation<Backend: GatewayBackend>(
     Ok(GatewayResult::ReadResource(result))
 }
 
-pub(super) async fn discover<Backend: GatewayBackend>(
+pub(super) async fn discover<Backend>(
     operations: &GatewayOperations<Backend>,
     kind: DiscoveryKind,
     context: &OperationContext,
-) -> DiscoveryItems {
+) -> DiscoveryItems
+where
+    Backend: GatewayBackend,
+{
     operations
         .backend
         .discover(

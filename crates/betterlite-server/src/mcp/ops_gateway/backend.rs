@@ -19,7 +19,7 @@ use crate::mcp::ops_execution::types::RequestData;
 use crate::mcp::ops_execution::virtual_dispatch::VirtualCall;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
-use crate::mcp::ops_gateway::operation::{AuthorizedCall, ProgressSink};
+use crate::mcp::ops_gateway::operation::ProgressSink;
 use crate::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
 use crate::mcp::upstream_auth::{Headers, RawHeaders};
 

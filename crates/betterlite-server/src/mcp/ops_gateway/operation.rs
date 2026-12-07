@@ -66,7 +66,7 @@ impl AuthorizedCall {
     {
         let host_progress_callback: Option<Arc<dyn ProgressSink>> = call
             .host_progress_callback
-            .map_or_else(|| None, |callback| Some(Arc::new(callback)));
+            .map(|callback| -> Arc<dyn ProgressSink> { Arc::new(callback) });
         Ok(Self {
             name: call.name,
             arguments: serde_json::from_value(serde_json::to_value(&call.arguments)?)?,

@@ -18,11 +18,14 @@ use crate::mcp::tool_search::virtual_tools::{
 };
 
 // _execute_handle_list_tools: an HTTP exception becomes an MCP protocol error, any other failure an empty listing
-pub(super) async fn list_tools_result<Backend: GatewayBackend>(
+pub(super) async fn list_tools_result<Backend>(
     operations: &GatewayOperations<Backend>,
     context: &OperationContext,
     log_to_spendlogs: bool,
-) -> Result<ListToolsResult, GatewayError> {
+) -> Result<ListToolsResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     match list_tools_body(operations, context, log_to_spendlogs).await {
         Ok(listing) => Ok(listing),
         Err(GatewayError::Http { detail, .. }) => Err(GatewayError::Mcp {
@@ -37,11 +40,14 @@ pub(super) async fn list_tools_result<Backend: GatewayBackend>(
     }
 }
 
-async fn list_tools_body<Backend: GatewayBackend>(
+async fn list_tools_body<Backend>(
     operations: &GatewayOperations<Backend>,
     context: &OperationContext,
     log_to_spendlogs: bool,
-) -> Result<ListToolsResult, GatewayError> {
+) -> Result<ListToolsResult, GatewayError>
+where
+    Backend: GatewayBackend,
+{
     if context.mcp_proxy_mode {
         return defined_tools(&MCP_PROXY_TOOL_DEFINITIONS);
     }
