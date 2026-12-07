@@ -549,3 +549,10 @@ path = "fuzz_targets/spend_diagnostics.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spend_facet_query"
+path = "fuzz_targets/spend_facet_query.rs"
+test = false
+doc = false
+bench = false
