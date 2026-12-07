@@ -179,6 +179,14 @@ async fn model_info_ports_answer() {
     );
     assert!(ports.discovered_model_info(Some("no-such-id")).is_empty());
     assert!(ports.async_client_name(Some(&id)).is_none());
+    let fireworks = ports
+        .model_info("llama-v3p1-8b-instruct", Some("fireworks_ai"))
+        .await
+        .expect("the bundled fireworks account entry is mapped");
+    assert_eq!(
+        fireworks.get("supports_function_calling"),
+        Some(&Json::Bool(false))
+    );
 }
 
 #[test]

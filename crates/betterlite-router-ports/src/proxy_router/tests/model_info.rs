@@ -128,3 +128,16 @@ fn other_provider_has_no_parameters() {
     );
     assert_eq!(info.get("supported_openai_params"), Some(&Json::Null));
 }
+
+#[test]
+fn fireworks_ai_overlay_reads_the_bundled_account_entry() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let info = router
+        .model_info("llama-v3p1-8b-instruct", Some("fireworks_ai"))
+        .expect("the bundled account entry is mapped");
+    assert_eq!(
+        info.get("supports_function_calling"),
+        Some(&Json::Bool(false))
+    );
+}
