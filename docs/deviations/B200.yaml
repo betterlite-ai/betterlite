@@ -24,3 +24,12 @@ deviations:
       The normalizer recursively copies every value it visits, so the bound that protects validation also protects
       the copy LiteLLM makes without one.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L7-L47
+  - what: >-
+      An integer that fits neither u64 nor i64 (above 18446744073709551615 or below -9223372036854775808), in the
+      schema or in the response, is compared as a rounded 64-bit float, so minimum, maximum, multipleOf and the
+      integer type check can answer differently for it than LiteLLM, whose Python ints compare exactly.
+    why: >-
+      serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, the second a stack overflow any parsed
+      request body can trigger. jsonschema up to 0.64.1 does not build against it with its arbitrary-precision
+      feature, so the feature stays off until a jsonschema release carries its fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L116-L119

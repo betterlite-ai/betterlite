@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-invalid-tag-regex-skipped
+call:
+  b10259:
+    model_list:
+      - {"model_name": "regex-chat", "litellm_params": {"model": "my-regex-x", "custom_llm_provider": "openai", "input_cost_per_token": 0.000003, "tag_regex": ["("]}, "model_info": {"id": "b10259-regex-id"}}
+compare: {ignore: []}
+env: {}
