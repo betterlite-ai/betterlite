@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
@@ -16,18 +15,12 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::{ModelEntry, deployment_inputs};
-use betterlite_router::deployment_identity::construct::DeploymentInput;
-use betterlite_router::deployment_identity::error::InvalidDeployment;
-use betterlite_router::deployment_identity::params::litellm_params;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use serde_json::Number;
-use uuid::Uuid;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
@@ -44,50 +37,6 @@ pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
     for entry in entries {
         tracing::info!("    {}", entry.model_name);
     }
-}
-
-// set_model_list's synchronous half over config entries: every one becomes a deployment, and an invalid one is logged and skipped.
-pub(super) fn seed_catalog(entries: &[ModelEntry]) -> DeploymentCatalog {
-    let mut catalog = DeploymentCatalog::default();
-    for input in deployment_inputs(entries) {
-        let spec = match spec_for(&input) {
-            Ok(spec) => spec,
-            Err(error) => {
-                log_skipped(&error);
-                continue;
-            }
-        };
-        // a pattern the wildcard router refuses is the add step's failure, which ignore_invalid_deployments logs and skips
-        if let Err(error) = catalog.index_patterns(&spec) {
-            log_skipped(&error);
-            continue;
-        }
-        catalog.push(spec);
-    }
-    // set_model_list stamps every entry's name, so a name whose deployment was skipped still lists
-    catalog.model_names = entries
-        .iter()
-        .map(|entry| entry.model_name.clone())
-        .collect();
-    catalog
-}
-
-fn spec_for(input: &DeploymentInput) -> Result<DeploymentSpec, InvalidDeployment> {
-    let params = litellm_params(&input.litellm_params)?;
-    DeploymentSpec::new(
-        input.model_name.clone(),
-        params,
-        input.model_info.clone(),
-        input.extra.clone(),
-        || Uuid::new_v4().to_string(),
-    )
-}
-
-// _create_deployment's except branch with ignore_invalid_deployments: the same line LiteLLM logs.
-fn log_skipped(error: &dyn Display) {
-    tracing::error!(
-        "Error creating deployment: {error}, ignoring and continuing with other deployments."
-    );
 }
 
 // _init_routing_groups over the typed config groups, through the same parse and with the warnings it logs.
@@ -168,11 +117,14 @@ pub(super) fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouter
 // B205 over the bundled cost map, so litellm.get_model_info resolves a backend model the way a request would.
 pub(super) fn model_cost_lookup(
     bytes: &[u8],
-    catalog: &DeploymentCatalog,
+    entries: &[ModelEntry],
 ) -> Result<ModelCostLookup, ProxyRouterError> {
     let model_catalog = BundledCatalog::default().get();
     let settings = LookupSettings {
-        known_model_names: catalog.model_names.clone(),
+        known_model_names: entries
+            .iter()
+            .map(|entry| entry.model_name.clone())
+            .collect(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),
         registry: JSONProviderRegistry::default(),
