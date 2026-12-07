@@ -82,8 +82,11 @@ fn unresolvable_provider_is_provider_unresolved() {
 #[test]
 fn unsupported_provider_names_it() {
     let fixture = Fixture {
+        catalog: ModelCatalog::default(),
+        known: BTreeSet::new(),
+        custom: BTreeSet::new(),
+        environment: BTreeMap::new(),
         declared: declared([("custom_llm_provider", "mystery-provider")]),
-        ..Fixture::default()
     };
     assert_eq!(
         rejected(fixture.admit("mystery").unwrap_err()),
@@ -94,8 +97,11 @@ fn unsupported_provider_names_it() {
 #[test]
 fn a_json_registered_provider_passes() {
     let fixture = Fixture {
+        catalog: ModelCatalog::default(),
+        known: BTreeSet::new(),
+        custom: BTreeSet::new(),
+        environment: BTreeMap::new(),
         declared: declared([("custom_llm_provider", "veniceai")]),
-        ..Fixture::default()
     };
     fixture.admit("mystery").unwrap();
 }
@@ -103,8 +109,11 @@ fn a_json_registered_provider_passes() {
 #[test]
 fn a_custom_provider_passes() {
     let fixture = Fixture {
+        catalog: ModelCatalog::default(),
+        known: BTreeSet::new(),
         custom: BTreeSet::from(["my-provider".to_owned()]),
-        ..Fixture::default()
+        environment: BTreeMap::new(),
+        declared: JsonObject::new(),
     };
     fixture.admit("my-provider/model").unwrap();
 }
@@ -112,8 +121,11 @@ fn a_custom_provider_passes() {
 #[test]
 fn an_anyscale_api_base_is_unsupported() {
     let fixture = Fixture {
+        catalog: ModelCatalog::default(),
+        known: BTreeSet::new(),
+        custom: BTreeSet::new(),
+        environment: BTreeMap::new(),
         declared: declared([("api_base", "https://api.endpoints.anyscale.com/v1")]),
-        ..Fixture::default()
     };
     assert_eq!(
         rejected(fixture.admit("mystery-model").unwrap_err()),

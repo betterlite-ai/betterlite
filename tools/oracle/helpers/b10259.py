@@ -35,13 +35,17 @@ class Input(TypedDict):
 
 class DeploymentView(TypedDict):
     model_name: str
-    model_info: NotRequired[dict[str, JsonValue]]
+    model_info: NotRequired[Info]
+
+
+class PendingKeywords(TypedDict, total=False):
+    _model_name: str
 
 
 class PendingDeployment(Protocol):
     def __call__(self) -> Deployment | None: ...
 
-    keywords: dict[str, object] | None
+    keywords: PendingKeywords | None
 
 
 class Answer(TypedDict):
@@ -67,13 +71,17 @@ def kept_rows(router: Router) -> list[list[str]]:
         if info is None:
             continue
         identifier = info.get("id")
-        if isinstance(identifier, str):
-            rows.append([deployment["model_name"], identifier])
+        if identifier is None:
+            continue
+        rows.append([deployment["model_name"], identifier])
     return rows
 
 
 def all_model_names(router: Router) -> list[str]:
-    names = cast(set[str], router.model_names)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L764
+    names = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L764
+        set[str],
+        router.model_names,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L764
+    )
     return sorted(names)
 
 
@@ -88,15 +96,19 @@ def unresolved_names(router: Router) -> list[str]:
         if keywords is None:
             continue
         name = keywords.get("_model_name")
-        if isinstance(name, str):
-            names.append(name)
+        if name is None:
+            continue
+        names.append(name)
     return names
 
 
 def registered_entries(
     deployments: list[DeploymentInput],
 ) -> dict[str, dict[str, JsonValue]]:
-    model_cost = cast(dict[str, dict[str, JsonValue]], litellm.model_cost)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L563
+    model_cost = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L563
+        dict[str, dict[str, JsonValue]],
+        litellm.model_cost,  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L563
+    )
     entries: dict[str, dict[str, JsonValue]] = {}
     for deployment in deployments:
         info = deployment.get("model_info")
