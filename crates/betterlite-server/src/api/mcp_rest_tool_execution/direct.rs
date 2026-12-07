@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use betterlite_mcp::client::tools::result::ToolCallResult;
-use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::request_headers::client_headers::oauth2_headers;
 use betterlite_mcp::rest_access::allowed::{AccessContexts, AllowedForCall};
 // ast-grep-ignore: no-long-names - the shared allowed-server entry point from B4727
@@ -98,14 +98,7 @@ where
     let request_data = serde_json::from_value(JsonValue::Object(data.clone()))?;
     let log = state.logs.call_log(logging, &request_data);
     stamp_mcp_tool_metadata(&state.registry, log.as_ref(), server_id, call.tool_name).await;
-    let access = resolve_access(
-        &state.registry,
-        state.ports.as_ref(),
-        auth,
-        server_id,
-        facts.client_ip.as_deref(),
-    )
-    .await;
+    let access = resolve_access(state, auth, server_id, facts.client_ip.as_deref()).await;
     let failed = access.map_err(ToolCallFailure::from_access);
     let allowed = logged(log.as_ref(), failed, started, Some(auth), &request_data).await?;
     let oauth = resolve_oauth_headers(state.ports.as_ref(), auth, facts, &allowed).await;
@@ -121,9 +114,27 @@ where
     })
 }
 
-async fn resolve_access<P>(
-    shared: &SharedRegistry,
-    ports: &P,
+// The helper owns the resolution and its refusals; these ready ports replay the lookups read before the guard
+struct ResolvedPorts(Vec<UserAPIKeyAuth>, Vec<String>);
+
+impl AccessContexts for ResolvedPorts {
+    fn contexts(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
+        ready(Ok(self.0.clone()))
+    }
+
+    fn allowed_servers(
+        &self,
+        _context: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
+        ready(Ok(self.1.clone()))
+    }
+}
+
+async fn resolve_access<P, L>(
+    state: &ToolCallState<P, L>,
     auth: &UserAPIKeyAuth,
     server_id: &str,
     client_ip: Option<&str>,
@@ -131,9 +142,15 @@ async fn resolve_access<P>(
 where
     P: AccessContexts,
 {
-    let registry = shared.read().await;
+    let contexts = state.ports.contexts(auth).await?;
+    let mut allowed = Vec::new();
+    for context in &contexts {
+        allowed.extend(state.ports.allowed_servers(context).await?);
+    }
+    let replay = ResolvedPorts(contexts, allowed);
+    let registry = state.registry.read().await;
     // ast-grep-ignore: no-long-names - the shared allowed-server entry point from B4727
-    resolve_allowed_servers_with_ip_filter(&registry, ports, auth, server_id, client_ip).await
+    resolve_allowed_servers_with_ip_filter(&registry, &replay, auth, server_id, client_ip).await
 }
 
 // LiteLLM prefers the per-user OAuth token for the resolved server and falls back to the caller's own header
