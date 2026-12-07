@@ -578,6 +578,19 @@ async fn entity_update_old_before_relink() {
 }
 
 #[tokio::test]
+async fn entity_update_drops_fields_budget_new_request_lacks() {
+    let data = EntityBudgetData::from_model(values(
+        r#"{"budget_id":"old-budget","max_budget":5.0,"allowed_models":["gpt-4o"],"temp_budget_increase":2.0}"#,
+    ));
+    let outcome = handle_entity(&data, Some("old-budget"), false, Some("admin-user")).await;
+    assert_eq!(outcome.budget_id, Some(String::from("old-budget")));
+    let update = &outcome.updates[0].1;
+    assert_eq!(update.get("max_budget"), Some(&json("5.0")));
+    assert!(!update.contains_key("allowed_models"));
+    assert!(!update.contains_key("temp_budget_increase"));
+}
+
+#[tokio::test]
 async fn entity_keeps_only_budget_fields() {
     let model = EntityBudgetData::from_model(values(
         r#"{"max_budget":5.0,"soft_budget":null,"unknown":1}"#,
