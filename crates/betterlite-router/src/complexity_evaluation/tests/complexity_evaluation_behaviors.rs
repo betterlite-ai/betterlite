@@ -225,6 +225,11 @@ fn every_bundled_preset_is_read_as_typed_data() {
         Json::Number(Number::from(0_u8))
     );
     assert!(lite.extra.is_empty());
+}
+
+#[test]
+fn a_family_preset_keeps_its_passthrough_configuration() {
+    let presets = bundled_presets().unwrap();
     let family = &presets["1m_context"];
     assert_eq!(
         family.complexity_router_config.extra["classifier_type"],
