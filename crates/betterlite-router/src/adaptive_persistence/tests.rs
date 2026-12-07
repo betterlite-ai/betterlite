@@ -548,8 +548,8 @@ fn failed_rows_are_discarded_and_not_retried() {
                 db.states
                     .contains_key(&(RequestType::General, "smart".to_owned()))
             );
-            drop(db);
-        }
+            drop(db)
+        };
         assert_eq!(flush(&service, FlushKind::State).await, 0);
         assert_eq!(store.db().state_calls.len(), 2);
     });

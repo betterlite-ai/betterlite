@@ -2,7 +2,7 @@ use std::mem;
 
 use indexmap::IndexMap;
 
-use super::key::{SessionKey, StateKey};
+use super::key::StateKey;
 use super::service::AdaptivePersistence;
 use super::store::{AdaptiveStore, SessionValues, StateDelta};
 
