@@ -1,0 +1,153 @@
+GET /  # litellm/proxy/proxy_server.py: the empty path a provider += suffix resolves to
+# Provider calls betterlite's OpenAPI document does not serve yet.
+#
+# Format: one "METHOD /path" per line, matching the document form; "#" starts a
+# comment. endpointaudit -known-gaps passes a missing provider call only when this
+# file lists it, and fails a listed entry the document starts serving, so the file
+# can only shrink as route tasks land. The document lists only B8681's LLM and
+# WebSocket paths until the route catalog fills it, so the key and organization
+# calls are listed here like every other missing call.
+
+# litellm/proxy/management_endpoints/model_access_group_management_endpoints.py
+GET /access_group/list
+POST /access_group/new
+DELETE /access_group/{access_group}/delete
+GET /access_group/{access_group}/info
+PUT /access_group/{access_group}/update
+
+# litellm/proxy/management_endpoints/budget_management_endpoints.py
+POST /budget/delete
+POST /budget/info
+GET /budget/list
+POST /budget/new
+POST /budget/update
+
+# litellm/proxy/credential_endpoints/endpoints.py
+POST /credentials
+GET /credentials/by_name/{credential_name}
+DELETE /credentials/{credential_name}
+PATCH /credentials/{credential_name}
+
+# litellm/proxy/management_endpoints/fallback_management_endpoints.py
+POST /fallback
+DELETE /fallback/{model}
+GET /fallback/{model}
+
+# litellm/proxy/guardrails/guardrail_endpoints.py
+POST /guardrails
+GET /guardrails/list
+DELETE /guardrails/{guardrail_id}
+PUT /guardrails/{guardrail_id}
+GET /guardrails/{guardrail_id}/info
+
+# litellm/proxy/management_endpoints/jwt_key_mapping_endpoints.py
+POST /jwt/key/mapping/delete
+GET /jwt/key/mapping/info
+POST /jwt/key/mapping/new
+POST /jwt/key/mapping/update
+
+# litellm/proxy/management_endpoints/key_management_endpoints.py
+POST /key/block
+POST /key/delete
+POST /key/generate
+GET /key/info
+GET /key/list
+POST /key/unblock
+POST /key/update
+
+# litellm/proxy/proxy_server.py
+GET /model/info
+GET /v1/model/info
+
+# litellm/proxy/management_endpoints/model_management_endpoints.py
+POST /model/delete
+POST /model/new
+POST /model/update
+PATCH /model/{model_id}/update
+
+# litellm/proxy/management_endpoints/organization_endpoints.py
+DELETE /organization/delete
+GET /organization/info
+POST /organization/info
+GET /organization/list
+POST /organization/member_add
+DELETE /organization/member_delete
+PATCH /organization/member_update
+POST /organization/new
+PATCH /organization/update
+
+# No LiteLLM OSS route at the pin defines these; the provider calls them as they are.
+DELETE /project/delete
+GET /project/info
+GET /project/list
+POST /project/new
+POST /project/update
+
+# litellm/proxy/prompts/prompt_endpoints.py
+POST /prompts
+GET /prompts/list
+DELETE /prompts/{prompt_id}
+PUT /prompts/{prompt_id}
+GET /prompts/{prompt_id}/info
+
+# litellm/proxy/search_endpoints/search_tool_management.py
+POST /search_tools
+GET /search_tools/list
+DELETE /search_tools/{search_tool_id}
+GET /search_tools/{search_tool_id}
+PUT /search_tools/{search_tool_id}
+
+# litellm/proxy/management_endpoints/tag_management_endpoints.py
+POST /tag/delete
+POST /tag/info
+GET /tag/list
+POST /tag/new
+POST /tag/update
+
+# litellm/proxy/management_endpoints/team_endpoints.py
+POST /team/block
+POST /team/delete
+GET /team/info
+GET /team/list
+POST /team/member_add
+POST /team/member_delete
+POST /team/member_update
+POST /team/new
+GET /team/permissions_list
+POST /team/permissions_update
+POST /team/unblock
+POST /team/update
+
+# litellm/proxy/management_endpoints/internal_user_endpoints.py
+POST /user/delete
+GET /user/info
+GET /user/list
+POST /user/new
+POST /user/update
+
+# litellm/proxy/vector_store_endpoints/management_endpoints.py
+POST /vector_store/delete
+POST /vector_store/info
+POST /vector_store/new
+POST /vector_store/update
+
+# litellm/proxy/agent_endpoints/endpoints.py
+GET /v1/agents
+POST /v1/agents
+DELETE /v1/agents/{agent_id}
+GET /v1/agents/{agent_id}
+PATCH /v1/agents/{agent_id}
+
+# litellm/proxy/management_endpoints/mcp_management_endpoints.py
+GET /v1/mcp/server
+POST /v1/mcp/server
+PUT /v1/mcp/server
+DELETE /v1/mcp/server/{server_id}
+GET /v1/mcp/server/{server_id}
+
+# litellm/proxy/management_endpoints/access_group_endpoints.py
+GET /v1/unified_access_group
+POST /v1/unified_access_group
+DELETE /v1/unified_access_group/{access_group_id}
+GET /v1/unified_access_group/{access_group_id}
+PUT /v1/unified_access_group/{access_group_id}

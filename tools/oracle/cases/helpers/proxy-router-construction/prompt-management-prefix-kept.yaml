@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-prompt-management-prefix-kept
+call:
+  b10259:
+    model_list:
+      - {"model_name": "support", "litellm_params": {"model": "langfuse/support-prompt"}, "model_info": {"id": "b10259-prompt-id"}}
+compare: {ignore: []}
+env: {}
