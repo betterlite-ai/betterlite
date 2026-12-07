@@ -326,7 +326,7 @@ async def settle(transport: ScriptedTransport, calls: int) -> None:
 
 class ClientFactory:
     def __init__(self, transport: ScriptedTransport) -> None:
-        self.transport = transport
+        self.transport: ScriptedTransport = transport
 
     def __call__(self, _provider: object) -> ScriptedTransport:
         return self.transport
