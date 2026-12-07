@@ -2,12 +2,11 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::duration::error::DurationError;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
 use crate::budget_api::store::BudgetStoreError;
 
-pub const DB_NOT_CONNECTED: &str = "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys";
-pub const NOT_ALLOWED_ACCESS: &str = "Admin-only endpoint. Not allowed to access this.";
 pub const NO_DB_CONNECTED: &str = "No db connected";
 pub const BUDGET_ID_REQUIRED: &str = "budget_id is required";
 pub const EMPTY_BUDGETS: &str = "Specify list of budget id's to query. Passed in=[]";
@@ -83,9 +82,10 @@ fn internal_response() -> Response {
 impl IntoResponse for BudgetApiError {
     fn into_response(self) -> Response {
         match self {
-            Self::DbNotConnected { status } => {
-                detail_response(status, String::from(DB_NOT_CONNECTED))
-            }
+            Self::DbNotConnected { status } => detail_response(
+                status,
+                String::from(CommonProxyErrors::DbNotConnectedError.as_str()),
+            ),
             Self::NoDbConnected => detail_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 String::from(NO_DB_CONNECTED),

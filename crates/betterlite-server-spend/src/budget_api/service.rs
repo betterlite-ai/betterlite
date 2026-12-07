@@ -1,13 +1,12 @@
 use axum::http::StatusCode;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_management::key_policy_fields::model_budget::validate_model_max_budget;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
 };
 
 use crate::budget_api::caller::Caller;
-use crate::budget_api::error::{
-    BUDGET_ID_REQUIRED, BudgetApiError, EMPTY_BUDGETS, NOT_ALLOWED_ACCESS,
-};
+use crate::budget_api::error::{BUDGET_ID_REQUIRED, BudgetApiError, EMPTY_BUDGETS};
 use crate::budget_api::input::{validate_contract_amounts, validate_duration};
 use crate::budget_api::row::{BudgetRow, ConfigList, settings_descriptors};
 use crate::budget_api::store::{BudgetStore, BudgetStoreError};
@@ -22,7 +21,7 @@ fn not_allowed(caller: &Caller) -> BudgetApiError {
     BudgetApiError::BadRequest {
         detail: format!(
             "{}, your role={}",
-            NOT_ALLOWED_ACCESS,
+            CommonProxyErrors::NotAllowedAccess.as_str(),
             caller.describe_role()
         ),
     }

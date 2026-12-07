@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::errors::{DbError, is_unique_violation};
+use betterlite_db::postgres_store::errors::is_unique_violation;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::RowWrite;
@@ -57,24 +56,26 @@ impl PostgresBudgetStore {
         let table = self
             .repository()
             .table()
-            .map_err(|error| access_error(&error))?;
+            .map_err(BudgetStoreError::Access)?;
         let row = match write {
-            BudgetWrite::Create(values) => Some(
-                table
-                    .create(RowWrite(values))
-                    .await
-                    .map_err(|error| create_error(&error))?,
-            ),
+            BudgetWrite::Create(values) => {
+                Some(table.create(RowWrite(values)).await.map_err(create_error)?)
+            }
             BudgetWrite::Update { budget_id, values } => table
                 .update(RowWrite(values), budget_id)
                 .await
-                .map_err(|error| table_error(&error))?,
+                .map_err(BudgetStoreError::Database)?,
             BudgetWrite::Delete(budget_id) => table
                 .delete(budget_id)
                 .await
-                .map_err(|error| table_error(&error))?,
+                .map_err(BudgetStoreError::Database)?,
         };
-        row.as_ref().map(decode_value).transpose()
+        row.as_ref()
+            .map(|value| {
+                let text = serde_json::to_string(value).map_err(BudgetStoreError::Encode)?;
+                BudgetRow::decode_row(&text).map_err(BudgetStoreError::Decode)
+            })
+            .transpose()
     }
 
     async fn rows(
@@ -86,57 +87,27 @@ impl PostgresBudgetStore {
             .store
             .session()
             .await
-            .map_err(|error| access_error(&error))?;
-        let rows =
-            client
-                .query(sql, parameters)
-                .await
-                .map_err(|error| BudgetStoreError::Database {
-                    message: error.to_string(),
-                })?;
+            .map_err(BudgetStoreError::Access)?;
+        let rows = client
+            .query(sql, parameters)
+            .await
+            .map_err(BudgetStoreError::Query)?;
         let mut decoded = Vec::with_capacity(rows.len());
         for row in rows {
-            let text: String = row.try_get(0).map_err(|error| BudgetStoreError::Database {
-                message: error.to_string(),
-            })?;
-            decoded.push(decode_row(&text)?);
+            let text: String = row.try_get(0).map_err(BudgetStoreError::Query)?;
+            decoded.push(BudgetRow::decode_row(&text).map_err(BudgetStoreError::Decode)?);
         }
         Ok(decoded)
     }
 }
 
-fn access_error(error: &DbError<Infallible>) -> BudgetStoreError {
-    BudgetStoreError::Database {
-        message: error.to_string(),
-    }
-}
-
-fn table_error(error: &TableError) -> BudgetStoreError {
-    BudgetStoreError::Database {
-        message: error.to_string(),
-    }
-}
-
-fn create_error(error: &TableError) -> BudgetStoreError {
-    if let TableError::Database(database) = error
+fn create_error(error: TableError) -> BudgetStoreError {
+    if let TableError::Database(database) = &error
         && is_unique_violation(database)
     {
         return BudgetStoreError::Duplicate;
     }
-    table_error(error)
-}
-
-fn decode_row(text: &str) -> Result<BudgetRow, BudgetStoreError> {
-    BudgetRow::decode_row(text).map_err(|error| BudgetStoreError::Decode {
-        message: error.to_string(),
-    })
-}
-
-fn decode_value(value: &JsonData) -> Result<BudgetRow, BudgetStoreError> {
-    let text = serde_json::to_string(value).map_err(|error| BudgetStoreError::Decode {
-        message: error.to_string(),
-    })?;
-    decode_row(&text)
+    BudgetStoreError::Database(error)
 }
 
 #[async_trait]
@@ -146,9 +117,7 @@ impl BudgetStore for PostgresBudgetStore {
         values: BTreeMap<String, JsonData>,
     ) -> Result<BudgetRow, BudgetStoreError> {
         let row = self.write(BudgetWrite::Create(values)).await?;
-        row.ok_or_else(|| BudgetStoreError::Database {
-            message: String::from("create returned no row"),
-        })
+        row.ok_or(BudgetStoreError::MissingRow)
     }
 
     async fn update(

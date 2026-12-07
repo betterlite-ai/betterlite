@@ -1,11 +1,12 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
+use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
+use crate::budget_api::caller::Caller;
 use crate::budget_api::input::validate_amounts;
 use crate::budget_api::service::BudgetContext;
 use crate::budget_api::store::{BudgetStore as _, BudgetStoreError};
@@ -323,7 +324,7 @@ async fn linked_delete(case: &PostgresCase) {
         )
         .await;
     let reference_error = case.store.delete("linked").await.unwrap_err();
-    assert!(matches!(reference_error, BudgetStoreError::Database { .. }));
+    assert!(matches!(reference_error, BudgetStoreError::Database(_)));
     assert!(case.store.find_one("linked").await.unwrap().is_some());
 }
 
@@ -333,10 +334,10 @@ async fn broken_schema(case: &PostgresCase) {
         .execute(r#"ALTER TABLE "LiteLLM_BudgetTable" DROP COLUMN "created_by" CASCADE"#)
         .await;
     let decode_error = case.store.find_one("kept").await.unwrap_err();
-    assert!(matches!(decode_error, BudgetStoreError::Decode { .. }));
+    assert!(matches!(decode_error, BudgetStoreError::Decode(_)));
     case.database
         .execute(r#"DROP TABLE "LiteLLM_BudgetTable" CASCADE"#)
         .await;
     let list_error = case.store.list().await.unwrap_err();
-    assert!(matches!(list_error, BudgetStoreError::Database { .. }));
+    assert!(matches!(list_error, BudgetStoreError::Query(_)));
 }

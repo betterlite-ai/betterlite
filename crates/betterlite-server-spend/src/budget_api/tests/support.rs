@@ -7,10 +7,12 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest,
 };
@@ -22,7 +24,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::NoTls;
 
-use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
+use crate::budget_api::caller::Caller;
 use crate::budget_api::error::BudgetApiError;
 use crate::budget_api::postgres::PostgresBudgetStore;
 use crate::budget_api::row::BudgetRow;
@@ -234,13 +236,9 @@ impl BudgetStore for FakeStore {
             .created
             .push(values);
         match self.create_failure {
-            CreateFailure::None => self.row.clone().ok_or_else(|| BudgetStoreError::Database {
-                message: String::from("the fake store created no row"),
-            }),
+            CreateFailure::None => self.row.clone().ok_or(BudgetStoreError::MissingRow),
             CreateFailure::Duplicate => Err(BudgetStoreError::Duplicate),
-            CreateFailure::Database => Err(BudgetStoreError::Database {
-                message: String::from("boom"),
-            }),
+            CreateFailure::Database => Err(BudgetStoreError::Database(TableError::MissingRow)),
         }
     }
 

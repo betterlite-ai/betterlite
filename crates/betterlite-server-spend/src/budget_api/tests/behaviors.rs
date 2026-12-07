@@ -1,10 +1,12 @@
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_management::proxy_request_contracts::budget::BudgetRequest;
 use rust_decimal::Decimal;
 
-use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
-use crate::budget_api::error::{DB_NOT_CONNECTED, NO_DB_CONNECTED, NOT_ALLOWED_ACCESS};
+use crate::budget_api::caller::Caller;
+use crate::budget_api::error::NO_DB_CONNECTED;
 use crate::budget_api::row::BudgetRow;
 use crate::budget_api::service::BudgetContext;
 use crate::budget_api::values::ValuesMode;
@@ -14,6 +16,9 @@ use super::support::{
     delete_request, failure, internal_error_body, json, json_value, rejection_text, request, row,
     serialized, values,
 };
+
+const DB_NOT_CONNECTED: &str = CommonProxyErrors::DbNotConnectedError.as_str();
+const NOT_ALLOWED_ACCESS: &str = CommonProxyErrors::NotAllowedAccess.as_str();
 
 const SETTINGS_FIELDS: [&str; 8] = [
     "max_budget",

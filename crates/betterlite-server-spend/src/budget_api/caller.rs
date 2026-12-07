@@ -1,9 +1,7 @@
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
-use betterlite_server_base::caller_identity::caller_identity;
+use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
 use betterlite_server_base::management_guards::caller::caller_has_admin_view;
-
-pub const PROXY_ADMIN_ROLE: &str = "proxy_admin";
 
 // The facts of user_api_key_dict the six routes read: the actor columns, the role gate and the admin view.
 #[derive(Debug, Clone, PartialEq, Eq)]
