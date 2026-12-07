@@ -136,38 +136,38 @@ impl ScriptedTransport {
     }
 }
 
+impl From<JevCall<'_>> for RecordedCall {
+    fn from(call: JevCall<'_>) -> Self {
+        match call {
+            JevCall::Http(request) => Self::Http(Box::new(RecordedHttp {
+                url: request.url.clone(),
+                authorization: request.authorization.expose_secret().to_owned(),
+                body: request.body.clone(),
+                timeout: request.timeout,
+            })),
+            JevCall::Decisions(dispatch) => Self::Decisions(Box::new(RecordedDispatch {
+                model: dispatch.model.clone(),
+                state: dispatch.state.clone(),
+                questions: dispatch.questions.clone(),
+                timeout: dispatch.timeout,
+                metadata: dispatch.metadata.clone(),
+                proxy_server_request: dispatch.proxy_server_request.clone(),
+                turn_off_message_logging: dispatch.turn_off_message_logging,
+                session: dispatch.session.clone(),
+            })),
+        }
+    }
+}
+
 #[async_trait]
 impl JevTransport for ScriptedTransport {
     async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
-        match call {
-            JevCall::Http(request) => {
-                self.calls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(RecordedCall::Http(Box::new(RecordedHttp {
-                        url: request.url.clone(),
-                        authorization: request.authorization.expose_secret().to_owned(),
-                        body: request.body.clone(),
-                        timeout: request.timeout,
-                    })));
-            }
-            JevCall::Decisions(dispatch) => {
-                self.calls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(RecordedCall::Decisions(Box::new(RecordedDispatch {
-                        model: dispatch.model.clone(),
-                        state: dispatch.state.clone(),
-                        questions: dispatch.questions.clone(),
-                        timeout: dispatch.timeout,
-                        metadata: dispatch.metadata.clone(),
-                        proxy_server_request: dispatch.proxy_server_request.clone(),
-                        turn_off_message_logging: dispatch.turn_off_message_logging,
-                        session: dispatch.session.clone(),
-                    })));
-            }
-        }
-        serve_call(call, self.pop_reply()).await
+        let reply = self.pop_reply();
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedCall::from(call));
+        serve_call(call, reply).await
     }
 }
 

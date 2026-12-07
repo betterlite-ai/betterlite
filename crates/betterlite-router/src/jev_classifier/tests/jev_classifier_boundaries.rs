@@ -631,6 +631,13 @@ fn a_dispatch_without_a_parent_request_carries_only_the_origin() {
     );
 }
 
+fn kwargs_from(entries: &[(&str, Json)]) -> RequestKwargs {
+    entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect()
+}
+
 fn dispatch_kwargs() -> RequestKwargs {
     let mut metadata = IndexMap::new();
     metadata.insert(
@@ -645,15 +652,12 @@ fn dispatch_kwargs() -> RequestKwargs {
     body.insert("api_key".to_owned(), Json::Text("sk-secret".to_owned()));
     let mut proxy = IndexMap::new();
     proxy.insert("body".to_owned(), Json::Object(body));
-    let mut kwargs = IndexMap::new();
-    kwargs.insert("metadata".to_owned(), Json::Object(metadata));
-    kwargs.insert("proxy_server_request".to_owned(), Json::Object(proxy));
-    kwargs.insert(
-        "litellm_session_id".to_owned(),
-        Json::Text("session-7".to_owned()),
-    );
-    kwargs.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
-    kwargs
+    kwargs_from(&[
+        ("metadata", Json::Object(metadata)),
+        ("proxy_server_request", Json::Object(proxy)),
+        ("litellm_session_id", Json::Text("session-7".to_owned())),
+        ("turn_off_message_logging", Json::Bool(true)),
+    ])
 }
 
 #[test]
@@ -787,23 +791,14 @@ fn log_kwargs() -> RequestKwargs {
     metadata.insert("team".to_owned(), Json::Text("platform".to_owned()));
     let mut litellm_metadata = IndexMap::new();
     litellm_metadata.insert("team".to_owned(), Json::Text("research".to_owned()));
-    let mut kwargs = IndexMap::new();
-    kwargs.insert("metadata".to_owned(), Json::Object(metadata));
-    kwargs.insert(
-        "litellm_metadata".to_owned(),
-        Json::Object(litellm_metadata),
-    );
-    kwargs.insert(
-        "litellm_trace_id".to_owned(),
-        Json::Text("trace-9".to_owned()),
-    );
-    kwargs.insert(
-        "litellm_session_id".to_owned(),
-        Json::Text("session-7".to_owned()),
-    );
-    kwargs.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
-    kwargs.insert("user".to_owned(), Json::Text("caller".to_owned()));
-    kwargs
+    kwargs_from(&[
+        ("metadata", Json::Object(metadata)),
+        ("litellm_metadata", Json::Object(litellm_metadata)),
+        ("litellm_trace_id", Json::Text("trace-9".to_owned())),
+        ("litellm_session_id", Json::Text("session-7".to_owned())),
+        ("turn_off_message_logging", Json::Bool(true)),
+        ("user", Json::Text("caller".to_owned())),
+    ])
 }
 
 fn assert_record_identity(record: &JevLogRecord) {
