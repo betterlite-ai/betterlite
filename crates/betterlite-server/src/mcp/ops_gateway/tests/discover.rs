@@ -133,16 +133,7 @@ async fn discover_in_proxy_mode_lists_only_the_proxy_tools() {
     assert!(discovery.capabilities.tools.is_some());
     assert!(discovery.capabilities.prompts.is_none());
     assert!(discovery.capabilities.resources.is_none());
-    assert_eq!(
-        fake.calls(),
-        vec![Call::ListTools {
-            log_to_spendlogs: false,
-            names: None,
-            client_ip: None,
-            proxy_mode: true,
-            forwarded: Forwarded::default(),
-        }]
-    );
+    assert!(fake.calls().is_empty());
 }
 
 #[tokio::test]

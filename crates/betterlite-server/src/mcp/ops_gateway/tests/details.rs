@@ -245,22 +245,30 @@ async fn get_prompt_forwards_the_request_credentials_to_the_scope_and_the_detail
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::RequestScope { forwarded, .. } = &calls[0] else {
+    let Call::RequestScope {
+        forwarded: scope_forwarded,
+        ..
+    } = &calls[0]
+    else {
         panic!("expected the scope request")
     };
     assert_eq!(
-        forwarded,
+        scope_forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             client_ip: Some("10.0.0.9".to_owned()),
             ..Forwarded::default()
         }
     );
-    let Call::GetPrompt { forwarded, .. } = &calls[1] else {
+    let Call::GetPrompt {
+        forwarded: detail_forwarded,
+        ..
+    } = &calls[1]
+    else {
         panic!("expected the prompt read")
     };
     assert_eq!(
-        forwarded,
+        detail_forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,
@@ -482,22 +490,30 @@ async fn read_resource_forwards_the_request_credentials_to_the_scope_and_the_det
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::RequestScope { forwarded, .. } = &calls[0] else {
+    let Call::RequestScope {
+        forwarded: scope_forwarded,
+        ..
+    } = &calls[0]
+    else {
         panic!("expected the scope request")
     };
     assert_eq!(
-        forwarded,
+        scope_forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             client_ip: Some("10.0.0.9".to_owned()),
             ..Forwarded::default()
         }
     );
-    let Call::ReadResource { forwarded, .. } = &calls[1] else {
+    let Call::ReadResource {
+        forwarded: detail_forwarded,
+        ..
+    } = &calls[1]
+    else {
         panic!("expected the resource read")
     };
     assert_eq!(
-        forwarded,
+        detail_forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,

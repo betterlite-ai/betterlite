@@ -112,20 +112,23 @@ fn chain_id_falls_back_past_an_empty_header_value() {
             SecretString::from("session-1"),
         ),
     ]);
-    let context = prepare_context(PrepareInput {
+    let single_empty_context = prepare_context(PrepareInput {
         raw_headers: Some(empty_trace),
         ..fake::prepare_input()
     });
-    assert_eq!(context.chain_id().as_deref(), Some("session-1"));
+    assert_eq!(
+        single_empty_context.chain_id().as_deref(),
+        Some("session-1")
+    );
     let all_empty = BTreeMap::from([
         ("x-litellm-trace-id".to_owned(), SecretString::from("")),
         ("x-litellm-session-id".to_owned(), SecretString::from("")),
     ]);
-    let context = prepare_context(PrepareInput {
+    let all_empty_context = prepare_context(PrepareInput {
         raw_headers: Some(all_empty),
         ..fake::prepare_input()
     });
-    assert_eq!(context.chain_id(), None);
+    assert_eq!(all_empty_context.chain_id(), None);
 }
 
 #[test]

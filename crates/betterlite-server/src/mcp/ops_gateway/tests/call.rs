@@ -63,6 +63,7 @@ fn params(name: &str, arguments: Option<ToolArguments>) -> CallToolParams {
 async fn call_failure(error: GatewayError) -> (String, bool) {
     let script = Script {
         call_tool: Err(error),
+        call_scope: Ok(vec![fake::server("srv")]),
         ..fake::script()
     };
     let fake = Fake::new(script);
@@ -81,6 +82,7 @@ async fn call_failure(error: GatewayError) -> (String, bool) {
 async fn call_tool_returns_the_backend_tool_result() {
     let script = Script {
         call_tool: Ok(fake::text_tool_result("hello")),
+        call_scope: Ok(vec![fake::server("srv")]),
         ..fake::script()
     };
     let fake = Fake::new(script);
@@ -168,11 +170,15 @@ async fn call_tool_forwards_the_request_credentials_to_the_backend() {
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::Virtual { forwarded, .. } = &calls[0] else {
+    let Call::Virtual {
+        forwarded: virtual_forwarded,
+        ..
+    } = &calls[0]
+    else {
         panic!("expected the virtual dispatch")
     };
     assert_eq!(
-        forwarded,
+        virtual_forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,
@@ -180,11 +186,15 @@ async fn call_tool_forwards_the_request_credentials_to_the_backend() {
             ..Forwarded::default()
         }
     );
-    let Call::CallTool { forwarded, .. } = &calls[3] else {
+    let Call::CallTool {
+        forwarded: tool_forwarded,
+        ..
+    } = &calls[3]
+    else {
         panic!("expected the backend tool call")
     };
     assert_eq!(
-        forwarded,
+        tool_forwarded,
         &Forwarded {
             credentials: vec![
                 Credential::Auth,
@@ -405,7 +415,11 @@ async fn call_tool_formats_a_resolution_failure() {
 
 #[tokio::test]
 async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
-    let fake = Fake::new(Script::default());
+    let script = Script {
+        call_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
     let operations = fake::operations(&fake);
     let mut context = fake::context();
     context.raw_headers = vec![(
@@ -424,7 +438,7 @@ async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
         request_data,
         wire_compat,
         ..
-    } = &calls[1]
+    } = &calls[2]
     else {
         panic!("expected the backend tool call")
     };
@@ -448,6 +462,7 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
     enriched.insert("name".to_owned(), Json::Text("spoofed".to_owned()));
     let script = Script {
         enriched: Some(enriched),
+        call_scope: Ok(vec![fake::server("srv")]),
         ..fake::script()
     };
     let fake = Fake::new(script);
@@ -483,7 +498,7 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         body.get("litellm_trace_id"),
         Some(&Json::Text("trace-9".to_owned()))
     );
-    let Call::CallTool { request_data, .. } = &calls[2] else {
+    let Call::CallTool { request_data, .. } = &calls[3] else {
         panic!("expected the backend tool call")
     };
     assert_eq!(
@@ -533,7 +548,11 @@ async fn call_tool_formats_an_enrichment_failure() {
 #[tokio::test]
 async fn call_tool_forwards_the_gateway_host_progress_callback() {
     let progress = Progress::default();
-    let fake = Fake::new(Script::default());
+    let script = Script {
+        call_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
     let operations =
         fake::operations(&fake).with_host_progress_callback(Arc::new(progress.clone()));
     operations
@@ -547,7 +566,7 @@ async fn call_tool_forwards_the_gateway_host_progress_callback() {
     let calls = fake.calls();
     let Call::CallTool {
         progress: heard, ..
-    } = &calls[1]
+    } = &calls[2]
     else {
         panic!("expected the backend tool call")
     };
@@ -643,7 +662,7 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
     let call_progress = Progress::default();
     let start = Utc::now();
     let arguments: Object = serde_json::from_str(r#"{"x":1}"#).unwrap();
-    let guardrail: Object = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let guardrail_input: Object = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
     let logging: Object = serde_json::from_str(r#"{"requested_server_id":"srv-1"}"#).unwrap();
     let wire = AuthorizedToolCall::<Progress> {
         name: "echo".to_owned(),
@@ -651,7 +670,7 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
         allowed_mcp_servers: vec![fake::server("srv-1")],
         start_time: start,
         host_progress_callback: Some(call_progress.clone()),
-        guardrail_context: Some(guardrail),
+        guardrail_context: Some(guardrail_input),
         logging_data: logging,
     };
     let call = AuthorizedCall::from_wire(wire).unwrap();
@@ -693,7 +712,7 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
         panic!("expected the backend execution")
     };
     assert_eq!(name, "echo");
-    assert_eq!(servers, &vec!["srv-1".to_owned()]);
+    assert_eq!(servers, &["srv-1".to_owned()]);
     assert_eq!(requested_server_id.as_deref(), Some("srv-1"));
     assert!(*guardrail);
     assert_eq!(
