@@ -26,7 +26,7 @@ use super::records::{
     FileSearchProvider, ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult,
     ResponsesMcpHandled, ResponsesMcpStreaming,
 };
-use super::{GatewayCreate, ResponsesMcpDispatch};
+use super::{GatewayCreate, RefetchTools, ResponsesMcpDispatch};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::execute::mock_responses_api_response;
@@ -170,7 +170,6 @@ fn input(
         tools: parsed,
         served_names: Vec::new(),
         discovery: discovery_input,
-        refetched_tools: Vec::new(),
         auth: StreamingAuth {
             direct: None,
             metadata: MetadataAuth::Absent,
@@ -224,6 +223,7 @@ struct Executed {
     calls: Vec<McpToolCall>,
     tool_server_map: BTreeMap<String, String>,
     auth: bool,
+    trace_id: Option<String>,
 }
 
 struct FakeExecutor {
@@ -257,6 +257,7 @@ impl ToolExecutor for FakeExecutor {
                 calls: input.tool_calls.to_vec(),
                 tool_server_map: input.tool_server_map.clone(),
                 auth: input.context.auth.is_some(),
+                trace_id: input.context.trace_id.clone(),
             });
         Ok(self.results.clone())
     }
@@ -367,6 +368,39 @@ impl VectorStoreSearches for FakeSearches {
     }
 }
 
+struct FakeRefetch {
+    tools: Vec<McpTool>,
+    calls: Mutex<usize>,
+}
+
+impl FakeRefetch {
+    fn returning(tools: Vec<McpTool>) -> Self {
+        Self {
+            tools,
+            calls: Mutex::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl RefetchTools for FakeRefetch {
+    type Error = ScriptedFailure;
+
+    async fn refetch(
+        &self,
+        _input: &ResponsesMcpDispatchInput,
+    ) -> Result<Vec<McpTool>, ScriptedFailure> {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
+        drop(calls);
+        Ok(self.tools.clone())
+    }
+}
+
 struct FakeProvider {
     answer: Mutex<Option<InitialAnswer>>,
     params: Mutex<Vec<ParameterMap>>,
@@ -431,6 +465,7 @@ struct Fakes {
     executor: FakeExecutor,
     follow_up: FakeFollowUp,
     searches: FakeSearches,
+    refetch: FakeRefetch,
     provider: Arc<FakeProvider>,
     log: Arc<FakeLog>,
     ids: IdSource,
@@ -438,7 +473,7 @@ struct Fakes {
 
 fn dispatch(
     ports: &Fakes,
-) -> ResponsesMcpDispatch<'_, FakeCreate, FakeExecutor, FakeFollowUp, FakeSearches> {
+) -> ResponsesMcpDispatch<'_, FakeCreate, FakeFollowUp, FakeSearches, FakeRefetch> {
     let provider = Arc::clone(&ports.provider);
     let round_log = Arc::clone(&ports.log);
     ResponsesMcpDispatch {
@@ -446,6 +481,7 @@ fn dispatch(
         executor: &ports.executor,
         follow_up: &ports.follow_up,
         searches: &ports.searches,
+        refetch: &ports.refetch,
         provider,
         round_log,
         ids: Arc::clone(&ports.ids),
@@ -489,6 +525,7 @@ fn ports(
         executor,
         follow_up,
         searches,
+        refetch: FakeRefetch::returning(Vec::new()),
         provider: Arc::new(FakeProvider::complete(
             mock_responses_api_response(Some("hi")).unwrap(),
         )),
@@ -534,6 +571,7 @@ fn check_native_forward(ports: &Fakes) {
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
     let only = calls.remove(0);
+    assert_eq!(ports.refetch.calls(), 0);
     assert_eq!(only.model, MODEL);
     assert_eq!(
         only.previous_response_id,
@@ -578,7 +616,6 @@ fn auto_round_input(store: Option<bool>) -> ResponsesMcpDispatchInput {
     );
     call.call.store = store.map(CallFlag);
     call.call.tool_choice = Some(Json::Text(String::from("auto")));
-    call.refetched_tools = vec![tool("get_weather")];
     call
 }
 
@@ -589,7 +626,7 @@ fn auto_round_ports() -> Fakes {
         r#"{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}","status":"completed"}"#,
     );
     let final_answer = response("resp_final", &message_output("sunny"));
-    ports(
+    let mut fakes = ports(
         FakeCreate::answering(vec![stamped(initial), stamped(final_answer)]),
         FakeExecutor::returning(vec![McpToolResult {
             tool_call_id: Some(String::from("call_1")),
@@ -599,24 +636,44 @@ fn auto_round_ports() -> Fakes {
         FakeFollowUp::answering(Vec::new()),
         FakeSearches::returning(Vec::new()),
         ids(&[SHORT_ID, OTHER_ID]),
-    )
+    );
+    fakes.refetch = FakeRefetch::returning(vec![tool("get_weather")]);
+    fakes
 }
 
 fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[DispatchDiagnostic]) {
     let calls = ports.create.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].params.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(ports.refetch.calls(), 1);
+    check_initial_call(&calls[0]);
+    let executed = ports.executor.seen().remove(0);
+    check_executed_call(&executed);
+    check_follow_up_call(store, &calls);
     assert_eq!(
-        calls[0].params.get("_skip_mcp_handler"),
+        diagnostics,
+        &[debug(String::from("Initial response resp_initial"))]
+    );
+}
+
+fn check_initial_call(call: &DispatchCall) {
+    assert_eq!(call.params.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        call.params.get("_skip_mcp_handler"),
         Some(&JsonValue::Bool(true))
     );
-    let executed = ports.executor.seen().remove(0);
+}
+
+fn check_executed_call(executed: &Executed) {
     assert_eq!(executed.calls.len(), 1);
     assert_eq!(
         executed.tool_server_map["weather"],
         "litellm_proxy/mcp/weather"
     );
     assert!(!executed.auth);
+    assert_eq!(executed.trace_id, Some(String::from("trace-1")));
+}
+
+fn check_follow_up_call(store: Option<bool>, calls: &[DispatchCall]) {
     let expected_previous = match store {
         Some(false) => Some(String::from("resp_previous")),
         Some(true) | None => Some(String::from("resp_initial")),
@@ -628,10 +685,6 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
     let follow_up_input: Json = parse(&serde_json::to_string(&calls[1].input).unwrap());
     let expected_input: Json = parse(EXPECTED_FOLLOW_UP_INPUT);
     assert_eq!(follow_up_input, expected_input);
-    assert_eq!(
-        diagnostics,
-        &[debug(String::from("Initial response resp_initial"))]
-    );
 }
 
 #[rstest]
@@ -640,8 +693,21 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
 #[case::provider_with_native_search(Some(true), false)]
 #[tokio::test]
 async fn file_search_dispatch(#[case] supports_native: Option<bool>, #[case] emulated: bool) {
+    let first = response(
+        "resp_first",
+        r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
+    );
+    let final_answer = response("resp_final", &message_output("around $20"));
+    let ports = ports(
+        FakeCreate::answering(Vec::new()),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(vec![first, final_answer]),
+        FakeSearches::returning(vec![parse(
+            r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
+        )]),
+        ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
+    );
     let call = file_search_input(supports_native);
-    let ports = file_search_ports();
     let result = dispatch(&ports).run(&call).await.unwrap();
     if emulated {
         let ResponsesMcpDispatchResult::FileSearch(found) = result else {
@@ -675,24 +741,6 @@ fn file_search_input(supports_native: Option<bool>) -> ResponsesMcpDispatchInput
         call: FileSearchCallParams::default(),
     };
     call
-}
-
-// the scripted emulated loop: a tool call, one vector search, then the answer
-fn file_search_ports() -> Fakes {
-    let first = response(
-        "resp_first",
-        r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
-    );
-    let final_answer = response("resp_final", &message_output("around $20"));
-    ports(
-        FakeCreate::answering(Vec::new()),
-        FakeExecutor::returning(Vec::new()),
-        FakeFollowUp::answering(vec![first, final_answer]),
-        FakeSearches::returning(vec![parse(
-            r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
-        )]),
-        ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
-    )
 }
 
 fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {
@@ -758,6 +806,7 @@ async fn no_tools_direct_call(#[case] gateway: bool) {
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
     assert!(ports.provider.params().is_empty());
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 // a request with no tools at all keeps the create call's tools absent instead of sending an empty array
@@ -803,6 +852,7 @@ async fn gateway_mcp_round_keeps_a_non_response_answer() {
     assert_eq!(ports.create.calls().len(), 1);
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 // the same guard on the follow-up answer skips the output items the refetched tools add (main.py:413)
@@ -831,6 +881,7 @@ async fn gateway_mcp_follow_up_keeps_a_non_response_answer() {
         panic!("a non-Responses follow-up answer is returned unchanged");
     };
     assert_eq!(ports.create.calls().len(), 2);
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 #[tokio::test]

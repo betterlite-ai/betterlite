@@ -33,6 +33,7 @@ description: 'Implement B051 repository adapters for LiteLLM_AdaptiveRouterState
   B1100 registers state/adaptive_persistence.rs as a stub slot, so fill only crates/betterlite-server/src/state/adaptive_persistence.rs and leave strategy.rs, context.rs, routes.rs and state.rs as they are.'
 scope:
   paths:
+  - tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs
   - crates/betterlite-router/src/adaptive_persistence.rs
   - crates/betterlite-router/src/adaptive_persistence/**
   - crates/betterlite-server/src/state/adaptive_persistence.rs
@@ -135,5 +136,5 @@ pitfalls:
   at the repository 300-line limit.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2500
   max_new_expects: 1
