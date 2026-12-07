@@ -579,6 +579,7 @@ async fn stream_answer_is_live() {
     };
     let streamed = *live;
     assert_eq!(streamed.setup.model, "gpt-5");
+    assert!(streamed.setup.litellm_metadata.is_none());
     let kinds = pull_kinds(streamed.source).await;
     assert_eq!(
         kinds,
