@@ -270,15 +270,18 @@ async fn mcp_tool_call_runs_without_a_server_id() {
 }
 
 async fn run_failed_tool_call() -> (ToolListReply, ToolCallState<FakeDeps, FakeLogs>) {
-    let pre_call = FakePreCall::failing(PreCallFailure::Http {
-        status: 401,
-        detail: JsonValue::String("bad key".to_owned()),
-    });
-    let spec = CallSpec::json(&call_body(
-        MCP_TOOL_CALL_TOOL_NAME,
-        r#"{"tool_name":"echo"}"#,
-    ));
-    run_mcp_tool_call(FakeDeps::default(), pre_call, spec).await
+    run_mcp_tool_call(
+        FakeDeps::default(),
+        FakePreCall::failing(PreCallFailure::Http {
+            status: 401,
+            detail: JsonValue::String("bad key".to_owned()),
+        }),
+        CallSpec::json(&call_body(
+            MCP_TOOL_CALL_TOOL_NAME,
+            r#"{"tool_name":"echo"}"#,
+        )),
+    )
+    .await
 }
 
 #[tokio::test]

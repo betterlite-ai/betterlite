@@ -414,10 +414,8 @@ impl UserTokenReads for FakeDeps {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
-        ready(access_or(
-            self.credential_error.as_ref(),
-            self.credential.clone(),
-        ))
+        let stored = self.credential.clone();
+        ready(access_or(self.credential_error.as_ref(), stored))
     }
 
     fn user_credentials(
