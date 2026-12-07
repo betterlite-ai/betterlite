@@ -11,12 +11,10 @@ pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 
 mod tests;
 
+// env-only section: every key is reported to the loader, and the box keeps the map value non-zero-sized for clippy
 #[derive(Debug, Default, Deserialize)]
-pub struct Raw {
-    // This section has no YAML keys; both values come from the environment.
-    #[serde(flatten)]
-    pub ignored: IgnoredAny,
-}
+#[serde(transparent)]
+pub struct Raw(pub BTreeMap<String, Box<IgnoredAny>>);
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
