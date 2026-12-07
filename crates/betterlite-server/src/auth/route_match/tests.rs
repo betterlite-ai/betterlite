@@ -136,6 +136,27 @@ fn shadow_eval_route_admission(#[case] path: &str, #[case] method: &str, #[case]
     assert_eq!(admit(path, method).is_ok(), expected);
 }
 
+#[rstest]
+#[case::customer_new("/customer/new")]
+#[case::end_user_new("/end_user/new")]
+#[case::customer_block("/customer/block")]
+#[case::end_user_block("/end_user/block")]
+#[case::customer_unblock("/customer/unblock")]
+#[case::end_user_unblock("/end_user/unblock")]
+fn customer_write_routes_are_admitted(#[case] path: &str) {
+    admit(path, "POST").unwrap();
+}
+
+#[tokio::test]
+async fn customer_new_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/customer/new"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn shadow_eval_list_passes_the_route_match_stage() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -200,6 +221,34 @@ async fn model_prompt_preview_passes_the_route_match_stage() {
         .oneshot(request_to(
             "/auto_router/classifier/default_prompt?context_window_size=3",
         ))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::make_public("/model_group/make_public", "POST", true)]
+#[case::useful_links("/model_hub/update_useful_links", "POST", true)]
+#[case::make_public_any_method("/model_group/make_public", "GET", true)]
+#[case::make_public_extra_segment("/model_group/make_public/extra", "POST", false)]
+#[case::useful_links_extra_segment("/model_hub/update_useful_links_extra", "POST", false)]
+#[case::make_public_prefix_only("/model_group", "POST", false)]
+fn model_public_settings_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[rstest]
+#[case::make_public("/model_group/make_public")]
+#[case::useful_links("/model_hub/update_useful_links")]
+#[tokio::test]
+async fn public_settings_paths_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
         .await
         .unwrap();
     assert_ne!(response.status(), StatusCode::NOT_FOUND);

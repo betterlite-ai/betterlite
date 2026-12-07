@@ -30,7 +30,7 @@ use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 
 use super::failure::{FailureContext, MessagesFailure};
-use super::send::{prepared_request, reply};
+use super::send::{AnthropicTarget, MessagesTarget, prepared_request, reply};
 use super::stream::stream_answer;
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
@@ -105,12 +105,31 @@ impl AnthropicMessagesHost {
     where
         C: Send + Sync,
     {
+        self.send_to(
+            call,
+            &AnthropicTarget {
+                settings: &self.settings,
+            },
+        )
+        .await
+    }
+
+    // The same request over any messages target: the step split that lets a provider subclass the environment and url.
+    #[cfg_attr(test, mutants::skip)]
+    pub async fn send_to<C>(
+        &self,
+        call: NativeMessagesCall<C>,
+        target: &dyn MessagesTarget,
+    ) -> Result<MessagesEntryResult, MessagesFailure>
+    where
+        C: Send + Sync,
+    {
         let context = FailureContext {
             model: &call.model,
             provider: Some(call.custom_llm_provider.as_str()),
             redactor: &self.redactor,
         };
-        let request = prepared_request(self, &call, &context).await?;
+        let request = prepared_request(self, &call, &context, target).await?;
         let response = self
             .client
             .send_following(request)

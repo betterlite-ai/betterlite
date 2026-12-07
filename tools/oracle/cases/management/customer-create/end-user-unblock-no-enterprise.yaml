@@ -1,0 +1,20 @@
+name: customer-create-end-user-unblock-no-enterprise
+config: |
+  general_settings:
+    master_key: oracle-master-end-user-unblock
+# The hidden alias takes the same unconditional import failure.
+env:
+  ORACLE_CASE_GROUP: customer-create-end-user-unblock-no-enterprise
+request:
+  method: POST
+  path: /end_user/unblock
+  headers:
+    Authorization: Bearer oracle-master-end-user-unblock
+  body:
+    user_ids: [someone]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

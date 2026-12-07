@@ -1,0 +1,32 @@
+name: customer-create-new-negative-budget
+config: |
+  general_settings:
+    master_key: oracle-master-negative
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-negative
+  body:
+    user_id: negative-budget-customer
+    max_budget: -5
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /litellm_budget_table/max_budget
+      absolute_tolerance: 0
+      why: customer creation skips the budget endpoint's negative check, and the integral float is spelled differently by each runtime
+  ignore:
+    - pointer: /budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run

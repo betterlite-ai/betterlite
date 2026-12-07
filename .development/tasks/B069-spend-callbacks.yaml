@@ -66,6 +66,7 @@ scope:
     - crates/betterlite-config/fuzz/corpus/config_yaml/spend-callback-*
     - crates/betterlite-server/fuzz/{Cargo.toml,fuzz_targets/capture_query.rs,corpus/capture_query/**}
     - tools/oracle/src/{case.rs,process.rs,runner.rs}
+    - tools/oracle/src/http/capture_billing.rs
     - tools/oracle/src/http/capture_billing/**
     - tools/oracle/src/bin/capture_billing_fixture.rs
     - tools/oracle/fixtures/capture-billing/**

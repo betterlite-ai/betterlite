@@ -7,12 +7,13 @@ use betterlite_db::database_replica::client::{Attribute, DatabaseClient as _};
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 
 use super::support::strings;
 use crate::key_list_filters::error::{KeyListFiltersError, KeyListReadError};
 use crate::key_list_filters::ports::KeyListFiltersStore as _;
-use crate::key_list_filters::postgres::{PostgresKeyListFiltersStore, PostgresTokenClient};
+use crate::key_list_filters::postgres::PostgresKeyListFiltersStore;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE "LiteLLM_UserTable" (
@@ -151,18 +152,22 @@ async fn postgres_without_pool_reports_read_failures() {
 }
 
 #[tokio::test]
-async fn postgres_token_client_serves_only_its_table() {
+async fn store_table_client_serves_only_its_attributes() {
     let (_fixture, pool) = database().await;
     let store = PostgresStore { pool: Some(pool) };
-    let client = PostgresTokenClient { store: &store };
+    let client = StoreTableClient {
+        store: &store,
+        attributes: &[TOKEN_TABLE_ATTRIBUTE],
+    };
     assert!(matches!(
         client.attribute(TOKEN_TABLE_ATTRIBUTE).unwrap(),
         Some(Attribute::Model(_))
     ));
     assert!(client.attribute("litellm_usertable").unwrap().is_none());
     let disconnected = PostgresStore { pool: None };
-    let disconnected_client = PostgresTokenClient {
+    let disconnected_client = StoreTableClient {
         store: &disconnected,
+        attributes: &[TOKEN_TABLE_ATTRIBUTE],
     };
     assert!(
         disconnected_client
