@@ -20,6 +20,6 @@ compare:
       why: >-
         Status, type no_db_connection, null param and code "400" match LiteLLM; the message wording
         belongs to B052's authentication stage on both servers. The legacy update handler shares the
-        organization router, so the case probes it through /organization/list, the path route
-        admission lists: an unauthenticated organization call is refused before the enterprise
-        license guard MIT turns on.
+        organization router, so the case probes it through /organization/list, an organization
+        path betterlite admits: an unauthenticated organization call is refused before the
+        enterprise license guard MIT turns on.
