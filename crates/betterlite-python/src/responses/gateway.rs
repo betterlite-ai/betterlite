@@ -176,7 +176,7 @@ fn metadata_params(params: Params) -> BetterliteParams {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn stream_failure(message: String) -> StreamError {
+const fn stream_failure(message: String) -> StreamError {
     StreamError {
         status_code: None,
         message,

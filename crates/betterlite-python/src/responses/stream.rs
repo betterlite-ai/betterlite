@@ -27,7 +27,7 @@ pub(crate) struct NativeResponsesStream {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn live_stream(live: Box<CreateLive>) -> Result<NativeResponsesStream, Failure> {
     let CreateLive { setup, source } = *live;
-    NativeResponsesStream::build(setup, source)
+    build_stream(setup, source)
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -45,19 +45,20 @@ pub(crate) fn synthetic_stream(
             serde_json::to_vec(&event).map_err(|source| Failure::Encode { source })?
         ));
     }
-    NativeResponsesStream::build(setup, Box::new(PrefetchedSource::new(items)))
+    build_stream(setup, Box::new(PrefetchedSource::new(items)))
 }
 
-impl NativeResponsesStream {
-    #[cfg_attr(test, mutants::skip)]
-    fn build(setup: StreamSetup, source: Box<dyn PayloadSource>) -> Result<Self, Failure> {
-        let metadata = affinity(setup.litellm_metadata.as_ref())?;
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(Failure::Redaction)?;
-        let state = StreamState::new(setup, source, metadata, redactor);
-        Ok(Self {
-            stream: Arc::new(Mutex::new(Some(state))),
-        })
-    }
+#[cfg_attr(test, mutants::skip)]
+fn build_stream(
+    setup: StreamSetup,
+    source: Box<dyn PayloadSource>,
+) -> Result<NativeResponsesStream, Failure> {
+    let metadata = affinity(setup.litellm_metadata.as_ref())?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(Failure::Redaction)?;
+    let state = StreamState::new(setup, source, metadata, redactor);
+    Ok(NativeResponsesStream {
+        stream: Arc::new(Mutex::new(Some(state))),
+    })
 }
 
 #[pymethods]

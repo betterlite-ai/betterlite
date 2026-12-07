@@ -51,7 +51,6 @@ pub(crate) struct SessionState {
     pub(crate) registry: JSONProviderRegistry,
     pub(crate) client: ProxiedClient,
     pub(crate) defaults: OpenAiDefaults,
-    pub(crate) capabilities: CatalogCapabilities,
     pub(crate) redactor: Redactor,
     pub(crate) globals: GlobalCredentials,
     pub(crate) drop_params: bool,
@@ -76,62 +75,24 @@ struct SearchSession<'wire> {
 impl SessionState {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
-        let wire: SessionWire =
+        let mut wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
-        let mut environment = wire.environment.unwrap_or_else(process_environment);
-        if let Some(key) = secret_text(wire.openai_key.as_ref()) {
-            environment.insert(
-                String::from("OPENAI_API_KEY"),
-                key.expose_secret().to_owned(),
-            );
-        }
-        let client = outbound_client(&environment)?;
-        let catalog = BundledCatalog::default().get();
-        let completion = CompletionCatalog::new(&catalog);
-        let capabilities = CatalogCapabilities {
-            chat_models: completion.chat_models,
-            text_models: completion.text_models,
-        };
+        let pinned = wire.environment.take();
+        let environment = session_environment(pinned, wire.openai_key.as_ref());
+        let (client, catalog, executor) = session_executor(&environment)?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
-        let executor_redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
-        let api_key = secret_text(wire.api_key.as_ref());
-        let api_base = wire.api_base.filter(|base| !base.is_empty());
-        let globals = GlobalCredentials {
-            api_key: api_key.clone(),
-            api_base: api_base.clone(),
-            xai_key: None,
-            inception_key: None,
-            lemonade_key: None,
-        };
+        let credentials = session_credentials(
+            secret_text(wire.api_key.as_ref()),
+            wire.api_base.filter(|base| !base.is_empty()),
+        );
         let transports = mcp_transports(&environment)?;
         let mcp = ResponsesMcpPorts::new(wire.mcp_servers, &transports, || Utc::now().timestamp())?;
-        let search_text = serde_json::to_string(&SearchSession {
-            environment: &environment,
-            api_key: api_key.as_ref().map(ExposeSecret::expose_secret),
-            api_base: api_base.as_deref(),
-            openai_key: wire.openai_key.as_ref().map(ExposeSecret::expose_secret),
-        })
-        .map_err(|source| SessionError::Json { source })?;
-        let searches = RagSearcher {
-            core: SessionCore::build(
-                &search_text,
-                Arc::new(SystemClock::new()),
-                Arc::new(SystemIds),
-            )?,
-        };
-        let executor = ChatExecutor {
-            client: client.clone(),
-            deployments: Vec::new(),
-            catalog: capabilities.clone(),
-            random: Mutex::new(StdRng::seed_from_u64(0_u64)),
-            clock: || 0_u64,
-            next_id: Uuid::new_v4,
-            mock: MockSettings::default(),
-            mock_chat,
-            mock_embedding,
-            redactor: executor_redactor,
-            bundled_catalog: Arc::clone(&catalog),
-        };
+        let searches = session_searches(
+            &environment,
+            credentials.api_key.as_ref(),
+            credentials.api_base.as_deref(),
+            wire.openai_key.as_ref(),
+        )?;
         Ok(Self {
             defaults: openai_defaults(&environment),
             environment,
@@ -140,9 +101,8 @@ impl SessionState {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             client,
-            capabilities,
             redactor,
-            globals,
+            globals: credentials.globals,
             drop_params: wire.drop_params,
             reasoning_auto_summary: wire.reasoning_auto_summary,
             executor,
@@ -223,6 +183,96 @@ impl SessionState {
             || Duration::ZERO,
         )
     }
+}
+
+// The call-time module credentials and the globals every provider resolution falls back to.
+struct Credentials {
+    api_key: Option<SecretString>,
+    api_base: Option<String>,
+    globals: GlobalCredentials,
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn session_environment(
+    pinned: Option<BTreeMap<String, String>>,
+    openai_key: Option<&SecretString>,
+) -> BTreeMap<String, String> {
+    let mut environment = pinned.unwrap_or_else(process_environment);
+    if let Some(key) = secret_text(openai_key) {
+        environment.insert(
+            String::from("OPENAI_API_KEY"),
+            key.expose_secret().to_owned(),
+        );
+    }
+    environment
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn session_credentials(api_key: Option<SecretString>, api_base: Option<String>) -> Credentials {
+    let globals = GlobalCredentials {
+        api_key: api_key.clone(),
+        api_base: api_base.clone(),
+        xai_key: None,
+        inception_key: None,
+        lemonade_key: None,
+    };
+    Credentials {
+        api_key,
+        api_base,
+        globals,
+    }
+}
+
+// The outbound client, the catalog and the chat executor the bridged calls run on.
+#[cfg_attr(test, mutants::skip)]
+fn session_executor(
+    environment: &BTreeMap<String, String>,
+) -> Result<(ProxiedClient, Arc<ModelCatalog>, ChatExecutor), SessionError> {
+    let client = outbound_client(environment)?;
+    let catalog = BundledCatalog::default().get();
+    let completion = CompletionCatalog::new(&catalog);
+    let capabilities = CatalogCapabilities {
+        chat_models: completion.chat_models,
+        text_models: completion.text_models,
+    };
+    let executor = ChatExecutor {
+        client: client.clone(),
+        deployments: Vec::new(),
+        catalog: capabilities,
+        random: Mutex::new(StdRng::seed_from_u64(0_u64)),
+        clock: || 0_u64,
+        next_id: Uuid::new_v4,
+        mock: MockSettings::default(),
+        mock_chat,
+        mock_embedding,
+        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        bundled_catalog: Arc::clone(&catalog),
+    };
+    Ok((client, catalog, executor))
+}
+
+// The vector search session reads the same module credentials as the responses call.
+#[cfg_attr(test, mutants::skip)]
+fn session_searches(
+    environment: &BTreeMap<String, String>,
+    api_key: Option<&SecretString>,
+    api_base: Option<&str>,
+    openai_key: Option<&SecretString>,
+) -> Result<RagSearcher, SessionError> {
+    let search_text = serde_json::to_string(&SearchSession {
+        environment,
+        api_key: api_key.map(ExposeSecret::expose_secret),
+        api_base,
+        openai_key: openai_key.map(ExposeSecret::expose_secret),
+    })
+    .map_err(|source| SessionError::Json { source })?;
+    Ok(RagSearcher {
+        core: SessionCore::build(
+            &search_text,
+            Arc::new(SystemClock::new()),
+            Arc::new(SystemIds),
+        )?,
+    })
 }
 
 // LiteLLM's `value or next`: an empty key counts as unset.

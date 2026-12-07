@@ -77,7 +77,7 @@ pub(crate) struct SessionWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ErrorPayload {
     #[serde(rename = "type")]
-    pub(crate) kind: String,
+    pub(crate) kind: &'static str,
     pub(crate) message: String,
     pub(crate) status_code: Option<u16>,
     pub(crate) llm_provider: Option<String>,
@@ -88,7 +88,7 @@ pub(crate) struct ErrorPayload {
 impl ErrorPayload {
     pub(crate) fn from_create(failure: &CreateFailure, provider: &str, model: &str) -> Self {
         Self {
-            kind: failure.class.to_owned(),
+            kind: failure.class,
             message: failure.message.clone(),
             status_code: Some(failure.status),
             llm_provider: Some(provider.to_owned()),
@@ -98,14 +98,14 @@ impl ErrorPayload {
     }
 
     pub(crate) fn from_message(
-        class: &str,
+        class: &'static str,
         message: String,
         status_code: u16,
         provider: &str,
         model: &str,
     ) -> Self {
         Self {
-            kind: class.to_owned(),
+            kind: class,
             message,
             status_code: Some(status_code),
             llm_provider: Some(provider.to_owned()),
@@ -118,7 +118,7 @@ impl ErrorPayload {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn from_class(class: &ErrorClass, setup: &StreamSetup) -> Self {
         Self {
-            kind: class_name(class).to_owned(),
+            kind: class_name(class),
             message: class_message(class),
             status_code: Some(class.metadata().status_code),
             llm_provider: Some(setup.custom_llm_provider.clone()),
@@ -170,10 +170,10 @@ pub(crate) struct RawAnswer<'answer> {
 // The typed stream answer re-reads the rewritten litellm_metadata, which an absent map leaves empty.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn affinity(params: Option<&Params>) -> Result<AffinityMetadata, ResponseRewriteError> {
-    match params {
-        Some(found) => transcode(found),
-        None => Ok(AffinityMetadata::default()),
-    }
+    let Some(found) = params else {
+        return Ok(AffinityMetadata::default());
+    };
+    transcode(found)
 }
 
 // The event type a stream chunk names, empty when it carries none.

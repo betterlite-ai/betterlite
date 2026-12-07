@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use betterlite_core::api::decisions_send::error::visible_message;
 use betterlite_core::api::response_id_traversal::container::encode_container_id;
 use betterlite_core::api::response_id_traversal::metadata::AffinityMetadata;
@@ -83,38 +85,43 @@ impl StreamState {
             if payload.as_slice() == DONE {
                 return self.ended_early();
             }
-            let Ok(text) = std::str::from_utf8(&payload) else {
+            let Ok(text) = from_utf8(&payload) else {
                 continue;
             };
-            let Ok(mut value) = serde_json::from_str::<Json>(text) else {
+            let Ok(value) = serde_json::from_str::<Json>(text) else {
                 continue;
             };
-            if !matches!(value, Json::Object(_)) {
-                continue;
+            if matches!(value, Json::Object(_)) {
+                return self.handle_event(value);
             }
-            let kind = event_kind(&value);
-            self.rewrite(&mut value, &kind)?;
-            if kind == "response.output_text.delta"
-                && let Json::Object(fields) = &value
-                && let Some(Json::Text(delta)) = fields.get("delta")
-            {
-                self.generated.push_str(delta);
-            }
-            let failed = matches!(kind.as_str(), "error" | "response.failed");
-            if matches!(
-                kind.as_str(),
-                "response.completed" | "response.incomplete" | "response.failed"
-            ) {
-                self.terminal = true;
-            }
-            if failed {
-                return Err(self.failure(&value, &kind));
-            }
-            self.note_event(&kind);
-            return serde_json::to_string(&value).map(Some).map_err(|source| {
-                ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
-            });
         }
+    }
+
+    // One event: rewrite the container ids, remember what it says, and hand its JSON out
+    #[cfg_attr(test, mutants::skip)]
+    fn handle_event(&mut self, mut value: Json) -> Result<Option<String>, ErrorPayload> {
+        let kind = event_kind(&value);
+        self.rewrite(&mut value, &kind)?;
+        if kind == "response.output_text.delta"
+            && let Json::Object(fields) = &value
+            && let Some(Json::Text(delta)) = fields.get("delta")
+        {
+            self.generated.push_str(delta);
+        }
+        let failed = matches!(kind.as_str(), "error" | "response.failed");
+        if matches!(
+            kind.as_str(),
+            "response.completed" | "response.incomplete" | "response.failed"
+        ) {
+            self.terminal = true;
+        }
+        if failed {
+            return Err(self.failure(&value, &kind));
+        }
+        self.note_event(&kind);
+        serde_json::to_string(&value).map(Some).map_err(|source| {
+            ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
+        })
     }
 
     // the nested response gets LiteLLM's managed-id rewrite, and the event's container ids its envelope
@@ -205,7 +212,7 @@ impl StreamState {
 
     // a stream that ends without a terminal event raises, or falls back before any output started
     #[cfg_attr(test, mutants::skip)]
-    fn ended_early(&mut self) -> Result<Option<String>, ErrorPayload> {
+    fn ended_early(&self) -> Result<Option<String>, ErrorPayload> {
         if self.terminal {
             return Ok(None);
         }
@@ -280,7 +287,7 @@ fn annotations_of(part: &mut Json) -> Option<&mut Json> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
+const fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
     match value {
         Some(Json::Object(fields)) => Some(fields),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))

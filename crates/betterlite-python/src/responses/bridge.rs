@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -88,7 +89,7 @@ impl ChatBridge<()> for Bridge<'_> {
 #[cfg_attr(test, mutants::skip)]
 fn bridge_error<E>(error: E) -> BridgeError
 where
-    E: std::fmt::Display,
+    E: Display,
 {
     BridgeError {
         message: error.to_string(),
@@ -233,17 +234,17 @@ impl Bridge<'_> {
         model: Option<&str>,
         provider: Option<&str>,
     ) -> Result<ChatDeployment, BridgeCompletionError> {
-        let Some(model) = model else {
+        let Some(named_model) = model else {
             return Err(BridgeCompletionError::MissingModel);
         };
         let resolved = self.state.resolve(&ResolutionRequest {
-            model,
+            model: named_model,
             custom_llm_provider: provider,
             api_base: self.api_base,
             api_key: self.api_key,
         })?;
         let deployment = ModelDeployment {
-            model_name: model.to_owned(),
+            model_name: named_model.to_owned(),
             litellm_params: LiteLlmParams {
                 ssl_verify: None,
                 model: Some(format!("{}/{}", resolved.provider.slug(), resolved.model)),
@@ -258,7 +259,7 @@ impl Bridge<'_> {
                 weight: None,
             },
             model_info: ModelInfo {
-                id: Some(model.to_owned()),
+                id: Some(named_model.to_owned()),
                 access_groups: Vec::new(),
             },
         };

@@ -80,33 +80,33 @@ impl Failure {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn payload(&self, redactor: &Redactor) -> ErrorPayload {
         match self {
-            Failure::Create(error) => ErrorPayload::from_create(
+            Self::Create(error) => ErrorPayload::from_create(
                 &error.sdk_failure(redactor),
                 &error.provider,
                 &error.model,
             ),
-            Failure::Convert(error) => {
+            Self::Convert(error) => {
                 ErrorPayload::from_message("ValueError", error.to_string(), 400, "", "")
             }
-            Failure::Logging(error) => {
+            Self::Logging(error) => {
                 ErrorPayload::from_message("APIConnectionError", error.to_string(), 500, "", "")
             }
-            Failure::Rewrite(error) => {
+            Self::Rewrite(error) => {
                 ErrorPayload::from_message("APIError", error.to_string(), 500, "", "")
             }
-            Failure::Redaction(error) => {
+            Self::Redaction(error) => {
                 ErrorPayload::from_message("APIError", error.to_string(), 500, "", "")
             }
-            Failure::Synthetic { source } => {
+            Self::Synthetic { source } => {
                 ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
             }
-            Failure::Encode { source } => {
+            Self::Encode { source } => {
                 ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
             }
-            Failure::Gateway { message } => {
+            Self::Gateway { message } => {
                 ErrorPayload::from_message("ValueError", message.clone(), 400, "", "")
             }
-            Failure::Answer => ErrorPayload::from_message(
+            Self::Answer => ErrorPayload::from_message(
                 "APIError",
                 String::from(
                     "the responses call answered something that is not a Responses response",

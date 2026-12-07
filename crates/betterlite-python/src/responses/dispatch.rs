@@ -69,8 +69,7 @@ pub(crate) async fn run(
     call: &ResponsesCreateCall,
 ) -> Result<Created<()>, Failure> {
     let gateway = SessionGateway::new(state);
-    let follow = SessionGateway::new(state);
-    let interception = interception(state, &follow);
+    let interception = interception(state, &gateway);
     let configs = ResponsesConfigs {
         environment: &state.environment,
         normalize: |data| {
@@ -78,20 +77,12 @@ pub(crate) async fn run(
             transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
         },
     };
-    let continuation = SessionGateway::new(state);
     let bridge = Bridge {
         state: Arc::clone(state),
         api_base: call.api_base.as_deref(),
         api_key: call.api_key.as_ref(),
     };
-    let deps = create_deps(
-        state,
-        &gateway,
-        &configs,
-        &continuation,
-        &interception,
-        &bridge,
-    );
+    let deps = create_deps(state, &gateway, &configs, &interception, &bridge);
     let mut logging = state.logging(&call.model, "aresponses", call.stream)?;
     let sink = SilentSink;
     let env = environment(state, &sink, logging.start_time);
@@ -115,7 +106,6 @@ fn create_deps<'deps>(
     state: &'deps Arc<SessionState>,
     gateway: &'deps SessionGateway,
     configs: &'deps ResponsesConfigs<'deps>,
-    continuation: &'deps SessionGateway,
     interception: &'deps SessionInterception<'deps>,
     bridge: &'deps Bridge<'deps>,
 ) -> SessionDeps<'deps> {
@@ -135,7 +125,7 @@ fn create_deps<'deps>(
             },
             resolver: gateway,
             dispatcher: gateway,
-            executor: continuation,
+            executor: gateway,
             logging: None,
         },
         interception,
