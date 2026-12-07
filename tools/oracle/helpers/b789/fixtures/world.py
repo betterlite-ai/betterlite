@@ -224,7 +224,8 @@ class Scenario:
         self.breached = step["breached"]
         self.settings.clear()
         self.settings.update(step["general_settings"])
-        proxy_server.prisma_client = cast(PrismaClient, self.client) if step["database"] else None  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2609
+        # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2609
+        proxy_server.prisma_client = cast(PrismaClient, self.client) if step["database"] else None
         user_id = step["caller"]["user_id"]
         if step["function"] == "change_password" and user_id is not None:
             stored = step["stored_password"]
