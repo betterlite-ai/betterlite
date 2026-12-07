@@ -19,34 +19,33 @@ description: >-
   credentials written into litellm_params before execution. Legacy synchronous streaming wraps
   only optional_params.stream is True and acompletion is False. The beta entry bypasses model
   classification and remains callable by B035 for gemini. Bind B206 finish/header callbacks,
-  B196 counting and B125 cache-key callbacks into the leaf constructors; expose B1330 counters
-  and B1319 pricing as provider capabilities. Pricing accepts the existing injected generic
-  calculator contract and does not implement B068. Leaves never import this core composition.
+  B196 counting and B125 cache-key callbacks into the leaf constructors. B031 exposes no provider
+  capability: B10252 installs B1330's Vertex counter in the token counter route and B1319's
+  pricing in core's cost policy (architect, 12-05). Leaves never import this core composition.
   Exercise B004/B005's already mounted POST /v1/chat/completions, /chat/completions,
   /engines/{model:path}/chat/completions and /openai/deployments/{model:path}/chat/completions
   through both booted proxies. Use vertex_ai/gemini-2.5-flash and vertex_ai_beta/gemini-2.5-flash
   fixtures with deterministic Google auth endpoints, not ambient credentials. A vertex_ai
-  deployment's vertex_credentials is an authorized_user JSON string whose token_uri is
-  {{upstream}}/token, and the mock answers that refresh first with access_token, token_type
-  Bearer and expires_in 3600. google-auth posts the refresh as a form body and betterlite's
-  Google auth posts it as JSON, so every case that refreshes names that one request with B9850's
-  selector /upstream/<index>/body and that reason, keeps authorization in upstream_headers and
-  leaves content-type out. Never use a service_account credential: google-auth exchanges a
-  signed JWT at token_uri while google-cloud-auth signs its own token and sends no request, so
-  the request counts differ. auth-reuse is a `kind: http_scenario` case, since browser step
-  flows take no selector. Step one sends a request through deployment vertex-a and the mock sees
-  the refresh (selector /upstream/0/body) and the inference call; step two sends a second
-  request through vertex-a and the mock sees only the inference call with the same Bearer
-  token; step three goes through vertex-b, whose authorized_user credential has another
-  refresh_token, and the mock sees a new refresh (selector /upstream/0/body) and its inference
-  call. Cache traces cover
+  deployment's vertex_credentials is the service_account JSON string of the merged
+  tools/oracle/cases/embeddings/vertex-dispatch cases (project_id oracle-project, token_uri
+  {{upstream}}/token, universe_domain oracle.example). With a non-default universe_domain
+  google-auth self-signs a JWT and sends no token request, as betterlite does, so the mock sees
+  only the provider calls (architect, 12-04: the pinned google-auth 2.62.1 always sends an
+  authorized_user refresh to oauth2.googleapis.com, google/oauth2/credentials.py line 515, so an
+  authorized_user fixture never reaches the mock). Keep authorization in upstream_headers and
+  ignore /upstream/<index>/headers/authorization with the embedding cases' reason, since the JWT
+  carries iat and exp from signing time. There is no auth-reuse case, since a self-signed JWT
+  sends no refresh to count: a vertex_dispatch:: Rust test proves that a second call through the
+  same deployment reuses its credentials. Cache traces cover
   explicit cached_content including empty, below minimum, a second-page hit, a 403 list followed
   by creation, absent cachedContents, 100 repeated pages, a non-403 list failure and create timeout
   408. Compare stripped tools, tools:null on creation, untouched skipped options and final
-  cachedContent. Include ordinary completion, streamed tools/usage, Agent Engine and a provider
-  error. Assert upstream order/auth/body and client status, error type/param/code and x-litellm-*
+  cachedContent. Include ordinary completion, streamed tools/usage and a provider
+  error. Agent Engine has no oracle case: LiteLLM's VertexAgentEngineConfig.get_complete_url
+  ignores api_base and always calls {location}-aiplatform.googleapis.com, so the
+  vertex_completion_dispatch:: Rust tests prove its credential injection. Assert upstream order/auth/body and client status, error type/param/code and x-litellm-*
   headers; ignore only dynamic IDs/times and error wording with reasons. Native tests cover
-  legacy wrapper selection, unsupported_operation and counter installation. Allocate 280
+  legacy wrapper selection and unsupported_operation. Allocate 280
   composition, 190 native/config tests and 290 HTTP fixtures/wiring, maximum 800; existing
   request, SSE and cache decoders retain their own fuzz targets.
 
@@ -54,9 +53,30 @@ description: >-
   PreparedRequest as stubs in crates/betterlite-provider/src/vertex_dispatch.rs. Fill them there and leave
   provider.rs, operation.rs and prepared.rs as they are.
 
+
+  Chat seam (architect, 12-04). B032's task file hands the vertex_ai chat seam to B031, so B031 owns it and its scope has these files. ChatDeployment in crates/betterlite-openai/src/chat/deployment.rs gains plain vertex_project, vertex_location and vertex_credentials fields (credentials as SecretString), None for every other provider: betterlite-openai cannot hold core's Pinned, since betterlite-core depends on it. The server's chat setup (server/chat_setup.rs, where resolve_with runs) fills them per model_list entry from config.sections.vertex_embedding_dispatch.deployments through core's vertex_embedding_dispatch::pin, as pinned_deployments in crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs already zips them; make that one builder shared and call it from both, with no second zip. The prepared Deployment in crates/betterlite-provider/src/prepared/deployment.rs gets no vertex fields and Deployment::from_chat stays as it is (architect, 12-04 18:2x): its struct literals sit in twelve provider test files, one of them under B10234's self_hosted_dispatch. The VertexAi adapter stays a unit struct, and VertexAiRequest, which you fill in vertex_dispatch.rs, carries the ChatDeployment's three fields and ChatExecutor's startup vertex_dispatch_settings snapshot; provider_call.rs and routes/completions/streaming.rs copy them in straight from the ChatDeployment and ChatExecutor they already hold. operation/tests.rs changes with it. provider_call.rs and routes/completions/streaming.rs build the VertexAi operation for a vertex_ai or vertex_ai_beta deployment. provider.rs, operation.rs and prepared.rs still stay as they are, and routes/chat/streaming.rs is B10234's: the chat route reaches the operation through answer_chat in provider_call.rs. The budget is 1800 for this seam.
+
   Vertex partner chat cases. B032 builds the partner, Gemma and Model Garden operations with a completion entry that takes VertexAIPartnerModels.completion's inputs (vertex_project, vertex_location and vertex_credentials among them) and acquires the token itself, but it changes no chat caller, so its four chat oracle cases belong here where vertex_ai reaches the public chat path. Add tools/oracle/cases/chat/vertex-partner/claude.yaml (vertex_ai/claude-sonnet-4-6), llama-stream.yaml (vertex_ai/meta/llama-3.3-70b-instruct-maas, streamed), jamba.yaml (vertex_ai/jamba-1.5-large) and upstream-error.yaml (a failed partner call) through POST /v1/chat/completions and /chat/completions, with the same authorized_user credential and refresh selector as the gemini cases. B032's drafts of these four files are at commit bfcfa7dfc42 (git show bfcfa7dfc42:tools/oracle/cases/chat/vertex-partner/claude.yaml) and are a starting point. Assert the captured upstream URL, body and Bearer auth, the client status, error type, param and code, and the x-litellm-* headers.
+
+  Seam errors and review round 3 (architect, 12-05). VertexChatDispatch is a dyn port in betterlite-openai and betterlite-vertex depends on betterlite-openai, so VertexChatFailure cannot name GeminiCallError, the partner errors or their sources. A generic ChatExecutor would touch 86 places and moving those enums below betterlite-openai is a crate restructure, so neither happens here. VertexChatFailure::Request becomes Rejected { status, kind, message }. kind is a plain VertexRejection enum in chat/deployment/vertex.rs that names the cause (cache, body, inline media, credentials, target, flag, refused, catalog), and message is the Display text LiteLLM sends the client as str(exception). Where the provider builds a Rejected (vertex_dispatch/gemini.rs, partner.rs and runtime.rs), it first logs the typed error with its whole source chain through tracing::warn. No other error becomes a string. Deployment base_model loads in config sections/vertex_embedding_dispatch.rs beside the seven vertex keys, and pin_params copies it. Agent Engine and legacy execution run here: vertex_dispatch/runtime.rs executes both leaves through the existing betterlite-vertex legacy_vertex and legacy_prediction binders and adapters/vertex_agent_stream.rs. Partner, Gemma and Model Garden calls take the deployment's selected client through vertex_partner_dispatch.rs, handed in rather than built from a clone of the CredentialCache. Gemini options go through betterlite_vertex::gemini_options::assembly::map_options with the configured thinking settings before GeminiCall. Both deployment alias values reach request merging and dispatch resolution, and a supplied deployment transport keeps the deployment timeout.
 scope:
   paths:
+    - "tools/oracle/src/sdk_http/vector_query_embedding.rs"
+    - "tools/oracle/src/sdk_http/native.rs"
+    - "tools/oracle/src/sdk_http/embedding_executor.rs"
+    - "tools/oracle/src/helpers/core_ops/vector_query_embedding/fixtures.rs"
+    - "crates/betterlite-openai/src/moderation_execution/tests.rs"
+    - "crates/betterlite-openai/src/embedding/tests.rs"
+    - "crates/betterlite-openai/src/chat/execution/tests.rs"
+    - "crates/betterlite-openai/src/chat/execution.rs"
+    - "crates/betterlite-server/src/server/chat_setup/regional_defaults/tests.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/tests.rs"
+    - "crates/betterlite-provider/src/vertex_embedding_binding/calls/tests.rs"
+    - "crates/betterlite-core/src/api/summary_execution/tests/executor.rs"
+    - "crates/betterlite-core/src/api/messages_compaction/tests/support.rs"
+    - "crates/betterlite-core/src/api/messages_chat_prepare/tests/support.rs"
+    - "crates/betterlite-config/src/vertex.rs"
     - crates/betterlite-core/Cargo.toml
     - crates/betterlite-core/src/{dispatch,operation,vertex_completion_dispatch}.rs
     - crates/betterlite-core/src/vertex_completion_dispatch.rs
@@ -64,6 +84,16 @@ scope:
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_dispatch.rs
     - crates/betterlite-provider/src/vertex_dispatch/**
+    - crates/betterlite-provider/src/prepared/deployment.rs
+    - crates/betterlite-provider/src/prepared/deployment/**
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-openai/src/chat/deployment.rs
+    - crates/betterlite-openai/src/chat/deployment/**
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/routes/completions/streaming.rs
     - crates/betterlite-config/src/{env,settings}.rs
     - crates/betterlite-config/src/providers/{vertex,gemini}.rs
     - crates/betterlite-config/src/providers/vertex/dispatch.rs
@@ -75,6 +105,27 @@ scope:
     - tools/oracle/helpers/b031/**
     - tools/oracle/src/helpers/core_ops/b031.rs
     - tools/oracle/src/helpers/core_ops/b031/**
+    - tools/oracle/src/sdk_http/context_edit_dispatch/support.rs
+    - tools/oracle/src/sdk_http/messages_context_preparation/support.rs
+    - tools/oracle/src/sdk_http/summary_execution/ports.rs
+    - crates/betterlite-python/src/moderation/session.rs
+    - crates/betterlite-transcribe/src/vector_store_contracts/tests.rs
+    - crates/betterlite-transcribe/src/vector_query_embedding/tests.rs
+    - crates/betterlite-provider/src/vertex_partner_dispatch.rs
+    - crates/betterlite-provider/src/vertex_partner_dispatch/**
+    - crates/betterlite-provider/src/adapters/vertex_agent_stream.rs
+    - crates/betterlite-vertex/src/legacy_vertex.rs
+    - crates/betterlite-vertex/src/legacy_vertex/**
+    - crates/betterlite-vertex/src/legacy_prediction.rs
+    - crates/betterlite-vertex/src/legacy_prediction/**
+    - crates/betterlite-config/src/providers/vertex/thinking.rs
+    - crates/betterlite-config/src/providers/vertex/thinking/**
+    - crates/betterlite-config/src/sections/vertex_embedding_dispatch.rs
+    - crates/betterlite-config/src/sections/vertex_embedding_dispatch/**
+    - crates/betterlite-core/src/vertex_embedding_dispatch/tests.rs
+    - crates/betterlite-provider/src/vertex_embedding_binding/tests.rs
+    - tools/oracle/src/compare/upstream.rs
+    - tools/oracle/src/compare/upstream/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3683-L3933
@@ -86,7 +137,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/context_caching/vertex_ai_context_caching.py#L109-L591
     why: B1318/B1324 cache effects observed through actual chat requests.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_llm_base.py#L191-L219
-    why: An authorized_user credential refreshes through its token_uri and takes quota_project_id only when no project is given.
+    why: An authorized_user credential takes quota_project_id only when no project is given; google-auth 2.62.1 always refreshes it at oauth2.googleapis.com, so the cases use a self-signing service_account.
 dod:
   - text: The normal and beta entry points reach the installed operations with their original option mutation and alias rules.
     proof: [vertex-core-dispatch, vertex-provider-dispatch, oracle]
@@ -112,13 +163,11 @@ checks:
 oracle_cases:
   - tools/oracle/cases/chat/vertex-gemini/routes.yaml
   - tools/oracle/cases/chat/vertex-gemini/beta-precedence.yaml
-  - tools/oracle/cases/chat/vertex-gemini/auth-reuse.yaml
   - tools/oracle/cases/chat/vertex-gemini/stream-tools-usage.yaml
   - tools/oracle/cases/chat/vertex-gemini/cache-bypass.yaml
   - tools/oracle/cases/chat/vertex-gemini/cache-pagination.yaml
   - tools/oracle/cases/chat/vertex-gemini/cache-create.yaml
   - tools/oracle/cases/chat/vertex-gemini/cache-failures.yaml
-  - tools/oracle/cases/chat/vertex-gemini/agent-engine.yaml
   - tools/oracle/cases/chat/vertex-gemini/upstream-error.yaml
   - tools/oracle/cases/chat/vertex-partner/claude.yaml
   - tools/oracle/cases/chat/vertex-partner/llama-stream.yaml
@@ -129,14 +178,13 @@ out_of_scope:
   - Other main.py dispatch functions stay with their providers or API-family owners; this task owns only the two cited completion functions.
   - B1300-B1318 and B1321-B1328 retain credential, schema, content, cache and transport implementations; this composition adds no parser or second route registration.
   - B032 installs partner adapters, B033 other Vertex modalities, B034 native services and B035 Studio-specific capabilities; their source files are not reimplemented here.
-  - B068 binds generic pricing later; B157 supplies Python object bindings. The composition exports native capabilities without inventing either interface.
+  - B10252 installs the Vertex token counter and Google pricing at their consumers, and B157 supplies Python object bindings, so this composition exports no capability and invents no interface.
 pitfalls:
   - Request media is fetched as LiteLLM fetches it (decision 2026-10-31), so build B5083's Fetcher once from the route's UserUrlFetcher, B173's shared client and MAX_IMAGE_URL_DOWNLOAD_SIZE_MB and pass it as the fetcher in B1327's CallDeps (crates/betterlite-vertex/src/gemini_call.rs), never a refusing fetcher, so B9965's Vertex and AI Studio request media pass fetches.
   - Pass the same shared B173 ProxiedClient as B9961's GCS metadata transport in B1327's CallDeps beside the fetcher (it implements GcsTransport, so no second client), with the token coming from the VertexLlm cache CallDeps already carries.
   - Main dispatch intentionally omits the VERTEX_LOCATION fallback that VertexBase's safe location getter accepts.
   - A truthy vertex_project leaves vertex_ai_project in the provider's copied options because Python or short-circuits the second pop.
   - An Agent Engine request must receive resolved credentials in litellm_params before its base HTTP handler runs.
-  - A body selector belongs only to a step that refreshes; on a step that reuses the token it matches nothing and B9850 fails the case.
-  - An authorized_user credential has no project_id, so each vertex_ai deployment sets vertex_project; without it LiteLLM takes quota_project_id and otherwise fails with "Could not resolve project_id".
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+  - The service_account fixture keeps universe_domain oracle.example, since without it google-auth posts a jwt-bearer grant to token_uri that betterlite does not send (docs/deviations/B1301.yaml), and the request counts differ.
+budget: {max_changed_lines: 3300, max_new_expects: 0}
 review_level: security

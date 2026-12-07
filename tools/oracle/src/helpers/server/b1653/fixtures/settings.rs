@@ -3,21 +3,21 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server::coordination_redis_settings::decode::{
-    DecodeError, decode_coordination_settings,
-};
-use betterlite_server::coordination_redis_settings::projection::{
-    Redaction, merge_over_saved, redact, scrub_credentials,
-};
-use betterlite_server::coordination_redis_settings::source::{
-    CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
-};
-use betterlite_server::coordination_redis_settings::validate::{self, ValidationError};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_ops::coord_redis_boot::env_refs::{EnvironmentSecrets, ResolveContext};
 use betterlite_server_ops::coordination_redis_routes::settings::{
     CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
 };
+use betterlite_server_ops::coordination_redis_settings::decode::{
+    DecodeError, decode_coordination_settings,
+};
+use betterlite_server_ops::coordination_redis_settings::projection::{
+    Redaction, merge_over_saved, redact, scrub_credentials,
+};
+use betterlite_server_ops::coordination_redis_settings::source::{
+    CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
+};
+use betterlite_server_ops::coordination_redis_settings::validate::{self, ValidationError};
 
 // The route's settings port over B1652's helpers, with the case's saved block and environment standing in for the proxy's.
 pub(crate) struct CaseSettings {

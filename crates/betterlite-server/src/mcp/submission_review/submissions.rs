@@ -21,7 +21,7 @@ use crate::mcp::management_visibility::{redact_mcp_credentials_list, user_is_ful
 // ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
 use crate::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin;
 use crate::mcp::server_writes::CreatedServer;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::shared::{manage, redacted_row, require_database};
 use super::{DATABASE_MESSAGE, ReviewError, SubmissionReview};

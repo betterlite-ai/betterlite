@@ -3,13 +3,13 @@ use std::sync::Mutex;
 use betterlite_config::credentials::{CredentialItem, CredentialValues};
 use betterlite_db::identity_rows::Payload;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
 use rstest::rstest;
 
 use crate::credentials::registry::CredentialRegistry;
 use crate::model_effective_fields::credential::{
     CredentialSources, check_credential_name, stored_credential_name,
 };
-use crate::model_effective_fields::error::ModelFieldError;
 
 use super::support::{Store, cipher, object, sealed};
 

@@ -30,7 +30,7 @@ use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::server_writes::ServerWriteError;
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_helpers::checks::ProxyCheckError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use self::error::Issue;
 

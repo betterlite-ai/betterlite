@@ -81,7 +81,7 @@ fn deployment() -> JsonObject {
 }
 
 fn prepare(record: &JsonObject, actor: Option<&str>) -> Result<PreparedModel, ModelSecretsError> {
-    prepare_encrypted_model(record, &cipher(OLD_KEY), &new_key(), actor)
+    prepare_encrypted_model(record, &cipher(OLD_KEY), Some(&new_key()), actor)
 }
 
 fn params(prepared: &PreparedModel) -> JsonObject {
@@ -109,6 +109,18 @@ fn prepared_model_seals_every_string_with_the_new_key() {
     );
     assert!(open(model, OLD_KEY).is_none());
     assert!(open(api_base, OLD_KEY).is_none());
+}
+
+#[test]
+fn prepared_model_seals_with_the_configured_key() {
+    let prepared = prepare_encrypted_model(&deployment(), &cipher(OLD_KEY), None, Some("user-1"))
+        .expect("the record prepares with the cipher's configured key");
+    let sealed = params(&prepared);
+    let Json::Text(model) = &sealed["model"] else {
+        panic!("the model parameter stays a string");
+    };
+    assert_eq!(open(model, OLD_KEY).as_deref(), Some("openai/gpt-4o"));
+    assert!(open(model, NEW_KEY).is_none());
 }
 
 #[test]

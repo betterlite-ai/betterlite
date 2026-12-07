@@ -6,11 +6,11 @@ use betterlite_db::resource_rows::credential::{
     CredentialBase, CredentialItem as CredentialRow, CredentialItemFields,
 };
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_server_management::credential_store::CredentialStore;
 use secrecy::SecretString;
 
 use super::encryption::encrypt_credential_values;
 use super::error::CredentialError;
-use super::store::CredentialStore;
 
 pub struct CredentialUpdate<'update> {
     pub patch: &'update CredentialItem,

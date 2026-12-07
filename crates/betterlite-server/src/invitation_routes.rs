@@ -23,8 +23,8 @@ use self::store::InvitationStoreError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
 use crate::login_form::{LoginForm, should_hide_credentials_hint};
-use crate::search_tool_routes::body::BodyError;
 use crate::tracing_routes::router::unauthenticated;
+use betterlite_server_base::json_body::BodyError;
 
 const INVITATION_ID: &str = "invitation_id";
 const FIELD_REQUIRED: &str = "Field required";

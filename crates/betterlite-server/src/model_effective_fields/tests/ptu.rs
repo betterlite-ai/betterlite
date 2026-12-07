@@ -1,10 +1,9 @@
-use rstest::rstest;
-
-use crate::model_effective_fields::error::ModelFieldError;
-use crate::model_effective_fields::ptu::{
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
+use betterlite_server_management::model_effective_fields::ptu::{
     check_ptu_fields_allowed, check_ptu_model_info, explicitly_cleared_ptu_fields,
     merged_ptu_model_info,
 };
+use rstest::rstest;
 
 use super::support::{Attribution, object};
 

@@ -58,7 +58,6 @@ use crate::config_fields::ports::{
 };
 use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
-use crate::plugin_routes::config::PluginRegistry;
 use crate::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_config_state::snapshot::ConfigWithBaseline;
@@ -70,6 +69,7 @@ use crate::shared_ports::cache::params::redis_overrides;
 use crate::shared_ports::cache::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ConfigCacheSlot,
 };
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 
 pub(crate) fn value(source: &str) -> JsonValue {
     serde_json::from_str(source).expect("a JSON value")

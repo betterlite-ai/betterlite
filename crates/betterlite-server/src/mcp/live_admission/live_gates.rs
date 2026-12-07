@@ -2,6 +2,7 @@ use self::mapping::{GateRejection, map_common_failure, map_proxy_failure};
 use super::{AdmissionGates, AdmissionRequest, GateFailure};
 use crate::api::request_body::read_request_body;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
+use crate::auth::central_auth_checks::{ChecksFacts, run_checks};
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::state::{
     auth_request_policy::Slot as PolicySlot, central_auth_checks::Slot as CommonSlot,
@@ -10,10 +11,6 @@ use crate::state::{
 use betterlite_auth::auth_request_policy::{
     ip::RequestProvenance,
     policy::{PreDbRequest, pre_db_read_auth_checks},
-};
-use betterlite_auth::central_auth_checks::{
-    input::{CentralChecksDeps, CentralChecksInput},
-    order::run_centralized_common_checks,
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -26,7 +23,6 @@ use betterlite_core::api::{api_boundaries::ApiLimits, request_body::RequestBodyI
 use betterlite_models::model_registration::JsonObject;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::PoisonError;
 pub mod mapping;
 mod tests;
 
@@ -72,38 +68,21 @@ impl AdmissionGates for LiveAdmissionGates<'_> {
         request: &AdmissionRequest,
     ) -> Result<(), GateFailure<GateRejection>> {
         let mut body = read_body(request, self.body_settings, self.limits)?;
-        let rule = self.common_rule;
-        let deps = CentralChecksDeps {
-            fetches: &*rule.fetches,
-            end_users: &*rule.end_users,
-            org: &rule.org,
-            outage: &rule.outage,
-            default_budget: &*rule.default_budget,
-            policy: &*rule.policy,
-            metadata: &*rule.metadata,
-            counters: &*rule.counters,
-            skip: &*rule.skip,
-        };
         let mut token = key.clone();
         let method = request.method.as_str().to_uppercase();
-        let mut input = CentralChecksInput {
+        let query = JsonObject::new();
+        let facts = ChecksFacts {
             route: &request.route,
             method: Some(&method),
             headers: &request.headers,
-            query: &JsonObject::new(),
-            request_data: &mut body,
-            token: &mut token,
-            force_virtual_key_checks: rule.force_virtual_key_checks,
+            query: &query,
             settings: &self.common.settings,
             database: self.database,
-            custom_auth_configured: rule.custom_auth_configured,
-            no_auth_dev_mode: rule.no_auth_dev_mode,
-            additional_public_route: rule.additional_public_route,
+            force_virtual_key_checks: self.common_rule.force_virtual_key_checks.0,
         };
-        run_centralized_common_checks(&mut input, &deps)
+        run_checks(self.common_rule, &mut token, &mut body, &facts)
             .await
             .map_err(map_common_failure)?;
-        *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
         Ok(())
     }
 }
