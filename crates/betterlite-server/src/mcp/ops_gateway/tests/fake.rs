@@ -218,38 +218,11 @@ impl Fake {
     }
 
     fn record_get_prompt(&self, call: &DetailCall<'_>, params: GetPromptRequestParams) {
-        self.record(Call::GetPrompt {
-            server: call.server.fields.name.clone(),
-            prompt: params.name,
-            arguments: params
-                .arguments
-                .map(|values| values.into_keys().collect::<Vec<_>>()),
-            header_auth: call.headers.auth.is_some(),
-            forwarded: forwarded(&Credentials {
-                auth: call.auth,
-                token: None,
-                server_headers: None,
-                oauth: None,
-                raw_headers: call.raw_headers,
-                client_ip: call.client_ip,
-            }),
-        });
+        self.record(detail_call(call, DetailRecord::Prompt(params)));
     }
 
     fn record_read_resource(&self, call: &DetailCall<'_>, url: Url) {
-        self.record(Call::ReadResource {
-            server: call.server.fields.name.clone(),
-            url: url.to_string(),
-            header_auth: call.headers.auth.is_some(),
-            forwarded: forwarded(&Credentials {
-                auth: call.auth,
-                token: None,
-                server_headers: None,
-                oauth: None,
-                raw_headers: call.raw_headers,
-                client_ip: call.client_ip,
-            }),
-        });
+        self.record(detail_call(call, DetailRecord::Resource(url)));
     }
 
     async fn scripted(
@@ -369,48 +342,17 @@ impl GatewayBackend for Fake {
     }
 
     async fn call_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
-        self.record(Call::CallScope {
-            names: call.names.map(<[String]>::to_vec),
-            forwarded: forwarded(&Credentials {
-                auth: call.auth,
-                token: None,
-                server_headers: None,
-                oauth: None,
-                raw_headers: &[],
-                client_ip: call.client_ip,
-            }),
-        });
+        self.record(scoped_call(&call, ScopedRecord::Call));
         self.script.call_scope.clone()
     }
 
     async fn request_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
-        self.record(Call::RequestScope {
-            names: call.names.map(<[String]>::to_vec),
-            client_ip: call.client_ip.map(str::to_owned),
-            forwarded: forwarded(&Credentials {
-                auth: call.auth,
-                token: None,
-                server_headers: None,
-                oauth: None,
-                raw_headers: &[],
-                client_ip: call.client_ip,
-            }),
-        });
+        self.record(scoped_call(&call, ScopedRecord::Request));
         self.script.request_scope.clone()
     }
 
     async fn denial(&self, call: ScopedCall<'_>) -> GatewayError {
-        self.record(Call::Denial {
-            names: call.names.map(<[String]>::to_vec),
-            forwarded: forwarded(&Credentials {
-                auth: call.auth,
-                token: None,
-                server_headers: None,
-                oauth: None,
-                raw_headers: &[],
-                client_ip: call.client_ip,
-            }),
-        });
+        self.record(scoped_call(&call, ScopedRecord::Denial));
         self.script.denial.clone()
     }
 
@@ -517,6 +459,79 @@ fn forwarded(credentials: &Credentials<'_>) -> Forwarded {
         credentials: present,
         raw_headers: credentials.raw_headers.len(),
         client_ip: credentials.client_ip.map(str::to_owned),
+    }
+}
+
+// A scoped or detail call carries the auth, raw headers and client ip but no token, server headers or oauth headers
+fn sourced_forwarded(
+    auth: Option<&UserAPIKeyAuth>,
+    raw_headers: &RawHeaders,
+    client_ip: Option<&str>,
+) -> Forwarded {
+    forwarded(&Credentials {
+        auth,
+        token: None,
+        server_headers: None,
+        oauth: None,
+        raw_headers,
+        client_ip,
+    })
+}
+
+// The three scoped calls record the same fields under different names
+enum ScopedRecord {
+    Call,
+    Request,
+    Denial,
+}
+
+fn scoped_call(call: &ScopedCall<'_>, kind: ScopedRecord) -> Call {
+    let names = call.names.map(<[String]>::to_vec);
+    let client_ip = call.client_ip;
+    let carried = sourced_forwarded(call.auth, &[], client_ip);
+    match kind {
+        ScopedRecord::Call => Call::CallScope {
+            names,
+            forwarded: carried,
+        },
+        ScopedRecord::Request => Call::RequestScope {
+            names,
+            client_ip: client_ip.map(str::to_owned),
+            forwarded: carried,
+        },
+        ScopedRecord::Denial => Call::Denial {
+            names,
+            forwarded: carried,
+        },
+    }
+}
+
+// The two detail calls record the same server, prepared-header and credential fields
+enum DetailRecord {
+    Prompt(GetPromptRequestParams),
+    Resource(Url),
+}
+
+fn detail_call(call: &DetailCall<'_>, kind: DetailRecord) -> Call {
+    let server = call.server.fields.name.clone();
+    let header_auth = call.headers.auth.is_some();
+    let carried = sourced_forwarded(call.auth, call.raw_headers, call.client_ip);
+    match kind {
+        DetailRecord::Prompt(params) => Call::GetPrompt {
+            server,
+            prompt: params.name,
+            arguments: params
+                .arguments
+                .map(|values| values.into_keys().collect::<Vec<_>>()),
+            header_auth,
+            forwarded: carried,
+        },
+        DetailRecord::Resource(url) => Call::ReadResource {
+            server,
+            url: url.to_string(),
+            header_auth,
+            forwarded: carried,
+        },
     }
 }
 
