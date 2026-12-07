@@ -14,6 +14,7 @@ use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_tokenizer::count::error::CountError;
@@ -120,6 +121,12 @@ async fn a_chatgpt_model_answers_natively_on_the_responses_route() {
     let response = ask(boot(&config), r#"{"model":"g","input":"hello"}"#).await;
     assert_eq!(response.status(), StatusCode::OK);
     let captured = serving.finish().expect("the fixture received the request");
+    assert_native_chatgpt_request(&captured);
+    let body = body_text(response).await;
+    assert!(body.contains("response.completed"), "{body}");
+}
+
+fn assert_native_chatgpt_request(captured: &CapturedRequest) {
     assert_eq!(captured.line, "POST /responses HTTP/1.1");
     let head = captured.head.to_lowercase();
     assert!(
@@ -142,8 +149,6 @@ async fn a_chatgpt_model_answers_natively_on_the_responses_route() {
         "{}",
         captured.body
     );
-    let body = body_text(response).await;
-    assert!(body.contains("response.completed"), "{body}");
 }
 
 #[tokio::test]
