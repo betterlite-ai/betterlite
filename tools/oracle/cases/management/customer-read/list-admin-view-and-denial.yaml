@@ -22,6 +22,7 @@ steps:
       path: /customer/list
       headers:
         Authorization: Bearer oracle-master-customer-list
+      body: null
     compare:
       headers: []
       headers_present: []
@@ -33,6 +34,7 @@ steps:
       path: /customer/list
       headers:
         Authorization: Bearer sk-oracle-viewer
+      body: null
     compare:
       headers: []
       headers_present: []
@@ -44,6 +46,7 @@ steps:
       path: /customer/list
       headers:
         Authorization: Bearer sk-oracle-plain
+      body: null
     compare:
       headers: []
       headers_present: []
