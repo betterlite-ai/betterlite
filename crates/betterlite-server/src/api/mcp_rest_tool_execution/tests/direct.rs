@@ -722,15 +722,26 @@ async fn direct_call_validates_server_id_before_name() {
 #[tokio::test]
 async fn direct_call_requires_a_tool_name() {
     let state = state(allow(&["s1"]), FakeLogs::default(), vec![server(ALPHA)]);
-    let reply = respond(
+    let absent = respond(
         &state,
         &user_auth(),
         CallSpec::json(r#"{"server_id":"s1"}"#),
     )
     .await;
-    assert_eq!(reply.status, 400);
+    assert_eq!(absent.status, 400);
     assert_eq!(
-        text_of(&detail_value(&reply), "message"),
+        text_of(&detail_value(&absent), "message"),
+        "name is required in request body"
+    );
+    let empty = respond(
+        &state,
+        &user_auth(),
+        CallSpec::json(r#"{"name":"","server_id":"s1"}"#),
+    )
+    .await;
+    assert_eq!(empty.status, 400);
+    assert_eq!(
+        text_of(&detail_value(&empty), "message"),
         "name is required in request body"
     );
 }
