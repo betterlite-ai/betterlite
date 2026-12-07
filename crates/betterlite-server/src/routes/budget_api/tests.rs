@@ -72,10 +72,6 @@ fn mounted() -> Router {
     }))
 }
 
-fn admin_router() -> Router {
-    mounted().layer(Extension(master_caller()))
-}
-
 async fn send(router: Router, method: Method, path: &str, body: &str) -> (StatusCode, String) {
     let request = Request::builder()
         .method(method)
@@ -107,7 +103,7 @@ struct DetailBody {
 #[tokio::test]
 async fn create_answers_the_stored_row() {
     let (status, body) = send(
-        admin_router(),
+        mounted().layer(Extension(master_caller())),
         Method::POST,
         "/budget/new",
         r#"{"budget_id":"b1","max_budget":5}"#,
@@ -123,7 +119,7 @@ async fn create_answers_the_stored_row() {
 #[tokio::test]
 async fn update_answers_the_stored_row() {
     let (status, body) = send(
-        admin_router(),
+        mounted().layer(Extension(master_caller())),
         Method::POST,
         "/budget/update",
         r#"{"budget_id":"b1","max_budget":6}"#,
@@ -139,7 +135,7 @@ async fn update_answers_the_stored_row() {
 #[tokio::test]
 async fn info_answers_the_found_rows() {
     let (status, body) = send(
-        admin_router(),
+        mounted().layer(Extension(master_caller())),
         Method::POST,
         "/budget/info",
         r#"{"budgets":["b1"]}"#,
@@ -153,7 +149,7 @@ async fn info_answers_the_found_rows() {
 #[tokio::test]
 async fn settings_answers_the_descriptors() {
     let (status, body) = send(
-        admin_router(),
+        mounted().layer(Extension(master_caller())),
         Method::GET,
         "/budget/settings?budget_id=b1",
         "",
@@ -166,7 +162,13 @@ async fn settings_answers_the_descriptors() {
 
 #[tokio::test]
 async fn list_answers_the_rows() {
-    let (status, body) = send(admin_router(), Method::GET, "/budget/list", "").await;
+    let (status, body) = send(
+        mounted().layer(Extension(master_caller())),
+        Method::GET,
+        "/budget/list",
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let rows: Vec<RowId> = serde_json::from_str(&body).unwrap();
     assert_eq!(rows[0].budget_id.as_deref(), Some("b1"));
@@ -174,7 +176,13 @@ async fn list_answers_the_rows() {
 
 #[tokio::test]
 async fn invalid_json_answers_422() {
-    let (status, body) = send(admin_router(), Method::POST, "/budget/new", "not-json").await;
+    let (status, body) = send(
+        mounted().layer(Extension(master_caller())),
+        Method::POST,
+        "/budget/new",
+        "not-json",
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let detail: DetailBody = serde_json::from_str(&body).unwrap();
     assert!(!detail.detail.is_empty());
