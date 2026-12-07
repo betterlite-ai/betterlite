@@ -29,6 +29,7 @@ use super::build::{
 };
 use super::construction::build_catalog;
 use super::error::ProxyRouterError;
+use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
@@ -76,17 +77,14 @@ impl ProxyRouter {
         let mut registry = seeded_registry(&bytes)?;
         let hf = hf_client();
         let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
-        let catalog = build_catalog(
-            &parts,
-            &lookup,
-            &bundled_cost_map,
-            &hf,
-            &model_info_cache,
-            &mut registry,
-        )?;
-        // litellm.model_cost after the boot registrations: the bundled entries and every deployment's own.
-        let cost_map_bytes = serde_json::to_vec(&registry.model_cost)?;
-        let cost_map = ModelCostMap::parse(&cost_map_bytes)?;
+        let resolution = lookup.resolution();
+        let model_info = RouterModelInfo {
+            cost_map: &bundled_cost_map,
+            resolution: &resolution,
+            hf: &hf,
+            cache: &model_info_cache,
+        };
+        let (catalog, cost_map) = build_catalog(&parts, &model_info, &mut registry)?;
         // LiteLLM's known_model_names holds the deployments it created, not every config entry
         let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
         let routing_groups = routing_group_index(&parts, &known)?;

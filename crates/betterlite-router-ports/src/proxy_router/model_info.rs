@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::PoisonError;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
@@ -24,41 +23,39 @@ pub(super) struct RouterModelInfo<'call, 'resolution> {
 }
 
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
-    fn get_model_info(
+    async fn get_model_info(
         &self,
         model: &str,
         _model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
-    ) -> impl Future<Output = Option<JsonObject>> + Send {
-        async move {
-            let environment = MetadataEnvironment {
-                model_cost: &self.cost_map.entries,
-                vertex: &self.cost_map.vertex,
-                generalizations: &self.resolution.catalog.generalizations,
-                resolution: self.resolution,
-                normalizers: name_normalizers(),
-            };
-            let sources = HelperSources {
-                environment: &environment,
-                dynamic: &NoDynamicMetadata,
-                hf: self.hf,
-            };
-            let query = HelperQuery {
-                model,
-                custom_llm_provider: None,
-                api_base: None,
-            };
-            get_model_info_helper_cached(&query, &sources, keys, self.cache)
-                .await
-                .ok()
-                .map(|handle| {
-                    handle
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .fields
-                        .clone()
-                })
-        }
+    ) -> Option<JsonObject> {
+        let environment = MetadataEnvironment {
+            model_cost: &self.cost_map.entries,
+            vertex: &self.cost_map.vertex,
+            generalizations: &self.resolution.catalog.generalizations,
+            resolution: self.resolution,
+            normalizers: name_normalizers(),
+        };
+        let sources = HelperSources {
+            environment: &environment,
+            dynamic: &NoDynamicMetadata,
+            hf: self.hf,
+        };
+        let query = HelperQuery {
+            model,
+            custom_llm_provider: None,
+            api_base: None,
+        };
+        get_model_info_helper_cached(&query, &sources, keys, self.cache)
+            .await
+            .ok()
+            .map(|handle| {
+                handle
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .fields
+                    .clone()
+            })
     }
 
     // nothing on this router calls it yet; B10260 reads the cache this clears

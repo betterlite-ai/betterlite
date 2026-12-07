@@ -53,10 +53,10 @@ fn declared(entries: [(&str, &str); 1]) -> JsonObject {
 }
 
 fn rejected(error: InvalidDeployment) -> String {
-    match error {
-        InvalidDeployment::Rejected { message } => message,
-        other => panic!("expected a rejected deployment, got {other:?}"),
-    }
+    let InvalidDeployment::Rejected { message } = error else {
+        panic!("expected a rejected deployment, got {error:?}");
+    };
+    message
 }
 
 #[test]
@@ -69,9 +69,8 @@ fn unresolvable_provider_is_provider_unresolved() {
     let error = Fixture::default()
         .admit("no-such-provider/mystery")
         .unwrap_err();
-    let message = match error {
-        InvalidDeployment::ProviderUnresolved { message } => message,
-        other => panic!("expected a provider unresolved error, got {other:?}"),
+    let InvalidDeployment::ProviderUnresolved { message } = error else {
+        panic!("expected a provider unresolved error, got {error:?}");
     };
     assert_eq!(
         message,

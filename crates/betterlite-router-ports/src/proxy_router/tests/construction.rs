@@ -63,7 +63,7 @@ fn number(entry: &JsonObject, field: &str) -> Option<f64> {
 }
 
 fn positive_number(entry: &JsonObject, field: &str) -> bool {
-    number(entry, field).is_some_and(|value| value > 0.0)
+    number(entry, field).is_some_and(|value| value > 0.0_f64)
 }
 
 #[test]

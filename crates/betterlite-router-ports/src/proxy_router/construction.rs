@@ -3,10 +3,7 @@ use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup, NoHfConfig};
 use betterlite_models::decisions::Json;
-use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
@@ -38,6 +35,8 @@ pub struct NoFetchError;
 
 pub(super) struct NoFetch;
 
+static NO_FETCH: NoFetch = NoFetch;
+
 impl CostMapFetcher for NoFetch {
     type Error = NoFetchError;
 
@@ -63,10 +62,10 @@ impl ConstructionPolicy for ConfigPolicy<'_, '_> {
         model_info: &JsonObject,
         model_name: &str,
     ) -> Result<(), InvalidDeployment> {
-        match access_windows_config_error(model_info, model_name, &self.timezones) {
-            Some(message) => Err(InvalidDeployment::Rejected { message }),
-            None => Ok(()),
-        }
+        access_windows_config_error(model_info, model_name, &self.timezones)
+            .map_or(Ok(()), |message| {
+                Err(InvalidDeployment::Rejected { message })
+            })
     }
 
     fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &JsonObject) {
@@ -87,7 +86,7 @@ impl ConstructionPolicy for ConfigPolicy<'_, '_> {
             self.resolution,
         )
         .ok();
-        let provider = resolved.as_ref().map(|resolved| resolved.provider.slug());
+        let provider = resolved.as_ref().map(|known| known.provider.slug());
         if let Some(warning) = credential_mismatch_warning(model_name, litellm_params, provider) {
             tracing::warn!("{warning}");
         }
@@ -130,36 +129,25 @@ impl CatalogEffects for RouterEffects<'_, '_> {
     fn invalidated(&self) {}
 }
 
-// Router.set_model_list over the production ports: the catalog the update publishes and the registry it fills.
+// Router.set_model_list over the production ports: the catalog the update publishes and the cost map the registry leaves.
 pub(super) fn build_catalog(
     parts: &RouterParts,
-    lookup: &ModelCostLookup,
-    bundled_cost_map: &ModelCostMap,
-    hf: &HfConfigClient<NoHfConfig>,
-    model_info_cache: &ModelInfoCache,
+    model_info: &RouterModelInfo<'_, '_>,
     registry: &mut ModelRegistry,
-) -> Result<Arc<DeploymentCatalog>, ProxyRouterError> {
-    let resolution = lookup.resolution();
+) -> Result<(Arc<DeploymentCatalog>, ModelCostMap), ProxyRouterError> {
     let handle = CatalogHandle::default();
     let policy = ConfigPolicy {
         environment: parts.construction.environment.as_deref(),
         timezones: TimeZoneDatabase::from_env(),
-        resolution: &resolution,
+        resolution: model_info.resolution,
     };
     let effects = RouterEffects {
-        resolution: &resolution,
+        resolution: model_info.resolution,
     };
-    let model_info = RouterModelInfo {
-        cost_map: bundled_cost_map,
-        resolution: &resolution,
-        hf,
-        cache: model_info_cache,
-    };
-    let fetcher = NoFetch;
     let environment = RegistrationEnvironment {
-        lookup: &model_info,
-        fetcher: &fetcher,
-        generalizations: &resolution.catalog.generalizations,
+        lookup: model_info,
+        fetcher: &NO_FETCH,
+        generalizations: &model_info.resolution.catalog.generalizations,
         bedrock_base_model: get_bedrock_base_model,
     };
     let pricing = PricingInputs {
@@ -185,5 +173,6 @@ pub(super) fn build_catalog(
         return Err(ProxyRouterError::ConstructionPending);
     };
     outcome?;
-    Ok(handle.load_full())
+    let cost_map_bytes = serde_json::to_vec(&registry.model_cost)?;
+    Ok((handle.load_full(), ModelCostMap::parse(&cost_map_bytes)?))
 }
