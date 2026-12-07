@@ -21,21 +21,49 @@ const RESOURCE_NOT_ALLOWED: &str = "User not allowed to read this resource.";
 const MULTIPLE_SERVERS: &str =
     "Multiple MCP servers configured; read_resource currently supports exactly one allowed server.";
 
+// Which listing an operation answers: LiteLLM writes the same body once per MCP result type
+#[derive(Clone, Copy)]
+pub(super) enum ListingKind {
+    Prompts,
+    Resources,
+    Templates,
+}
+
 impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // _execute_list_prompts: the discovery and its failures are the listing engine's, so it is always a list
-    pub(super) async fn list_prompts_operation(
+    // _execute_list_prompts, _execute_list_resources and _execute_list_resource_templates
+    pub(super) async fn listing(
         &self,
+        kind: ListingKind,
         context: &OperationContext,
     ) -> Result<GatewayResult, GatewayError> {
         if context.mcp_proxy_mode {
             return Err(proxy_rejection());
         }
-        let items = self.discover(DiscoveryKind::Prompts, context).await;
-        Ok(GatewayResult::ListPrompts(ListPromptsResult {
-            prompts: items.prompts,
-            next_cursor: None,
-            meta: None,
-        }))
+        let discovery = match kind {
+            ListingKind::Prompts => DiscoveryKind::Prompts,
+            ListingKind::Resources => DiscoveryKind::Resources,
+            ListingKind::Templates => DiscoveryKind::Templates,
+        };
+        let items = self.discover(discovery, context).await;
+        Ok(match kind {
+            ListingKind::Prompts => GatewayResult::ListPrompts(ListPromptsResult {
+                prompts: items.prompts,
+                next_cursor: None,
+                meta: None,
+            }),
+            ListingKind::Resources => GatewayResult::ListResources(ListResourcesResult {
+                resources: items.resources,
+                next_cursor: None,
+                meta: None,
+            }),
+            ListingKind::Templates => {
+                GatewayResult::ListResourceTemplates(ListResourceTemplatesResult {
+                    resource_templates: items.templates,
+                    next_cursor: None,
+                    meta: None,
+                })
+            }
+        })
     }
 
     // _execute_get_prompt: address one server by its name, then read the bare prompt from it
@@ -74,40 +102,6 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
         };
         let result = self.backend.get_prompt(call, prompt).await?;
         Ok(GatewayResult::GetPrompt(result))
-    }
-
-    // _execute_list_resources, as _execute_list_prompts
-    pub(super) async fn list_resources_operation(
-        &self,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return Err(proxy_rejection());
-        }
-        let items = self.discover(DiscoveryKind::Resources, context).await;
-        Ok(GatewayResult::ListResources(ListResourcesResult {
-            resources: items.resources,
-            next_cursor: None,
-            meta: None,
-        }))
-    }
-
-    // _execute_list_resource_templates, as _execute_list_prompts
-    pub(super) async fn list_resource_templates_operation(
-        &self,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return Err(proxy_rejection());
-        }
-        let items = self.discover(DiscoveryKind::Templates, context).await;
-        Ok(GatewayResult::ListResourceTemplates(
-            ListResourceTemplatesResult {
-                resource_templates: items.templates,
-                next_cursor: None,
-                meta: None,
-            },
-        ))
     }
 
     // _execute_read_resource: exactly one allowed server, addressed by the request's URI

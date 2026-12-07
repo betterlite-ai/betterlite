@@ -8,6 +8,8 @@ use std::sync::Arc;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 
+use self::details::ListingKind;
+use self::discover::discovery_result;
 use crate::mcp::ops_gateway::backend::GatewayBackend;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
@@ -48,17 +50,22 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
         context: &OperationContext,
     ) -> Result<GatewayResult, GatewayError> {
         match operation {
-            GatewayOperation::Discover => self.discover_operation(context).await,
+            GatewayOperation::Discover => {
+                let capabilities = self.discovery_capabilities(context).await?;
+                Ok(discovery_result(&self.configured, context, capabilities))
+            }
             GatewayOperation::Authorized(call) => self.authorized_operation(&call, context).await,
-            GatewayOperation::ListTools => self.list_tools_operation(context).await,
+            GatewayOperation::ListTools => Ok(GatewayResult::ListTools(
+                self.list_tools_result(context, true).await?,
+            )),
             GatewayOperation::CallTool(params) => {
                 Ok(self.call_tool_operation(&params, context).await)
             }
-            GatewayOperation::ListPrompts => self.list_prompts_operation(context).await,
+            GatewayOperation::ListPrompts => self.listing(ListingKind::Prompts, context).await,
             GatewayOperation::GetPrompt(params) => self.get_prompt_operation(params, context).await,
-            GatewayOperation::ListResources => self.list_resources_operation(context).await,
+            GatewayOperation::ListResources => self.listing(ListingKind::Resources, context).await,
             GatewayOperation::ListResourceTemplates => {
-                self.list_resource_templates_operation(context).await
+                self.listing(ListingKind::Templates, context).await
             }
             GatewayOperation::ReadResource(url) => self.read_resource_operation(url, context).await,
         }

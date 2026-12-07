@@ -19,15 +19,6 @@ use crate::mcp::tool_search::virtual_tools::{
 };
 
 impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // _execute_handle_list_tools with its logging on, the tools/list operation
-    pub(super) async fn list_tools_operation(
-        &self,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        let listing = self.list_tools_result(context, true).await?;
-        Ok(GatewayResult::ListTools(listing))
-    }
-
     // _execute_handle_list_tools: an HTTP exception becomes an MCP protocol error, any other failure an empty listing
     pub(super) async fn list_tools_result(
         &self,

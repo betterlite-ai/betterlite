@@ -15,17 +15,8 @@ use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::ops_listing::backend::DiscoveryKind;
 
 impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // GatewayOperations.execute's DiscoverRequest arm: the listings run together, then build_discovery
-    pub(super) async fn discover_operation(
-        &self,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        let capabilities = self.discovery_capabilities(context).await?;
-        Ok(discovery_result(&self.configured, context, capabilities))
-    }
-
     // Proxy mode advertises only the tools it answers itself; every other listing feeds the capabilities
-    async fn discovery_capabilities(
+    pub(super) async fn discovery_capabilities(
         &self,
         context: &OperationContext,
     ) -> Result<ServerCapabilities, GatewayError> {
@@ -55,7 +46,7 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
     }
 }
 
-fn discovery_result(
+pub(super) fn discovery_result(
     configured: &[SpecVersion],
     context: &OperationContext,
     capabilities: ServerCapabilities,
