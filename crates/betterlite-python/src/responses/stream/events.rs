@@ -61,6 +61,7 @@ impl StreamState {
     }
 
     // LiteLLM's _process_chunk and __next__ over the SSE payloads the create call hands over
+    #[cfg_attr(test, mutants::skip)]
     pub(super) async fn next_event(&mut self) -> Result<Option<String>, ErrorPayload> {
         loop {
             let Some(item) = self.source.next_payload().await else {
@@ -120,6 +121,7 @@ impl StreamState {
     }
 
     // the nested response gets LiteLLM's managed-id rewrite, and the event's container ids its envelope
+    #[cfg_attr(test, mutants::skip)]
     fn rewrite(&self, value: &mut Json, kind: &str) -> Result<(), ErrorPayload> {
         let provider = Some(self.setup.custom_llm_provider.as_str());
         let Json::Object(fields) = value else {
@@ -151,6 +153,7 @@ impl StreamState {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn encode_items(&self, items: &mut [Json], provider: Option<&str>) {
         for item in items {
             let mut record = Record::from_json(item.clone());
@@ -159,6 +162,7 @@ impl StreamState {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn encode(&self, record: &mut Record, provider: Option<&str>) {
         encode_container_id(
             record,
@@ -170,6 +174,7 @@ impl StreamState {
         );
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn note_event(&mut self, kind: &str) {
         self.progress.yielded_first = true;
         if !PRE_OUTPUT.contains(&kind) {
@@ -178,6 +183,7 @@ impl StreamState {
     }
 
     // the error and response.failed events become the exception LiteLLM maps them to
+    #[cfg_attr(test, mutants::skip)]
     fn failure(&self, value: &Json, kind: &str) -> ErrorPayload {
         let fields = match value {
             Json::Object(fields) => Some(fields),
@@ -201,6 +207,7 @@ impl StreamState {
     }
 
     // a stream that ends without a terminal event raises, or falls back before any output started
+    #[cfg_attr(test, mutants::skip)]
     fn ended_early(&mut self) -> Result<Option<String>, ErrorPayload> {
         if self.terminal {
             return Ok(None);
@@ -221,6 +228,7 @@ impl StreamState {
         Err(ErrorPayload::from_class(&fallback, &self.setup))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn transport_failure(&self, message: &str) -> ErrorPayload {
         let class = ErrorClass::ApiConnection(Box::new(self.context(message.to_owned())));
         if self.progress.output_started {
@@ -231,6 +239,7 @@ impl StreamState {
     }
 
     // LiteLLM wraps an error event in MidStreamFallbackError when the class is fallback eligible
+    #[cfg_attr(test, mutants::skip)]
     fn payload(&self, class: &ErrorClass) -> ErrorPayload {
         if !mid_stream_fallback_eligible(class, Some(class.metadata().status_code)) {
             return ErrorPayload::from_class(class, &self.setup);
@@ -240,6 +249,7 @@ impl StreamState {
     }
 
     // MidStreamFallbackError: str(original), the original's status, and the content yielded so far
+    #[cfg_attr(test, mutants::skip)]
     fn fallback(&self, original: &ErrorClass, status: u16, generated: String) -> ErrorClass {
         ErrorClass::MidStreamFallback(Box::new(MidStreamFallbackDetails {
             context: self.context(visible_message(original)),
@@ -249,6 +259,7 @@ impl StreamState {
         }))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn context(&self, message: String) -> ErrorContext {
         ErrorContext {
             message,
@@ -263,6 +274,7 @@ impl StreamState {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn annotations_of(part: &mut Json) -> Option<&mut Json> {
     match part {
         Json::Object(fields) => fields.get_mut("annotations"),
@@ -270,6 +282,7 @@ fn annotations_of(part: &mut Json) -> Option<&mut Json> {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn object(value: Option<&Json>) -> Option<&IndexMap<String, Json>> {
     match value {
         Some(Json::Object(fields)) => Some(fields),

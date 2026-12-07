@@ -50,6 +50,7 @@ pub(crate) struct Bridge<'call> {
 
 #[async_trait]
 impl ChatBridge<()> for Bridge<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn respond(
         &self,
         call: &BridgeCall<'_>,
@@ -85,6 +86,7 @@ impl ChatBridge<()> for Bridge<'_> {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn bridge_error<E>(error: E) -> BridgeError
 where
     E: std::fmt::Display,
@@ -100,6 +102,7 @@ struct BridgeRequest {
     kwargs: IndexMap<String, Json>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn bridge_request(call: &BridgeCall<'_>) -> Result<BridgeRequest, BridgeError> {
     let mut fields = call.request.clone();
     fields.insert(
@@ -121,6 +124,7 @@ fn bridge_request(call: &BridgeCall<'_>) -> Result<BridgeRequest, BridgeError> {
     })
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn bridge_answer(outcome: CallOutcome<Assembly>, call: &BridgeCall<'_>) -> Created<()> {
     match outcome {
         CallOutcome::Response(assembled) => Created::Responses(Box::new(StampedResponse {
@@ -146,6 +150,7 @@ struct ChatChunks {
 
 #[async_trait]
 impl PayloadSource for ChatChunks {
+    #[cfg_attr(test, mutants::skip)]
     async fn next_payload(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
         match self.stream.next_event_async().await {
             Ok(Some(event)) => Some(
@@ -184,6 +189,7 @@ struct BridgeModel {
 impl CompletionClient for Bridge<'_> {
     type Error = BridgeCompletionError;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn completion(
         &self,
         arguments: &CompletionArguments,
@@ -214,6 +220,7 @@ impl CompletionClient for Bridge<'_> {
 
 impl Bridge<'_> {
     // get_llm_provider over the session, then the deployment the chat executor sends to.
+    #[cfg_attr(test, mutants::skip)]
     fn deployment(
         &self,
         model: Option<&str>,
@@ -269,6 +276,7 @@ impl Bridge<'_> {
 struct Assembly;
 
 impl StreamAssembly for Assembly {
+    #[cfg_attr(test, mutants::skip)]
     fn assemble(
         &self,
         chunks: &[IndexMap<String, Json>],

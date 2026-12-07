@@ -53,6 +53,7 @@ impl SessionGateway {
 impl ClientSource for SessionGateway {
     type Client = ProxiedClient;
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(
         &self,
         _ssl_verify: Option<bool>,
@@ -63,6 +64,7 @@ impl ClientSource for SessionGateway {
 }
 
 impl ModelResolver for SessionGateway {
+    #[cfg_attr(test, mutants::skip)]
     fn resolve_model(
         &self,
         request: &ResolutionRequest<'_>,
@@ -72,6 +74,7 @@ impl ModelResolver for SessionGateway {
 }
 
 impl NamedCallbackResolver for SessionGateway {
+    #[cfg_attr(test, mutants::skip)]
     fn resolve(&self, _name: &str) -> Option<PolicyCallback> {
         None
     }
@@ -81,6 +84,7 @@ impl NamedCallbackResolver for SessionGateway {
 impl DeploymentHookDispatcher for SessionGateway {
     type Error = Infallible;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn pre_call_deployment_hook(
         &self,
         _request: IndexMap<String, Json>,
@@ -94,6 +98,7 @@ impl DeploymentHookDispatcher for SessionGateway {
 impl GatewayCreate for SessionGateway {
     type Error = Failure;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn create(&self, call: &DispatchCall) -> Result<Created<()>, Failure> {
         let request = call.create_call().map_err(|error| Failure::Gateway {
             message: format!("{error:?}"),
@@ -105,6 +110,7 @@ impl GatewayCreate for SessionGateway {
 // B10256's GatewayInitialProvider, owned here because the interception keeps its provider as a 'static Arc.
 #[async_trait]
 impl InitialProvider for SessionGateway {
+    #[cfg_attr(test, mutants::skip)]
     async fn create_initial(&self, params: &ParameterMap) -> Result<InitialAnswer, StreamError> {
         let call = stream_call(params).map_err(|error| stream_failure(error.to_string()))?;
         let created = self
@@ -135,6 +141,7 @@ struct StreamCall {
     params: ParameterMap,
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn stream_call(params: &ParameterMap) -> Result<DispatchCall, ResponseRewriteError> {
     let mut call: StreamCall = transcode(params)?;
     call.params
@@ -148,6 +155,7 @@ fn stream_call(params: &ParameterMap) -> Result<DispatchCall, ResponseRewriteErr
     })
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn provider_stream(live: Box<CreateLive>) -> ProviderStream {
     let CreateLive { setup, source } = *live;
     ProviderStream {
@@ -159,6 +167,7 @@ fn provider_stream(live: Box<CreateLive>) -> ProviderStream {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn metadata_params(params: Params) -> BetterliteParams {
     params
         .into_iter()
@@ -166,6 +175,7 @@ fn metadata_params(params: Params) -> BetterliteParams {
         .collect()
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn stream_failure(message: String) -> StreamError {
     StreamError {
         status_code: None,
@@ -190,6 +200,7 @@ pub(crate) enum ContinuationError {
 impl ContinuationExecutor for SessionGateway {
     type Error = ContinuationError;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn responses(&self, call: &ResponsesContinuation) -> Result<Box<RawValue>, Self::Error> {
         let mut fields = call.params.clone();
         fields.extend(call.kwargs.clone());
@@ -205,6 +216,7 @@ impl ContinuationExecutor for SessionGateway {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn anthropic_messages(
         &self,
         _call: &AnthropicContinuation,

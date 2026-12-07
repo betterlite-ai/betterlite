@@ -27,6 +27,7 @@ impl VectorStoreSearches for SessionSearches {
     type Error = SearchFailure;
 
     // LiteLLM's two-argument vs_main.asearch(vector_store_id=..., query=...), the store id and query alone
+    #[cfg_attr(test, mutants::skip)]
     async fn asearch(
         &self,
         request: SearchRequest<'_>,

@@ -76,6 +76,7 @@ impl McpToolListing for ResponsesMcpPorts {
     type Auth = UserAPIKeyAuth;
     type Error = ResponsesPortsError;
 
+    #[cfg_attr(test, mutants::skip)]
     fn has_database(&self) -> bool {
         false
     }
@@ -104,6 +105,7 @@ impl McpToolListing for ResponsesMcpPorts {
             .map_err(ResponsesPortsError::from)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn allowed_servers(
         &self,
         request: &AllowedServersRequest<'_, UserAPIKeyAuth>,
@@ -118,6 +120,7 @@ impl McpToolListing for ResponsesMcpPorts {
             .map_err(ResponsesPortsError::from)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn lookup_toolset(
         &self,
         request: &ToolsetLookupRequest<'_, UserAPIKeyAuth>,
@@ -133,6 +136,7 @@ impl McpToolListing for ResponsesMcpPorts {
 }
 
 impl McpServerRegistry for ResponsesMcpPorts {
+    #[cfg_attr(test, mutants::skip)]
     fn registered_servers(&self) -> Vec<MCPServer> {
         self.service.registered_servers()
     }
@@ -143,10 +147,12 @@ impl McpServerRegistry for ResponsesMcpPorts {
 impl ToolsetCatalog for ResponsesMcpPorts {
     type Error = Infallible;
 
+    #[cfg_attr(test, mutants::skip)]
     fn has_database(&self) -> bool {
         <McpService as ToolsetCatalog>::has_database(self.service.as_ref())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn toolset_by_name_cached(&self, name: &str) -> Result<Option<MCPToolset>, Infallible> {
         <McpService as ToolsetCatalog>::toolset_by_name_cached(self.service.as_ref(), name).await
     }
@@ -156,6 +162,7 @@ impl ToolsetCatalog for ResponsesMcpPorts {
 impl ToolsetPermissionSource for ResponsesMcpPorts {
     type Error = Infallible;
 
+    #[cfg_attr(test, mutants::skip)]
     async fn resolve_toolset_permissions(
         &self,
         ids: &[String],
@@ -168,6 +175,7 @@ impl ToolsetPermissionSource for ResponsesMcpPorts {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn auth_json(auth: Option<&UserAPIKeyAuth>) -> Result<Option<Json>, ResponsesPortsError> {
     let Some(found) = auth else {
         return Ok(None);

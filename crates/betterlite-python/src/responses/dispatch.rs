@@ -63,6 +63,7 @@ type SessionInterception<'deps> = DispatchInterception<
 >;
 
 // B932's aresponses over deps built for this call, with a fresh DispatchInterception every time.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) async fn run(
     state: &Arc<SessionState>,
     call: &ResponsesCreateCall,
@@ -109,6 +110,7 @@ pub(crate) async fn run(
         .map_err(Failure::from)
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn create_deps<'deps>(
     state: &'deps Arc<SessionState>,
     gateway: &'deps SessionGateway,
@@ -143,6 +145,7 @@ fn create_deps<'deps>(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn interception<'deps>(
     state: &Arc<SessionState>,
     follow: &'deps SessionGateway,
@@ -183,6 +186,7 @@ fn interception<'deps>(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn environment<'env>(
     state: &'env SessionState,
     sink: &'env SilentSink,

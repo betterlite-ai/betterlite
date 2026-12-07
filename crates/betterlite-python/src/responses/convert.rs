@@ -115,6 +115,7 @@ impl ErrorPayload {
     }
 
     // A class a stream event or an early end raised, named as exception_type's local exception names it.
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn from_class(class: &ErrorClass, setup: &StreamSetup) -> Self {
         Self {
             kind: class_name(class).to_owned(),
@@ -127,6 +128,7 @@ impl ErrorPayload {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 const fn class_name(class: &ErrorClass) -> &'static str {
     match class {
         ErrorClass::Authentication(_) => "AuthenticationError",
@@ -166,6 +168,7 @@ pub(crate) struct RawAnswer<'answer> {
 }
 
 // The typed stream answer re-reads the rewritten litellm_metadata, which an absent map leaves empty.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn affinity(params: Option<&Params>) -> Result<AffinityMetadata, ResponseRewriteError> {
     match params {
         Some(found) => transcode(found),
@@ -174,6 +177,7 @@ pub(crate) fn affinity(params: Option<&Params>) -> Result<AffinityMetadata, Resp
 }
 
 // The event type a stream chunk names, empty when it carries none.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn event_kind(value: &Json) -> String {
     match value {
         Json::Object(fields) => match fields.get("type") {

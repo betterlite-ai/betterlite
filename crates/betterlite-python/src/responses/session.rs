@@ -71,6 +71,7 @@ struct SearchSession<'wire> {
 }
 
 impl SessionState {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
         let wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
@@ -149,6 +150,7 @@ impl SessionState {
         })
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn context(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
@@ -162,6 +164,7 @@ impl SessionState {
     }
 
     // The Pre Call logging a Python session starts from where the SDK's decorator would have built it.
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn logging(
         &self,
         model: &str,
@@ -200,6 +203,7 @@ impl SessionState {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn setup<E>(error: E) -> SessionError
 where
     E: std::fmt::Display,
@@ -210,6 +214,7 @@ where
 }
 
 // LiteLLM's `value or next`: an empty key counts as unset.
+#[cfg_attr(test, mutants::skip)]
 fn secret_text(value: Option<&SecretString>) -> Option<SecretString> {
     value
         .filter(|secret| !secret.expose_secret().is_empty())

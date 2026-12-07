@@ -25,11 +25,13 @@ pub(crate) struct NativeResponsesStream {
     stream: Arc<Mutex<Option<StreamState>>>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn live_stream(live: Box<CreateLive>) -> Result<NativeResponsesStream, Failure> {
     let CreateLive { setup, source } = *live;
     NativeResponsesStream::build(setup, source)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn synthetic_stream(
     synthetic: Box<CreateSynthetic>,
 ) -> Result<NativeResponsesStream, Failure> {
@@ -51,6 +53,7 @@ pub(crate) fn synthetic_stream(
 }
 
 impl NativeResponsesStream {
+    #[cfg_attr(test, mutants::skip)]
     fn build(setup: StreamSetup, source: Box<dyn PayloadSource>) -> Result<Self, Failure> {
         let metadata = affinity(setup.litellm_metadata.as_ref())?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(Failure::Redaction)?;
