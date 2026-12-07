@@ -80,6 +80,7 @@ fn fixture_budgets() -> Vec<BudgetRow> {
         budget_id: "budget-1".to_owned(),
         user_id: "alice".to_owned(),
         max_budget: Some(Decimal::new(1000, 2)),
+        soft_budget: None,
     }]
 }
 

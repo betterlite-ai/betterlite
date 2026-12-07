@@ -1,7 +1,7 @@
 id: B830
 milestone: M4 keys, spend and management
 title: Customer creation and block state
-status: todo
+status: done
 depends_on: [B001, B003, B052, B199, B720, B725, B726, B732, B733, B734, B816, B844, B860, B861, B2310, B8411, B2400, B10218]
 file: tasks/B830-customer-create.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/types/proxy/management_endpoints/customer_endpoints.py"
 parent: B059
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3784

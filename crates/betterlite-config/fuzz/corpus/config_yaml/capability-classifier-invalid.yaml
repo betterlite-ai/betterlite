@@ -1,0 +1,13 @@
+model_list:
+  - model_name: capability-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: capability
+        capability_classifier_config:
+          efficient_tier: REASONING
+          capable_tier: SIMPLE
+          base_threshold: 1.5
+          threshold_step: -1
+          max_output_tokens: 0
+          response_format: xml

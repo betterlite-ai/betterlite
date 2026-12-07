@@ -19,7 +19,6 @@ use crate::api::responses_json::json_value;
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_routes::public_dispatch::PublicDecline;
 
-use super::prepare::create_call;
 use super::records::DispatchCall;
 
 // B947's follow-up port over B932's aresponses: one provider call, then the logging state goes back
@@ -51,7 +50,7 @@ where
     Handoff: SyncHandoff<()>,
 {
     async fn respond(&self, call: &DispatchCall) -> Result<ResponsesApiResponse, FollowUpError> {
-        let create = create_call(call).map_err(FollowUpError::CreateCall)?;
+        let create = call.create_call().map_err(FollowUpError::CreateCall)?;
         let Some(mut state) = self
             .state
             .lock()
@@ -91,20 +90,27 @@ where
         &self,
         request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, Self::Error> {
-        let tools = request.tools.map(converted_tools).transpose()?;
-        let mut params = ParameterMap::new();
-        for (name, value) in request.kwargs {
-            params.insert(name.clone(), json_value(value));
-        }
-        let call = DispatchCall {
-            input: transcode(request.input)?,
-            model: request.model.to_owned(),
-            tools,
-            previous_response_id: None,
-            params,
-        };
+        let call = dispatch_call(&request)?;
         self.respond(&call).await
     }
+}
+
+// a follow-up request in the shape every GatewayCreate reads; both follow-up ports build it here
+pub(crate) fn dispatch_call(
+    request: &FollowUpRequest<'_>,
+) -> Result<DispatchCall, ResponseRewriteError> {
+    let tools = request.tools.map(converted_tools).transpose()?;
+    let mut params = ParameterMap::new();
+    for (name, value) in request.kwargs {
+        params.insert(name.clone(), json_value(value));
+    }
+    Ok(DispatchCall {
+        input: transcode(request.input)?,
+        model: request.model.to_owned(),
+        tools,
+        previous_response_id: None,
+        params,
+    })
 }
 
 // the follow-up port carries tool JSON, and the create call takes the typed responses tools back

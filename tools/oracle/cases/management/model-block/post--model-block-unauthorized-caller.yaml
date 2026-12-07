@@ -1,0 +1,29 @@
+name: model-block-unauthorized-caller
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /model/block
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-alice-token
+  body:
+    model_id: m1
+upstream: []
+# A live virtual key owned by an ordinary internal user: the auth layer refuses a route outside the
+# internal-user, self-managed and team allowlists before the endpoint's own role check runs; the
+# dashboard seed installs the pinned history LiteLLM's Prisma key lookup selects columns from.
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: both sides answer 401 auth_error with param "None"; betterlite writes its own denial wording
