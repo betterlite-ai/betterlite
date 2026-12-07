@@ -114,7 +114,7 @@ async fn probe_group(
                 | EligibilityError::RateLimited { .. }
                 | EligibilityError::RateLimitedBasic { .. },
             ) => false,
-            Err(EligibilityError::ValueError { message, .. }) => ROUTER_ERROR_MARKERS
+            Err(EligibilityError::ValueError { message, .. }) => !ROUTER_ERROR_MARKERS
                 .iter()
                 .any(|marker| message.contains(*marker)),
             Err(EligibilityError::Unknown { .. }) => true,

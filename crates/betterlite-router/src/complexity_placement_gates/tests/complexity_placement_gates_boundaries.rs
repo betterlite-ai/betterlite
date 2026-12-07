@@ -576,11 +576,12 @@ async fn probe_error_matrix() {
         deadline: None,
     };
     let live = can_serve_all(&answers, &groups, &batch).await;
+    // a RouterErrors marker is the router saying nothing can serve; any other fault reads as live
     assert_eq!(
         live,
         [
-            true, true, true, true, true, true, true, true, false, false, false, false, false,
-            false
+            false, false, false, false, false, false, false, false, true, false, false, false,
+            false, false
         ]
     );
 }
