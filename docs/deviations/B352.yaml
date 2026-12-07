@@ -12,12 +12,6 @@ deviations:
   - what: "The no-vision-candidate 400 carries the same status, type and body text without LiteLLM's \"litellm.BadRequestError: \" message prefix, because the prefix belongs to the Python exception class."
     why: The error class, status, type, param and code match; only the message text a caller reads differs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L232
-  - what: The gate's rewritten decision computes its tier_label with a private helper in complexity_placement_gates/previous.rs that repeats complexity_sessions::pins::tier_label; both apply the built-in-only rule over TierSet labels before label_for.
-    why: The one shared wrapper belongs beside tier_definitions::model::label_for, but tier_definitions/model.rs and complexity_sessions/pins.rs sit outside this task's scope.paths, so moving it and calling it from both sites is left for a task that owns those files.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1845
-  - what: JSON Schema validation runs without jsonschema's arbitrary-precision feature, so a maximum, minimum, exclusiveMaximum or exclusiveMinimum a schema writes outside the i64/u64 range is compared as an f64 bound, or as unbounded once it passes f64's range, where LiteLLM's Python jsonschema compares Python numbers exactly.
-    why: serde_json 1.0.157, the release that fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, moved Number::from_string_unchecked into a doc(hidden) testing trait, and jsonschema 0.60.2 and 0.64.1 still call the removed inherent method under their arbitrary-precision feature, so the workspace cannot build that feature against the patched serde_json.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L107
 kept_bugs:
   - what: A speculative eligibility probe that fails for a reason other than the router's own "nothing can serve" answers reads as live, so the group stays routable.
     why: LiteLLM fails open here on purpose and a working setup may rely on a transient probe fault never removing a group; betterlite keeps that reading.
