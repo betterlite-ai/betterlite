@@ -1,6 +1,8 @@
-use betterlite_router::complexity_evaluation::presets::{AutoRouterPreset, PresetCatalog};
 use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::fuse_presets::FusePresetCatalog;
+use betterlite_server::public_endpoints::router_presets::catalog::{
+    AutoRouterPresetRecord, PresetCatalog,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +37,7 @@ pub(super) struct Fields {
     pub(super) classification: Option<ClassificationOutput>,
     #[serde(rename = "presets")]
     pub(super) catalogs: Option<PresetCatalog>,
-    pub(super) preset: Option<AutoRouterPreset>,
+    pub(super) preset: Option<AutoRouterPresetRecord>,
     pub(super) fuse_catalog: Option<FusePresetCatalog>,
 }
 

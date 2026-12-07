@@ -9,11 +9,6 @@ pub enum EvaluationError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("the pinned auto-router preset catalog is not valid: {source}")]
-    Presets {
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("the pinned complexity scorer configuration is not valid: {source}")]
     ScorerConfig {
         #[source]

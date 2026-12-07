@@ -1,10 +1,8 @@
-use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use crate::complexity_evaluation::dataset::{EvalCase, run};
 use crate::complexity_evaluation::error::EvaluationError;
 use crate::complexity_evaluation::outcome::RunOutcome;
-use crate::complexity_evaluation::presets::{AutoRouterPreset, PresetTiers};
 use crate::complexity_scoring::tier::ComplexityTier;
 
 #[rstest]
@@ -146,45 +144,4 @@ fn an_empty_acceptable_tier_list_is_used_as_given() {
 fn the_corpus_rejects_cases_outside_the_declared_shape(#[case] raw: &str, #[case] reason: &str) {
     let error = serde_json::from_str::<EvalCase>(raw).unwrap_err();
     assert!(error.to_string().contains(reason));
-}
-
-#[rstest]
-#[case::missing_reasoning(
-    r#"{"SIMPLE":["a"],"MEDIUM":["b"],"COMPLEX":["c"]}"#,
-    "missing field `REASONING`"
-)]
-#[case::unknown_tier(
-    r#"{"SIMPLE":["a"],"MEDIUM":["b"],"COMPLEX":["c"],"REASONING":["d"],"NANO":[]}"#,
-    "unknown field `NANO`"
-)]
-#[case::non_text_model(
-    r#"{"SIMPLE":["a"],"MEDIUM":[1],"COMPLEX":["c"],"REASONING":["d"]}"#,
-    "invalid type"
-)]
-fn the_preset_tiers_hold_exactly_the_four_built_in_tiers(#[case] raw: &str, #[case] reason: &str) {
-    let error = serde_json::from_str::<PresetTiers>(raw).unwrap_err();
-    assert!(error.to_string().contains(reason));
-}
-
-#[test]
-fn a_key_betterlite_does_not_read_is_kept_verbatim() {
-    let raw = r#"{"label":"L","description":"D","complexity_router_config":{"tiers":{"SIMPLE":["a"],"MEDIUM":["b"],"COMPLEX":["c"],"REASONING":["d"]},"future_config":true},"future_record":{"nested":[1]}}"#;
-    let preset: AutoRouterPreset = serde_json::from_str(raw).unwrap();
-    assert_eq!(
-        preset.complexity_router_config.extra["future_config"],
-        Json::Bool(true)
-    );
-    assert_eq!(
-        preset.extra["future_record"],
-        serde_json::from_str::<Json>(r#"{"nested":[1]}"#).unwrap()
-    );
-}
-
-#[test]
-fn a_preset_without_tiers_is_rejected() {
-    let error = serde_json::from_str::<AutoRouterPreset>(
-        r#"{"label":"L","description":"D","complexity_router_config":{"classifier_type":"heuristic"}}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("missing field `tiers`"));
 }

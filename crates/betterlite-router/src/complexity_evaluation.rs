@@ -1,7 +1,6 @@
 pub mod dataset;
 pub mod error;
 pub mod outcome;
-pub mod presets;
 
 mod tests;
 
