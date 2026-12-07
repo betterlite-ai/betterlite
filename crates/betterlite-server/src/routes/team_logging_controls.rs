@@ -1,3 +1,5 @@
+mod path;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -50,6 +52,8 @@ use crate::management_effects::wrapper::{
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
+use self::path::{CallbackPath, callback_path};
+
 // What both handlers read once per build: the store the writer URL resolves, the configured cipher, the roster lookup and the audit inputs
 #[derive(Clone)]
 struct TeamLoggingState {
@@ -72,20 +76,29 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let audit_store = writer
         .as_deref()
         .map_or_else(|| PostgresStore { pool: None }, PostgresStore::clone);
-    let team_logging = TeamLoggingState {
+    route_table(TeamLoggingState {
         store,
         cipher: stored_cipher(state.config.general_settings.cipher.clone()),
         access: Arc::new(team_access(
             state.auth_key_validation.user_lookup(state, None),
         )),
         audit: (state.config.sections.audit_events.clone(), audit_store),
-    };
+    })
+}
+
+// matchit routes a static segment before the catch-all, so LiteLLM's {team_id:path} GET also registers on B057's delete shape
+#[cfg_attr(test, mutants::skip)]
+fn route_table(team_logging: TeamLoggingState) -> Router {
     Router::new()
         .route(
             "/team/{team_id}/disable_logging",
             post(disable_logging).fallback(method_not_allowed),
         )
         .route("/team/{team_id}/callback", get(team_callbacks))
+        .route(
+            "/team/{team_id}/callback/{callback_name}",
+            get(team_callbacks),
+        )
         // matchit refuses /team/{*rest} beside the {team_id} parameter, so the alias keeps its catch-all one segment down
         .route("/team/{team_id}/{*rest}", any(team_callbacks))
         .with_state(team_logging)
@@ -135,14 +148,18 @@ async fn team_callbacks(
     method: Method,
     Path(segments): Path<HashMap<String, String>>,
 ) -> Response {
-    let Some(team_id) = callback_team_id(&segments) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(DetailBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response();
+    let team_id = match callback_path(&segments) {
+        CallbackPath::Team(team_id) => team_id,
+        CallbackPath::PartialMatch => return method_not_allowed().await,
+        CallbackPath::Unknown => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(DetailBody {
+                    detail: "Not Found",
+                }),
+            )
+                .into_response();
+        }
     };
     if method != Method::GET && method != Method::HEAD {
         return method_not_allowed().await;
@@ -165,18 +182,6 @@ async fn team_callbacks(
     })
     .await;
     succeeded(outcome)
-}
-
-// {team_id:path} reaches the alias as one team segment plus the rest of the path
-#[cfg_attr(test, mutants::skip)]
-fn callback_team_id(segments: &HashMap<String, String>) -> Option<String> {
-    let team_id = segments.get("team_id")?;
-    let Some(rest) = segments.get("rest") else {
-        return Some(team_id.clone());
-    };
-    format!("{team_id}/{rest}")
-        .strip_suffix("/callback")
-        .map(str::to_owned)
 }
 
 // B865's management wrapper with no alert, span or cached key, as the decorator runs with defaults
@@ -293,3 +298,5 @@ impl TeamObjectCache for NoTeamCache {
 struct DetailBody<T> {
     detail: T,
 }
+
+mod tests;
