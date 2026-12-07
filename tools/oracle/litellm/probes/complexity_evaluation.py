@@ -21,8 +21,7 @@ from probes.protocol import Operation, ProbeError, Strict
 
 Function = Literal["classifications", "accuracy", "report", "classify", "presets", "preset", "fuse_catalog"]
 
-PRESET_PACKAGE: Final = "litellm.proxy.public_endpoints"
-PRESET_RESOURCE: Final = "autorouter_presets.json"
+PRESET_RESOURCE: Final = ("proxy", "public_endpoints", "autorouter_presets.json")
 
 
 class ClassificationOutput(Strict):
@@ -102,7 +101,9 @@ def require(value: str | None, name: str) -> str:
 
 def case_record(number: int, case: EvalCase, router: ComplexityRouter) -> CaseRecord:
     tier, score, signals = router.classify(case.prompt, case.system_prompt)
-    acceptable = [item.value for item in case.acceptable_tiers] if case.acceptable_tiers is not None else None
+    acceptable: list[str] | None = None
+    if case.acceptable_tiers is not None:
+        acceptable = [item.value for item in case.acceptable_tiers]
     return CaseRecord(
         case=number,
         description=case.description,
@@ -134,8 +135,7 @@ def accuracy() -> AccuracyOutput:
 
 def report() -> ReportOutput:
     with redirect_stdout(io.StringIO()):
-        outcome: tuple[int, int, list[JsonValue]] = run_eval()
-    passed, total, failures = REPORT_READER.validate_python(outcome)
+        passed, total, failures = REPORT_READER.validate_python(run_eval())
     return ReportOutput(
         passed=passed,
         total=total,
@@ -162,7 +162,7 @@ def classify(prompt: str, system_prompt: str | None) -> ClassificationOutput:
 
 
 def preset_catalog() -> dict[str, dict[str, JsonValue]]:
-    resource = files(PRESET_PACKAGE).joinpath(PRESET_RESOURCE)
+    resource = files("litellm").joinpath(*PRESET_RESOURCE)
     records = PRESET_READER.validate_json(resource.read_text(encoding="utf-8"))
     return {name: JSON_READER.validate_json(record.model_dump_json()) for name, record in records.items()}
 
