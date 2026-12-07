@@ -493,11 +493,11 @@ fn assert_report(body_text: &str) {
     let Some(Json::Number(captured)) = fields.get("captured_spend") else {
         panic!("captured_spend is a number");
     };
-    assert_eq!(captured.as_f64(), Some(13.0));
+    assert_eq!(captured.as_f64(), Some(13.0_f64));
     let Some(Json::Number(provider)) = fields.get("provider_spend") else {
         panic!("provider_spend is a number");
     };
-    assert_eq!(provider.as_f64(), Some(15.0));
+    assert_eq!(provider.as_f64(), Some(15.0_f64));
     assert_eq!(fields.get("below_threshold"), Some(&Json::Bool(true)));
     let Some(Json::List(days)) = fields.get("days") else {
         panic!("the report lists its days");
@@ -517,6 +517,7 @@ fn assert_billing_request(harness: &Harness) {
     );
     let authorization = request.headers.get(AUTHORIZATION).unwrap();
     assert_eq!(authorization.to_str().unwrap(), "Bearer admin");
+    drop(requests);
 }
 
 fn assert_spend_request(harness: &Harness) {

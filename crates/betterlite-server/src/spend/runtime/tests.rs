@@ -52,7 +52,7 @@ use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
 use crate::server::shared_state::shared;
-use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite};
+use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite as _};
 use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::payload::SpendPayloadSettings;
 use crate::state::spend_runtime::Slot;

@@ -128,9 +128,8 @@ fn assert_mapping_response(call: &SuccessCall, response: &Json) {
 }
 
 fn assert_standard_and_base(call: &SuccessCall) {
-    let standard = match call.kwargs.get("standard_logging_object") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("the standard payload is an object"),
+    let Some(Json::Object(standard)) = call.kwargs.get("standard_logging_object") else {
+        panic!("the standard payload is an object");
     };
     assert_text(standard, "model", "gpt-test");
     assert_text(&call.kwargs, "call_type", "acompletion");
@@ -144,29 +143,25 @@ fn assert_standard_and_base(call: &SuccessCall) {
 }
 
 fn assert_metadata_fields(call: &SuccessCall) {
-    let params = match call.kwargs.get("litellm_params") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("litellm_params is an object"),
+    let Some(Json::Object(params)) = call.kwargs.get("litellm_params") else {
+        panic!("litellm_params is an object");
     };
-    let internal = match params.get("litellm_metadata") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("the payload metadata is an object"),
+    let Some(Json::Object(internal)) = params.get("litellm_metadata") else {
+        panic!("the payload metadata is an object");
     };
     assert_text(internal, "user_api_key_hash", "hashed-key");
     assert_text(internal, "agent_id", "agent-1");
     assert_text(internal, "actor_agent_id", "actor-1");
     assert_eq!(internal.get("billing_agent_id"), None);
-    let outer = match params.get("metadata") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("the event metadata is an object"),
+    let Some(Json::Object(outer)) = params.get("metadata") else {
+        panic!("the event metadata is an object");
     };
     assert_text(outer, "user_api_key", "hashed-key");
 }
 
 fn assert_payload_fields(call: &SuccessCall) {
-    let params = match call.kwargs.get("litellm_params") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("litellm_params is an object"),
+    let Some(Json::Object(params)) = call.kwargs.get("litellm_params") else {
+        panic!("litellm_params is an object");
     };
     assert_text(params, "api_base", "https://api.example");
     assert_text(params, "custom_llm_provider", "openai");
@@ -175,9 +170,8 @@ fn assert_payload_fields(call: &SuccessCall) {
 }
 
 fn assert_dynamic_params(call: &SuccessCall) {
-    let dynamic = match call.kwargs.get("standard_callback_dynamic_params") {
-        Some(Json::Object(fields)) => fields,
-        _ => panic!("the dynamic params are an object"),
+    let Some(Json::Object(dynamic)) = call.kwargs.get("standard_callback_dynamic_params") else {
+        panic!("the dynamic params are an object");
     };
     assert_text(dynamic, "k", "v");
 }

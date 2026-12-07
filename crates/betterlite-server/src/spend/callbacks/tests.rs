@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -174,9 +175,12 @@ struct FakeCounters {
 }
 
 impl SpendCounterIncrement for FakeCounters {
-    async fn increment(&self, _input: &SpendIncrementInput<'_>) -> Result<(), SpendIncrementError> {
+    fn increment(
+        &self,
+        _input: &SpendIncrementInput<'_>,
+    ) -> impl Future<Output = Result<(), SpendIncrementError>> + Send {
         self.recorder.push("counters");
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -262,16 +266,17 @@ fn harness(charged: bool) -> Harness {
     harness_with(charged, settings(), None, None)
 }
 
-fn harness_with(
-    charged: bool,
-    settings: CallbackSettings,
-    identity: Option<Arc<FakeIdentity>>,
-    deployments: Option<Arc<dyn ServedDeployments>>,
-) -> Harness {
+struct TrackerParts {
+    recorder: Recorder,
+    updates: Arc<FakeUpdates>,
+    alerts: Arc<FakeAlerts>,
+    reservations: Arc<FakeReservations>,
+    counters: Arc<dyn CallbackCounters>,
+    identity: Option<Arc<dyn FailureIdentityLookup>>,
+}
+
+fn tracker_parts(identity: Option<Arc<FakeIdentity>>) -> TrackerParts {
     let recorder = Recorder::default();
-    let reservations = Arc::new(FakeReservations {
-        recorder: recorder.clone(),
-    });
     let updates = Arc::new(FakeUpdates {
         recorder: recorder.clone(),
         inputs: Arc::default(),
@@ -280,31 +285,48 @@ fn harness_with(
         recorder: recorder.clone(),
         failed: Journal::default(),
     });
-    let updates_port: Arc<dyn SpendCacheUpdates> = Arc::<FakeUpdates>::clone(&updates);
-    let alerts_port: Arc<dyn CallbackAlerts> = Arc::<FakeAlerts>::clone(&alerts);
+    let reservations = Arc::new(FakeReservations {
+        recorder: recorder.clone(),
+    });
     let counters: Arc<dyn CallbackCounters> = Arc::new(FakeCounters {
         recorder: recorder.clone(),
     });
-    let settlement: Arc<dyn ReservationSettlement> = Arc::<FakeReservations>::clone(&reservations);
-    let identity_port = identity
-        .as_ref()
-        .map(|fake| -> Arc<dyn FailureIdentityLookup> { Arc::<FakeIdentity>::clone(fake) });
+    let identity_port = identity.map(|fake| -> Arc<dyn FailureIdentityLookup> { fake });
+    TrackerParts {
+        recorder,
+        updates,
+        alerts,
+        reservations,
+        counters,
+        identity: identity_port,
+    }
+}
+
+fn harness_with(
+    charged: bool,
+    settings: CallbackSettings,
+    identity: Option<Arc<FakeIdentity>>,
+    deployments: Option<Arc<dyn ServedDeployments>>,
+) -> Harness {
+    let parts = tracker_parts(identity);
+    let updates_port: Arc<dyn SpendCacheUpdates> = Arc::<FakeUpdates>::clone(&parts.updates);
+    let alerts_port: Arc<dyn CallbackAlerts> = Arc::<FakeAlerts>::clone(&parts.alerts);
     let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
     let tracker = Arc::new(CostTracker {
         settings,
-        reservations: settlement,
+        reservations: Arc::<FakeReservations>::clone(&parts.reservations),
         batch: Arc::new(FakeBatch {
-            recorder: recorder.clone(),
+            recorder: parts.recorder.clone(),
         }),
         cache: Arc::new(FakeCache),
-        counters,
+        counters: parts.counters,
         write: Arc::new(FakeWrite {
             charged,
-            recorder: recorder.clone(),
+            recorder: parts.recorder.clone(),
         }),
         updates: Some(updates_port),
         alerts: alerts_port,
-        identity: identity_port,
+        identity: parts.identity,
         deployments,
         clock: Arc::new(SystemClock),
         tracebacks,
@@ -312,9 +334,9 @@ fn harness_with(
     });
     let tasks = tracker.tasks.clone();
     Harness {
-        recorder,
-        updates,
-        alerts,
+        recorder: parts.recorder,
+        updates: parts.updates,
+        alerts: parts.alerts,
         tracker,
         _tracebacks: sender,
         tasks,
@@ -439,10 +461,7 @@ fn call(cost_value: Json, call_type: &str, response: CallbackResponse) -> Succes
 }
 
 fn interaction(status: &str, id: Option<&str>) -> CallbackResponse {
-    let id_json = match id {
-        Some(value) => format!("\"{value}\""),
-        None => "null".to_owned(),
-    };
+    let id_json = id.map_or_else(|| "null".to_owned(), |value| format!("\"{value}\""));
     let text = format!("{{\"id\":{id_json},\"status\":\"{status}\"}}");
     let parsed: InteractionsApiResponse = serde_json::from_str(&text).unwrap();
     CallbackResponse::Interaction(Box::new(parsed))
@@ -473,18 +492,19 @@ async fn settles_write_counters_cache_update_and_alert_in_order() {
             "alert"
         ]
     );
-    let inputs = harness
-        .updates
-        .inputs
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let input = inputs.first().expect("one cache update");
-    assert_eq!(input.token.as_deref(), Some("hashed-key"));
-    assert_eq!(input.user_id.as_deref(), Some("u1"));
-    assert_eq!(input.team_id.as_deref(), Some("t1"));
-    assert_eq!(input.end_user_id.as_deref(), Some("eu1"));
-    assert_eq!(input.response_cost, Some(Decimal::new(25, 1)));
-    drop(inputs);
+    {
+        let inputs = harness
+            .updates
+            .inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let input = inputs.first().expect("one cache update");
+        assert_eq!(input.token.as_deref(), Some("hashed-key"));
+        assert_eq!(input.user_id.as_deref(), Some("u1"));
+        assert_eq!(input.team_id.as_deref(), Some("t1"));
+        assert_eq!(input.end_user_id.as_deref(), Some("eu1"));
+        assert_eq!(input.response_cost, Some(Decimal::new(25, 1)));
+    }
     harness.tasks.close();
     harness.tasks.wait().await;
 }
@@ -740,7 +760,7 @@ fn json_helpers_read_only_the_declared_shapes() {
     assert_eq!(super::json::decimal_of(None), None);
     let tags = vec![Json::Text("a".to_owned()), Json::Text("b".to_owned())];
     assert_eq!(
-        super::json::tag_slice(Some(&Json::List(tags.clone()))).map(|items| items.len()),
+        super::json::tag_slice(Some(&Json::List(tags.clone()))).map(<[Json]>::len),
         Some(2)
     );
     assert_eq!(

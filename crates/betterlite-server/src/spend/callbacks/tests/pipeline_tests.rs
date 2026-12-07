@@ -17,7 +17,7 @@ use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use super::super::facts::Facts;
-use super::super::ports::{SpendCacheUpdates, WorkerCacheUpdates};
+use super::super::ports::{SpendCacheUpdates as _, WorkerCacheUpdates};
 use super::super::response::{BatchFields, CallbackResponse, classify};
 use super::super::tracker::track_success;
 use super::{
@@ -129,14 +129,15 @@ async fn enrichment_fills_a_missing_user_id_from_the_key_owner() {
             "team_alias:t1".to_owned(),
         ]
     );
-    let inputs = harness
-        .updates
-        .inputs
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let input = inputs.first().expect("one cache update");
-    assert_eq!(input.user_id.as_deref(), Some("owner-1"));
-    drop(inputs);
+    {
+        let inputs = harness
+            .updates
+            .inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let input = inputs.first().expect("one cache update");
+        assert_eq!(input.user_id.as_deref(), Some("owner-1"));
+    }
     harness.tasks.close();
     harness.tasks.wait().await;
 }
@@ -271,6 +272,7 @@ impl SpendCache for RecordingCache {
     ) -> Result<Vec<Option<Json>>, SpendCacheUpdateError> {
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         *reads = reads.saturating_add(1);
+        drop(reads);
         Ok(vec![None; keys.len()])
     }
 

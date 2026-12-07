@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -276,10 +277,7 @@ async fn an_enabled_collector_returns_a_handle_that_drains_and_keeps_the_registr
     environment.insert("LITELLM_COLLECTOR_ENABLED".to_owned(), "true".to_owned());
     environment.insert(
         "LITELLM_COLLECTOR_ADDRESS".to_owned(),
-        format!(
-            "unix://{}/b069-collector.sock",
-            std::env::temp_dir().display()
-        ),
+        format!("unix://{}/b069-collector.sock", env::temp_dir().display()),
     );
     environment.insert(
         "LITELLM_COLLECTOR_DRAIN_TIMEOUT_SECONDS".to_owned(),
