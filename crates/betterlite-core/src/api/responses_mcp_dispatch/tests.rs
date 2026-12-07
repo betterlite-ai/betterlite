@@ -223,6 +223,7 @@ struct Executed {
     calls: Vec<McpToolCall>,
     tool_server_map: BTreeMap<String, String>,
     auth: bool,
+    trace_id: Option<String>,
 }
 
 struct FakeExecutor {
@@ -256,6 +257,7 @@ impl ToolExecutor for FakeExecutor {
                 calls: input.tool_calls.to_vec(),
                 tool_server_map: input.tool_server_map.clone(),
                 auth: input.context.auth.is_some(),
+                trace_id: input.context.trace_id.clone(),
             });
         Ok(self.results.clone())
     }
@@ -655,6 +657,7 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
         "litellm_proxy/mcp/weather"
     );
     assert!(!executed.auth);
+    assert_eq!(executed.trace_id, Some(String::from("trace-1")));
     let expected_previous = match store {
         Some(false) => Some(String::from("resp_previous")),
         Some(true) | None => Some(String::from("resp_initial")),

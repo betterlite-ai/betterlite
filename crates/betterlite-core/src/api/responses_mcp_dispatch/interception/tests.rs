@@ -578,6 +578,7 @@ async fn stream_answer_is_live() {
         panic!("a streamed gateway call answers with a live body");
     };
     let streamed = *live;
+    assert_eq!(streamed.setup.model, "gpt-5");
     let kinds = pull_kinds(streamed.source).await;
     assert_eq!(
         kinds,
