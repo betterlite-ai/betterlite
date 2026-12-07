@@ -72,6 +72,9 @@ pub(crate) async fn run(
     let interception = interception(state, &gateway);
     let configs = ResponsesConfigs {
         environment: &state.environment,
+        subscription: &state.subscription,
+        // The Python session has no deployment list, so B1515's copilot gate stays off.
+        copilot_native: false,
         normalize: |data| {
             let params = transcode(&data).map_err(ConfigFailure::new)?;
             transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)

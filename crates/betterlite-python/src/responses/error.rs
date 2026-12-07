@@ -1,3 +1,4 @@
+use betterlite_config::loader::ConfigError;
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError;
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
@@ -24,6 +25,8 @@ pub(crate) enum SessionError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("the subscription settings could not be loaded: {0}")]
+    Config(#[from] ConfigError),
     #[error(transparent)]
     Completion(#[from] CompletionSessionError),
     #[error(transparent)]
@@ -39,6 +42,7 @@ impl From<SessionError> for PyErr {
     fn from(error: SessionError) -> Self {
         match &error {
             SessionError::Json { .. } => PyValueError::new_err(error.to_string()),
+            SessionError::Config(_) => PyRuntimeError::new_err(error.to_string()),
             SessionError::Completion(_)
             | SessionError::Mcp(_)
             | SessionError::Search(_)

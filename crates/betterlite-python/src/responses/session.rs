@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
@@ -50,6 +52,7 @@ pub(crate) struct SessionState {
     pub(crate) custom_providers: BTreeSet<String>,
     pub(crate) registry: JSONProviderRegistry,
     pub(crate) client: ProxiedClient,
+    pub(crate) subscription: SubscriptionRuntime,
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) redactor: Redactor,
     pub(crate) globals: GlobalCredentials,
@@ -80,6 +83,9 @@ impl SessionState {
         let pinned = wire.environment.take();
         let environment = session_environment(pinned, wire.openai_key.as_ref());
         let (client, catalog, executor) = session_executor(&environment)?;
+        let lookup = environment.clone();
+        let config = ConfigLoader { lookup }.load("{}")?;
+        let subscription = SubscriptionRuntime::new(&config, &client);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let credentials = session_credentials(
             secret_text(wire.api_key.as_ref()),
@@ -101,6 +107,7 @@ impl SessionState {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             client,
+            subscription,
             redactor,
             globals: credentials.globals,
             drop_params: wire.drop_params,
