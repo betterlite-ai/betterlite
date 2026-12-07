@@ -16,6 +16,7 @@ betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
@@ -24,6 +25,7 @@ betterlite-openai = { path = "../betterlite-openai" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
@@ -59,6 +61,7 @@ rstest = "=0.27.0"
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 
 [lints]

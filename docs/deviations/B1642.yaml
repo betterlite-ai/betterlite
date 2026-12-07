@@ -1,0 +1,22 @@
+task: B1642
+deviations:
+  - what: Discovery requests from a non-enterprise caller are served. LiteLLM's SCIM router runs _premium_user_check before every discovery route and answers 403 without an enterprise license; betterlite has no license gate and serves any authenticated caller.
+    why: betterlite has no premium or license concept, so the gate has no counterpart. A licensed deployment sees the same bodies, and the oracle runs LiteLLM with its native-feature eligibility hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L262-L266
+  - what: An unsupported method such as POST /scim/v2 answers an empty-bodied 405 carrying axum's Allow header (GET,HEAD). LiteLLM answers 405 with its own Allow header and the JSON body {"detail":"Method Not Allowed"}.
+    why: Method routing belongs to axum and is shared by every betterlite route; the discovery decorators declare GET only, and no SCIM client sends POST to a discovery path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1407-L1417
+  - what: A trailing slash after a served discovery path, such as /scim/v2/ResourceTypes/ or /scim/v2/ResourceTypes/User/, answers the router's 404 {"detail":"Not Found"}. LiteLLM's Starlette redirect_slashes answers 307 to the slashless path.
+    why: betterlite's router performs no slash redirects, and adding redirect routes would serve four more paths than the six decorated discovery routes the task lists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1439-L1471
+  - what: >-
+      The empty schema URI /scim/v2/Schemas/ answers the router's 404 {"detail":"Not Found"}. LiteLLM's path converter matches an empty remainder, so the handler answers its Schema-not-found 404 with the id rendered as the empty string.
+    why: matchit's catch-all needs at least one byte, and the greedy route exists so slash-containing ids reach the handler; a static empty route would add a schema path the task does not list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1512-L1532
+  - what: A successful discovery response carries one Content-Type header, application/scim+json. LiteLLM sends application/json and then application/scim+json, because FastAPI serializes the payload before the SCIM dependency sets its header.
+    why: betterlite builds the response and sets the media type once; the value a client resolves from the last header is the same one LiteLLM ends with.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1164-L1168
+kept_bugs:
+  - what: ServiceProviderConfig advertises filter.supported false although /scim/v2/Users and /scim/v2/Groups honor the userName and emails.value equality filters.
+    why: The pin advertises the conservative flag and the task requires copying it. An IdP that reads supported false sends no filter and reads the whole page, while supported true would invite filter syntax those directory reads do not implement.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/management_endpoints/scim_v2.py#L200-L209
