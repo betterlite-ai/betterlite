@@ -132,7 +132,10 @@ pub(crate) fn rejection_text(body: &str) -> String {
     envelope.detail.error
 }
 
-pub(crate) fn serialized<T: Serialize>(value: &T) -> JsonData {
+pub(crate) fn serialized<T>(value: &T) -> JsonData
+where
+    T: Serialize,
+{
     json(&serde_json::to_string(value).unwrap())
 }
 

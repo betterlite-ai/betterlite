@@ -29,10 +29,10 @@ pub const BUDGET_FIELDS: [&str; 10] = [
 
 pub const BUDGET_RESET_AT: &str = "budget_reset_at";
 
-pub struct BudgetResetClock<'a> {
+pub struct BudgetResetClock<'clock> {
     pub now: DateTime<Utc>,
-    pub settings: &'a BudgetResetSettings,
-    pub database: &'a TimeZoneDatabase,
+    pub settings: &'clock BudgetResetSettings,
+    pub database: &'clock TimeZoneDatabase,
 }
 
 #[must_use]

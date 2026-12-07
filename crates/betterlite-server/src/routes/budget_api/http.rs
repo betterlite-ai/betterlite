@@ -102,7 +102,10 @@ fn reset_clock(state: &BudgetApiState) -> BudgetResetClock<'_> {
     }
 }
 
-fn respond<T: Serialize>(result: Result<T, BudgetApiError>) -> Response {
+fn respond<T>(result: Result<T, BudgetApiError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),

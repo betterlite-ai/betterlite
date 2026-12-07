@@ -13,9 +13,9 @@ use crate::budget_api::row::{BudgetRow, ConfigList, settings_descriptors};
 use crate::budget_api::store::{BudgetStore, BudgetStoreError};
 use crate::budget_api::values::{BudgetResetClock, ValuesMode, values_for};
 
-pub struct BudgetContext<'a> {
-    pub store: Option<&'a dyn BudgetStore>,
-    pub caller: &'a Caller,
+pub struct BudgetContext<'context> {
+    pub store: Option<&'context dyn BudgetStore>,
+    pub caller: &'context Caller,
 }
 
 fn not_allowed(caller: &Caller) -> BudgetApiError {

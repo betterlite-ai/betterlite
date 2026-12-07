@@ -167,3 +167,9 @@ impl BudgetStore for PostgresBudgetStore {
         self.write(BudgetWrite::Delete(budget_id.to_owned())).await
     }
 }
+
+// The routes hold the database store and the test store behind one trait object.
+#[must_use]
+pub fn shared_store(store: Arc<PostgresStore>) -> Arc<dyn BudgetStore> {
+    Arc::new(PostgresBudgetStore::new(store))
+}
