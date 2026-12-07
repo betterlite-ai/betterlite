@@ -48,7 +48,7 @@ pub trait RefetchTools: Send + Sync {
 // the two dispatch arms in front of the base create call, with the ports their rounds read
 pub struct ResponsesMcpDispatch<'deps, Create, FollowUp, Searches, Refetch> {
     pub create: &'deps Create,
-    pub executor: &'deps (dyn ToolExecutor),
+    pub executor: &'deps dyn ToolExecutor,
     pub follow_up: &'deps FollowUp,
     pub searches: &'deps Searches,
     pub refetch: &'deps Refetch,

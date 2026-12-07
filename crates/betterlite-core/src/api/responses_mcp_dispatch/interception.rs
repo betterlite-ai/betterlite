@@ -47,7 +47,7 @@ use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 
 use self::answer::file_search_answer;
 
-use super::{GatewayCreate, RefetchTools, ResponsesMcpDispatch};
+use super::{GatewayCreate, RefetchTools};
 
 // B1078's CreateInterception over B955's dispatch, with every port a caller may replace kept generic
 pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>

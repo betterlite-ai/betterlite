@@ -545,7 +545,9 @@ async fn broken_auth_fails_the_round() {
     );
     let args = call.args();
     let interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
-    let failure = interception.mcp(&args, ()).await.unwrap_err();
+    let Err(failure) = interception.mcp(&args, ()).await else {
+        panic!("the round must fail before any port runs");
+    };
     assert!(!failure.message.is_empty());
     assert!(seen(&events).is_empty());
 }
@@ -560,7 +562,9 @@ async fn broken_bucket_auth_fails_the_round() {
     );
     let args = call.args();
     let interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
-    let failure = interception.mcp(&args, ()).await.unwrap_err();
+    let Err(failure) = interception.mcp(&args, ()).await else {
+        panic!("the round must fail before any port runs");
+    };
     assert!(!failure.message.is_empty());
     assert!(seen(&events).is_empty());
 }
@@ -575,7 +579,9 @@ async fn broken_guardrail_metadata_fails_the_round() {
     );
     let interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
     let args = call.args();
-    let failure = interception.mcp(&args, ()).await.unwrap_err();
+    let Err(failure) = interception.mcp(&args, ()).await else {
+        panic!("the round must fail before any port runs");
+    };
     assert!(failure.message.contains("litellm_metadata.guardrails"));
     assert!(seen(&events).is_empty());
 }
@@ -680,7 +686,9 @@ async fn file_search_without_ports() {
     let interception = build(Ports::empty(&events));
     let call = call_with(Some(format!("[{FILE_SEARCH_TOOL}]")), None);
     let args = call.file_search_args();
-    let failure = interception.file_search(&args, ()).await.unwrap_err();
+    let Err(failure) = interception.file_search(&args, ()).await else {
+        panic!("a file search without a pair must refuse");
+    };
     assert_eq!(failure.message, FILE_SEARCH_ENTRY);
     assert!(seen(&events).is_empty());
 }

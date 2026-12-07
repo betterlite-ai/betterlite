@@ -118,7 +118,7 @@ where
             .map_err(|error| stream_failure(error.to_string()))?;
         match created {
             Created::Live(live) => Ok(InitialAnswer::Stream(provider_stream(live))),
-            Created::Responses(stamped) => Ok(InitialAnswer::Complete(stamped.response)),
+            Created::Responses(stamped) => Ok(InitialAnswer::Complete(Box::new(stamped.response))),
             Created::Raw(_) | Created::Synthetic(_) | Created::Chat(_) => {
                 Err(stream_failure(String::from(
                     "the gateway create call answered something a stream round cannot read",

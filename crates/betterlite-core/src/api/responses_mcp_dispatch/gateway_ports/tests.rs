@@ -21,16 +21,15 @@ use crate::api::request_principal_metadata::PrincipalFacts;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::execute::mock_responses_api_response;
 use crate::api::responses_create_http::service::{CreateLive, StreamSetup};
-use crate::api::responses_file_search_loop::ports::FollowUpRequest;
-use crate::api::responses_handler::streams::AsyncResponsesEventStream as _;
+use crate::api::responses_file_search_loop::ports::{FollowUpRequest, ResponsesFollowUp as _};
 use crate::api::responses_mcp_dispatch::GatewayCreate;
 use crate::api::responses_mcp_dispatch::records::DispatchCall;
 use crate::api::responses_mcp_execute::error::ExecuteError;
 use crate::api::responses_mcp_execute::logging::{ExecutionLog, LogRequest, ToolLog};
 use crate::api::responses_mcp_execute::records::{CallContext, ToolRequest};
 use crate::api::responses_mcp_execute::{McpToolExecution, ResponsesMcpExecuteInput};
-use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
-use crate::api::responses_mcp_stream_round::provider::InitialAnswer;
+use crate::api::responses_mcp_stream_loop::records::ToolExecutor as _;
+use crate::api::responses_mcp_stream_round::provider::{InitialAnswer, InitialProvider as _};
 use crate::api::responses_mcp_tool_selection::McpToolCall;
 use crate::api::responses_parameters::mcp_headers::McpHeaders;
 use crate::api::responses_provider_selection::ParameterMap;
@@ -301,9 +300,11 @@ async fn owned_executor_runs_tools() {
         calls: Mutex::new(0),
     });
     let log = Arc::new(FakeLog(Mutex::new(0)));
+    let tool_port: Arc<dyn McpToolExecution> = Arc::clone(&port);
+    let execution_log: Arc<dyn ExecutionLog> = Arc::clone(&log);
     let execute = OwnedMcpExecute {
-        port: Arc::clone(&port) as Arc<dyn McpToolExecution>,
-        logging: Arc::clone(&log) as Arc<dyn ExecutionLog>,
+        port: tool_port,
+        logging: execution_log,
         settings: Settings {
             traceback_lines: 100,
         },
