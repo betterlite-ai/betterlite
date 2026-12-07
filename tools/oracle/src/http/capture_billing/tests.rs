@@ -9,6 +9,7 @@ use std::process;
 use betterlite_oracle_runner::case::BodyKind;
 use betterlite_oracle_runner::helpers::{generate_prisma_client, sync_litellm};
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
@@ -47,28 +48,29 @@ fn a_case_without_the_key_stays_plain() {
     assert!(decoded.env.is_empty());
 }
 
-#[test]
-fn every_mode_injects_the_fixed_fixture_environment() {
-    for mode in ["success", "zero_bill", "provider_failure"] {
-        let source = fixture_case(mode);
-        let decoded = decode_case(Path::new("<bytes>"), source.as_bytes()).expect("case decodes");
-        assert_eq!(
-            decoded.env.get(MODE_VARIABLE).map(String::as_str),
-            Some(mode)
-        );
-        assert_eq!(
-            decoded.env.get(STARTUP_HOOKS_VARIABLE).map(String::as_str),
-            Some(STARTUP_HOOK)
-        );
-        assert_eq!(
-            decoded.env.get(PYTHON_PATH_VARIABLE).map(String::as_str),
-            Some(FIXTURE_DIRECTORY)
-        );
-        assert_eq!(
-            decoded.env.get(ADMIN_KEY_VARIABLE).map(String::as_str),
-            Some(ADMIN_KEY)
-        );
-    }
+#[rstest]
+#[case::success("success")]
+#[case::zero_bill("zero_bill")]
+#[case::provider_failure("provider_failure")]
+fn every_mode_injects_the_fixed_fixture_environment(#[case] mode: &str) {
+    let source = fixture_case(mode);
+    let decoded = decode_case(Path::new("<bytes>"), source.as_bytes()).expect("case decodes");
+    assert_eq!(
+        decoded.env.get(MODE_VARIABLE).map(String::as_str),
+        Some(mode)
+    );
+    assert_eq!(
+        decoded.env.get(STARTUP_HOOKS_VARIABLE).map(String::as_str),
+        Some(STARTUP_HOOK)
+    );
+    assert_eq!(
+        decoded.env.get(PYTHON_PATH_VARIABLE).map(String::as_str),
+        Some(FIXTURE_DIRECTORY)
+    );
+    assert_eq!(
+        decoded.env.get(ADMIN_KEY_VARIABLE).map(String::as_str),
+        Some(ADMIN_KEY)
+    );
 }
 
 #[test]
@@ -98,22 +100,18 @@ fn a_release_fixture_case_is_rejected() {
     assert!(matches!(result, Err(OracleError::CaseInvalid { .. })));
 }
 
-#[test]
-fn controlled_environment_values_are_rejected() {
-    for variable in [
-        STARTUP_HOOKS_VARIABLE,
-        PYTHON_PATH_VARIABLE,
-        MODE_VARIABLE,
-        ADMIN_KEY_VARIABLE,
-    ] {
-        let source =
-            fixture_case("success").replace("env: {}", &format!("env: {{{variable}: value}}"));
-        let result = decode_case(Path::new("<bytes>"), source.as_bytes());
-        assert!(
-            matches!(result, Err(OracleError::CaseInvalid { .. })),
-            "{variable} should be rejected"
-        );
-    }
+#[rstest]
+#[case::startup_hooks(STARTUP_HOOKS_VARIABLE)]
+#[case::python_path(PYTHON_PATH_VARIABLE)]
+#[case::mode(MODE_VARIABLE)]
+#[case::admin_key(ADMIN_KEY_VARIABLE)]
+fn controlled_environment_values_are_rejected(#[case] variable: &str) {
+    let source = fixture_case("success").replace("env: {}", &format!("env: {{{variable}: value}}"));
+    let result = decode_case(Path::new("<bytes>"), source.as_bytes());
+    assert!(
+        matches!(result, Err(OracleError::CaseInvalid { .. })),
+        "{variable} should be rejected"
+    );
 }
 
 #[test]
@@ -126,72 +124,45 @@ fn a_config_with_the_admin_key_is_rejected() {
     assert!(matches!(result, Err(OracleError::CaseInvalid { .. })));
 }
 
-#[test]
-fn replays_the_http_case_corpus() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/http_case");
-    let mut entries = fs::read_dir(root)
-        .expect("the http case corpus folder reads")
-        .map(|entry| entry.expect("a corpus entry").path())
-        .collect::<Vec<_>>();
-    entries.sort();
-    let mut replayed = 0_usize;
-    for path in &entries {
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        if name == "capture-billing-valid" {
-            replayed = replayed.saturating_add(replay_valid_folder(path));
-            continue;
-        }
-        if !name.starts_with("capture-billing-") {
-            continue;
-        }
-        let bytes = fs::read(path).expect("a rejected capture billing seed reads");
-        let result = decode_case(path, &bytes);
-        assert!(
-            matches!(result, Err(OracleError::CaseInvalid { .. })),
-            "{name} should be rejected"
-        );
-        replayed = replayed.saturating_add(1);
-    }
+#[rstest]
+fn replays_the_http_case_corpus(
+    #[files("fuzz/corpus/http_case/capture-billing-*.yaml")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).expect("a rejected capture billing seed reads");
+    let result = decode_case(&path, &bytes);
     assert!(
-        replayed >= 9,
-        "the capture billing corpus carries its valid and rejected seeds"
+        matches!(result, Err(OracleError::CaseInvalid { .. })),
+        "{} should be rejected",
+        path.display()
     );
 }
 
-fn replay_valid_folder(directory: &Path) -> usize {
-    let mut seeds = fs::read_dir(directory)
-        .expect("the valid capture billing folder reads")
-        .map(|entry| entry.expect("a seed entry").path())
-        .collect::<Vec<_>>();
-    seeds.sort();
-    for seed in &seeds {
-        let bytes = fs::read(seed).expect("a valid capture billing seed reads");
-        let decoded = decode_case(seed, &bytes).expect("a valid capture billing seed decodes");
-        assert_eq!(
-            decoded.env.get(MODE_VARIABLE).map(String::as_str),
-            Some(
-                seed.file_stem()
-                    .and_then(|value| value.to_str())
-                    .expect("the seed is named")
-            )
-        );
-        assert_eq!(
-            decoded.env.get(STARTUP_HOOKS_VARIABLE).map(String::as_str),
-            Some(STARTUP_HOOK)
-        );
-        assert_eq!(
-            decoded.env.get(PYTHON_PATH_VARIABLE).map(String::as_str),
-            Some(FIXTURE_DIRECTORY)
-        );
-        assert_eq!(
-            decoded.env.get(ADMIN_KEY_VARIABLE).map(String::as_str),
-            Some(ADMIN_KEY)
-        );
-    }
-    seeds.len()
+#[rstest]
+fn replays_the_valid_capture_billing_corpus(
+    #[files("fuzz/corpus/http_case/capture-billing-valid/*.yaml")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).expect("a valid capture billing seed reads");
+    let decoded = decode_case(&path, &bytes).expect("a valid capture billing seed decodes");
+    assert_eq!(
+        decoded.env.get(MODE_VARIABLE).map(String::as_str),
+        Some(
+            path.file_stem()
+                .and_then(|value| value.to_str())
+                .expect("the seed is named")
+        )
+    );
+    assert_eq!(
+        decoded.env.get(STARTUP_HOOKS_VARIABLE).map(String::as_str),
+        Some(STARTUP_HOOK)
+    );
+    assert_eq!(
+        decoded.env.get(PYTHON_PATH_VARIABLE).map(String::as_str),
+        Some(FIXTURE_DIRECTORY)
+    );
+    assert_eq!(
+        decoded.env.get(ADMIN_KEY_VARIABLE).map(String::as_str),
+        Some(ADMIN_KEY)
+    );
 }
 
 const CAPTURE_CASE_TEMPLATE: &str = r#"name: capture-billing-MODE
