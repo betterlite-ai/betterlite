@@ -1,7 +1,8 @@
 from collections.abc import Iterable, Mapping
 from typing import Final
 
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from litellm.types.utils import JsonValue
+from pydantic import BaseModel, Field, TypeAdapter
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 

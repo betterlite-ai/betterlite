@@ -1,6 +1,6 @@
 from typing import Literal, TypedDict
 
-from pydantic import JsonValue
+from litellm.types.utils import JsonValue
 
 
 class Server(TypedDict):

@@ -13,6 +13,7 @@ from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp import MCPUpstreamProtocol
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import (
+    BlobResourceContents,
     CallToolResult,
     GetPromptRequestParams,
     GetPromptResult,
@@ -86,7 +87,10 @@ class ReplayClient(MCPClient):
 
     @override
     async def read_resource(self, url: AnyUrl) -> ReadResourceResult:
-        return ReadResourceResult(contents=[TextResourceContents(uri=url, text="body")])
+        contents: list[TextResourceContents | BlobResourceContents] = [
+            TextResourceContents(uri=str(url), text="body")
+        ]
+        return ReadResourceResult(contents=contents)
 
 
 class ReplayManager(MCPServerManager):

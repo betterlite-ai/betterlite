@@ -1,7 +1,6 @@
 import asyncio
 from typing import Final
 
-from fastapi import HTTPException
 from litellm.proxy._experimental.mcp_server.contracts import OperationContext
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import global_mcp_server_manager
 from litellm.proxy._experimental.mcp_server.operations import (
@@ -17,13 +16,14 @@ from mcp.types import (
     GetPromptRequest,
     GetPromptRequestParams,
     ListPromptsRequest,
-    ListResourceTemplatesRequest,
     ListResourcesRequest,
+    ListResourceTemplatesRequest,
     ListToolsRequest,
     ReadResourceRequest,
     ReadResourceRequestParams,
 )
 from pydantic import JsonValue, TypeAdapter
+from starlette.exceptions import HTTPException
 
 from .contracts import ContextInput, Fixture, Input
 from .projections import (
@@ -83,21 +83,21 @@ async def answer(value: Input) -> JsonValue:
         result = tools_answer(tools.model_dump_json(exclude_none=True))
     elif operation == "call_tool":
         call = value["call"]
-        request = CallToolRequest(
-            params=CallToolRequestParams(name=call["name"], arguments=dict(call["arguments"]))
+        call_request = CallToolRequest(
+            params=CallToolRequestParams(name=call["name"], arguments=call["arguments"])
         )
-        outcome = await gateway.execute(request, context)
+        outcome = await gateway.execute(call_request, context)
         result = call_answer(outcome.model_dump_json(exclude_none=True))
     elif operation == "list_prompts":
         prompts = await gateway.execute(ListPromptsRequest(), context)
         result = prompts_answer(prompts.model_dump_json(exclude_none=True))
     elif operation == "get_prompt":
-        request = GetPromptRequest(
+        prompt_request = GetPromptRequest(
             params=GetPromptRequestParams(
-                name=value["prompt"], arguments=dict(value["call"]["arguments"])
+                name=value["prompt"], arguments=value["call"]["arguments"]
             )
         )
-        prompt = await gateway.execute(request, context)
+        prompt = await gateway.execute(prompt_request, context)
         result = prompt_answer(prompt.model_dump_json(exclude_none=True))
     elif operation == "list_resources":
         resources = await gateway.execute(ListResourcesRequest(), context)
@@ -106,8 +106,10 @@ async def answer(value: Input) -> JsonValue:
         templates = await gateway.execute(ListResourceTemplatesRequest(), context)
         result = templates_answer(templates.model_dump_json(exclude_none=True))
     else:
-        request = ReadResourceRequest(params=ReadResourceRequestParams(uri=value["resource"]))
-        resource = await gateway.execute(request, context)
+        resource_request = ReadResourceRequest(
+            params=ReadResourceRequestParams(uri=value["resource"])
+        )
+        resource = await gateway.execute(resource_request, context)
         result = resource_answer(resource.model_dump_json(exclude_none=True))
     return result
 
