@@ -1,0 +1,26 @@
+name: customer-create-new-max-and-id-422
+config: |
+  general_settings:
+    master_key: oracle-master-conflict
+# The shared request validator rejects the pair before any handler runs, so no database is needed.
+env:
+  ORACLE_CASE_GROUP: customer-create-new-max-and-id-422
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-conflict
+  body:
+    user_id: conflict-customer
+    max_budget: 1
+    budget_id: seeded-budget
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail/0/input
+      why: FastAPI echoes the submitted body, which the smaller betterlite error entry omits
+    - pointer: /detail/0/ctx
+      why: FastAPI echoes the pydantic exception context, which the smaller betterlite error entry omits

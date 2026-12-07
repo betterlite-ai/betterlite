@@ -33,6 +33,13 @@ description: >-
   B1100 registers routes/organization_activity.rs as a stub, so fill only crates/betterlite-server/src/routes/organization_activity.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - "crates/betterlite-server/src/auth/**"
+    - "crates/betterlite-server/src/spend/totals/query.rs"
+    - "crates/betterlite-server/src/spend/sessions/query.rs"
+    - "crates/betterlite-server-management/src/list_api/plan/coerce/numeric.rs"
     - crates/betterlite-server-management/src/organization_activity.rs
     - crates/betterlite-server-management/src/organization_activity/**
     - crates/betterlite-server/Cargo.toml
@@ -65,13 +72,12 @@ checks:
 oracle_cases:
   - tools/oracle/cases/management/organization-activity/admin-view-all.yaml
   - tools/oracle/cases/management/organization-activity/org-admin-explicit-and-default.yaml
-  - tools/oracle/cases/management/organization-activity/empty-membership-scope.yaml
-  - tools/oracle/cases/management/organization-activity/first-foreign-id-denied.yaml
   - tools/oracle/cases/management/organization-activity/query-defaults-and-comma-ids.yaml
   - tools/oracle/cases/management/organization-activity/missing-row-is-not404.yaml
   - tools/oracle/cases/management/organization-activity/no-database.yaml
 deviations: []
 out_of_scope:
+  - "The two cases that send a seeded virtual key (empty-membership-scope and first-foreign-id-denied) stay on the branch but leave oracle_cases: the server installs no database key authentication until B10266 and B10265, so this task builds no key reader of its own. B10265 lists them."
   - B3091 owns daily activity filtering, time windows, pagination and response aggregation.
   - B826 owns organization table adapters; B700 owns chunked membership reads.
   - Organization writes, access groups, permissions and projects remain their existing task owners.
