@@ -111,5 +111,5 @@ fn an_unknown_litellm_settings_key_stays_unsupported() {
 #[test]
 fn a_null_litellm_settings_block_keeps_the_defaults() {
     let settings = load_with("litellm_settings: null\n", BTreeMap::new());
-    assert_eq!(settings.available_teams, None);
+    assert_eq!(settings.available_teams, AvailableTeams::Absent);
 }
