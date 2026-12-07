@@ -18,4 +18,8 @@ deviations:
   - what: The capture-billing oracle fixture replaces organization_costs.get_async_httpx_client instead of an httpx module binding.
     why: At the pinned commit provider_billing_get builds its client through that imported factory and organization_costs binds no client of its own, so the fixture patches that name and leaves the real billing request, route, auth and service code intact.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/organization_costs.py#L62-L69
+  - what: capture_billing::prepare keeps its own fixture-selector flow instead of sharing a parameterized selector with release_fixture::prepare, so the two oracle fixture modules repeat the same parse, fixture-key removal, host validation and re-serialization steps.
+    why: >-
+      The shared helper would have to be called from release_fixture::prepare, and tools/oracle/src/process/release_fixture.rs belongs to B1655 and is outside B069's scope.paths, which list tools/oracle/src/{case.rs,process.rs,runner.rs} and http/capture_billing.rs; a change there fails the scope check. A selector placed in process.rs, which B069 may edit, could serve capture_billing::prepare only and would leave the release_fixture copy in place, so the two stay separate until the owner of release_fixture.rs moves both onto one selector. Their keys, conflict lists and error text also differ, and capture_billing rejects a case that also sets latest_release_fixture.
+    link: ""
 kept_bugs: []
