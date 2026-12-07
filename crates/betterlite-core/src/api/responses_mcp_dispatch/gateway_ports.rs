@@ -189,5 +189,4 @@ impl ToolExecutor for OwnedMcpExecute {
     }
 }
 
-#[cfg(test)]
 mod tests;

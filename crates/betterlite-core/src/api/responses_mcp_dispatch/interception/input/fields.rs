@@ -44,20 +44,28 @@ pub(super) fn auth(value: &JsonValue) -> Result<UserAPIKeyAuth, InterceptionErro
     })
 }
 
-pub(super) fn named_metadata(metadata: Option<&Json>) -> Option<MetadataBucket<UserAPIKeyAuth>> {
-    let Some(Json::Object(fields)) = metadata else {
-        return None;
-    };
+fn metadata_fields<Value>(
+    fields: &IndexMap<String, Value>,
+    convert: fn(&Value) -> Json,
+) -> MetadataBucket<UserAPIKeyAuth> {
     let mut values: MetadataMap = IndexMap::new();
     for (name, value) in fields {
         if name != "user_api_key_auth" {
-            values.insert(name.clone(), value.clone());
+            values.insert(name.clone(), convert(value));
         }
     }
-    Some(MetadataBucket {
+    MetadataBucket {
         user_api_key_auth: None,
         fields: values,
-    })
+    }
+}
+
+pub(super) fn named_metadata(metadata: Option<&Json>) -> Option<MetadataBucket<UserAPIKeyAuth>> {
+    match metadata {
+        Some(Json::Object(fields)) => Some(metadata_fields(fields, Json::clone)),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    }
 }
 
 // call_tool receives {"model", "metadata"} for its guardrail hooks (messages_mcp/context.rs)
@@ -90,16 +98,7 @@ pub(super) fn metadata_bucket(kwargs: &ParameterMap) -> Option<MetadataBucket<Us
     let Some(JsonValue::Object(fields)) = kwargs.get("litellm_metadata") else {
         return None;
     };
-    let mut values: MetadataMap = IndexMap::new();
-    for (name, value) in fields {
-        if name != "user_api_key_auth" {
-            values.insert(name.clone(), decision_json(value));
-        }
-    }
-    Some(MetadataBucket {
-        user_api_key_auth: None,
-        fields: values,
-    })
+    Some(metadata_fields(fields, decision_json))
 }
 
 pub(super) fn optional<T>(value: Option<&JsonValue>) -> Result<Option<T>, InterceptionError>

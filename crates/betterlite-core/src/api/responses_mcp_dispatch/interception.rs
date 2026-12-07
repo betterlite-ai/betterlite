@@ -3,7 +3,6 @@ mod arm;
 mod input;
 mod live;
 
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;

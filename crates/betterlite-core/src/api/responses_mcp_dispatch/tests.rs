@@ -681,8 +681,21 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
 #[case::provider_with_native_search(Some(true), false)]
 #[tokio::test]
 async fn file_search_dispatch(#[case] supports_native: Option<bool>, #[case] emulated: bool) {
+    let first = response(
+        "resp_first",
+        r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
+    );
+    let final_answer = response("resp_final", &message_output("around $20"));
+    let ports = ports(
+        FakeCreate::answering(Vec::new()),
+        FakeExecutor::returning(Vec::new()),
+        FakeFollowUp::answering(vec![first, final_answer]),
+        FakeSearches::returning(vec![parse(
+            r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
+        )]),
+        ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
+    );
     let call = file_search_input(supports_native);
-    let ports = file_search_ports();
     let result = dispatch(&ports).run(&call).await.unwrap();
     if emulated {
         let ResponsesMcpDispatchResult::FileSearch(found) = result else {
@@ -716,24 +729,6 @@ fn file_search_input(supports_native: Option<bool>) -> ResponsesMcpDispatchInput
         call: FileSearchCallParams::default(),
     };
     call
-}
-
-// the scripted emulated loop: a tool call, one vector search, then the answer
-fn file_search_ports() -> Fakes {
-    let first = response(
-        "resp_first",
-        r#"{"type":"function_call","id":"fc_fs","call_id":"call_fs","name":"litellm_file_search","arguments":"{\"queries\":[\"pricing\"]}","status":"completed"}"#,
-    );
-    let final_answer = response("resp_final", &message_output("around $20"));
-    ports(
-        FakeCreate::answering(Vec::new()),
-        FakeExecutor::returning(Vec::new()),
-        FakeFollowUp::answering(vec![first, final_answer]),
-        FakeSearches::returning(vec![parse(
-            r#"{"file_id":"file_1","filename":"pricing.md","content":[{"type":"text","text":"$20 per seat"}]}"#,
-        )]),
-        ids(&[SHORT_ID, OTHER_ID, SHORT_ID, OTHER_ID]),
-    )
 }
 
 fn check_file_search(ports: &Fakes, found: &ResponsesFileSearchLoopResult) {

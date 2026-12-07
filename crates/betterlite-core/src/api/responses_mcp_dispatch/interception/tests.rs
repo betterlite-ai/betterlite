@@ -245,11 +245,15 @@ impl ResponsesFollowUp for FakeFollowUp {
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, ScriptedFailure> {
         record(&self.events, "call");
-        self.answers
+        match self
+            .answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
-            .ok_or(ScriptedFailure)
+        {
+            Some(answer) => Ok(answer),
+            None => Err(ScriptedFailure),
+        }
     }
 }
 
@@ -264,13 +268,14 @@ impl VectorStoreSearches for FakeSearches {
 
     async fn asearch(
         &self,
-        _request: SearchRequest<'_>,
+        request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, ScriptedFailure> {
         record(&self.events, "search");
+        let query = request.query.to_owned();
         Ok(VectorStoreSearchResponse {
             data: Some(self.results.clone()),
             object: None,
-            search_query: None,
+            search_query: Some(query),
             extra: BTreeMap::new(),
         })
     }

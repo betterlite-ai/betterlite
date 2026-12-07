@@ -90,47 +90,51 @@ pub(super) fn call_params(args: &DispatchArgs<'_>) -> DispatchCallParams {
 
 // kwargs.get("user_api_key_auth") plus the litellm_metadata bucket B955's rounds read (L1185-L1186)
 pub(super) fn streaming_auth(kwargs: &ParameterMap) -> Result<StreamingAuth, InterceptionError> {
-    let direct = match kwargs.get("user_api_key_auth") {
-        None | Some(JsonValue::Null) => None,
-        Some(value) => Some(auth(value)?),
-    };
-    let metadata = match kwargs.get("litellm_metadata") {
-        None => MetadataAuth::Absent,
-        Some(JsonValue::Object(fields)) => {
-            let found = match fields.get("user_api_key_auth") {
-                None | Some(JsonValue::Null) => None,
-                Some(value) => Some(Box::new(auth(value)?)),
-            };
-            MetadataAuth::Mapping(found)
-        }
-        Some(_) => MetadataAuth::NotMapping,
-    };
-    Ok(StreamingAuth { direct, metadata })
+    Ok(StreamingAuth {
+        direct: direct_auth(kwargs)?,
+        metadata: metadata_lookup(kwargs)?,
+    })
 }
 
 // kwargs.get("user_api_key_auth") or kwargs.get("litellm_metadata", {}).get("user_api_key_auth") (L209)
 pub(super) fn discovery_auth(
     kwargs: &ParameterMap,
 ) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
-    let direct = kwargs
-        .get("user_api_key_auth")
-        .filter(|value| **value != JsonValue::Null);
-    if let Some(value) = direct {
-        return Ok(Some(auth(value)?));
+    match direct_auth(kwargs)? {
+        Some(found) => Ok(Some(found)),
+        None => execution_auth(kwargs),
     }
-    execution_auth(kwargs)
 }
 
 // the same lookup at L327, which the tool round and the second listing read
 pub(super) fn execution_auth(
     kwargs: &ParameterMap,
 ) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
-    let Some(JsonValue::Object(fields)) = kwargs.get("litellm_metadata") else {
+    let found = metadata_lookup(kwargs)?;
+    let MetadataAuth::Mapping(found) = found else {
         return Ok(None);
     };
-    match fields.get("user_api_key_auth") {
+    Ok(found.map(|boxed| *boxed))
+}
+
+fn direct_auth(kwargs: &ParameterMap) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
+    match kwargs.get("user_api_key_auth") {
         None | Some(JsonValue::Null) => Ok(None),
         Some(value) => Ok(Some(auth(value)?)),
+    }
+}
+
+fn metadata_lookup(kwargs: &ParameterMap) -> Result<MetadataAuth, InterceptionError> {
+    match kwargs.get("litellm_metadata") {
+        None => Ok(MetadataAuth::Absent),
+        Some(JsonValue::Object(fields)) => {
+            let found = match fields.get("user_api_key_auth") {
+                None | Some(JsonValue::Null) => None,
+                Some(value) => Some(Box::new(auth(value)?)),
+            };
+            Ok(MetadataAuth::Mapping(found))
+        }
+        Some(_) => Ok(MetadataAuth::NotMapping),
     }
 }
 
