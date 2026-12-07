@@ -93,7 +93,40 @@ pub enum ValuesMode {
     Update,
 }
 
-// create stores the set fields, update the supplied ones; only the reset and actor rules differ.
+// create stores the fields with a value, update only the supplied ones, writing an explicit null.
+fn field_value(mode: ValuesMode, field: &str, request: &BudgetNewRequest) -> Option<JsonData> {
+    match mode {
+        ValuesMode::Create => present_value(field, request),
+        ValuesMode::Update => request
+            .supplied
+            .contains(field)
+            .then_some(present_value(field, request).unwrap_or(JsonData::Null)),
+    }
+}
+
+// The reset field each mode writes: create derives it when no time was set, update follows the patch.
+fn reset_for(
+    mode: ValuesMode,
+    request: &BudgetNewRequest,
+    clock: &BudgetResetClock<'_>,
+) -> Result<Option<JsonData>, BudgetApiError> {
+    match mode {
+        ValuesMode::Create if request.budget_reset_at.is_none() => request
+            .budget_duration
+            .as_deref()
+            .map(|duration| reset_value(duration, clock))
+            .transpose(),
+        ValuesMode::Update if !request.supplied.contains(BUDGET_RESET_AT) => {
+            match request.budget_duration.as_deref() {
+                Some(duration) => Ok(Some(reset_value(duration, clock)?)),
+                None if request.supplied.contains("budget_duration") => Ok(Some(JsonData::Null)),
+                None => Ok(None),
+            }
+        }
+        ValuesMode::Create | ValuesMode::Update => Ok(None),
+    }
+}
+
 pub fn values_for(
     mode: ValuesMode,
     request: &BudgetNewRequest,
@@ -101,65 +134,24 @@ pub fn values_for(
     actor: &str,
 ) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
     let mut values = BTreeMap::new();
-    match mode {
-        ValuesMode::Create => {
-            for field in BUDGET_FIELDS {
-                if let Some(value) = present_value(field, request) {
-                    values.insert(field.to_owned(), value);
-                }
-            }
-            values.insert(
-                String::from("created_by"),
-                JsonData::String(actor.to_owned()),
-            );
-        }
-        ValuesMode::Update => {
-            for field in BUDGET_FIELDS {
-                if request.supplied.contains(field) {
-                    values.insert(
-                        field.to_owned(),
-                        present_value(field, request).unwrap_or(JsonData::Null),
-                    );
-                }
-            }
+    for field in BUDGET_FIELDS {
+        if let Some(value) = field_value(mode, field, request) {
+            values.insert(field.to_owned(), value);
         }
     }
-    apply_reset_rules(mode, request, clock, &mut values)?;
+    let reset = reset_for(mode, request, clock)?;
+    if let Some(value) = reset {
+        values.insert(BUDGET_RESET_AT.to_owned(), value);
+    }
+    if matches!(mode, ValuesMode::Create) {
+        values.insert(
+            String::from("created_by"),
+            JsonData::String(actor.to_owned()),
+        );
+    }
     values.insert(
         String::from("updated_by"),
         JsonData::String(actor.to_owned()),
     );
     Ok(values)
-}
-
-// The reset field each mode writes: create derives it when absent, update follows the patch.
-fn apply_reset_rules(
-    mode: ValuesMode,
-    request: &BudgetNewRequest,
-    clock: &BudgetResetClock<'_>,
-    values: &mut BTreeMap<String, JsonData>,
-) -> Result<(), BudgetApiError> {
-    match mode {
-        ValuesMode::Create => {
-            if request.budget_reset_at.is_none()
-                && let Some(duration) = request.budget_duration.as_deref()
-            {
-                values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
-            }
-        }
-        ValuesMode::Update => {
-            if !request.supplied.contains(BUDGET_RESET_AT) {
-                match request.budget_duration.as_deref() {
-                    Some(duration) => {
-                        values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
-                    }
-                    None if request.supplied.contains("budget_duration") => {
-                        values.insert(BUDGET_RESET_AT.to_owned(), JsonData::Null);
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-    Ok(())
 }

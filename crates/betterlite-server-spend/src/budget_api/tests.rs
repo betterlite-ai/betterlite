@@ -56,8 +56,20 @@ async fn postgres_budget_rows() {
     created_fields(&case).await;
     updated_keeps_the_unsupplied_fields(&case).await;
     updated_keeps_the_reset_when_duration_is_omitted(&case).await;
-    updated_keeps_an_explicit_reset_null(&case).await;
-    updated_keeps_an_explicit_reset_time(&case).await;
+    updated_keeps_an_explicit_reset(
+        &case,
+        r#"{"budget_id":"budget-rows","budget_duration":"1h","budget_reset_at":null}"#,
+        None,
+        "1h",
+    )
+    .await;
+    updated_keeps_an_explicit_reset(
+        &case,
+        r#"{"budget_id":"budget-rows","budget_duration":"1d","budget_reset_at":"2031-05-06T07:08:09Z"}"#,
+        Some("2031-05-06T07:08:09Z"),
+        "1d",
+    )
+    .await;
     updated_clears_the_reset_with_the_duration(&case).await;
     inspected_rows(&case, &generated).await;
     case.close().await;
@@ -67,8 +79,24 @@ async fn postgres_budget_rows() {
 #[tokio::test]
 async fn postgres_budget_failures() {
     let case = PostgresCase::provision().await;
-    rejected_write(&case).await;
-    duplicate_write(&case).await;
+    let rejected = refused_create(&case, r#"{"budget_id":"rejected","max_budget":-1}"#).await;
+    assert_eq!(
+        rejected,
+        "max_budget must be a non-negative finite number. Received: -1"
+    );
+    assert!(case.store.find_one("rejected").await.unwrap().is_none());
+    create_budget(&case, r#"{"budget_id":"kept","max_budget":1}"#).await;
+    let duplicate = refused_create(&case, r#"{"budget_id":"kept","max_budget":9}"#).await;
+    assert_eq!(duplicate, "Budget with id 'kept' already exists.");
+    assert_eq!(
+        case.store
+            .find_one("kept")
+            .await
+            .unwrap()
+            .unwrap()
+            .max_budget,
+        Some(Decimal::new(1, 0))
+    );
     absent_rows(&case).await;
     linked_delete(&case).await;
     broken_schema(&case).await;
@@ -193,37 +221,20 @@ async fn updated_keeps_the_reset_when_duration_is_omitted(case: &PostgresCase) {
     assert_eq!(updated.tpm_limit, Some(100));
 }
 
-// An explicit reset null wins over the supplied duration.
-async fn updated_keeps_an_explicit_reset_null(case: &PostgresCase) {
+// An explicit reset, a time or a null, wins over the duration, and the new duration is stored beside it.
+async fn updated_keeps_an_explicit_reset(
+    case: &PostgresCase,
+    patch: &str,
+    reset: Option<&str>,
+    duration: &str,
+) {
     let updated = case
         .context()
-        .write(
-            ValuesMode::Update,
-            request(r#"{"budget_id":"budget-rows","budget_duration":"1h","budget_reset_at":null}"#),
-            &case.clock.clock(),
-        )
+        .write(ValuesMode::Update, request(patch), &case.clock.clock())
         .await
         .unwrap();
-    assert_eq!(updated.budget_reset_at, None);
-    assert_eq!(updated.budget_duration.as_deref(), Some("1h"));
-}
-
-// An explicit reset time wins and the new duration is stored beside it.
-async fn updated_keeps_an_explicit_reset_time(case: &PostgresCase) {
-    let updated = case
-        .context()
-        .write(
-            ValuesMode::Update,
-            request(r#"{"budget_id":"budget-rows","budget_duration":"1d","budget_reset_at":"2031-05-06T07:08:09Z"}"#),
-            &case.clock.clock(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        updated.budget_reset_at.as_deref(),
-        Some("2031-05-06T07:08:09Z")
-    );
-    assert_eq!(updated.budget_duration.as_deref(), Some("1d"));
+    assert_eq!(updated.budget_reset_at.as_deref(), reset);
+    assert_eq!(updated.budget_duration.as_deref(), Some(duration));
 }
 
 // Clearing the duration with an explicit null clears the reset time too.
@@ -278,55 +289,17 @@ async fn inspected_rows(case: &PostgresCase, generated: &str) {
     assert!(case.store.find_one("budget-other").await.unwrap().is_none());
 }
 
-// A negative amount is refused before the store is touched.
-async fn rejected_write(case: &PostgresCase) {
-    let (status, body) = failure(
+// A refused create answers 400 with the named detail text, before the store is touched.
+async fn refused_create(case: &PostgresCase, body: &str) -> String {
+    let (status, response) = failure(
         case.context()
-            .write(
-                ValuesMode::Create,
-                request(r#"{"budget_id":"rejected","max_budget":-1}"#),
-                &case.clock.clock(),
-            )
+            .write(ValuesMode::Create, request(body), &case.clock.clock())
             .await
             .unwrap_err(),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        rejection_text(&body),
-        "max_budget must be a non-negative finite number. Received: -1"
-    );
-    assert!(case.store.find_one("rejected").await.unwrap().is_none());
-}
-
-// A duplicate id is a 400 and the stored row keeps its first value.
-async fn duplicate_write(case: &PostgresCase) {
-    create_budget(case, r#"{"budget_id":"kept","max_budget":1}"#).await;
-    let (status, body) = failure(
-        case.context()
-            .write(
-                ValuesMode::Create,
-                request(r#"{"budget_id":"kept","max_budget":9}"#),
-                &case.clock.clock(),
-            )
-            .await
-            .unwrap_err(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        rejection_text(&body),
-        "Budget with id 'kept' already exists."
-    );
-    assert_eq!(
-        case.store
-            .find_one("kept")
-            .await
-            .unwrap()
-            .unwrap()
-            .max_budget,
-        Some(Decimal::new(1, 0))
-    );
+    rejection_text(&response)
 }
 
 // Unknown ids answer None from both writes.
