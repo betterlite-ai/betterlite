@@ -110,8 +110,9 @@ fn view_deployment_info_merges_the_backend_model_cost_entry() {
     assert_eq!(max_input_tokens(&info), Some(128_000.0_f64));
     let unknown_backend = view
         .cached_deployment_model_info(&id, "no-such-backend-model")
-        .expect("the miss reads");
-    assert!(unknown_backend.is_none());
+        .expect("the miss reads")
+        .expect("a registered deployment answers for an unknown backend model");
+    assert_eq!(unknown_backend.get("id"), Some(&Json::Text(id)));
     let unknown_id = view
         .cached_deployment_model_info("missing-id", "openai/gpt-4o")
         .expect("an id outside the catalog still reads");

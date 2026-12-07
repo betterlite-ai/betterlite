@@ -95,7 +95,7 @@ dod:
   - text: Booted proxy cases observe cache bypass, pagination, creation, streaming and provider failures on Vertex deployments.
     proof: [vertex-http-cases, oracle]
 checks:
-  optional: [mutants]
+  optional: []
   commands:
     - id: vertex-core-dispatch
       run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^vertex_completion_dispatch::/)'
