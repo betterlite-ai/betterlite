@@ -206,8 +206,10 @@ async fn a_missing_budget_id_answers_422() {
     assert_eq!(detail.detail, "budget_id: field required");
 }
 
+// The middleware always attaches the caller; without one the shared missing-caller answer is the internal 500 body.
 #[tokio::test]
-async fn a_missing_caller_answers_401() {
-    let (status, _) = send(mounted(), Method::GET, "/budget/list", "").await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+async fn a_missing_caller_answers_the_internal_error_body() {
+    let (status, body) = send(mounted(), Method::GET, "/budget/list", "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, "Internal Server Error");
 }
