@@ -1,0 +1,15 @@
+kind: helper
+name: model-prompt-preview-custom-definitions-post
+call:
+  b840:
+    transport: post
+    body:
+      context_window_size: 0
+      tier_definitions:
+        - {name: compact, description: Small talk and lookups}
+        - {name: SIMPLE}
+        - {name: deep, description: Open-ended analysis}
+      classification_prompt: Pick exactly one tier.
+      classification_examples: 'a greeting -> compact'
+env: {}
+compare: {ignore: []}

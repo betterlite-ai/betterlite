@@ -1,0 +1,15 @@
+task: B824
+deviations:
+  - what: The delete route reports the two access-group cache keys in a debug log instead of evicting them, because ServerState holds no auth cache or invalidation transport yet.
+    why: The auth invalidation wiring task has not given ServerState a UserApiKeyCache, so delete answers with the same body and rows while the local cache entries wait for their TTL instead of being evicted immediately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L192-L205
+  - what: Names-only create and update validate against a router source that is None in production, so every requested name reads as missing and the read-through retry never runs.
+    why: ServerState carries no live model catalog and no ModelReadThrough wiring yet; the route already reads the state's read-through slot, which the registry wiring task fills.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L298-L311
+  - what: The post-write reload takes an empty live-model snapshot and clear_cache returns its default outcome, so the degraded-serving verdict never reports a missing model in production.
+    why: The pod's router and prisma-backed reload are not attached to ServerState yet; once the reload wiring task supplies them, this route passes them through the same GroupReload port its tests script.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L683-L693
+kept_bugs:
+  - what: Stripping an access group removes only its first list entry, so a model_info whose access_groups holds the same group twice keeps one copy after update or delete.
+    why: LiteLLM calls list.remove, which drops the first occurrence; the tag path never creates duplicates, so a working setup cannot rely on the second copy disappearing, and betterlite keeps the same result.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L506-L527

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -407,7 +407,7 @@ fn resolves_the_model_through_the_real_cost_service() {
             provider: "openai".to_owned(),
         })
     );
-    assert!(eq(
+    assert!(addr_eq(
         SpendPricingSource::zone(&service),
         &raw const service.database
     ));

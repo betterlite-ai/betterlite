@@ -1,0 +1,114 @@
+kind: helper
+name: numeric-coercion-auth-and-body-errors
+# every call carries the caller the routes require; a keyless request is refused by betterlite with
+# its own 401 text, a dev-mode difference docs/deviations/B052.yaml declares, so it has no case here.
+call:
+  b1650:
+    calls:
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: "0.2", vertex_ai: true, gemini: false}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {global: "5"}
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: "TRUE"}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: null}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {openai: "abc"}
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {enabled: " true "}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: text/plain
+        raw_body: '{"openai": 0.5}'
+        stored: {}
+      - method: PATCH
+        path: /config/cost_margin_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        raw_body: "null"
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        raw_body: "null"
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        raw_body: "{bad"
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        raw_body: ""
+        stored: {}
+      - method: PATCH
+        path: /config/block_requests_for_models_without_pricing
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        body: {}
+        stored: {}
+      - method: PATCH
+        path: /config/cost_discount_config
+        database_connected: true
+        store_model_in_db: true
+        block_unpriced: false
+        content_type: application/json
+        raw_body: "[]"
+        stored: {}
+env: {}
+compare:
+  ignore: []

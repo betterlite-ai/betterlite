@@ -1,14 +1,14 @@
 id: B778
 milestone: M4 keys, spend and management
 title: Key info, usage and deleted-key lookup
-status: todo
+status: done
 depends_on: [B001, B003, B052, B720, B722, B732, B770, B800, B816, B860, B865, B897, B8411, B2400, B2325, B3005, B2321, B10068, B10218]
 file: tasks/B778-key-info.yaml
 covers:
   - "litellm/proxy/management_endpoints/key_management_endpoints.py"
 parent: B055
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3803

@@ -1,0 +1,12 @@
+task: B809
+deviations:
+  - what: "The spend reset invalidates the cross-pod spend counter and membership keys through a route-local cache and transport that evict only this process's copies; no Redis pubsub endpoint is wired."
+    why: "The server state exposes no shared auth-invalidation cache or pubsub endpoint yet, so another pod can serve its stale membership copy and counter until the cache TTL expires."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3964-L4033"
+  - what: "The budget reset writes the membership's budget_id column directly instead of Prisma's nested litellm_budget_table connect/disconnect relation."
+    why: "Betterlite reads and writes membership rows as a plain table; the stored budget_id, previous_budget_id and the response are the same."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4036-L4123"
+  - what: "A request validation failure for a reset_to that is missing or a boolean renders a 422 issue with type missing or value_error; any other invalid reset_to renders a float_parsing issue."
+    why: "Pydantic names more coercions (for example float_type for an object), and the route renders the contract error it receives; the status is 422 either way and the two cases FastAPI's own validator raises keep their type, loc and msg."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1498-L1509"
+kept_bugs: []

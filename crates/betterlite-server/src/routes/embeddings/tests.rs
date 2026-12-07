@@ -758,6 +758,7 @@ fn embedding_router(
             anthropic: None,
             regional: regional.runtime.as_ref().ok(),
             self_hosted: None,
+            subscription: None,
             azure,
         },
     )
@@ -886,3 +887,4 @@ async fn unknown_model_redacts_a_key_like_model() {
 }
 
 mod regional;
+mod subscription;
