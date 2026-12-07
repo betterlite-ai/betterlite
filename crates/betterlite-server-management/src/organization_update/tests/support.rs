@@ -713,24 +713,24 @@ impl TestApp {
     pub(crate) async fn start(config: Config) -> Self {
         let database = TestDatabase::start().await;
         let store = database.store();
-        Self::assemble(Some(database), Some(Arc::clone(&store)), store, config)
+        Self::assemble(Some(database), Some(Arc::clone(&store)), &store, config)
     }
 
     pub(crate) fn without_database(access: Arc<Calls>) -> Self {
         let store = Arc::new(PostgresStore { pool: None });
-        Self::assemble(None, None, store, Config::new(access))
+        Self::assemble(None, None, &store, Config::new(access))
     }
 
     fn assemble(
         database: Option<TestDatabase>,
         state_database: Option<Arc<PostgresStore>>,
-        query_store: Arc<PostgresStore>,
+        query_store: &Arc<PostgresStore>,
         config: Config,
     ) -> Self {
-        let budget = RecordingBudget::new(Arc::clone(&query_store), config.budget);
+        let budget = RecordingBudget::new(Arc::clone(query_store), config.budget);
         let jwt = config
             .jwt
-            .map(|mode| FakeJwt::new(Arc::clone(&query_store), mode));
+            .map(|mode| FakeJwt::new(Arc::clone(query_store), mode));
         let cache = Arc::new(RecordingCache::default());
         let nested = Arc::new(NestedCalls::default());
         let access: Arc<dyn OrganizationAccess> = Arc::<Calls>::clone(&config.access);
