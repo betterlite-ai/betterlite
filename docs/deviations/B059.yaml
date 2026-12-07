@@ -48,4 +48,20 @@ deviations:
       jsonschema build still compares every number within the 64-bit range exactly, and the
       advisories are reachable from untrusted request bodies, so this branch takes the security fix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L99-L119
+  - what: >-
+      crates/betterlite-server/src/routes/customer_read/http.rs keeps its own copy of four daily
+      activity route helpers that B058's crates/betterlite-server/src/routes/organization_activity.rs
+      already has: activity_repository (172-184) is identical to that file's 132-144;
+      spend_customer_page (200-224) rebuilds the same DailyActivityPageRequest as spend_daily_activity
+      (194-218); pages_failure (226-240) maps the same PagesError variants as 220-234; and
+      customer_metadata (243-254) is organization_metadata (237-249) with the "alias" field name
+      where the organization builder writes "organization_alias".
+    why: >-
+      One shared module both route files call is the better shape, but it needs edits to
+      crates/betterlite-server/src/routes/organization_activity.rs and a module declared by
+      crates/betterlite-server/src/routes.rs, both outside B059's scope.paths
+      (.development/tasks/B059-customer-read.yaml:43-54), and the task text at line 42 says to leave
+      routes.rs as it is. The extraction is blocked for this task, so the second copy stays until a
+      change with that scope makes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L906-L958
 kept_bugs: []
