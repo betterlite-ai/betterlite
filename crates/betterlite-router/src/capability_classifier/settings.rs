@@ -3,7 +3,7 @@ use std::time::Duration;
 use betterlite_config::sections::llm_classifier as llm_section;
 use betterlite_models::decisions::Json;
 
-use crate::capability_forecast::config::{Config, ResponseFormat};
+use crate::capability_forecast::config::Config;
 use crate::capability_forecast::prompt::{response_format, system_prompt};
 use crate::classifier_context::images::VisionSettings;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};

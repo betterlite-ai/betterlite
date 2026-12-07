@@ -184,16 +184,12 @@ pub fn redact_prompt_text(
     request_kwargs: Option<&RequestKwargs>,
     global: bool,
 ) -> RoutingDecision {
-    let dynamic =
-        request_kwargs.and_then(
-            |kwargs| match kwargs.get("standard_callback_dynamic_params") {
-                Some(Json::Object(params)) => Some(params),
-                Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                )
-                | None => None,
-            },
-        );
+    let dynamic = request_kwargs.and_then(|kwargs| {
+        let Some(Json::Object(params)) = kwargs.get("standard_callback_dynamic_params") else {
+            return None;
+        };
+        Some(params)
+    });
     if !should_redact_message_logging(request_kwargs, dynamic, global) {
         return decision;
     }

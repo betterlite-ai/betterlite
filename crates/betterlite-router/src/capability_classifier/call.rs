@@ -73,10 +73,11 @@ pub(super) fn capability_call(
         response_format: request.response_format.clone(),
         max_output_tokens: request.max_output_tokens,
         reasoning_effort: request.reasoning_effort.map(str::to_owned),
+        // built before `native` moves, since it reads the Responses payload the move would take
+        proxy_server_request: proxy_server_request(request, native.as_ref())?,
         native,
         timeout: request.timeout,
         metadata: forwarded_metadata(request.kwargs)?,
-        proxy_server_request: proxy_server_request(request, native.as_ref())?,
         turn_off_message_logging: effective_logging_off(request.kwargs)?,
         session: parent_session_kwargs(request.kwargs),
     })
