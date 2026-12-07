@@ -1,0 +1,19 @@
+kind: probe
+name: adaptive-persistence-restart-restores-selection
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        samples: ["0.1", "0.9"]
+        writers: 2
+        steps:
+          - {kind: add_state, writer: 0, request_type: general, model_name: fast, delta_alpha: "3.0", delta_beta: "0"}
+          - {kind: flush_state, writer: 0}
+          - {kind: select, writer: 0, request_type: general}
+          - {kind: load, writer: 1}
+          - {kind: select, writer: 1, request_type: general}
+          - {kind: dump, writer: 1}
+compare: {ignore: []}

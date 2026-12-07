@@ -123,7 +123,6 @@ pub struct ResponsesMcpDispatchInput {
     pub tools: Option<Vec<ResponsesTool>>,
     pub served_names: Vec<String>,
     pub discovery: DispatchDiscovery,
-    pub refetched_tools: Vec<McpTool>,
     pub auth: StreamingAuth,
     pub execution: DispatchExecution,
     pub file_search: FileSearchDispatch,

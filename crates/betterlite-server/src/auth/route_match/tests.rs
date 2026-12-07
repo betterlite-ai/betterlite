@@ -70,6 +70,16 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn report_route_passes_the_stage_to_its_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/debug/report"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]
@@ -124,6 +134,27 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
 #[case::trailing_slash("/auto_router/shadow_eval/", "GET", false)]
 fn shadow_eval_route_admission(#[case] path: &str, #[case] method: &str, #[case] expected: bool) {
     assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[rstest]
+#[case::customer_new("/customer/new")]
+#[case::end_user_new("/end_user/new")]
+#[case::customer_block("/customer/block")]
+#[case::end_user_block("/end_user/block")]
+#[case::customer_unblock("/customer/unblock")]
+#[case::end_user_unblock("/end_user/unblock")]
+fn customer_write_routes_are_admitted(#[case] path: &str) {
+    admit(path, "POST").unwrap();
+}
+
+#[tokio::test]
+async fn customer_new_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/customer/new"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
