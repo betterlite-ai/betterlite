@@ -87,7 +87,7 @@ fn query_value(query: &EntityQuery) -> HelperResult {
 fn resolve_value(caller: &Caller, query: &UserQueryParams) -> HelperResult {
     let auth = caller_key(caller)?;
     match resolve_user(&auth, &user_entity_query(query.clone())) {
-        Ok(resolved) => Ok(resolution_value(&resolved)),
+        Ok(resolved) => resolution_value(&resolved),
         Err(ScopesError::Denied(denied)) => Ok(json!({
             "denied": {
                 "status_code": denied.status.status_code(),
