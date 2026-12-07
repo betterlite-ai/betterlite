@@ -179,6 +179,15 @@ async fn model_info_ports_answer() {
     );
     assert!(ports.discovered_model_info(Some("no-such-id")).is_empty());
     assert!(ports.async_client_name(Some(&id)).is_none());
+}
+
+#[tokio::test]
+async fn model_info_port_reads_the_fireworks_account_entry() {
+    let config = load_config();
+    let router = Arc::new(router_from_config(&config, false));
+    let ports = ProxyRouterModelInfo {
+        router: Arc::clone(&router),
+    };
     let fireworks = ports
         .model_info("llama-v3p1-8b-instruct", Some("fireworks_ai"))
         .await
