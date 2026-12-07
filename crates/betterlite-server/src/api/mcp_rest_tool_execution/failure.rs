@@ -5,6 +5,7 @@ use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use serde::Serialize;
+use thiserror::Error;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
 use crate::api::mcp_rest_tools::reply::{DetailBody, ToolListReply};
@@ -16,8 +17,10 @@ use crate::pre_call::failure::PreCallFailure;
 use super::relay::relay_auth_exception;
 
 mod details;
+pub mod serialization;
 
 use self::details::{detail_message, header_map};
+use self::serialization::SerializationFailure;
 
 // LiteLLM's MCPMissingUserEnvVarsError 412 detail: the class, its message, the server and the missing variables
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -46,22 +49,28 @@ pub struct GuardrailBlock {
 }
 
 // The LiteLLM exception classes the endpoint's except block tells apart, plus the HTTP and internal shapes it builds
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Error)]
 pub enum ToolCallFailure {
+    #[error("{}", .0.message)]
     MissingUserEnvVars(Box<MissingEnvVars>),
+    #[error("{}", .0.message)]
     BlockedPii(PiiBlock),
+    #[error("{}", .0.message)]
     GuardrailRaised(GuardrailBlock),
+    #[error("{}", .0.message)]
     ModifyResponse(GuardrailBlock),
+    #[error("{0}")]
     UpstreamAuth(UpstreamAuthError),
+    #[error("HTTP {status}")]
     Http {
         status: u16,
         detail: JsonValue,
         headers: BTreeMap<String, String>,
     },
-    Internal {
-        error_type: String,
-        message: String,
-    },
+    #[error("{message}")]
+    Internal { error_type: String, message: String },
+    #[error("{0}")]
+    Serialization(#[from] SerializationFailure),
 }
 
 // The message the endpoint returns when the post-call hook is cancelled
@@ -230,6 +239,7 @@ impl ToolCallFailure {
                 error_type,
                 message,
             } => (error_type.as_str(), message.clone()),
+            Self::Serialization(error) => ("SerializationError", error.to_string()),
         }
     }
 
@@ -250,7 +260,8 @@ impl ToolCallFailure {
             | Self::GuardrailRaised(_)
             | Self::ModifyResponse(_)
             | Self::Http { .. }
-            | Self::Internal { .. } => {
+            | Self::Internal { .. }
+            | Self::Serialization(_) => {
                 tracing::error!("{error_type} in MCP tool call: {message}");
             }
         }
@@ -278,12 +289,7 @@ impl ToolCallFailure {
                 reply
             }
             Self::Internal { message, .. } => details::internal_reply(message),
+            Self::Serialization(error) => details::internal_reply(&error.to_string()),
         }
-    }
-}
-
-impl From<serde_json::Error> for ToolCallFailure {
-    fn from(error: serde_json::Error) -> Self {
-        Self::internal("SerializationError", &error.to_string())
     }
 }

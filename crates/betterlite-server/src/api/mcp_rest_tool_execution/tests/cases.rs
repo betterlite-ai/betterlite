@@ -24,6 +24,7 @@ use crate::mcp::ops_execution::logging::{LogError, LogWindow};
 use crate::mcp::ops_execution::types::RequestData;
 use crate::pre_call::failure::PreCallFailure;
 
+use super::super::failure::serialization::SerializationFailure;
 use super::super::failure::{GuardrailBlock, PiiBlock, ToolCallFailure};
 use super::super::fields;
 use super::super::logging::{safe_failure_logging, safe_success_logging};
@@ -365,6 +366,27 @@ fn internal_failure_wraps_the_message() {
         "An unexpected error occurred: boom"
     );
     assert_eq!(failure.call_failure().error_type, "ValueError");
+}
+
+#[test]
+fn serialization_failure_keeps_the_serde_source() {
+    let error = serde_json::from_str::<JsonValue>("{").expect_err("invalid JSON");
+    let text = error.to_string();
+    let failure = ToolCallFailure::from(error);
+    let reply = failure.reply(None);
+    assert_eq!(reply.status, 500);
+    let detail = detail_value(&reply);
+    assert_eq!(text_of(&detail, "error"), "internal_server_error");
+    assert_eq!(
+        text_of(&detail, "message"),
+        format!("An unexpected error occurred: {text}")
+    );
+    assert_eq!(failure.call_failure().error_type, "SerializationError");
+    let source = std::error::Error::source(&failure).expect("the serialization failure");
+    let serialization = source
+        .downcast_ref::<SerializationFailure>()
+        .expect("the typed serialization failure");
+    assert_eq!(serialization.to_string(), text);
 }
 
 #[test]
@@ -723,23 +745,13 @@ fn request_data() -> RequestData {
 }
 
 #[tokio::test]
-async fn safe_success_logging_without_a_handle_returns_the_result() {
-    let auth = user_auth();
-    let data = request_data();
-    let result = safe_success_logging(None, text_result("ok"), window(), Some(&auth), &data)
-        .await
-        .expect("result");
-    assert_eq!(result, text_result("ok"));
-}
-
-#[tokio::test]
 async fn safe_success_logging_returns_the_rewritten_result() {
     let logs = FakeLogs::with_hook(super::support::HookReply::Rewrite);
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
     let result = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         text_result("ok"),
         window(),
         Some(&auth),
@@ -758,7 +770,7 @@ async fn safe_success_logging_suppresses_a_failed_hook() {
     let auth = user_auth();
     let data = request_data();
     let result = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         text_result("ok"),
         window(),
         Some(&auth),
@@ -777,7 +789,7 @@ async fn safe_success_logging_reraises_a_guardrail_rejection() {
     let auth = user_auth();
     let data = request_data();
     let failure = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         text_result("ok"),
         window(),
         Some(&auth),
@@ -799,7 +811,7 @@ async fn safe_success_logging_reraises_a_cancellation() {
     let auth = user_auth();
     let data = request_data();
     let failure = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         text_result("ok"),
         window(),
         Some(&auth),
@@ -817,7 +829,7 @@ async fn safe_success_logging_records_an_iserror_result_as_a_failure_row() {
     let auth = user_auth();
     let data = request_data();
     let result = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         error_result("tool failed"),
         window(),
         Some(&auth),
@@ -851,15 +863,9 @@ async fn safe_success_logging_skips_the_failure_hook_without_auth() {
     let logs = FakeLogs::default();
     let log = call_log(&logs);
     let data = request_data();
-    let result = safe_success_logging(
-        Some(log.as_ref()),
-        error_result("no"),
-        window(),
-        None,
-        &data,
-    )
-    .await
-    .expect("result");
+    let result = safe_success_logging(log.as_ref(), error_result("no"), window(), None, &data)
+        .await
+        .expect("result");
     assert_eq!(result, error_result("no"));
     assert_eq!(
         logs.events(),
@@ -882,7 +888,7 @@ async fn safe_success_logging_keeps_the_result_when_the_record_fails() {
     let auth = user_auth();
     let data = request_data();
     let result = safe_success_logging(
-        Some(log.as_ref()),
+        log.as_ref(),
         text_result("ok"),
         window(),
         Some(&auth),

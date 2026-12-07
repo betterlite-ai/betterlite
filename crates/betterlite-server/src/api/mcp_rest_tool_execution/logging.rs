@@ -13,16 +13,13 @@ use super::ports::CallLog;
 
 // LiteLLM's _safe_fire_mcp_tool_call_logging: a guardrail rejection or a cancel propagates, any other logging failure is swallowed
 pub async fn safe_success_logging(
-    log: Option<&dyn CallLog>,
+    log: &dyn CallLog,
     result: CallToolResult,
     window: LogWindow,
     auth: Option<&UserAPIKeyAuth>,
     request_data: &RequestData,
 ) -> Result<CallToolResult, ToolCallFailure> {
-    let Some(handle) = log else {
-        return Ok(result);
-    };
-    fire_mcp_tool_call_logging(handle.logging(), result, window, auth, request_data)
+    fire_mcp_tool_call_logging(log.logging(), result, window, auth, request_data)
         .await
         .map_err(ToolCallFailure::from_log)
 }
@@ -77,13 +74,7 @@ pub(super) async fn finish_call(
     auth: &UserAPIKeyAuth,
     request_data: &RequestData,
 ) -> Result<ToolListReply, ToolCallFailure> {
-    let response = safe_success_logging(
-        Some(log),
-        result,
-        window(tool_started),
-        Some(auth),
-        request_data,
-    )
-    .await?;
+    let response =
+        safe_success_logging(log, result, window(tool_started), Some(auth), request_data).await?;
     Ok(ToolListReply::json(200, &response))
 }

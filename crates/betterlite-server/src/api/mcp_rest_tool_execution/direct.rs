@@ -162,20 +162,18 @@ where
             .map(|(name, value)| (name, SecretString::from(value)))
             .collect()
     });
-    headers.or_else(|| caller_oauth(facts, Some(server)))
+    headers.or_else(|| caller_oauth(facts, server))
 }
 
 fn caller_oauth(
     facts: &RequestFacts,
-    server: Option<&MCPServer>,
+    server: &MCPServer,
 ) -> Option<BTreeMap<String, SecretString>> {
-    let forwards = server.filter(|record| {
-        matches!(
-            record.fields.auth_type,
-            Some(MCPAuth::TruePassthrough | MCPAuth::OauthDelegate)
-        )
-    });
-    forwards.map(|_server| oauth2_headers(&facts.raw))
+    let forwards = matches!(
+        server.fields.auth_type,
+        Some(MCPAuth::TruePassthrough | MCPAuth::OauthDelegate)
+    );
+    forwards.then(|| oauth2_headers(&facts.raw))
 }
 
 async fn execute<P>(
