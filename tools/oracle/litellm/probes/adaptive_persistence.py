@@ -308,8 +308,8 @@ class SnapshotRaw(Strict):
 class ScriptedRandom(random.Random):
     def __init__(self, samples: list[float]) -> None:
         super().__init__(0)
-        self.samples = samples
-        self.position = 0
+        self.samples: list[float] = samples
+        self.position: int = 0
 
     @override
     def betavariate(self, alpha: float, beta: float) -> float:
@@ -424,7 +424,7 @@ class Database:
 
 class StateTable:
     def __init__(self, database: Database) -> None:
-        self.db = database
+        self.db: Database = database
 
     async def find_many(self, *, where: Mapping[str, object]) -> Sequence[StateRecord]:
         router_name = RouterWhere.model_validate(where).router_name
@@ -457,7 +457,7 @@ class StateTable:
 
 class SessionTable:
     def __init__(self, database: Database) -> None:
-        self.db = database
+        self.db: Database = database
 
     async def upsert(self, *, where: Mapping[str, object], data: Mapping[str, object]) -> None:
         key = SessionWhere.model_validate(where).session_id_router_name_model_name
@@ -473,13 +473,13 @@ class SessionTable:
 
 class DatabaseClient:
     def __init__(self, database: Database) -> None:
-        self.litellm_adaptiverouterstate = StateTable(database)
-        self.litellm_adaptiveroutersession = SessionTable(database)
+        self.litellm_adaptiverouterstate: StateTable = StateTable(database)
+        self.litellm_adaptiveroutersession: SessionTable = SessionTable(database)
 
 
 class Prisma:
     def __init__(self, database: Database) -> None:
-        self.db = DatabaseClient(database)
+        self.db: DatabaseClient = DatabaseClient(database)
 
 
 class Writer:
@@ -487,27 +487,27 @@ class Writer:
         preferences = {
             model: AdaptiveRouterPreferences(quality_tier=2, strengths=[]) for model in operation.available_models
         }
-        self.router = AdaptiveRouter(
+        self.router: AdaptiveRouter = AdaptiveRouter(
             router_name=operation.router_name,
             config=AdaptiveRouterConfig(available_models=operation.available_models),
             model_to_prefs=preferences,
             model_to_cost={},
         )
-        self.scripted = ScriptedRandom(samples)
-        self.started = False
-        self.state_loaded = False
-        self.next_tick = 0
+        self.scripted: ScriptedRandom = ScriptedRandom(samples)
+        self.started: bool = False
+        self.state_loaded: bool = False
+        self.next_tick: int = 0
 
 
 class Run:
     def __init__(
         self, operation: AdaptivePersistence, database: Database, prisma: Prisma, writers: list[Writer]
     ) -> None:
-        self.operation = operation
-        self.db = database
-        self.prisma = prisma
-        self.writers = writers
-        self.now = 0
+        self.operation: AdaptivePersistence = operation
+        self.db: Database = database
+        self.prisma: Prisma = prisma
+        self.writers: list[Writer] = writers
+        self.now: int = 0
 
     def writer(self, index: int) -> Writer:
         if not 0 <= index < len(self.writers):
