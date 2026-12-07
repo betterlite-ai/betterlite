@@ -89,3 +89,10 @@ path = "fuzz_targets/affinity.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "solver_json"
+path = "fuzz_targets/solver_json.rs"
+test = false
+doc = false
+bench = false

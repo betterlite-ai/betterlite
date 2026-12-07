@@ -1,0 +1,10 @@
+# An ordinary user holds no admin view, so listing every budget is refused.
+kind: helper
+name: budget-api-list-ordinary-user
+call:
+  b829:
+    route: list
+    caller_role: internal_user
+    budget_id: ""
+env: {}
+compare: {ignore: []}

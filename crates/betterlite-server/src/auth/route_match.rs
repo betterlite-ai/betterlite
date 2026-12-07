@@ -54,6 +54,16 @@ const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption/check",
 ];
 
+// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
+const BUDGET_ROUTES: [&str; 6] = [
+    "/budget/new",
+    "/budget/update",
+    "/budget/info",
+    "/budget/delete",
+    "/budget/settings",
+    "/budget/list",
+];
+
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2",
@@ -64,6 +74,9 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
 ];
+
+// B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
+const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -119,6 +132,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || BUDGET_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
@@ -138,6 +152,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
+        || MEMBER_SELF_ROUTE_PATTERNS
+            .iter()
+            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || RESOURCE_ROUTE_PATTERNS
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
