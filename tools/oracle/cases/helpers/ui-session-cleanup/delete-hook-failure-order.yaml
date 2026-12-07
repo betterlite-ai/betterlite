@@ -1,0 +1,50 @@
+kind: helper
+name: delete-hook-failure-order
+call:
+  ui_session_cleanup:
+    calls:
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}, {token: session-b}]
+        lock: absent
+        delete:
+          response: null
+          rows: [{token: session-a}, {token: null}]
+          failure: none
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete:
+          response: {deleted_keys: [session-a], failed_tokens: []}
+          rows: [{token: session-a}]
+          failure: none
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete: {response: {deleted_keys: 2}, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete: {response: null, rows: [{token: session-a}], failure: none}
+        hook: {failure: failed}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete: {response: null, rows: [], failure: raced}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}]
+        lock: absent
+        delete: {response: null, rows: [], failure: failed}
+        hook: {failure: none}
+calls: []
+env: {}
+compare: {ignore: []}
