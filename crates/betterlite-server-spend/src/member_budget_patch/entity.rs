@@ -190,7 +190,7 @@ async fn update_entity_budget(
     data_budget_id: Option<String>,
     existing_budget_id: &str,
     context: &EntityBudgetContext<'_, '_, '_>,
-) -> Result<Option<String>, MemberBudgetError> {
+) -> Result<String, MemberBudgetError> {
     if !fields.is_empty() {
         let mut document = fields.clone();
         // LiteLLM passes budget_id once; a data budget_id in the fields must not become a second keyword.
@@ -209,9 +209,9 @@ async fn update_entity_budget(
     if let Some(budget_id) = data_budget_id
         && budget_id != existing_budget_id
     {
-        return Ok(Some(budget_id));
+        return Ok(budget_id);
     }
-    Ok(Some(existing_budget_id.to_owned()))
+    Ok(existing_budget_id.to_owned())
 }
 
 // handle_budget_for_entity: the budget an organization, tag or other entity should link to.
@@ -229,7 +229,9 @@ pub async fn handle_budget_for_entity(
     }
     match existing_budget_id {
         Some(linked_id) => {
-            update_entity_budget(&fields, data.budget_id.clone(), linked_id, context).await
+            update_entity_budget(&fields, data.budget_id.clone(), linked_id, context)
+                .await
+                .map(Some)
         }
         None => create_entity_budget(&fields, data.budget_id.clone(), context).await,
     }

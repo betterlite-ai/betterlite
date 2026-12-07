@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_management::key_policy_fields::{microsecond_precision, zulu_datetime};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive as _;
 use serde::Deserialize;
 use serde_json::Number;
 
-use crate::member_budget_patch::patch::BUDGET_RESET_AT;
+use crate::member_budget_patch::patch::{BUDGET_RESET_AT, money_value};
 
 // The LiteLLM_BudgetTable columns the member helpers read back, keeping each column's stored type.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -39,13 +39,6 @@ pub struct BudgetRecord {
     pub temp_budget_expiry: Option<Timestamp>,
 }
 
-fn decimal_value(amount: Decimal) -> JsonData {
-    amount
-        .to_f64()
-        .and_then(Number::from_f64)
-        .map_or(JsonData::Null, JsonData::Number)
-}
-
 impl BudgetRecord {
     // model_dump(): every column the budget helpers read, an absent one written as null.
     #[must_use]
@@ -63,11 +56,13 @@ impl BudgetRecord {
         );
         values.insert(
             "max_budget".to_owned(),
-            self.max_budget.map_or(JsonData::Null, decimal_value),
+            self.max_budget
+                .map_or(JsonData::Null, |amount| money_value(Amount(amount))),
         );
         values.insert(
             "soft_budget".to_owned(),
-            self.soft_budget.map_or(JsonData::Null, decimal_value),
+            self.soft_budget
+                .map_or(JsonData::Null, |amount| money_value(Amount(amount))),
         );
         values.insert(
             "max_parallel_requests".to_owned(),
@@ -125,7 +120,7 @@ impl BudgetRecord {
             (
                 "temp_budget_increase",
                 self.temp_budget_increase
-                    .map_or(JsonData::Null, decimal_value),
+                    .map_or(JsonData::Null, |amount| money_value(Amount(amount))),
             ),
             (
                 "temp_budget_expiry",
